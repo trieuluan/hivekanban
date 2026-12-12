@@ -19,10 +19,13 @@ mac:
     - zip
 linux:
   executableName: hivekanban
+  maintainer: HiveKanban <trieuluan@users.noreply.github.com>
   icon: assets/icon.png
   target:
     - AppImage
     - deb
+deb:
+  artifactName: ${productName}-${version}-${arch}.${ext}
 win:
   icon: assets/icon.ico
   target:
