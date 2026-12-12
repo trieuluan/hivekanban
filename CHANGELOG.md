@@ -7,6 +7,19 @@ tag that matches `npx-cli/package.json` (see `.github/workflows/release-indie.ym
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-12
+
+### Added
+
+- **Project Crew Quick Switcher & Breadcrumbs** — added `ProjectCrewSwitcherBar` when viewing a Captain or Crew workspace full-screen (`← Board`, `Thuyền trưởng` pill, active crew pills sorted by attention/running state, `Alt+[` / `Alt+]` shortcuts, `+N` overflow menu), fixed project breadcrumbs on Captain workspaces (`<project> / Thuyền trưởng`), and auto-expanded the active workspace's project card in the left sidebar.
+- **SenUI Zero-Dependency UI Primitives** — integrated lightweight React-only primitives (`AnimatedTabs`, `ThinkingIndicator`, `ToolSteps`, `LighthouseBeam`, `BorderBeam`, `NumberFlow`, `RailwayStepper`, `StatusStamp`, `CheckboxDraw`, `ActivityRings`, `CompareSlider`, `ImageLens`, `AnimatedBeam`, `TierBar`, `ClickSpark`) across the Kanban Cockpit, Captain Column, Context Usage Gauge, Artifacts Lightbox, 9Router tabs, and Project Memories.
+- **Unified `InteractiveImageViewer`** — shared image viewer across Right Workbench, Artifact Lightbox, and Chat `ImagePreviewDialog` featuring true `fitScale` percentage readouts, smooth step zoom (`−`/`+`), `Zoom-to-Point` on click, `drag-to-pan`, `⌘/Ctrl + Wheel` cursor zoom, and an instant `Option/Alt` hold (or toggleable) `1.5×–4.5×` magnifier loupe.
+
+### Fixed
+
+- **Desktop App (Electron macOS) Lightbox Click Blocking** — added `-webkit-app-region: no-drag` (`data-no-drag`) to dialog portals and moved Lightbox image controls into a floating bottom HUD pill clear of the 40px macOS titlebar drag region.
+- **Release CI Node Engine** — upgraded `build-frontend` and `build-desktop` jobs in `release-indie.yml` from Node 20 to Node 24 to satisfy `@electron/rebuild@4.2.1` (`>=22.12.0`).
+
 ## [Unreleased]
 
 ### Added

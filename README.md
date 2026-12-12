@@ -56,7 +56,11 @@ In a world where software engineers spend most of their time planning and review
 `hivekanban` is built for this — for a single developer, running entirely on your own machine. Use kanban issues to plan work, then create workspaces where coding agents can execute.
 
 - **Plan with kanban issues** — create, prioritise, and assign issues on a kanban board
-- **Run coding agents in workspaces** — each workspace gives an agent a branch, a terminal, and a dev server
+- **Project Captain & Crew Cockpit** — run an autonomous project Captain alongside your board, expand to full-screen, and switch 1-click between `← Board`, `Thuyền trưởng`, and active Crew workspaces (`Alt+[` / `Alt+]`)
+- **Run coding agents in workspaces** — each workspace gives an agent an isolated git worktree, a branch, a terminal, and a dev server
+- **Embedded 9Router & Role Routing** — route `planner`, `coder`, `reviewer`, and `fast` roles through tiered model combos with automatic failover
+- **Cross-agent Project Memory** — share conventions, architecture notes, and pitfalls across Captain and Crew runs
+- **Artifacts & Interactive Image Viewer** — inspect screenshots and diffs in Right Workbench or full-screen Lightbox with `Zoom-to-Point`, `drag-to-pan`, and `Option/Alt` magnifier loupe (`1.5×–4.5×`)
 - **Review diffs and leave inline comments** — send feedback directly to the agent without leaving the UI
 - **Preview your app** — built-in browser with devtools, inspect mode, and device emulation
 - **Switch between 10+ coding agents** — Claude Code, Codex, Gemini CLI, GitHub Copilot, Amp, Cursor, OpenCode, Droid, CCR, and Qwen Code
@@ -72,6 +76,15 @@ npx hivekanban
 
 
 ## Installation
+
+### Option 1: Desktop App (macOS, Windows, Linux)
+
+Download the installer for your OS from [GitHub Releases](https://github.com/trieuluan/hivekanban/releases):
+- **macOS (`arm64` / `x64`):** `.dmg` or `.zip` *(unsigned beta build — on first launch, right-click the app → **Open**, or run `xattr -cr /Applications/HiveKanban.app`)*
+- **Windows (`x64`):** `.exe` installer
+- **Linux (`x64`):** `.AppImage` or `.deb`
+
+### Option 2: CLI (`npx`)
 
 Make sure you have authenticated with your favourite coding agent. A full list of supported coding agents can be found in the [docs](https://dexloom.mintlify.app/supported-coding-agents). Then in your terminal run:
 
