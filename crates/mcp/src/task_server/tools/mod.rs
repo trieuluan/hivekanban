@@ -114,6 +114,11 @@ impl McpServer {
 
 impl McpServer {
     fn resolve_preview_workspace_id(&self, explicit: Option<Uuid>) -> Result<Uuid, ToolError> {
+        if let (Some(bound), Some(requested)) = (self.default_workspace_id, explicit)
+            && bound != requested
+        {
+            return Err(ToolError::message("Preview is bound to another workspace"));
+        }
         explicit
             .or(self.default_workspace_id)
             .or_else(|| self.scoped_workspace_id())
@@ -799,9 +804,32 @@ mod tests {
     }
 
     #[test]
+    fn preview_workspace_cannot_be_overridden() {
+        let workspace = uuid::Uuid::new_v4();
+        let server = McpServer::new_preview("http://localhost", Some(workspace));
+        assert!(
+            server
+                .resolve_preview_workspace_id(Some(uuid::Uuid::new_v4()))
+                .is_err()
+        );
+        assert_eq!(
+            server.resolve_preview_workspace_id(None).ok(),
+            Some(workspace)
+        );
+    }
+
+    #[test]
     fn preview_mode_exposes_browser_tools() {
         let actual = tool_names(McpServer::preview_mode_router());
         let expected = BTreeSet::from([
+            "preview_gesture".to_string(),
+            "preview_inspect".to_string(),
+            "preview_wait_for".to_string(),
+            "preview_assert".to_string(),
+            "preview_requests".to_string(),
+            "preview_mock_routes".to_string(),
+            "preview_reset_routes".to_string(),
+            "preview_network_mode".to_string(),
             "preview_click".to_string(),
             "preview_console".to_string(),
             "preview_eval".to_string(),

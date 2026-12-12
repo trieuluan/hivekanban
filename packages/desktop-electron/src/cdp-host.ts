@@ -1,3 +1,4 @@
+import { PreviewNetwork, type NetworkRequest } from './preview-network';
 import { BrowserWindow, webContents, type WebContents } from 'electron';
 import WebSocket from 'ws';
 import type {
@@ -73,7 +74,7 @@ interface TabSession {
   consoleLogs: ConsoleLogEntry[];
   networkErrors: NetworkErrorEntry[];
   pendingRequestMeta: Map<string, { url: string; method?: string }>;
-  refCoords: Map<string, { x: number; y: number }>;
+  network: PreviewNetwork;
   mobile: boolean;
   viewportWidth: number;
   viewportHeight: number;
@@ -88,10 +89,13 @@ type RpcEnvelope = {
   req_id: number;
   workspace_id: string;
   project_key: string;
-  request: {
+  request: NetworkRequest & {
+    steps?: Array<{ method: string; params: Record<string, unknown>; delay_ms: number }>;
+    probe?: string;
     action: string;
     url?: string;
     mobile?: boolean | null;
+    zoom_percent?: number | null;
     width?: number | null;
     height?: number | null;
     reset?: boolean;
@@ -146,10 +150,7 @@ export class CdpDebuggerHost {
   private secret: string;
   private getMainWindow: () => BrowserWindow | null;
 
-  constructor(
-    getMainWindow: () => BrowserWindow | null,
-    secret: string
-  ) {
+  constructor(getMainWindow: () => BrowserWindow | null, secret: string) {
     this.getMainWindow = getMainWindow;
     this.secret = secret;
   }
@@ -202,7 +203,10 @@ export class CdpDebuggerHost {
 
   private connectWs(): void {
     if (this.stopped) return;
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+    if (
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
+    ) {
       return;
     }
     const url = `ws://127.0.0.1:${this.backendPort}/api/electron-browser/ws`;
@@ -224,6 +228,10 @@ export class CdpDebuggerHost {
 
     socket.on('close', () => {
       if (this.ws === socket) {
+        for (const session of this.tabs.values()) {
+          const wc = webContents.fromId(session.webContentsId);
+          if (wc) void session.network.reset(wc).catch(() => {});
+        }
         this.ws = null;
       }
       this.scheduleReconnect();
@@ -264,7 +272,7 @@ export class CdpDebuggerHost {
       consoleLogs: existing?.consoleLogs ?? [],
       networkErrors: existing?.networkErrors ?? [],
       pendingRequestMeta: new Map(),
-      refCoords: new Map(),
+      network: new PreviewNetwork(),
       mobile: existing?.mobile ?? false,
       viewportWidth: existing?.viewportWidth ?? 1280,
       viewportHeight: existing?.viewportHeight ?? 800,
@@ -299,12 +307,11 @@ export class CdpDebuggerHost {
     const key = this.tabKey(payload.workspaceId, payload.tabId);
     const cur = this.tabs.get(key);
     if (!cur) return;
-    if (
-      payload.webContentsId != null &&
-      cur.webContentsId !== payload.webContentsId
-    ) {
+    if (payload.webContentsId != null && cur.webContentsId !== payload.webContentsId) {
       return;
     }
+    const wc = webContents.fromId(cur.webContentsId);
+    if (wc) void cur.network.reset(wc).catch(() => {});
     this.tabs.delete(key);
     if (this.preferredTabByWorkspace.get(payload.workspaceId) === key) {
       this.preferredTabByWorkspace.delete(payload.workspaceId);
@@ -350,6 +357,8 @@ export class CdpDebuggerHost {
       if (session.workspaceId !== payload.workspaceId) continue;
       if (payload.tabId && session.tabId !== payload.tabId) continue;
       session.userTookOver = payload.active;
+      const wc = webContents.fromId(session.webContentsId);
+      if (payload.active && wc) void session.network.reset(wc).catch(() => {});
       if (!payload.active) {
         session.awaitingSignIn = false;
       } else {
@@ -397,6 +406,7 @@ export class CdpDebuggerHost {
       session.debuggerAttached = true;
 
       wc.debugger.on('message', (_event, method, params) => {
+        session.network.event(wc, method, params);
         if (method === 'Runtime.consoleAPICalled') {
           const args = Array.isArray(params?.args) ? params.args : [];
           const text = args
@@ -443,9 +453,7 @@ export class CdpDebuggerHost {
               url: String(params?.response?.url ?? meta?.url ?? ''),
               method: meta?.method ?? null,
               status,
-              error_text: params?.response?.statusText
-                ? String(params.response.statusText)
-                : null,
+              error_text: params?.response?.statusText ? String(params.response.statusText) : null,
               timestamp_ms: Date.now(),
             });
           }
@@ -462,7 +470,7 @@ export class CdpDebuggerHost {
         }
       });
 
-      const withTimeout = <T,>(p: Promise<T>, ms = 2500): Promise<T | undefined> =>
+      const withTimeout = <T>(p: Promise<T>, ms = 2500): Promise<T | undefined> =>
         Promise.race([
           p,
           new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), ms)),
@@ -505,7 +513,11 @@ export class CdpDebuggerHost {
     const preferredKey = this.preferredTabByWorkspace.get(workspaceId);
     if (preferredKey) {
       const s = this.tabs.get(preferredKey);
-      if (s && webContents.fromId(s.webContentsId) && !webContents.fromId(s.webContentsId)!.isDestroyed()) {
+      if (
+        s &&
+        webContents.fromId(s.webContentsId) &&
+        !webContents.fromId(s.webContentsId)!.isDestroyed()
+      ) {
         return s;
       }
     }
@@ -546,7 +558,7 @@ export class CdpDebuggerHost {
       consoleLogs: [],
       networkErrors: [],
       pendingRequestMeta: new Map(),
-      refCoords: new Map(),
+      network: new PreviewNetwork(),
       mobile: false,
       viewportWidth: 1280,
       viewportHeight: 800,
@@ -579,7 +591,10 @@ export class CdpDebuggerHost {
     });
   }
 
-  private async getStateSnapshot(session: TabSession, wc: WebContents): Promise<BrowserStateSnapshot> {
+  private async getStateSnapshot(
+    session: TabSession,
+    wc: WebContents
+  ): Promise<BrowserStateSnapshot> {
     let vpW = session.viewportWidth;
     let vpH = session.viewportHeight;
     try {
@@ -635,16 +650,22 @@ export class CdpDebuggerHost {
     session: TabSession,
     wc: WebContents,
     opts: {
+      zoom_percent?: number | null;
       width?: number | null;
       height?: number | null;
       mobile?: boolean | null;
       reset?: boolean;
     }
   ): Promise<void> {
+    if (opts.reset || typeof opts.mobile === 'boolean' || (opts.width && opts.height)) {
+      const enabled = opts.reset ? false : (opts.mobile ?? Number(opts.width) <= 480);
+      await wc.debugger.sendCommand('Emulation.setTouchEmulationEnabled', {
+        enabled,
+        maxTouchPoints: 5,
+      });
+    }
     if (opts.reset) {
-      await wc.debugger
-        .sendCommand('Emulation.clearDeviceMetricsOverride')
-        .catch(() => undefined);
+      await wc.debugger.sendCommand('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
       session.mobile = false;
       return;
     }
@@ -652,8 +673,8 @@ export class CdpDebuggerHost {
     if (
       typeof opts.width === 'number' &&
       typeof opts.height === 'number' &&
-      opts.width >= 200 &&
-      opts.height >= 200
+      opts.width >= 100 &&
+      opts.height >= 100
     ) {
       const w = Math.round(opts.width);
       const h = Math.round(opts.height);
@@ -661,7 +682,7 @@ export class CdpDebuggerHost {
       await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
         width: w,
         height: h,
-        deviceScaleFactor: 2,
+        deviceScaleFactor: (2 * (opts.zoom_percent ?? 100)) / 100,
         mobile: isMobile,
       });
       session.viewportWidth = w;
@@ -690,30 +711,21 @@ export class CdpDebuggerHost {
   }
 
   private async resolveTargetPoint(
-    session: TabSession,
     wc: WebContents,
-    target: string
+    target: string,
+    probe?: string
   ): Promise<{ x: number; y: number }> {
-    const cached = session.refCoords.get(target);
-    if (cached) return cached;
-
-    const escaped = JSON.stringify(target);
-    const evalRes = (await wc.debugger.sendCommand('Runtime.evaluate', {
-      expression: `(() => {
-        const el = document.querySelector(${escaped});
-        if (!el) return null;
-        el.scrollIntoView({ block: 'center', inline: 'center' });
-        const r = el.getBoundingClientRect();
-        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-      })()`,
+    if (!probe) throw Error('Update the preview backend before targeting elements');
+    const res = await wc.debugger.sendCommand('Runtime.evaluate', {
+      expression: probe + '(' + JSON.stringify({ target, condition: 'point' }) + ')',
+      awaitPromise: true,
       returnByValue: true,
-    })) as { result?: { value?: { x: number; y: number } | null } };
-
-    const pt = evalRes.result?.value;
-    if (!pt) {
-      throw new Error(`Target element not found: ${target}`);
-    }
-    return { x: Math.round(pt.x), y: Math.round(pt.y) };
+    });
+    if (res.exceptionDetails || !res.result?.value)
+      throw Error(
+        res.exceptionDetails?.exception?.description ?? 'Could not resolve preview target'
+      );
+    return res.result.value;
   }
 
   private async handleBackendMessage(socket: WebSocket, raw: string): Promise<void> {
@@ -747,6 +759,14 @@ export class CdpDebuggerHost {
   private async executeRpc(msg: RpcEnvelope): Promise<unknown> {
     const { workspace_id: workspaceId, project_key: projectKey, request } = msg;
 
+    if (request.action === 'finish_preview') {
+      for (const session of this.tabs.values()) {
+        if (session.workspaceId !== workspaceId) continue;
+        const wc = webContents.fromId(session.webContentsId);
+        if (wc) await session.network.reset(wc);
+      }
+      return { ok: true };
+    }
     if (request.action === 'state') {
       const existing = this.findSessionForWorkspace(workspaceId);
       if (!existing) {
@@ -796,11 +816,12 @@ export class CdpDebuggerHost {
       this.ensureNotTakenOver(session);
       this.markAgentBusy(session, true);
 
+      await session.network.reset(wc);
       await this.applyViewportEmulation(session, wc, request);
 
       const currentUrl = wc.getURL();
       if (currentUrl !== targetUrl) {
-        await wc.loadURL(targetUrl).catch(() => undefined);
+        await wc.loadURL(targetUrl);
       }
 
       if (isAuthWallUrl(wc.getURL() || targetUrl)) {
@@ -835,6 +856,7 @@ export class CdpDebuggerHost {
             const vh = window.innerHeight || 800;
             const selector = 'a, button, input, select, textarea, [role="button"], [role="link"], [role="textbox"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"], [tabindex]';
             const nodes = Array.from(document.querySelectorAll(selector));
+            window.__hivePreviewRefs = new Map();
             const out = [];
             let idx = 1;
             for (const el of nodes) {
@@ -844,10 +866,11 @@ export class CdpDebuggerHost {
               if (r.width < 2 || r.height < 2) continue;
               if (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
               const refId = '@e' + idx++;
+              window.__hivePreviewRefs.set(refId.slice(1),el);
               const tag = el.tagName.toLowerCase();
               const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'input' ? (el.type || 'textbox') : tag);
               const aria = el.getAttribute('aria-label') || el.getAttribute('title') || '';
-              const label = (aria || el.innerText || el.value || el.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim().slice(0, 100);
+              const label = (aria || el.innerText || (el.type==='password'?'':el.value) || el.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim().slice(0, 100);
               const placeholder = el.getAttribute('placeholder') || null;
               const val = 'value' in el && el.type !== 'password' && el.value ? String(el.value).slice(0, 80) : null;
               out.push({
@@ -882,17 +905,13 @@ export class CdpDebuggerHost {
           viewport_height: session.viewportHeight,
           elements: [],
         };
-        session.refCoords.clear();
-        for (const el of snap.elements) {
-          session.refCoords.set(el.ref_id, { x: el.x, y: el.y });
-        }
         return snap;
       }
 
       case 'click': {
         this.ensureNotTakenOver(session);
         this.markAgentBusy(session, true);
-        const pt = await this.resolveTargetPoint(session, wc, request.target ?? '');
+        const pt = await this.resolveTargetPoint(wc, request.target ?? '', request.probe);
         this.emitUiEvent({
           type: 'agent_cursor',
           workspaceId,
@@ -926,7 +945,7 @@ export class CdpDebuggerHost {
       case 'hover': {
         this.ensureNotTakenOver(session);
         this.markAgentBusy(session, true);
-        const pt = await this.resolveTargetPoint(session, wc, request.target ?? '');
+        const pt = await this.resolveTargetPoint(wc, request.target ?? '', request.probe);
         this.emitUiEvent({
           type: 'agent_cursor',
           workspaceId,
@@ -946,7 +965,7 @@ export class CdpDebuggerHost {
       case 'type': {
         this.ensureNotTakenOver(session);
         this.markAgentBusy(session, true);
-        const pt = await this.resolveTargetPoint(session, wc, request.target ?? '');
+        const pt = await this.resolveTargetPoint(wc, request.target ?? '', request.probe);
         this.emitUiEvent({
           type: 'agent_cursor',
           workspaceId,
@@ -989,26 +1008,44 @@ export class CdpDebuggerHost {
         return { ok: true };
       }
 
-      case 'press_key': {
+      case 'input': {
         this.ensureNotTakenOver(session);
         this.markAgentBusy(session, true);
-        const key = request.key ?? 'Enter';
-        await wc.debugger.sendCommand('Input.dispatchKeyEvent', {
-          type: 'keyDown',
-          key,
-        });
-        await wc.debugger.sendCommand('Input.dispatchKeyEvent', {
-          type: 'keyUp',
-          key,
-        });
+        if (!request.steps?.length) throw Error('Missing input plan');
+        for (const step of request.steps) {
+          if (
+            ![
+              'Input.dispatchKeyEvent',
+              'Input.dispatchMouseEvent',
+              'Input.dispatchTouchEvent',
+            ].includes(step.method)
+          )
+            throw Error('Unknown input method');
+          if (step.method === 'Input.dispatchTouchEvent' && !session.mobile)
+            throw Error('Enable mobile emulation before touch gestures');
+          if (step.delay_ms) await new Promise((resolve) => setTimeout(resolve, step.delay_ms));
+          this.ensureNotTakenOver(session);
+          await wc.debugger.sendCommand(step.method, step.params);
+        }
         return { ok: true };
       }
+      case 'requests':
+        this.ensureNotTakenOver(session);
+        return session.network.requests(wc, request);
+      case 'mock_routes':
+        this.ensureNotTakenOver(session);
+        return session.network.mock(wc, request);
+      case 'reset_routes':
+        return session.network.reset(wc);
+      case 'network_mode':
+        this.ensureNotTakenOver(session);
+        return session.network.mode(wc, request.mode);
 
       case 'scroll': {
         this.ensureNotTakenOver(session);
         this.markAgentBusy(session, true);
         const pt = request.target
-          ? await this.resolveTargetPoint(session, wc, request.target)
+          ? await this.resolveTargetPoint(wc, request.target, request.probe)
           : {
               x: Math.round(session.viewportWidth / 2),
               y: Math.round(session.viewportHeight / 2),
@@ -1050,10 +1087,14 @@ export class CdpDebuggerHost {
           awaitPromise: true,
         })) as {
           result?: { value?: unknown; description?: string };
-          exceptionDetails?: { text?: string };
+          exceptionDetails?: { text?: string; exception?: { description?: string } };
         };
         if (res.exceptionDetails) {
-          throw new Error(res.exceptionDetails.text ?? 'Eval exception');
+          throw new Error(
+            res.exceptionDetails.exception?.description ??
+              res.exceptionDetails.text ??
+              'Eval exception'
+          );
         }
         return {
           value: res.result?.value ?? res.result?.description ?? null,

@@ -32,6 +32,8 @@ struct McpPreviewOpenRequest {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct McpPreviewResizeRequest {
+    /// Emulate desktop layout zoom by scaling CSS viewport and pixel ratio (100-300). Supply width and height.
+    zoom_percent: Option<u32>,
     #[schemars(
         description = "Target viewport width in pixels (e.g. 1440 desktop, 768 tablet, 390 mobile)"
     )]
@@ -99,6 +101,8 @@ struct McpPreviewKeyRequest {
         description = "Key name to press (e.g. 'Enter', 'Escape', 'Tab', 'Backspace', 'ArrowDown', 'ArrowUp')"
     )]
     key: String,
+    /// press (default), down or up.
+    phase: Option<String>,
     #[schemars(description = "Optional workspace ID")]
     #[serde(default)]
     workspace_id: Option<Uuid>,
@@ -153,6 +157,70 @@ struct McpPreviewScreenshotRequest {
     #[schemars(description = "Optional workspace ID")]
     #[serde(default)]
     workspace_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
+struct PreviewGesture {
+    #[serde(skip_serializing)]
+    workspace_id: Option<Uuid>,
+    kind: String,
+    x: f64,
+    y: f64,
+    end_x: Option<f64>,
+    end_y: Option<f64>,
+    duration_ms: Option<u64>,
+    scale: Option<f64>,
+}
+#[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
+struct PreviewInspect {
+    #[serde(skip_serializing)]
+    workspace_id: Option<Uuid>,
+    target: String,
+}
+#[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
+struct PreviewWaitFor {
+    #[serde(skip_serializing)]
+    workspace_id: Option<Uuid>,
+    condition: String,
+    target: Option<String>,
+    expected: Option<String>,
+    timeout_ms: Option<u64>,
+}
+#[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
+struct PreviewAssert {
+    #[serde(skip_serializing)]
+    workspace_id: Option<Uuid>,
+    condition: String,
+    target: Option<String>,
+    expected: Option<String>,
+}
+#[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
+struct PreviewRequests {
+    #[serde(skip_serializing)]
+    workspace_id: Option<Uuid>,
+    request_id: Option<String>,
+    clear: Option<bool>,
+}
+#[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
+struct PreviewMockRoutes {
+    #[serde(skip_serializing)]
+    workspace_id: Option<Uuid>,
+    origin: String,
+    /// From about:blank, install mocks BEFORE navigating to this same-origin path (e.g. /chart). Omit reload.
+    start_path: Option<String>,
+    routes: std::collections::BTreeMap<String, serde_json::Value>,
+    reload: Option<bool>,
+}
+#[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
+struct PreviewResetRoutes {
+    #[serde(skip_serializing)]
+    workspace_id: Option<Uuid>,
+}
+#[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
+struct PreviewNetworkMode {
+    #[serde(skip_serializing)]
+    workspace_id: Option<Uuid>,
+    mode: String,
 }
 
 impl McpServer {
@@ -215,6 +283,7 @@ impl McpServer {
             req.workspace_id,
             serde_json::json!({
                 "action": "resize",
+                "zoom_percent":req.zoom_percent,
                 "width": req.width,
                 "height": req.height,
                 "mobile": req.mobile,
@@ -293,7 +362,9 @@ impl McpServer {
         .await
     }
 
-    #[tool(description = "Press a keyboard key (e.g. Enter, Escape, Tab) in the Preview Browser.")]
+    #[tool(
+        description = "Send native key or shortcut (Escape, Shift+Tab, Ctrl+Enter, Cmd+a). Use preview_assert to verify the effect."
+    )]
     async fn preview_press_key(
         &self,
         rmcp::handler::server::wrapper::Parameters(req): rmcp::handler::server::wrapper::Parameters<
@@ -302,7 +373,7 @@ impl McpServer {
     ) -> ToolCallResult {
         self.call_preview_rpc(
             req.workspace_id,
-            serde_json::json!({ "action": "press_key", "key": req.key }),
+            serde_json::json!({ "action": "press_key", "key": req.key, "phase":req.phase }),
         )
         .await
     }
@@ -399,5 +470,109 @@ impl McpServer {
             }),
         )
         .await
+    }
+    #[tool(
+        description = "Native CDP gesture at viewport CSS coordinates. kind: click, double_click, right_click, move, down, up, drag, tap, long_press, swipe or pinch. Drag/swipe require end_x/end_y. Touch requires mobile=true. Duration up to 3000ms. Pinch scale 0.25-4."
+    )]
+    async fn preview_gesture(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(req): rmcp::handler::server::wrapper::Parameters<
+            PreviewGesture,
+        >,
+    ) -> ToolCallResult {
+        let mut payload = serde_json::json!(req);
+        payload["action"] = serde_json::json!("gesture");
+        self.call_preview_rpc(req.workspace_id, payload).await
+    }
+    #[tool(
+        description = "Inspect a CSS selector or snapshot ref, geometry, focus, styles, hit target and overflow."
+    )]
+    async fn preview_inspect(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(req): rmcp::handler::server::wrapper::Parameters<
+            PreviewInspect,
+        >,
+    ) -> ToolCallResult {
+        let mut payload = serde_json::json!(req);
+        payload["action"] = serde_json::json!("inspect");
+        self.call_preview_rpc(req.workspace_id, payload).await
+    }
+    #[tool(
+        description = "Wait up to timeout_ms (default 4000, max 10000) for a CSS selector/ref condition: attached, detached, visible, hidden, focused, enabled, disabled, checked, text (contains expected), value (equals expected). Without target: url or request (completed resource on this page) containing expected."
+    )]
+    async fn preview_wait_for(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(req): rmcp::handler::server::wrapper::Parameters<
+            PreviewWaitFor,
+        >,
+    ) -> ToolCallResult {
+        let mut payload = serde_json::json!(req);
+        payload["action"] = serde_json::json!("wait_for");
+        self.call_preview_rpc(req.workspace_id, payload).await
+    }
+    #[tool(
+        description = "Assert immediately using the same conditions as preview_wait_for. Fails on mismatch."
+    )]
+    async fn preview_assert(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(req): rmcp::handler::server::wrapper::Parameters<
+            PreviewAssert,
+        >,
+    ) -> ToolCallResult {
+        let mut payload = serde_json::json!(req);
+        payload["action"] = serde_json::json!("assert");
+        self.call_preview_rpc(req.workspace_id, payload).await
+    }
+    #[tool(
+        description = "List recent CDP requests including successes, status, timing and WebSocket frame metadata. Pass request_id for local JSON request/response details. clear resets history."
+    )]
+    async fn preview_requests(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(req): rmcp::handler::server::wrapper::Parameters<
+            PreviewRequests,
+        >,
+    ) -> ToolCallResult {
+        let mut payload = serde_json::json!(req);
+        payload["action"] = serde_json::json!("requests");
+        self.call_preview_rpc(req.workspace_id, payload).await
+    }
+    #[tool(
+        description = "Replace temporary local QA mocks for this tab. origin must be loopback. For first-load mocking use preview_open(about:blank) then start_path. Otherwise origin must match the current page. routes maps exact /api/... paths to JSON response bodies for GET. Unmatched HTTP API calls, cross-origin HTTP and non-GET requests are blocked. Does not isolate WebSockets. Expires in 5 minutes or on preview_open, takeover or turn end. Set reload=true to load fixtures. Reset with preview_reset_routes. Only use isolated synthetic apps."
+    )]
+    async fn preview_mock_routes(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(req): rmcp::handler::server::wrapper::Parameters<
+            PreviewMockRoutes,
+        >,
+    ) -> ToolCallResult {
+        let mut payload = serde_json::json!(req);
+        payload["action"] = serde_json::json!("mock_routes");
+        self.call_preview_rpc(req.workspace_id, payload).await
+    }
+    #[tool(
+        description = "Disable preview interception and network emulation on the current tab. Always reset after QA."
+    )]
+    async fn preview_reset_routes(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(req): rmcp::handler::server::wrapper::Parameters<
+            PreviewResetRoutes,
+        >,
+    ) -> ToolCallResult {
+        let mut payload = serde_json::json!(req);
+        payload["action"] = serde_json::json!("reset_routes");
+        self.call_preview_rpc(req.workspace_id, payload).await
+    }
+    #[tool(
+        description = "Set temporary (5 min) network mode for a local QA tab: offline, slow or online. Reset with preview_reset_routes."
+    )]
+    async fn preview_network_mode(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(req): rmcp::handler::server::wrapper::Parameters<
+            PreviewNetworkMode,
+        >,
+    ) -> ToolCallResult {
+        let mut payload = serde_json::json!(req);
+        payload["action"] = serde_json::json!("network_mode");
+        self.call_preview_rpc(req.workspace_id, payload).await
     }
 }

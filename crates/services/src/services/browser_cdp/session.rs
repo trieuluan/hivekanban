@@ -1,3 +1,4 @@
+mod network;
 use std::{
     collections::{HashMap, VecDeque},
     process::Stdio,
@@ -26,6 +27,27 @@ use super::discovery::{EngineStatus, ensure_chromium_binary, is_headless_shell_b
 
 const MAX_DIAGNOSTIC_LOGS: usize = 200;
 const IDLE_PROJECT_REAP_SECS: u64 = 15 * 60;
+
+// The desktop bridge subscribes only while connected. Avoid starting a browser
+// (or creating a new tab) when a non-browser Crew run ends.
+static RESET_PREVIEW: std::sync::LazyLock<broadcast::Sender<Uuid>> =
+    std::sync::LazyLock::new(|| broadcast::channel(128).0);
+
+pub fn subscribe_preview_resets() -> broadcast::Receiver<Uuid> {
+    RESET_PREVIEW.subscribe()
+}
+
+pub async fn finish_preview(workspace_id: Uuid) {
+    let _ = RESET_PREVIEW.send(workspace_id);
+    if let Some(slot) = GLOBAL_MANAGER
+        .get()
+        .and_then(|mgr| mgr.workspace_sessions.get(&workspace_id).map(|v| v.clone()))
+        && let Some(session) = slot.lock().await.clone()
+        && let Err(e) = session.reset_routes().await
+    {
+        tracing::warn!(%workspace_id,"Could not reset preview: {e}");
+    }
+}
 
 static GLOBAL_MANAGER: OnceLock<Arc<BrowserCdpManager>> = OnceLock::new();
 
@@ -468,6 +490,7 @@ struct SessionInnerState {
     viewport_width: u32,
     viewport_height: u32,
     mobile: bool,
+    zoom_percent: u32,
     can_go_back: bool,
     can_go_forward: bool,
     engine_status: EngineStatus,
@@ -476,10 +499,10 @@ struct SessionInnerState {
     last_frame: Option<ScreencastFrameData>,
     console_entries: VecDeque<ConsoleLogEntry>,
     network_errors: VecDeque<NetworkErrorEntry>,
-    ref_map: HashMap<String, ElementBox>,
 }
 
 pub struct WorkspaceBrowserSession {
+    qa: Mutex<network::Network>,
     workspace_id: Uuid,
     project_key: String,
     browser: Arc<ProjectBrowser>,
@@ -565,6 +588,7 @@ impl WorkspaceBrowserSession {
             viewport_width: 1280,
             viewport_height: 800,
             mobile: false,
+            zoom_percent: 100,
             can_go_back: false,
             can_go_forward: false,
             engine_status: EngineStatus::Ready {
@@ -576,10 +600,10 @@ impl WorkspaceBrowserSession {
             last_frame: None,
             console_entries: VecDeque::with_capacity(MAX_DIAGNOSTIC_LOGS),
             network_errors: VecDeque::with_capacity(MAX_DIAGNOSTIC_LOGS),
-            ref_map: HashMap::new(),
         }));
 
         let session = Arc::new(Self {
+            qa: Mutex::default(),
             workspace_id,
             project_key,
             browser,
@@ -610,6 +634,9 @@ impl WorkspaceBrowserSession {
     }
 
     async fn handle_cdp_event(&self, method: &str, params: Value) {
+        if method.starts_with("Network.") || method == "Fetch.requestPaused" {
+            self.network_event(method, &params).await;
+        }
         match method {
             "Page.screencastFrame" => {
                 let data = params["data"].as_str().unwrap_or_default();
@@ -897,10 +924,7 @@ impl WorkspaceBrowserSession {
     pub async fn set_agent_active(&self, active: bool) {
         {
             let mut st = self.state.write().await;
-            st.agent_active = active;
-            if active {
-                st.user_took_over = false;
-            }
+            st.agent_active = active && !st.user_took_over;
         }
         self.broadcast_state().await;
     }
@@ -912,6 +936,9 @@ impl WorkspaceBrowserSession {
             if took_over {
                 st.agent_active = false;
             }
+        }
+        if took_over {
+            let _ = self.reset_routes().await;
         }
         self.broadcast_state().await;
     }
@@ -927,6 +954,10 @@ impl WorkspaceBrowserSession {
     }
 
     pub async fn navigate(&self, url: &str) -> Result<BrowserStateSnapshot> {
+        self.reset_routes().await?;
+        self.navigate_with_routes(url).await
+    }
+    async fn navigate_with_routes(&self, url: &str) -> Result<BrowserStateSnapshot> {
         self.browser.touch().await;
         let target_url = if url.starts_with("http://")
             || url.starts_with("https://")
@@ -1032,12 +1063,25 @@ impl WorkspaceBrowserSession {
     }
 
     pub async fn set_viewport(&self, width: u32, height: u32, mobile: bool) -> Result<()> {
+        self.set_scaled_viewport(width, height, mobile, 100).await
+    }
+    pub async fn set_scaled_viewport(
+        &self,
+        width: u32,
+        height: u32,
+        mobile: bool,
+        zoom_percent: u32,
+    ) -> Result<()> {
         self.browser.touch().await;
-        let w = width.clamp(240, 2560);
-        let h = height.clamp(240, 1800);
+        let w = width.clamp(100, 2560);
+        let h = height.clamp(100, 1800);
         {
             let st = self.state.read().await;
-            if st.viewport_width == w && st.viewport_height == h && st.mobile == mobile {
+            if st.viewport_width == w
+                && st.viewport_height == h
+                && st.mobile == mobile
+                && st.zoom_percent == zoom_percent
+            {
                 return Ok(());
             }
         }
@@ -1049,9 +1093,17 @@ impl WorkspaceBrowserSession {
                 json!({
                     "width": w,
                     "height": h,
-                    "deviceScaleFactor": 1.0,
+                    "deviceScaleFactor": f64::from(zoom_percent)/100.,
                     "mobile": mobile,
                 }),
+            )
+            .await?;
+        self.browser
+            .transport
+            .call(
+                Some(&self.session_id),
+                "Emulation.setTouchEmulationEnabled",
+                json!({"enabled":mobile,"maxTouchPoints":5}),
             )
             .await?;
         {
@@ -1059,6 +1111,7 @@ impl WorkspaceBrowserSession {
             st.viewport_width = w;
             st.viewport_height = h;
             st.mobile = mobile;
+            st.zoom_percent = zoom_percent;
         }
         self.broadcast_state().await;
         Ok(())
@@ -1193,6 +1246,7 @@ impl WorkspaceBrowserSession {
         self.browser.touch().await;
         let js = r#"(() => {
             const interactive = [];
+            window.__hivePreviewRefs = new Map();
             const seen = new Set();
             let counter = 1;
             const selector = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="checkbox"],[role="combobox"],[tabindex]';
@@ -1205,11 +1259,12 @@ impl WorkspaceBrowserSession {
                     const rect = el.getBoundingClientRect();
                     if (rect.width < 2 || rect.height < 2) continue;
                     const refId = 'e' + (counter++);
+                    window.__hivePreviewRefs.set(refId,el);
                     const role = el.getAttribute('role') || el.tagName.toLowerCase();
                     const label = (
                         el.getAttribute('aria-label') ||
                         el.innerText ||
-                        el.value ||
+                        (el.type==='password'?'':el.value) ||
                         el.getAttribute('title') ||
                         el.getAttribute('alt') ||
                         ''
@@ -1220,7 +1275,7 @@ impl WorkspaceBrowserSession {
                         role,
                         label,
                         placeholder: el.getAttribute('placeholder') || null,
-                        value: (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') ? String(el.value || '').slice(0, 80) : null,
+                        value: el.type!=='password' && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') ? String(el.value || '').slice(0, 80) : null,
                         x: Math.round(rect.left * 10) / 10,
                         y: Math.round(rect.top * 10) / 10,
                         width: Math.round(rect.width * 10) / 10,
@@ -1250,30 +1305,13 @@ impl WorkspaceBrowserSession {
             let mut st = self.state.write().await;
             st.url = snap.url.clone();
             st.title = snap.title.clone();
-            st.ref_map = snap
-                .elements
-                .iter()
-                .map(|e| (e.ref_id.clone(), e.clone()))
-                .collect();
         }
         self.broadcast_state().await;
         Ok(snap)
     }
 
     async fn resolve_target_center(&self, target: &str) -> Result<(f64, f64)> {
-        if let Some(el) = self.state.read().await.ref_map.get(target).cloned() {
-            return Ok((el.x + el.width / 2.0, el.y + el.height / 2.0));
-        }
-        let encoded = serde_json::to_string(target)?;
-        let js = format!(
-            r#"(() => {{
-                const el = document.querySelector({encoded});
-                if (!el) return null;
-                el.scrollIntoView({{ block: 'center', inline: 'center' }});
-                const r = el.getBoundingClientRect();
-                return {{ x: r.left + r.width / 2, y: r.top + r.height / 2 }};
-            }})()"#
-        );
+        let js = super::automation::probe(json!({"condition":"point","target":target}));
         let val = self.eval_js(&js).await?;
         let x = val["x"]
             .as_f64()
@@ -1285,8 +1323,8 @@ impl WorkspaceBrowserSession {
     }
 
     pub async fn click_target(&self, target: &str) -> Result<(f64, f64)> {
-        self.set_agent_active(true).await;
         let (x, y) = self.resolve_target_center(target).await?;
+        self.set_agent_active(true).await;
         let _ = self.events_tx.send(BrowserUiEvent::AgentCursor {
             x,
             y,
@@ -1304,8 +1342,8 @@ impl WorkspaceBrowserSession {
     }
 
     pub async fn hover_target(&self, target: &str) -> Result<(f64, f64)> {
-        self.set_agent_active(true).await;
         let (x, y) = self.resolve_target_center(target).await?;
+        self.set_agent_active(true).await;
         let _ = self.events_tx.send(BrowserUiEvent::AgentCursor {
             x,
             y,
@@ -1319,8 +1357,8 @@ impl WorkspaceBrowserSession {
     }
 
     pub async fn type_target(&self, target: &str, text: &str, submit: bool) -> Result<()> {
-        self.set_agent_active(true).await;
         let (x, y) = self.resolve_target_center(target).await?;
+        self.set_agent_active(true).await;
         let _ = self.events_tx.send(BrowserUiEvent::AgentCursor {
             x,
             y,
@@ -1349,30 +1387,39 @@ impl WorkspaceBrowserSession {
         Ok(())
     }
 
-    pub async fn press_key(&self, key: &str) -> Result<()> {
+    pub async fn run_input(&self, steps: &[super::automation::Step]) -> Result<()> {
         self.set_agent_active(true).await;
-        let (vk, text) = match key {
-            "Enter" => (Some(13), Some("\r")),
-            "Escape" => (Some(27), None),
-            "Tab" => (Some(9), Some("\t")),
-            "Backspace" => (Some(8), None),
-            "ArrowDown" => (Some(40), None),
-            "ArrowUp" => (Some(38), None),
-            _ => (None, None),
-        };
-        self.dispatch_key("rawKeyDown", key, Some(key), text, 0, vk)
-            .await?;
-        self.dispatch_key("keyUp", key, Some(key), None, 0, vk)
-            .await?;
+        let result = self.dispatch_steps(steps).await;
         self.set_agent_active(false).await;
+        result
+    }
+
+    async fn dispatch_steps(&self, steps: &[super::automation::Step]) -> Result<()> {
+        self.browser.touch().await;
+        for step in steps {
+            if step.delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(step.delay_ms)).await;
+            }
+            let state = self.state.read().await;
+            anyhow::ensure!(!state.user_took_over, "User took over the browser");
+            if step.method == "Input.dispatchTouchEvent" {
+                anyhow::ensure!(
+                    state.mobile,
+                    "Enable mobile emulation before touch gestures"
+                );
+            }
+            drop(state);
+            self.browser
+                .transport
+                .call(Some(&self.session_id), step.method, step.params.clone())
+                .await?;
+        }
         Ok(())
     }
 
     pub async fn scroll(&self, delta_x: f64, delta_y: f64, target: Option<&str>) -> Result<()> {
         let (x, y) = if let Some(t) = target {
-            self.resolve_target_center(t)
-                .await
-                .unwrap_or((400.0, 300.0))
+            self.resolve_target_center(t).await?
         } else {
             let st = self.state.read().await;
             (

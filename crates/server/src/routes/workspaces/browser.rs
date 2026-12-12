@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use services::services::browser_cdp::{
     BrowserStateSnapshot, BrowserUiEvent, ConsoleLogEntry, NetworkErrorEntry, SnapshotResult,
-    global_manager,
+    automation, global_manager,
     session::{ExportedIframeState, WorkspaceBrowserSession},
 };
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
@@ -141,10 +141,20 @@ async fn electron_host_ws(ws: SignedWsUpgrade, headers: HeaderMap) -> impl IntoR
         let bridge = electron_host_bridge().clone();
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         *bridge.outbound_tx.write().await = Some(tx);
+        let mut resets = services::services::browser_cdp::session::subscribe_preview_resets();
         tracing::info!("Electron CDP browser host connected");
 
         loop {
             tokio::select! {
+                Ok(workspace_id) = resets.recv() => {
+                    let message = json!({
+                        "req_id": 0, "workspace_id": workspace_id, "project_key": "",
+                        "request": {"action":"finish_preview"}
+                    });
+                    if socket.send(Message::Text(message.to_string().into())).await.is_err() {
+                        break;
+                    }
+                }
                 Some(outbound) = rx.recv() => {
                     if socket.send(Message::Text(outbound.into())).await.is_err() {
                         break;
@@ -689,6 +699,7 @@ pub enum BrowserRpcRequest {
         height: Option<u32>,
     },
     Resize {
+        zoom_percent: Option<u32>,
         #[serde(default)]
         width: Option<u32>,
         #[serde(default)]
@@ -713,6 +724,39 @@ pub enum BrowserRpcRequest {
     },
     PressKey {
         key: String,
+        phase: Option<String>,
+    },
+    Gesture {
+        #[serde(flatten)]
+        gesture: automation::Gesture,
+    },
+    Inspect {
+        target: String,
+    },
+    WaitFor {
+        target: Option<String>,
+        condition: String,
+        expected: Option<String>,
+        timeout_ms: Option<u64>,
+    },
+    Assert {
+        target: Option<String>,
+        condition: String,
+        expected: Option<String>,
+    },
+    Requests {
+        request_id: Option<String>,
+        clear: Option<bool>,
+    },
+    MockRoutes {
+        origin: String,
+        start_path: Option<String>,
+        routes: std::collections::BTreeMap<String, Value>,
+        reload: Option<bool>,
+    },
+    ResetRoutes,
+    NetworkMode {
+        mode: String,
     },
     Scroll {
         #[serde(default)]
@@ -802,6 +846,91 @@ async fn save_workspace_screenshot(
     write_screenshot_png(workspace_id, issue_id, filename, &png).await
 }
 
+fn input_plan(req: &BrowserRpcRequest) -> Result<Option<Vec<automation::Step>>, ApiError> {
+    match req {
+        BrowserRpcRequest::PressKey { key, phase } => {
+            automation::keys(key, phase.as_deref().unwrap_or("press"))
+        }
+        BrowserRpcRequest::Gesture { gesture } => gesture.plan(),
+        _ => return Ok(None),
+    }
+    .map(Some)
+    .map_err(|e| ApiError::BadRequest(e.to_string()))
+}
+
+fn prepare_preview(req: BrowserRpcRequest) -> Result<BrowserRpcRequest, ApiError> {
+    use BrowserRpcRequest::*;
+    if let Resize {
+        width: Some(w),
+        height: Some(h),
+        zoom_percent: Some(z),
+        reset: false,
+        mobile,
+    } = req
+    {
+        if !(100..=300).contains(&z)
+            || !(200..=2560).contains(&w)
+            || !(200..=1800).contains(&h)
+            || mobile == Some(true)
+        {
+            return Err(ApiError::BadRequest(
+                "Use desktop dimensions with zoom_percent from 100 to 300".into(),
+            ));
+        }
+        return Ok(Resize {
+            width: Some((w * 100 / z).max(100)),
+            height: Some((h * 100 / z).max(100)),
+            mobile: Some(false),
+            zoom_percent: Some(z),
+            reset: false,
+        });
+    }
+    if matches!(
+        req,
+        Resize {
+            zoom_percent: Some(_),
+            reset: false,
+            ..
+        }
+    ) {
+        return Err(ApiError::BadRequest(
+            "Layout zoom requires width and height".into(),
+        ));
+    }
+    let args = match &req {
+        Inspect { target } => json!({"target":target,"condition":"inspect"}),
+        WaitFor {
+            target,
+            condition,
+            expected,
+            timeout_ms,
+        } => {
+            json!({"target":target,"condition":condition,"expected":expected,"timeout_ms":timeout_ms.unwrap_or(4000).min(10000)})
+        }
+        Assert {
+            target,
+            condition,
+            expected,
+        } => json!({"target":target,"condition":condition,"expected":expected}),
+        MockRoutes {
+            origin,
+            routes,
+            start_path,
+            reload,
+        } => {
+            automation::validate_start_path(start_path.as_deref(), reload.unwrap_or(false))
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            automation::validate_routes(origin, routes)
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            return Ok(req);
+        }
+        _ => return Ok(req),
+    };
+    Ok(Eval {
+        expression: automation::probe(args),
+    })
+}
+
 async fn route_bridge_rpc(
     entry: &WorkspaceBridgeEntry,
     req: &BrowserRpcRequest,
@@ -841,7 +970,7 @@ async fn route_bridge_rpc(
         BrowserRpcRequest::Open { .. } | BrowserRpcRequest::Screenshot { .. } => {
             Err(ApiError::BadRequest("Handled separately".into()))
         }
-        BrowserRpcRequest::Resize { .. } => Err(ApiError::BadRequest(
+        _ => Err(ApiError::BadRequest(
             "Resize requires Electron host or standalone CDP".into(),
         )),
     }
@@ -935,12 +1064,33 @@ async fn route_electron_rpc(
     bridge_entry: &WorkspaceBridgeEntry,
     req: &BrowserRpcRequest,
 ) -> Result<BrowserRpcResponse, ApiError> {
-    let payload = serde_json::to_value(req).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let mut payload = serde_json::to_value(req).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    if let Some(steps) = input_plan(req)? {
+        payload = json!({"action":"input","steps":steps});
+    }
+    if matches!(
+        req,
+        BrowserRpcRequest::Click { .. }
+            | BrowserRpcRequest::Hover { .. }
+            | BrowserRpcRequest::Type { .. }
+            | BrowserRpcRequest::Scroll { .. }
+    ) {
+        payload["probe"] = json!(automation::PROBE);
+    }
     let val = electron_host_bridge()
         .call_rpc(workspace_id, project_key, payload)
         .await
         .map_err(ApiError::BadRequest)?;
     match req {
+        BrowserRpcRequest::Gesture { .. }
+        | BrowserRpcRequest::Requests { .. }
+        | BrowserRpcRequest::MockRoutes { .. }
+        | BrowserRpcRequest::ResetRoutes
+        | BrowserRpcRequest::NetworkMode { .. } => Ok(BrowserRpcResponse::Eval { value: val }),
+        BrowserRpcRequest::Inspect { .. }
+        | BrowserRpcRequest::WaitFor { .. }
+        | BrowserRpcRequest::Assert { .. } => unreachable!("normalized before dispatch"),
+
         BrowserRpcRequest::Open { .. } | BrowserRpcRequest::Resize { .. } => {
             let state: BrowserStateSnapshot = serde_json::from_value(val).map_err(|e| {
                 ApiError::BadRequest(format!("Invalid Electron browser state: {e}"))
@@ -999,6 +1149,19 @@ async fn browser_rpc(
     headers: HeaderMap,
     Json(mut req): Json<BrowserRpcRequest>,
 ) -> Result<Json<ApiResponse<BrowserRpcResponse>>, ApiError> {
+    let native_only = matches!(
+        &req,
+        BrowserRpcRequest::PressKey { .. }
+            | BrowserRpcRequest::Gesture { .. }
+            | BrowserRpcRequest::Requests { .. }
+            | BrowserRpcRequest::MockRoutes { .. }
+            | BrowserRpcRequest::ResetRoutes
+            | BrowserRpcRequest::NetworkMode { .. }
+            | BrowserRpcRequest::Inspect { .. }
+            | BrowserRpcRequest::WaitFor { .. }
+            | BrowserRpcRequest::Assert { .. }
+    );
+    req = prepare_preview(req)?;
     let backend_host = headers
         .get(axum::http::header::HOST)
         .and_then(|v| v.to_str().ok())
@@ -1018,7 +1181,7 @@ async fn browser_rpc(
     let (project_key, issue_id) = resolve_project_and_issue(&deployment, workspace.id).await;
     let bridge_entry = bridge_entry_for(workspace.id).await;
 
-    // When running in HiveKanban Electron desktop, route ALL 11 preview_* tools directly to
+    // When running in HiveKanban Electron desktop, route preview_* tools directly to
     // the single in-process Chromium <webview> via webContents.debugger CDP 1.3.
     if electron_host_bridge().is_connected().await {
         let resp =
@@ -1061,6 +1224,9 @@ async fn browser_rpc(
         }
     }
 
+    if native_only && bridge_entry.iframe_active.load(Ordering::SeqCst) {
+        return Err(ApiError::BadRequest("Native preview QA requires Electron or standalone Chromium CDP. The active iframe cannot send trusted input.".into()));
+    }
     // Route live DOM interactions directly to the active 60fps preview iframe when present!
     let is_dom_rpc = matches!(
         req,
@@ -1068,7 +1234,6 @@ async fn browser_rpc(
             | BrowserRpcRequest::Click { .. }
             | BrowserRpcRequest::Hover { .. }
             | BrowserRpcRequest::Type { .. }
-            | BrowserRpcRequest::PressKey { .. }
             | BrowserRpcRequest::Scroll { .. }
             | BrowserRpcRequest::Console { .. }
             | BrowserRpcRequest::Network { .. }
@@ -1084,6 +1249,11 @@ async fn browser_rpc(
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
 
+    if session.state_snapshot().await.user_took_over
+        && !matches!(req, BrowserRpcRequest::ResetRoutes)
+    {
+        return Err(ApiError::BadRequest("User took over the preview".into()));
+    }
     let resp = match req {
         BrowserRpcRequest::Open {
             url,
@@ -1112,6 +1282,7 @@ async fn browser_rpc(
             BrowserRpcResponse::State(st)
         }
         BrowserRpcRequest::Resize {
+            zoom_percent,
             width,
             height,
             mobile,
@@ -1125,7 +1296,7 @@ async fn browser_rpc(
             } else if let Some((w, h)) = width.zip(height) {
                 let is_mobile = mobile.unwrap_or(w <= 480);
                 session
-                    .set_viewport(w.max(200), h.max(200), is_mobile)
+                    .set_scaled_viewport(w, h, is_mobile, zoom_percent.unwrap_or(100))
                     .await
                     .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             } else if let Some(m) = mobile {
@@ -1169,13 +1340,48 @@ async fn browser_rpc(
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             BrowserRpcResponse::Ok { ok: true }
         }
-        BrowserRpcRequest::PressKey { key } => {
+        ref input @ (BrowserRpcRequest::PressKey { .. } | BrowserRpcRequest::Gesture { .. }) => {
+            let steps = input_plan(input)?.expect("input variant");
             session
-                .press_key(&key)
+                .run_input(&steps)
                 .await
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             BrowserRpcResponse::Ok { ok: true }
         }
+        BrowserRpcRequest::Requests { request_id, clear } => BrowserRpcResponse::Eval {
+            value: session
+                .requests(request_id, clear.unwrap_or(false))
+                .await
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?,
+        },
+        BrowserRpcRequest::MockRoutes {
+            origin,
+            start_path,
+            routes,
+            reload,
+        } => BrowserRpcResponse::Eval {
+            value: session
+                .mock_routes(origin, routes, reload.unwrap_or(false), start_path)
+                .await
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?,
+        },
+        BrowserRpcRequest::ResetRoutes => {
+            session
+                .reset_routes()
+                .await
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            BrowserRpcResponse::Ok { ok: true }
+        }
+        BrowserRpcRequest::NetworkMode { mode } => {
+            session
+                .network_mode(&mode)
+                .await
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            BrowserRpcResponse::Ok { ok: true }
+        }
+        BrowserRpcRequest::Inspect { .. }
+        | BrowserRpcRequest::WaitFor { .. }
+        | BrowserRpcRequest::Assert { .. } => unreachable!("normalized before dispatch"),
         BrowserRpcRequest::Scroll {
             delta_x,
             delta_y,
@@ -1250,6 +1456,37 @@ async fn browser_rpc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_wire_contract() {
+        for payload in [
+            json!({"action":"press_key","key":"Escape"}),
+            json!({"action":"gesture","kind":"drag","x":10,"y":20,"end_x":55,"end_y":80}),
+        ] {
+            let req: BrowserRpcRequest = serde_json::from_value(payload).unwrap();
+            assert!(input_plan(&req).unwrap().unwrap().len() >= 2);
+        }
+        let request = serde_json::from_value(
+            json!({"action":"resize","width":1440,"height":900,"zoom_percent":200}),
+        )
+        .unwrap();
+        assert!(matches!(
+            prepare_preview(request).unwrap(),
+            BrowserRpcRequest::Resize {
+                width: Some(720),
+                height: Some(450),
+                mobile: Some(false),
+                ..
+            }
+        ));
+        let request = serde_json::from_value(
+            json!({"action":"wait_for","condition":"hidden","target":"dialog","timeout_ms":60000}),
+        )
+        .unwrap();
+        assert!(
+            matches!(prepare_preview(request).unwrap(),BrowserRpcRequest::Eval{expression} if expression.contains("10000"))
+        );
+    }
 
     #[test]
     fn binary_frame_header_encodes_dimensions_and_payload() {

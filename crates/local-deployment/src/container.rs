@@ -1185,6 +1185,9 @@ impl LocalContainerService {
         }
 
         if let Ok(ctx) = ExecutionProcess::load_context(&db.pool, exec_id).await {
+            if ctx.execution_process.run_reason == ExecutionProcessRunReason::CodingAgent {
+                services::services::browser_cdp::session::finish_preview(ctx.workspace.id).await;
+            }
             let mut prune_dirs: Vec<PathBuf> = Vec::new();
             if ctx.workspace.kind == Some(WorkspaceKind::Orchestrator) {
                 if let Ok(Some(project_id)) =
@@ -3790,7 +3793,9 @@ impl ContainerService for LocalContainerService {
                             1. Live UI audit / QA: call preview_open(url), navigate with preview_snapshot + preview_click + preview_type + preview_scroll, verify preview_console & preview_network, then capture PNGs with preview_screenshot(filename) into $HIVEKANBAN_ARTIFACTS_DIR.\n\
                             2. Visual self-inspection: preview_screenshot returns the absolute PNG file path—ALWAYS inspect those PNGs directly with your file-reading tool before designing or declaring UI work complete.\n\
                             3. Interactive HTML mockups: write mockup.html / preview.html (and sibling assets) directly inside $HIVEKANBAN_ARTIFACTS_DIR and open them in the Chromium CDP browser via preview_open(url: \"artifact://mockup.html\")—never spin up an ad-hoc HTTP server or leave drafts in /tmp.\n\
-                            4. Multi-viewport verification: use preview_resize(width, height) (e.g. 1440x900 desktop, 768x1024 tablet, 390x844 mobile) + preview_screenshot to verify spacing, contrast, and overflow across viewports."
+                            4. Multi-viewport verification: use preview_resize(width, height) (e.g. 1440x900 desktop, 768x1024 tablet, 390x844 mobile) + preview_screenshot to verify spacing, contrast, and overflow across viewports.\n\
+                            5. Use preview_press_key, preview_gesture (mobile=true for touch) and preview_inspect. Verify outcomes with preview_wait_for or preview_assert, including focus after Escape. Input delivery alone is not a pass.\n\
+                            6. Check preview_requests for network details. Use preview_mock_routes only on isolated synthetic loopback apps with approved fixtures. Label mock evidence, never treat it as backend verification and call preview_reset_routes after testing. Never use mocks to bypass authentication."
                                 .to_string(),
                         ),
                     });
@@ -4385,6 +4390,16 @@ impl ContainerService for LocalContainerService {
             .await?;
 
             handle.cancel.cancel();
+            if execution_process.run_reason == ExecutionProcessRunReason::CodingAgent
+                && let Ok(Some(session)) = db::models::session::Session::find_by_id(
+                    &self.db.pool,
+                    execution_process.session_id,
+                )
+                .await
+            {
+                services::services::browser_cdp::session::finish_preview(session.workspace_id)
+                    .await;
+            }
             if let Err(e) = terminal::tmux_kill_session(&handle.tmux_session).await {
                 tracing::warn!("Failed to kill tmux session {}: {}", handle.tmux_session, e);
             }
