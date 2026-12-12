@@ -1,4 +1,5 @@
 //! Short-lived browser worker. QA never borrows the owner's current tab.
+mod regression;
 use super::*;
 use api_types::browser_qa::{BrowserQa, QaCase, QaMode, QaStep};
 use services::services::{
@@ -159,16 +160,15 @@ impl Tab<'_> {
                 return Err(invalid("Desktop does not support isolated QA"));
             }
         }
-        let mobile = case.mobile.unwrap_or(case.width.is_some_and(|w| w <= 480));
-        let (w, h) = if mobile { (390, 844) } else { (1280, 800) };
+        let (w, h, mobile) = regression::viewport(case);
         self.send(Open {
             url: if case.routes.is_some() {
                 "about:blank".into()
             } else {
                 case.url.clone()
             },
-            width: Some(case.width.unwrap_or(w)),
-            height: Some(case.height.unwrap_or(h)),
+            width: Some(w),
+            height: Some(h),
             mobile: Some(mobile),
         })
         .await?;
@@ -322,9 +322,8 @@ fn effective_mode(plan: &BrowserQa, desktop: bool) -> Result<QaMode, ApiError> {
 pub(super) async fn run(
     Extension(workspace): Extension<Workspace>,
     State(deployment): State<DeploymentImpl>,
-    Json(plan): Json<BrowserQa>,
+    Json(mut plan): Json<BrowserQa>,
 ) -> Result<Json<ApiResponse<Value>>, ApiError> {
-    validate(&plan)?;
     static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
     let _permit = LIMIT
         .try_acquire()
@@ -333,8 +332,10 @@ pub(super) async fn run(
     let id = workspace.id;
     let (project, issue) = resolve_project_and_issue(&deployment, id).await;
     let desktop = electron_host_bridge().is_connected().await;
-    let mode = effective_mode(&plan, desktop)?;
+    let run = regression::Run::new(id, issue, desktop)?;
+    let mode = run.prepare(&mut plan).await?;
     let mut reports = Vec::new();
+    let mut interrupted = false;
     for case in &plan.cases {
         let task = async {
             let chrome = if desktop {
@@ -368,29 +369,30 @@ pub(super) async fn run(
         let timeout = tokio::time::timeout(Duration::from_secs(25), task);
         let outcome = tokio::select! {
             biased;
-            _ = cancelled => return Ok(Json(ApiResponse::success(json!({
-                "status":"BLOCKED","reason":"Preview reset or taken over","cases":reports
-            })))) ,
+            _ = cancelled => {
+                interrupted=true;
+                reports.push(json!({"status":"BLOCKED","reason":"Preview reset or taken over"}));
+                break;
+            }
             result = timeout => result.unwrap_or_else(|_|Err(invalid("QA case timeout"))),
         };
-        let mut report = outcome.unwrap_or_else(|e| {
+        let report = outcome.unwrap_or_else(|e| {
             let reason = e.to_string().chars().take(500).collect::<String>();
             json!({"status":"BLOCKED","reason":reason})
         });
-        report["name"] = json!(case.name);
-        report["mocked"] = json!(case.routes.is_some());
         let taken_over = report["reason"]
             .as_str()
             .is_some_and(|s| s.contains("Owner took over QA session"));
         reports.push(report);
         if taken_over {
-            return Ok(Json(ApiResponse::success(json!({
-                "status":"BLOCKED","reason":"Owner took over QA session","cases":reports
-            }))));
+            interrupted = true;
+            break;
         }
     }
-    let mut result =
-        json!({"mode":mode,"engine":if desktop{"electron"}else{"chromium"},"cases":reports});
+    let mut result = run.finish(&plan, mode, reports).await?;
+    if interrupted {
+        return Ok(Json(ApiResponse::success(result)));
+    }
     if let Some(goal) = plan.review_goal {
         let cfg = deployment.config().read().await.nine_router.clone();
         let executor =
@@ -399,7 +401,7 @@ pub(super) async fn run(
                 .and_then(|s| s.executor)
                 .and_then(|name| name.parse().ok());
         let advice = if executor.is_some_and(|e| cfg.is_agent_routed(e)) {
-            review(&cfg, &goal, &reports).await
+            review(&cfg, &goal, result["cases"].as_array().unwrap()).await
         } else {
             None
         };

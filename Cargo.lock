@@ -8968,6 +8968,7 @@ dependencies = [
  "git",
  "git-host",
  "http",
+ "image",
  "local-deployment",
  "mcp",
  "mime_guess",

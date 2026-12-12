@@ -22,13 +22,31 @@ pub struct BrowserQa {
     /// auto follows the open desktop workspace for single cases. visible shows the live monitor across workspaces. headless never displays it.
     #[serde(default)]
     pub mode: QaMode,
-    /// One to three independent cases, each with fresh browser storage.
+    /// Save this synthetic plan and its passing baselines locally for replay. Never record secrets.
+    #[serde(default)]
+    pub record: bool,
+    /// Replay an existing recording in this workspace instead of sending cases.
+    pub replay_id: Option<Uuid>,
+    /// On replay, compare final screenshots. Fail above this percentage of changed pixels (0-100). Omit for functional replay.
+    pub max_diff_percent: Option<f64>,
+    /// Run a single case at each of 1-3 viewport sizes. Omit case dimensions when using this.
+    pub viewports: Option<Vec<QaViewport>>,
+    /// One to three independent cases. Omit when using replay_id.
+    #[serde(default)]
     pub cases: Vec<QaCase>,
     /// Optional non-sensitive goal for a separate HiveRouter reviewer. Only use with owner consent.
     pub review_goal: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaViewport {
+    pub width: u32,
+    pub height: u32,
+    pub mobile: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QaCase {
     pub name: String,
@@ -43,7 +61,7 @@ pub struct QaCase {
     pub steps: Vec<QaStep>,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum QaStep {
     Click {
