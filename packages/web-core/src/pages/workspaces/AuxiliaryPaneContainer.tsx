@@ -1,5 +1,6 @@
+import { useWorkspaceChanges } from '@/shared/hooks/WorkspaceChangesContext';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+
 import {
   ArrowsInSimpleIcon,
   ColumnsIcon,
@@ -10,7 +11,6 @@ import {
 import {
   AuxiliaryPaneHeader,
   type AuxiliaryBrowserTabItem,
-  type AuxiliaryGitPillState,
   type AuxiliaryInspectorTabItem,
   type AuxiliaryPaneTabId,
 } from '@vibe/ui/components/AuxiliaryPaneHeader';
@@ -26,13 +26,12 @@ import {
   isImageFileOrMime,
   useWorkbenchInspectorStore,
 } from '@/shared/stores/useWorkbenchInspectorStore';
-import { useDiffs, useWorkspaceDiffStore } from '@/shared/stores/useWorkspaceDiffStore';
+import {
+  useDiffs,
+  useWorkspaceDiffStore,
+} from '@/shared/stores/useWorkspaceDiffStore';
 import { useDiffViewStore } from '@/shared/stores/useDiffViewStore';
-import { useBranchStatus } from '@/shared/hooks/useBranchStatus';
-import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
-import { useWorkspacesContext } from '@/shared/hooks/useWorkspacesContext';
-import { kanbanApi } from '@/shared/lib/api';
-import { useWorkspaceIssueApproval } from '@/features/kanban/model/workspaceIssueApproval';
+
 import { cn } from '@/shared/lib/utils';
 import { PreviewBrowserContainer } from './PreviewBrowserContainer';
 import { ChangesPanelContainer } from './ChangesPanelContainer';
@@ -40,12 +39,10 @@ import { FileTreeContainer } from './FileTreeContainer';
 import { LogsContentContainer } from './LogsContentContainer';
 import { ProcessListContainer } from './ProcessListContainer';
 import { WorkspaceArtifactsContainer } from './WorkspaceArtifactsContainer';
-import { GitPanelContainer } from './GitPanelContainer';
-import { WorkspaceNotesContainer } from './WorkspaceNotesContainer';
+
 import { WorkbenchInspectorContainer } from './WorkbenchInspectorContainer';
 import { WorkspaceFolderExplorer } from './WorkspaceFolderExplorer';
-import { HeadedSessionIds } from '@/pages/kanban/HeadedSessionIds';
-import { PreviewControlsContainer } from './PreviewControlsContainer';
+
 import { FlutterCompanionBar } from './FlutterCompanionBar';
 import { TerminalPanelContainer } from '@/shared/components/TerminalPanelContainer';
 import { useDesktopShell } from '@/shared/components/ui-new/containers/DesktopShellContext';
@@ -68,17 +65,13 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
   activeMode,
   className,
 }: AuxiliaryPaneContainerProps) {
+  const { gitPill, projectId, artifactsCount } = useWorkspaceChanges();
   const desktopShell = useDesktopShell();
   const diffs = useDiffs();
   const diffViewMode = useDiffViewStore((s) => s.mode);
   const toggleDiffViewMode = useDiffViewStore((s) => s.toggle);
   const expandedMap = useUiPreferencesStore((s) => s.expanded);
   const setExpandedAll = useUiPreferencesStore((s) => s.setExpandedAll);
-  const { activeWorkspaces, archivedWorkspaces } = useWorkspaceContext();
-  const { workspaces: remoteWorkspaces } = useWorkspacesContext();
-  const { data: branchStatus, isLoading: isBranchStatusLoading } =
-    useBranchStatus(workspace.id);
-
   const {
     openTabs,
     isLeftMainPanelVisible,
@@ -99,147 +92,21 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
   const { isTerminalExpanded, collapseTerminal } = useLogsPanel();
   const { clearWorkspaceTabs } = useTerminal();
 
-  const linkedIssueId = useMemo(() => {
-    const match = remoteWorkspaces.find(
-      (w) => w.local_workspace_id === workspace.id
-    );
-    return match?.issue_id ?? null;
-  }, [remoteWorkspaces, workspace.id]);
-
-  const { data: linkedIssue } = useQuery({
-    queryKey: ['issue', linkedIssueId],
-    queryFn: () => kanbanApi.getIssue(linkedIssueId!),
-    enabled: !!linkedIssueId,
-  });
-
-  const effectiveArtifactsId = linkedIssueId ?? workspace.id;
-  const { data: artifactFiles = [] } = useQuery<unknown[]>({
-    queryKey: ['artifacts', effectiveArtifactsId],
-    queryFn: async () => {
-      const response = await fetch(`/api/issues/${effectiveArtifactsId}/artifacts`);
-      if (!response.ok) return [];
-      const body = await response.json();
-      return body?.success && Array.isArray(body.data) ? body.data : [];
-    },
-    refetchInterval: 5000,
-  });
-
-  const headOid = useMemo(() => {
-    if (!branchStatus || branchStatus.length === 0) return null;
-    const primaryRepoId = repos[0]?.id;
-    const matching = primaryRepoId
-      ? branchStatus.find((s) => s.repo_id === primaryRepoId)
-      : undefined;
-    return matching?.head_oid ?? branchStatus[0]?.head_oid ?? null;
-  }, [branchStatus, repos]);
-
-  const selectedSummaryWs = useMemo(
-    () =>
-      activeWorkspaces.find((w) => w.id === workspace.id) ??
-      archivedWorkspaces.find((w) => w.id === workspace.id),
-    [workspace.id, activeWorkspaces, archivedWorkspaces]
-  );
-
-  const isMerged =
-    selectedSummaryWs?.prStatus === 'merged' ||
-    Boolean(
-      branchStatus?.some((repoStatus) =>
-        repoStatus.merges.some(
-          (m) =>
-            m.type === 'direct' ||
-            (m.type === 'pr' && m.pr_info.status === 'merged')
-        )
-      )
-    );
-
-  const approval = useWorkspaceIssueApproval({
-    linkedIssue,
-    headOid,
-    diffsCount: diffs.length,
-    summaryFilesChanged: selectedSummaryWs?.filesChanged,
-    branchStatus,
-    branchStatusLoaded: !isBranchStatusLoading || branchStatus !== undefined,
-    isMerged,
-  });
-
-  const isDirectWorkspace = useMemo(
-    () => isDirectWorkspaceRepos(repos),
-    [repos]
-  );
-
+  const isDirectWorkspace = isDirectWorkspaceRepos(repos);
   const hiddenTabIds = useMemo<AuxiliaryPaneTabId[] | undefined>(
-    () => (isDirectWorkspace ? ['changes', 'git'] : undefined),
+    () => (isDirectWorkspace ? ['changes'] : undefined),
     [isDirectWorkspace]
   );
 
   const effectiveActiveMode: RightMainPanelMode = useMemo(() => {
-    if (
-      isDirectWorkspace &&
-      (activeMode === RIGHT_MAIN_PANEL_MODES.CHANGES ||
-        activeMode === RIGHT_MAIN_PANEL_MODES.GIT)
-    ) {
+    if (isDirectWorkspace && activeMode === RIGHT_MAIN_PANEL_MODES.CHANGES) {
       const nonGitTab = openTabs.find(
-        (t) =>
-          t !== RIGHT_MAIN_PANEL_MODES.CHANGES &&
-          t !== RIGHT_MAIN_PANEL_MODES.GIT
+        (t) => t !== RIGHT_MAIN_PANEL_MODES.CHANGES
       );
       return nonGitTab ?? RIGHT_MAIN_PANEL_MODES.INSPECTOR;
     }
     return activeMode;
   }, [activeMode, isDirectWorkspace, openTabs]);
-
-  const gitPill = useMemo<AuxiliaryGitPillState>(() => {
-    const uncommittedCount = branchStatus?.reduce(
-      (sum, r) => sum + (r.uncommitted_count ?? 0),
-      0
-    );
-    let status: AuxiliaryGitPillState['status'] = 'clean';
-    if (isMerged) status = 'merged';
-    else if (approval.isApproved) status = 'approved';
-    else if (approval.needsApproval && !selectedSummaryWs?.isRunning) {
-      status = 'needs_approval';
-    } else if (uncommittedCount && uncommittedCount > 0) status = 'dirty';
-
-    const isNoCodeMode = approval.mode === 'no_code' || isDirectWorkspace;
-    const directFolderLabel = repos[0]
-      ? repos[0].display_name || repos[0].name
-      : 'Folder trực tiếp';
-    return {
-      branchName: isDirectWorkspace ? directFolderLabel : workspace.branch,
-      isDirectFolder: isDirectWorkspace,
-      isTaskCompletionMode: isNoCodeMode,
-      shortSha: isDirectWorkspace
-        ? null
-        : headOid
-          ? headOid.slice(0, 7)
-          : null,
-      uncommittedCount: isDirectWorkspace ? undefined : uncommittedCount,
-      status,
-      approving: approval.approving,
-      approveLabel: isNoCodeMode ? 'Hoàn thành thẻ' : 'Approve',
-      approveTitle: isNoCodeMode
-        ? isDirectWorkspace
-          ? 'Đánh dấu hoàn thành công việc trên Folder trực tiếp và chuyển thẻ sang Done'
-          : 'Đánh dấu hoàn thành công việc (không có thay đổi Git) và chuyển thẻ sang Done'
-        : 'Approve current HEAD revision',
-      approvedLabel: isNoCodeMode ? 'Đã hoàn thành' : 'Đã duyệt',
-      onApprove:
-        status === 'needs_approval' ? () => void approval.approve() : undefined,
-      onOpenGitTab: isDirectWorkspace
-        ? undefined
-        : () => openAuxiliaryTab(RIGHT_MAIN_PANEL_MODES.GIT),
-    };
-  }, [
-    approval,
-    branchStatus,
-    headOid,
-    isDirectWorkspace,
-    isMerged,
-    openAuxiliaryTab,
-    repos,
-    selectedSummaryWs?.isRunning,
-    workspace.branch,
-  ]);
 
   const handleSelectMode = useCallback(
     (mode: AuxiliaryPaneTabId) => {
@@ -286,7 +153,7 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
   const isChanges = effectiveActiveMode === RIGHT_MAIN_PANEL_MODES.CHANGES;
   const isArtifacts = effectiveActiveMode === RIGHT_MAIN_PANEL_MODES.ARTIFACTS;
   const isLogs = effectiveActiveMode === RIGHT_MAIN_PANEL_MODES.LOGS;
-  const isGit = effectiveActiveMode === RIGHT_MAIN_PANEL_MODES.GIT;
+
   const isInspector = effectiveActiveMode === RIGHT_MAIN_PANEL_MODES.INSPECTOR;
   const isPreviewTabOpen = openTabs.includes(RIGHT_MAIN_PANEL_MODES.PREVIEW);
 
@@ -325,7 +192,8 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
   const isFolderExplorerManuallyOpen = useWorkbenchInspectorStore((s) =>
     Boolean(s.folderExplorerOpenByWorkspace[workspace.id])
   );
-  const showFolderExplorerTab = isDirectWorkspace || isFolderExplorerManuallyOpen;
+  const showFolderExplorerTab =
+    isDirectWorkspace || isFolderExplorerManuallyOpen;
 
   const fileLookup = useWorkspaceFileIndex(
     showFolderExplorerTab ? workspace.id : undefined
@@ -359,7 +227,9 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
   const activeBrowserTabId = useBrowserTabsStore(
     (s) => s.activeTabIdByWorkspace[workspace.id] ?? null
   );
-  const headerBrowserTabs = useMemo<AuxiliaryBrowserTabItem[] | undefined>(() => {
+  const headerBrowserTabs = useMemo<
+    AuxiliaryBrowserTabItem[] | undefined
+  >(() => {
     if (!isPreviewTabOpen || !rawBrowserTabs || rawBrowserTabs.length === 0) {
       return undefined;
     }
@@ -400,7 +270,9 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
         ? `${window.location.origin}/api/artifact-preview/${workspace.id}/${trimmed.replace(/^artifact:\/\//i, '').replace(/^\/+/, '')}`
         : /^https?:\/\//i.test(trimmed)
           ? trimmed
-          : /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?/i.test(trimmed)
+          : /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?/i.test(
+                trimmed
+              )
             ? `http://${trimmed}`
             : /^[^\s]+\.[^\s]+$/.test(trimmed)
               ? `https://${trimmed}`
@@ -487,9 +359,7 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const mod = isMac()
-        ? e.metaKey && !e.ctrlKey
-        : e.ctrlKey && !e.metaKey;
+      const mod = isMac() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (
         !mod ||
         e.shiftKey ||
@@ -561,9 +431,7 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
         showFolderExplorerInMenu={!isDirectWorkspace}
         isFolderExplorerOpen={isFolderExplorerManuallyOpen}
         onOpenFolderExplorerFromMenu={() =>
-          useWorkbenchInspectorStore
-            .getState()
-            .openFolderExplorer(workspace.id)
+          useWorkbenchInspectorStore.getState().openFolderExplorer(workspace.id)
         }
         onSelectMode={handleSelectMode}
         onOpenTab={handleOpenTab}
@@ -578,7 +446,7 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
         onCloseInspectorTab={handleCloseInspectorTab}
         onLaunchBrowserUrl={handleLaunchBrowserUrl}
         diffCount={diffs.length}
-        artifactsCount={artifactFiles.length}
+        artifactsCount={artifactsCount}
         gitPill={gitPill}
         isMaximized={!isLeftMainPanelVisible}
         onToggleMaximize={handleToggleMaximize}
@@ -601,7 +469,7 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
         >
           <PreviewBrowserContainer
             workspaceId={workspace.id}
-            projectKey={linkedIssue?.project_id ?? 'default'}
+            projectKey={projectId ?? 'default'}
             className="flex-1 min-h-0"
           />
         </div>
@@ -673,7 +541,9 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
                   className="inline-flex items-center gap-1.5 text-xs text-low hover:text-normal transition-[transform,color] duration-150 ease-out active:scale-95 shrink-0 motion-reduce:transition-none"
                 >
                   <SidebarSimpleIcon className="size-3.5" />
-                  <span>{showFileTree ? 'Ẩn cây thư mục' : 'Hiện cây thư mục'}</span>
+                  <span>
+                    {showFileTree ? 'Ẩn cây thư mục' : 'Hiện cây thư mục'}
+                  </span>
                 </button>
                 <span className="text-[11px] font-ibm-plex-mono text-low shrink-0">
                   {diffs.length} files changed
@@ -696,7 +566,9 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
                     ) : (
                       <ColumnsIcon className="size-3" />
                     )}
-                    <span>{diffViewMode === 'split' ? 'Split' : 'Unified'}</span>
+                    <span>
+                      {diffViewMode === 'split' ? 'Split' : 'Unified'}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -830,20 +702,6 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Git & Notes Tab */}
-      {isGit && (
-        <div className="flex-1 min-h-0 overflow-y-auto bg-primary animate-in fade-in-0 duration-150 ease-out motion-reduce:animate-none">
-          <HeadedSessionIds workspace={workspace} />
-          <div className="border-b border-border">
-            <GitPanelContainer selectedWorkspace={workspace} repos={repos} />
-          </div>
-          <PreviewControlsContainer workspaceId={workspace.id} className="border-b border-border" />
-          <div className="min-h-[300px]">
-            <WorkspaceNotesContainer />
           </div>
         </div>
       )}

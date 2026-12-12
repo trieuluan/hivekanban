@@ -26,6 +26,7 @@ import {
   WorkspacesMainContainer,
   type WorkspacesMainContainerHandle,
 } from './WorkspacesMainContainer';
+import { WorkspaceChanges } from './WorkspaceChanges';
 import { RightSidebar } from './RightSidebar';
 import { AuxiliaryPaneContainer } from './AuxiliaryPaneContainer';
 import { WorkspaceQuickFileOpenDialog } from './WorkspaceQuickFileOpenDialog';
@@ -361,76 +362,83 @@ export function WorkspacesLayout() {
   const mainContent = (
     <ReviewProvider workspaceId={selectedWorkspace?.id}>
       <ChangesViewProvider>
-        <div className="flex h-full">
-          <Group
-            orientation="horizontal"
-            className="flex-1 min-w-0 h-full"
-            defaultLayout={defaultLayout}
-            onLayoutChange={onLayoutChange}
-          >
-            {effectiveLeftMainVisible && (
-              <Panel
-                id="left-main"
-                minSize="20%"
-                className="flex flex-col min-w-0 h-full overflow-hidden"
-              >
-                {desktopShell?.ownsCenterHeader
-                  ? desktopShell.centerHeader
-                  : null}
-                {!isCreateMode && (
-                  <ProjectCrewSwitcherContainer
-                    workspaceId={workspaceId}
-                    isCreateMode={isCreateMode}
-                  />
-                )}
-                <div className="flex-1 min-h-0 overflow-hidden">
-                  {isCreateMode ? (
-                    <CreateChatBoxContainer
-                      onWorkspaceCreated={handleWorkspaceCreated}
-                    />
-                  ) : (
-                    <WorkspacesMainContainer
-                      ref={mainContainerRef}
-                      selectedWorkspace={selectedWorkspace ?? null}
-                      selectedSession={selectedSession}
-                      selectedSessionId={selectedSessionId}
-                      sessions={sessions}
-                      repos={repos}
-                      onSelectSession={selectSession}
-                      isLoading={isLoading}
-                      isSessionsLoading={isSessionsLoading}
-                      isNewSessionMode={isNewSessionMode}
-                      onStartNewSession={startNewSession}
+        <WorkspaceChanges
+          workspace={
+            isCreateMode ? undefined : (selectedWorkspace ?? undefined)
+          }
+          repos={repos}
+        >
+          <div className="flex h-full">
+            <Group
+              orientation="horizontal"
+              className="flex-1 min-w-0 h-full"
+              defaultLayout={defaultLayout}
+              onLayoutChange={onLayoutChange}
+            >
+              {effectiveLeftMainVisible && (
+                <Panel
+                  id="left-main"
+                  minSize="20%"
+                  className="flex flex-col min-w-0 h-full overflow-hidden"
+                >
+                  {desktopShell?.ownsCenterHeader
+                    ? desktopShell.centerHeader
+                    : null}
+                  {!isCreateMode && (
+                    <ProjectCrewSwitcherContainer
+                      workspaceId={workspaceId}
+                      isCreateMode={isCreateMode}
                     />
                   )}
-                </div>
-              </Panel>
-            )}
-
-            {effectiveLeftMainVisible && isRightPanelVisible && (
-              <Separator
-                id="main-separator"
-                className="relative z-20 w-px bg-border transition-colors hover:bg-brand after:absolute after:inset-y-0 after:-inset-x-1.5 after:cursor-col-resize after:hover:bg-brand/25 cursor-col-resize"
-              />
-            )}
-
-            {isRightPanelVisible &&
-              selectedWorkspace &&
-              rightMainPanelMode !== null && (
-                <Panel
-                  id="right-main"
-                  minSize="25%"
-                  className="min-w-0 h-full overflow-hidden"
-                >
-                  <AuxiliaryPaneContainer
-                    workspace={selectedWorkspace}
-                    repos={repos}
-                    activeMode={rightMainPanelMode}
-                  />
+                  <div className="flex-1 min-h-0 overflow-hidden">
+                    {isCreateMode ? (
+                      <CreateChatBoxContainer
+                        onWorkspaceCreated={handleWorkspaceCreated}
+                      />
+                    ) : (
+                      <WorkspacesMainContainer
+                        ref={mainContainerRef}
+                        selectedWorkspace={selectedWorkspace ?? null}
+                        selectedSession={selectedSession}
+                        selectedSessionId={selectedSessionId}
+                        sessions={sessions}
+                        repos={repos}
+                        onSelectSession={selectSession}
+                        isLoading={isLoading}
+                        isSessionsLoading={isSessionsLoading}
+                        isNewSessionMode={isNewSessionMode}
+                        onStartNewSession={startNewSession}
+                      />
+                    )}
+                  </div>
                 </Panel>
               )}
-          </Group>
-        </div>
+
+              {effectiveLeftMainVisible && isRightPanelVisible && (
+                <Separator
+                  id="main-separator"
+                  className="relative z-20 w-px bg-border transition-colors hover:bg-brand after:absolute after:inset-y-0 after:-inset-x-1.5 after:cursor-col-resize after:hover:bg-brand/25 cursor-col-resize"
+                />
+              )}
+
+              {isRightPanelVisible &&
+                selectedWorkspace &&
+                rightMainPanelMode !== null && (
+                  <Panel
+                    id="right-main"
+                    minSize="25%"
+                    className="min-w-0 h-full overflow-hidden"
+                  >
+                    <AuxiliaryPaneContainer
+                      workspace={selectedWorkspace}
+                      repos={repos}
+                      activeMode={rightMainPanelMode}
+                    />
+                  </Panel>
+                )}
+            </Group>
+          </div>
+        </WorkspaceChanges>
       </ChangesViewProvider>
     </ReviewProvider>
   );

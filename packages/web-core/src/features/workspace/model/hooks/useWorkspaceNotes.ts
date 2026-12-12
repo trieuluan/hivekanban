@@ -48,7 +48,7 @@ export function useWorkspaceNotes(
   }, [isScratchLoading, scratchData?.content]);
 
   // Debounced save to server
-  const { debounced: saveContent } = useDebouncedCallback(
+  const { debounced: saveContent, flush } = useDebouncedCallback(
     useCallback(
       async (content: string) => {
         if (!workspaceId) return;
@@ -68,6 +68,9 @@ export function useWorkspaceNotes(
     ),
     500
   );
+
+  // Closing the popover can unmount the editor before the debounce expires.
+  useEffect(() => flush, [flush]);
 
   const setContent = useCallback(
     (content: string) => {

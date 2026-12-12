@@ -704,24 +704,18 @@ export const Actions = {
 
   ToggleGitMode: {
     id: 'toggle-git-mode',
-    label: 'Toggle Git & Notes Panel',
+    label: 'Git & thông tin workspace',
     icon: GitBranchIcon,
     shortcut: 'V G',
     requiresTarget: ActionTargetType.NONE,
     isVisible: (ctx) => !ctx.isCreateMode && ctx.layoutMode === 'workspaces',
-    isActive: (ctx) => ctx.rightMainPanelMode === RIGHT_MAIN_PANEL_MODES.GIT,
-    isEnabled: (ctx) => !ctx.isCreateMode,
-    getLabel: (ctx) =>
-      ctx.rightMainPanelMode === RIGHT_MAIN_PANEL_MODES.GIT
-        ? 'Hide Git & Notes Panel'
-        : 'Show Git & Notes Panel',
+    isEnabled: (ctx) => ctx.hasWorkspace,
     execute: (ctx) => {
-      useUiPreferencesStore
-        .getState()
-        .toggleRightMainPanelMode(
-          RIGHT_MAIN_PANEL_MODES.GIT,
-          ctx.currentWorkspaceId ?? undefined
-        );
+      window.dispatchEvent(
+        new CustomEvent('workspace:toggle-git', {
+          detail: ctx.currentWorkspaceId,
+        })
+      );
     },
   },
 

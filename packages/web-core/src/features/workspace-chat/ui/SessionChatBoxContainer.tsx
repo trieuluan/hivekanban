@@ -12,6 +12,7 @@ import {
 import { AgentIcon } from '@/shared/components/AgentIcon';
 import { useHostId } from '@/shared/providers/HostIdProvider';
 import { workspaceSessionKeys } from '@/shared/hooks/workspaceSessionKeys';
+import { useWorkspaceChangesButton } from '@/shared/hooks/WorkspaceChangesContext';
 import { useWorkspaceExecution } from '@/shared/hooks/useWorkspaceExecution';
 import { useWorkspaceRepo } from '@/shared/hooks/useWorkspaceRepo';
 import { useWorkspaceLineage } from '@/shared/hooks/useWorkspaceLineage';
@@ -1160,6 +1161,12 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       }
     : null;
 
+  const workspaceChanges = useWorkspaceChangesButton({
+    workspaceId,
+    attachments: localAttachments,
+    upload: sessionId && !headedLive ? uploadFiles : undefined,
+  });
+
   const handleSendLive = useCallback(async () => {
     const text = localMessage.trim();
     if (!text || isSendingLiveInput || !headedLiveProcess) return;
@@ -2128,6 +2135,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
           linesAdded: 0,
           linesRemoved: 0,
         }}
+        workspaceChanges={workspaceChanges}
         onViewCode={disableViewCode ? undefined : handleViewCode}
         viewFilesLabel={isDirectWorkspace ? '📁 Tệp thư mục' : undefined}
       />
@@ -2440,6 +2448,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         activity={agentActivity}
         animateRunningOutline={animateRunningOutline}
         disableContentInsert={!!headedLive}
+        workspaceChanges={workspaceChanges}
         onViewCode={disableViewCode ? undefined : handleViewCode}
         viewFilesLabel={isDirectWorkspace ? '📁 Tệp thư mục' : undefined}
         onOpenWorkspace={

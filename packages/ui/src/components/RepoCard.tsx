@@ -38,13 +38,14 @@ const repoActionOptions: SplitButtonOption<RepoAction>[] = [
   { value: "commit", label: "Commit", icon: GitCommitIcon },
   {
     value: "pull-request",
-    label: "Open PR",
+    label: "Open pull request",
     icon: GitPullRequestIcon,
   },
   { value: "link-pr", label: "Link PR", icon: LinkIcon },
 ];
 
 interface RepoCardProps {
+  compact?: boolean;
   repoId: string;
   name: string;
   targetBranch: string;
@@ -71,6 +72,7 @@ interface RepoCardProps {
 }
 
 export function RepoCard({
+  compact = false,
   name,
   targetBranch,
   commitsAhead = 0,
@@ -100,29 +102,23 @@ export function RepoCard({
   // Hide "Commit" when the worktree has no uncommitted changes
   // Hide "Open pull request" and "Link pull request" when PR is already open
   // Hide "Link pull request" when any PR is already linked (open or merged)
-  // Hide "merge" option when PR is open, target branch is remote, or no commits ahead
   const hasPrOpen = prStatus === "open";
   const hasPrLinked = !!prNumber;
   const availableActionOptions = useMemo(
     () =>
-      repoActionOptions.filter((opt) => {
-        if (opt.value === "commit" && !hasUncommittedChanges) return false;
-        if (opt.value === "pull-request" && hasPrOpen) return false;
-        if (opt.value === "link-pr" && hasPrLinked) return false;
-        if (
-          opt.value === "merge" &&
-          (hasPrOpen || isTargetRemote || commitsAhead === 0)
-        )
-          return false;
-        return true;
-      }),
-    [
-      hasUncommittedChanges,
-      hasPrOpen,
-      hasPrLinked,
-      isTargetRemote,
-      commitsAhead,
-    ],
+      repoActionOptions
+        .filter((opt) => {
+          if (opt.value === "commit" && !hasUncommittedChanges) return false;
+          if (opt.value === "pull-request" && hasPrOpen) return false;
+          if (opt.value === "link-pr" && hasPrLinked) return false;
+          return true;
+        })
+        .map((opt) =>
+          compact && opt.value === "pull-request"
+            ? { ...opt, label: "Open PR" }
+            : opt,
+        ),
+    [hasUncommittedChanges, hasPrOpen, hasPrLinked, compact],
   );
 
   // If current selection is unavailable, fall back to the first available option.
@@ -138,8 +134,14 @@ export function RepoCard({
   }, [availableActionOptions, selectedAction]);
 
   return (
-    <div className="bg-primary rounded-sm my-base p-base space-y-base">
-      <div className="font-medium">{name}</div>
+    <div
+      className={
+        compact
+          ? "space-y-2 pb-2"
+          : "bg-primary rounded-sm my-base p-base space-y-base"
+      }
+    >
+      {!compact && <div className="font-medium">{name}</div>}
       {/* Branch row */}
       <div className="flex items-center gap-base">
         <div className="min-w-0 flex-1">
@@ -171,13 +173,13 @@ export function RepoCard({
         </div>
 
         {/* Commits ahead/behind indicators */}
-        {commitsAhead > 0 && (
+        {!compact && commitsAhead > 0 && (
           <span className="inline-flex items-center gap-0.5 text-xs text-success shrink-0">
             <ArrowUpIcon className="size-icon-xs" weight="bold" />
             <span className="font-medium">{commitsAhead}</span>
           </span>
         )}
-        {commitsBehind > 0 && (
+        {!compact && commitsBehind > 0 && (
           <span className="inline-flex items-center gap-0.5 text-xs text-error shrink-0">
             <ArrowDownIcon className="size-icon-xs" weight="bold" />
             <span className="font-medium">{commitsBehind}</span>
@@ -234,7 +236,9 @@ export function RepoCard({
             isPushError) && (
             <button
               onClick={onPushClick}
-              disabled={isPushPending || isPushSuccess || isPushError}
+              disabled={
+                actionsLocked || isPushPending || isPushSuccess || isPushError
+              }
               className={`inline-flex items-center gap-half px-base py-half rounded-sm text-sm font-medium transition-colors disabled:cursor-not-allowed ${
                 isPushSuccess
                   ? "bg-success/20 text-success"
@@ -273,29 +277,31 @@ export function RepoCard({
         <>
           {/* Primary Merge / Push row */}
           <div className="space-y-1.5 pt-0.5">
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={() => onActionsClick?.("merge")}
-                disabled={
-                  actionsLocked ||
-                  hasPrOpen ||
-                  isTargetRemote ||
-                  commitsAhead === 0
-                }
-                className={`inline-flex h-8 w-full items-center justify-center gap-1.5 rounded border px-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                  actionsLocked
-                    ? "border-border bg-secondary/70 text-low"
-                    : "border-emerald-500/40 bg-emerald-600 text-white hover:bg-emerald-500"
-                }`}
-              >
-                {actionsLocked ? (
-                  <LockSimpleIcon className="size-3.5 shrink-0" weight="bold" />
-                ) : (
-                  <GitMergeIcon className="size-3.5 shrink-0" weight="bold" />
-                )}
-                <span>Merge</span>
-              </button>
+            <div
+              className={commitsAhead > 0 ? "grid grid-cols-2 gap-1.5" : "grid"}
+            >
+              {commitsAhead > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onActionsClick?.("merge")}
+                  disabled={actionsLocked || hasPrOpen || isTargetRemote}
+                  className={`inline-flex h-8 w-full items-center justify-center gap-1.5 rounded border px-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    actionsLocked
+                      ? "border-border bg-secondary/70 text-low"
+                      : "border-emerald-500/40 bg-emerald-600 text-white hover:bg-emerald-500"
+                  }`}
+                >
+                  {actionsLocked ? (
+                    <LockSimpleIcon
+                      className="size-3.5 shrink-0"
+                      weight="bold"
+                    />
+                  ) : (
+                    <GitMergeIcon className="size-3.5 shrink-0" weight="bold" />
+                  )}
+                  <span>Merge</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() =>

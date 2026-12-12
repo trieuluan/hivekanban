@@ -207,6 +207,7 @@ interface SessionChatBoxProps<TExecutor extends string = string> {
   onOpenTodosWorkbench?: () => void;
   localAttachments?: LocalAttachmentMetadata[];
   onPrCommentClick?: () => void;
+  workspaceChanges?: ReactNode;
   onViewCode?: () => void;
   viewFilesLabel?: string;
   onOpenWorkspace?: () => void;
@@ -294,12 +295,12 @@ export function SessionChatBox<TExecutor extends string = string>({
   emptyExecutorLabel = "Select Executor",
   renderAgentIcon,
   formatSessionDate = defaultFormatSessionDate,
-  activity: _activity,
   todos,
   inProgressTodo,
   onOpenTodosWorkbench,
   localAttachments,
   onPrCommentClick,
+  workspaceChanges,
   onViewCode,
   viewFilesLabel,
   onOpenWorkspace,
@@ -877,6 +878,7 @@ export function SessionChatBox<TExecutor extends string = string>({
       dropzone={disableContentInsert ? undefined : dropzone}
       headerLeft={
         <>
+          {workspaceChanges}
           {/* Existing session mode: show in-progress todo when running, otherwise file stats */}
           {!isNewSessionMode && (
             <>
@@ -918,7 +920,7 @@ export function SessionChatBox<TExecutor extends string = string>({
                         {t("common:ui.openWorkspace")}
                       </span>
                     </button>
-                  ) : onViewCode ? (
+                  ) : workspaceChanges ? null : onViewCode ? (
                     <PrimaryButton
                       variant="tertiary"
                       onClick={onViewCode}

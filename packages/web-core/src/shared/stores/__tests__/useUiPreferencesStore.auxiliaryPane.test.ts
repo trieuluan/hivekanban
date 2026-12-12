@@ -59,7 +59,6 @@ describe('useUiPreferencesStore & useBrowserTabsStore', () => {
       LOGS: 'logs',
       PREVIEW: 'preview',
       ARTIFACTS: 'artifacts',
-      GIT: 'git',
       INSPECTOR: 'inspector',
     });
   });

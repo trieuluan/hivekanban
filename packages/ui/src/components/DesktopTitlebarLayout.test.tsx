@@ -165,8 +165,8 @@ describe('AuxiliaryPaneHeader', () => {
     const onApproveNoCode = vi.fn();
     const { rerender } = render(
       <AuxiliaryPaneHeader
-        openTabs={['git']}
-        activeMode="git"
+        openTabs={['changes']}
+        activeMode="changes"
         onSelectMode={vi.fn()}
         onOpenTab={vi.fn()}
         onCloseTab={vi.fn()}
@@ -177,7 +177,7 @@ describe('AuxiliaryPaneHeader', () => {
           approveLabel: 'Hoàn thành thẻ',
           approveTitle: 'Duyệt nghiệm thu không cần diff',
           onApprove: onApproveNoCode,
-          onOpenGitTab: vi.fn(),
+          onOpenGit: vi.fn(),
         }}
         isMaximized={false}
         onToggleMaximize={vi.fn()}
@@ -200,8 +200,8 @@ describe('AuxiliaryPaneHeader', () => {
 
     rerender(
       <AuxiliaryPaneHeader
-        openTabs={['git']}
-        activeMode="git"
+        openTabs={['changes']}
+        activeMode="changes"
         onSelectMode={vi.fn()}
         onOpenTab={vi.fn()}
         onCloseTab={vi.fn()}
@@ -209,7 +209,7 @@ describe('AuxiliaryPaneHeader', () => {
           branchName: 'vk/code-fix',
           status: 'needs_approval',
           onApprove: vi.fn(),
-          onOpenGitTab: vi.fn(),
+          onOpenGit: vi.fn(),
         }}
         isMaximized={false}
         onToggleMaximize={vi.fn()}

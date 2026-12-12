@@ -8,7 +8,6 @@ export const RIGHT_MAIN_PANEL_MODES = {
   LOGS: 'logs',
   PREVIEW: 'preview',
   ARTIFACTS: 'artifacts',
-  GIT: 'git',
   INSPECTOR: 'inspector',
 } as const;
 
@@ -661,9 +660,7 @@ export const useUiPreferencesStore = create<State>()((set, get) => ({
           rightMainPanelMode: mode,
         },
       },
-      isLeftSidebarVisible: isWideScreen()
-        ? state.isLeftSidebarVisible
-        : false,
+      isLeftSidebarVisible: isWideScreen() ? state.isLeftSidebarVisible : false,
       ...(isMobile && { mobileActiveTab: mode as MobileTab }),
     });
   },
@@ -678,8 +675,9 @@ export const useUiPreferencesStore = create<State>()((set, get) => ({
     const nextTabs = currentTabs.filter((t) => t !== mode);
     const wasActive = wsState.rightMainPanelMode === mode;
     const nextActive = wasActive
-      ? (nextTabs[Math.min(Math.max(idx, 0), Math.max(nextTabs.length - 1, 0))] ??
-        null)
+      ? (nextTabs[
+          Math.min(Math.max(idx, 0), Math.max(nextTabs.length - 1, 0))
+        ] ?? null)
       : wsState.rightMainPanelMode;
     const keepLeftVisible =
       nextActive === null ? true : wsState.isLeftMainPanelVisible;

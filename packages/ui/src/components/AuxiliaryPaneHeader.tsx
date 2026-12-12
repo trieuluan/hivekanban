@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { type RefObject, useEffect, useRef, useState } from 'react';
 import {
   ArrowsInSimpleIcon,
   ArrowsOutSimpleIcon,
@@ -27,7 +27,6 @@ export type AuxiliaryPaneTabId =
   | 'changes'
   | 'artifacts'
   | 'logs'
-  | 'git'
   | 'inspector';
 
 export interface AuxiliaryInspectorTabItem {
@@ -56,7 +55,8 @@ export interface AuxiliaryGitPillState {
   approveTitle?: string;
   approvedLabel?: string;
   onApprove?: () => void;
-  onOpenGitTab?: () => void;
+  anchorRef?: RefObject<HTMLButtonElement>;
+  onOpenGit?: (anchor: HTMLElement) => void;
 }
 
 export interface AuxiliaryPaneHeaderProps {
@@ -131,12 +131,6 @@ const TABS: TabDef[] = [
     menuLabel: 'Tasks & Terminal',
     icon: TerminalWindowIcon,
   },
-  {
-    id: 'git',
-    label: 'Git',
-    menuLabel: 'Git & Notes',
-    icon: GitBranchIcon,
-  },
 ];
 
 const TAB_BY_ID: Record<Exclude<AuxiliaryPaneTabId, 'inspector'>, TabDef> = {
@@ -144,7 +138,6 @@ const TAB_BY_ID: Record<Exclude<AuxiliaryPaneTabId, 'inspector'>, TabDef> = {
   changes: TABS[1],
   artifacts: TABS[2],
   logs: TABS[3],
-  git: TABS[4],
 };
 
 export function AuxiliaryPaneHeader({
@@ -811,6 +804,7 @@ export function AuxiliaryPaneHeader({
           >
             <button
               type="button"
+              ref={gitPill.anchorRef}
               data-testid="aux-git-pill"
               aria-expanded={gitPillOpen}
               aria-label={
@@ -818,9 +812,9 @@ export function AuxiliaryPaneHeader({
                   ? `Chế độ Folder trực tiếp: ${gitPill.branchName}`
                   : `Branch: ${gitPill.branchName}${gitPill.shortSha ? ` (${gitPill.shortSha})` : ''}`
               }
-              onClick={() => {
-                if (gitPill.onOpenGitTab) {
-                  gitPill.onOpenGitTab();
+              onClick={(event) => {
+                if (gitPill.onOpenGit) {
+                  gitPill.onOpenGit(event.currentTarget);
                   setGitPillOpen(false);
                 } else {
                   setGitPillOpen((v) => !v);
@@ -942,7 +936,7 @@ export function AuxiliaryPaneHeader({
                   </div>
 
                   {((gitPill.status === 'needs_approval' && gitPill.onApprove) ||
-                    gitPill.onOpenGitTab) && (
+                    gitPill.onOpenGit) && (
                     <div className="flex items-center gap-1.5 pt-1 border-t border-border/60">
                       {gitPill.status === 'needs_approval' &&
                         gitPill.onApprove && (
@@ -974,16 +968,17 @@ export function AuxiliaryPaneHeader({
                             {gitPill.approveLabel ?? 'Approve'}
                           </button>
                         )}
-                      {gitPill.onOpenGitTab && (
+                      {gitPill.onOpenGit && (
                         <button
                           type="button"
                           onClick={() => {
-                            gitPill.onOpenGitTab?.();
+                            const trigger = gitPill.anchorRef?.current;
+                            if (trigger) gitPill.onOpenGit?.(trigger);
                             setGitPillOpen(false);
                           }}
                           className="inline-flex items-center justify-center gap-1 rounded border border-border bg-secondary/70 hover:bg-secondary px-2 py-1 text-xs font-medium text-normal hover:text-high transition-colors whitespace-nowrap"
                         >
-                          Mở tab Git
+                          Git & thông tin workspace
                         </button>
                       )}
                     </div>

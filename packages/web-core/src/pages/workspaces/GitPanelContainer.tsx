@@ -301,7 +301,7 @@ export function GitPanelContainer({
           hasUncommittedChanges: repoStatus?.has_uncommitted_changes ?? false,
         };
       }),
-    [repos, branchStatus, summaryPr]
+    [repos, branchStatus, summaryPr, selectedSummaryWs?.prStatus]
   );
 
   // Track push state per repo: idle, pending, success, or error
@@ -395,16 +395,18 @@ export function GitPanelContainer({
           isPushSuccess: state === 'success',
           isPushError: state === 'error',
           actionsLocked: Boolean(
-            approval.mode === 'code' &&
-              linkedIssue &&
-              !approval.isApproved &&
-              !isMerged
+            linkedIssueId &&
+              (!linkedIssue ||
+                !branchStatus ||
+                (approval.mode === 'code' && !approval.isApproved && !isMerged))
           ),
         };
       }),
     [
       repoInfos,
       pushStates,
+      linkedIssueId,
+      branchStatus,
       approval.mode,
       approval.isApproved,
       linkedIssue,
