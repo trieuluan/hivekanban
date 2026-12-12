@@ -1,3 +1,4 @@
+import { parseBackgroundWait } from '@vibe/ui/lib/backgroundWait';
 import {
   forwardRef,
   useCallback,
@@ -906,16 +907,7 @@ export const ConversationList = forwardRef<
     };
   }, [hasRunningProcess, runningActivityBase, observedActivityAt]);
 
-  const backgroundWaitCount = useMemo(() => {
-    if (!backgroundWaitMessage) return null;
-    const trimmed = backgroundWaitMessage.trim();
-    const match =
-      /^waiting for (\d+) background task/i.exec(trimmed) ??
-      /^đang chờ (\d+) tác vụ nền/i.exec(trimmed);
-    if (!match) return null;
-    const parsed = Number.parseInt(match[1], 10);
-    return Number.isFinite(parsed) ? parsed : null;
-  }, [backgroundWaitMessage]);
+  const backgroundWait = parseBackgroundWait(backgroundWaitMessage);
 
   // Determine if there are entries to show placeholders
   const hasEntries = conversationRows.length > 0;
@@ -1301,10 +1293,10 @@ export const ConversationList = forwardRef<
                     </>
                   ) : backgroundWaitMessage ? (
                     <span className="truncate">
-                      {backgroundWaitCount !== null
+                      {backgroundWait
                         ? t('tasks:conversation.waitingBackgroundTasks', {
-                            count: backgroundWaitCount,
-                          })
+                            count: backgroundWait.count,
+                          }) + backgroundWait.suffix
                         : backgroundWaitMessage}
                     </span>
                   ) : activeTurnFocus ? (

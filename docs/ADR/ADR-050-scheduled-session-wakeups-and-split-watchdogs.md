@@ -35,3 +35,9 @@ Adopt a two-layer synchronization architecture:
 
 - Long/wall-clock waits (> 2m) survive beyond 10 minutes and across backend restarts with zero idle CLI processes and unobstructed owner chat.
 - Short background `Bash` waits (2–10m) are no longer killed at 2:00, while stalled `Task` subagents and unbounded root scans remain guarded at 2m / 10m.
+
+### 2026-12-13 — Temporary servers after a completed turn
+
+The Claude protocol and the generic runner share command recognition and a 30-second grace period. A session can close early only when every remaining task is a recognized server or watcher. A concurrent build, test or subagent retains its own deadline. Claude publishes a fixed label for a single recognized server so command arguments and environment values stay out of the status line.
+
+For other CLIs, the runner requires an explicit idle message and a matching number of active command entries. Incomplete evidence keeps the configured idle grace (120 seconds by default), extended for explicit finite tool timeouts. Pending approval suspends idle cleanup. Cleanup stays scoped to the CLI session. Crew prompts also ask agents to stop their own temporary servers and preserve managed previews.

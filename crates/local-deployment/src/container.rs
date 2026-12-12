@@ -138,9 +138,15 @@ fn background_idle_grace() -> Option<Duration> {
     (secs > 0).then(|| Duration::from_secs(secs))
 }
 
-/// True when the newest non-heartbeat entry is the CLI saying it is idle and only
-/// waiting for background tasks (e.g. `Waiting for 1 background task(s) to finish...`).
-fn is_waiting_on_background_tasks(history: &[utils::log_msg::LogMsg]) -> bool {
+/// Only apply the short grace to a complete set of active server commands.
+fn background_wait_grace(
+    history: &[utils::log_msg::LogMsg],
+    fallback: Duration,
+) -> Option<Duration> {
+    use executors::{
+        executors::background::{DAEMON_GRACE, daemon_label, daemon_only},
+        logs::{ActionType, ToolStatus},
+    };
     let mut latest: std::collections::BTreeMap<usize, NormalizedEntry> =
         std::collections::BTreeMap::new();
     for msg in history {
@@ -150,17 +156,48 @@ fn is_waiting_on_background_tasks(history: &[utils::log_msg::LogMsg]) -> bool {
             latest.insert(idx, entry);
         }
     }
-    latest
+    let entry = latest
         .values()
         .rev()
-        .find(|e| !matches!(e.entry_type, NormalizedEntryType::Heartbeat { .. }))
-        .is_some_and(|e| {
-            if !matches!(e.entry_type, NormalizedEntryType::SystemMessage) {
-                return false;
+        .find(|e| !matches!(e.entry_type, NormalizedEntryType::Heartbeat { .. }))?;
+    if !matches!(entry.entry_type, NormalizedEntryType::SystemMessage) {
+        return None;
+    }
+    let content = entry.content.trim().to_ascii_lowercase();
+    let (number, _) = content
+        .strip_prefix("waiting for ")?
+        .split_once(" background task")?;
+    let count = number.parse::<usize>().ok().filter(|n| *n > 0)?;
+    let mut grace = fallback;
+    let mut active = Vec::new();
+    for entry in latest.values() {
+        if let NormalizedEntryType::ToolUse {
+            status,
+            action_type,
+            ..
+        } = &entry.entry_type
+        {
+            match status {
+                ToolStatus::PendingApproval { .. } => return None,
+                ToolStatus::Created => {
+                    let daemon = matches!(action_type, ActionType::CommandRun { command, .. } if daemon_label(command).is_some());
+                    active.push(daemon);
+                    if !daemon
+                        && let Some(timeout) =
+                            extract_explicit_tool_timeout(entry.metadata.as_ref())
+                    {
+                        grace = grace.max(timeout.min(coding_agent_max_stall_timeout()));
+                    }
+                }
+                _ => {}
             }
-            let c = e.content.trim().to_ascii_lowercase();
-            c.starts_with("waiting for ") && c.contains("background task")
-        })
+        }
+    }
+    Some(if daemon_only(count, active.into_iter()) {
+        DAEMON_GRACE.min(fallback)
+    } else {
+        grace
+    })
 }
 
 fn coding_agent_max_stall_timeout() -> Duration {
@@ -1495,16 +1532,15 @@ impl LocalContainerService {
                     let mut waiting_since: Option<Instant> = None;
                     loop {
                         tokio::time::sleep(Duration::from_secs(5)).await;
-                        let waiting = match container_watch.get_msg_store_by_id(&exec_id).await {
-                            Some(store) => is_waiting_on_background_tasks(&store.get_history()),
-                            None => false,
+                        let wait = match container_watch.get_msg_store_by_id(&exec_id).await {
+                            Some(store) => background_wait_grace(&store.get_history(), grace),
+                            None => None,
                         };
-                        if !waiting {
+                        let Some(limit) = wait else {
                             waiting_since = None;
-                        } else if waiting_since.is_none() {
-                            waiting_since = Some(Instant::now());
-                        }
-                        if waiting_since.is_some_and(|t| t.elapsed() >= grace) {
+                            continue;
+                        };
+                        if waiting_since.get_or_insert_with(Instant::now).elapsed() >= limit {
                             return;
                         }
                     }
@@ -1545,9 +1581,8 @@ impl LocalContainerService {
                 // dev server it forgot to stop): close the session cleanly.
                 _ = &mut bg_idle_future => {
                     tracing::warn!(
-                        "Execution {} idle on background tasks for {:?}; closing session",
-                        exec_id,
-                        bg_idle_grace
+                        "Execution {} idle on background tasks past grace period; closing session",
+                        exec_id
                     );
                     if let Some(store) = container.get_msg_store_by_id(&exec_id).await {
                         let idx = executors::logs::utils::EntryIndexProvider::start_from(&store).next();
@@ -3961,6 +3996,9 @@ impl ContainerService for LocalContainerService {
                 _ => None,
             };
             if let Some(prompt) = prompt {
+                if !captain && !prompt.trim_start().starts_with('/') {
+                    prompt.push_str("\nBefore ending your turn, stop temporary verification servers and watchers you started. Preserve pre-existing services, managed previews and services the owner requested to keep running.");
+                }
                 prompt.push_str("\nFile output not committed to git must be written to $HIVEKANBAN_ARTIFACTS_DIR.");
                 if is_follow_up {
                     prompt.push_str("\n$HIVEKANBAN_ARTIFACTS_DIR is shared across follow-up turns in this workspace: update existing artifact files in place and remove any obsolete files no longer in your final output set.");
@@ -5375,6 +5413,61 @@ mod vibe_attachment_paths_tests {
     }
 
     #[test]
+    fn background_wait_shortens_only_confirmed_server_sessions() {
+        use executors::logs::{
+            ActionType, ToolStatus,
+            utils::{ConversationPatch, shell_command_parsing::CommandCategory},
+        };
+        let entry = |index, entry_type, content: &str| {
+            LogMsg::JsonPatch(ConversationPatch::add_normalized_entry(
+                index,
+                NormalizedEntry {
+                    timestamp: None,
+                    entry_type,
+                    content: content.into(),
+                    metadata: Some(serde_json::json!({"input":{"timeout":420000}})),
+                },
+            ))
+        };
+        let run = |index, command: &str| {
+            entry(
+                index,
+                NormalizedEntryType::ToolUse {
+                    tool_name: "Bash".into(),
+                    action_type: ActionType::CommandRun {
+                        command: command.into(),
+                        result: None,
+                        category: CommandCategory::Other,
+                    },
+                    status: ToolStatus::Created,
+                },
+                command,
+            )
+        };
+        let wait = |n| {
+            entry(
+                2,
+                NormalizedEntryType::SystemMessage,
+                &format!("Waiting for {n} background task(s) to finish..."),
+            )
+        };
+        let server = run(0, "npm --prefix frontend run dev");
+        let fallback = Duration::from_secs(120);
+        assert_eq!(
+            background_wait_grace(&[server.clone(), wait(1)], fallback),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(
+            background_wait_grace(&[server.clone(), wait(2)], fallback),
+            Some(fallback)
+        );
+        assert_eq!(
+            background_wait_grace(&[server, run(1, "cargo build"), wait(2)], fallback),
+            Some(Duration::from_secs(420))
+        );
+    }
+
+    #[test]
     fn detects_background_task_idle_wait_only_when_latest_non_heartbeat() {
         use executors::logs::NormalizedEntryType;
         use utils::log_msg::LogMsg;
@@ -5424,8 +5517,17 @@ mod vibe_attachment_paths_tests {
             ),
         );
 
+        let fallback = Duration::from_secs(120);
+        let is_waiting_on_background_tasks =
+            |history: &[LogMsg]| background_wait_grace(history, fallback).is_some();
+        assert_eq!(
+            background_wait_grace(std::slice::from_ref(&waiting), fallback),
+            Some(fallback)
+        );
         assert!(!is_waiting_on_background_tasks(&[]));
-        assert!(is_waiting_on_background_tasks(&[waiting.clone()]));
+        assert!(is_waiting_on_background_tasks(std::slice::from_ref(
+            &waiting
+        )));
         assert!(is_waiting_on_background_tasks(&[
             waiting.clone(),
             heartbeat.clone()

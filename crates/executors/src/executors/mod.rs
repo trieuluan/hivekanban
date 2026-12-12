@@ -34,6 +34,7 @@ use crate::{
 pub mod acp;
 pub mod amp;
 pub mod antigravity;
+pub mod background;
 pub mod claude;
 pub mod codex;
 pub mod copilot;

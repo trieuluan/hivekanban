@@ -1,3 +1,4 @@
+import { parseBackgroundWait } from "../lib/backgroundWait";
 import { CheckCircleIcon, InfoIcon } from "@phosphor-icons/react";
 import { cn } from "../lib/cn";
 
@@ -58,17 +59,9 @@ export function ChatSystemMessage({
     );
   }
 
-  const isBackgroundWait =
-    /^waiting for \d+ background task/i.test(content.trim()) ||
-    /^đang chờ \d+ tác vụ nền/i.test(content.trim());
-
-  if (isBackgroundWait) {
-    const waitMatch = /^waiting for (\d+) background task/i.exec(
-      content.trim()
-    );
-    const label = waitMatch
-      ? `Đang chờ ${waitMatch[1]} tác vụ nền…`
-      : content;
+  const wait = parseBackgroundWait(content);
+  if (wait) {
+    const label = `Đang chờ ${wait.count} tác vụ nền…${wait.suffix}`;
     return (
       <div
         className={cn(
