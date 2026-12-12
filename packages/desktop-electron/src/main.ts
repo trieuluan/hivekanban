@@ -306,10 +306,11 @@ function registerWebviewGuards(): void {
       }
 
       // Open regular target="_blank" links as new Workbench tabs in HiveKanban
-      if (mainWindow && !mainWindow.isDestroyed()) {
+      const workspaceId = cdpHost.workspaceForWebview(contents.id);
+      if (workspaceId && mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("browser:ui-event", {
           type: "open_tab",
-          workspaceId: "",
+          workspaceId,
           url,
           activate: true,
         });
@@ -372,9 +373,9 @@ function registerIpcHandlers(): void {
     if (event.sender !== mainWindow?.webContents) return null;
     return cdpHost.qaFrame(workspaceId, index);
   });
-  ipcMain.handle("browser:qa-takeover", (event, id: string) => {
+  ipcMain.handle("browser:qa-takeover", (event, id: string, action?: "take" | "pause" | "resume") => {
     if (event.sender !== mainWindow?.webContents) return false;
-    return cdpHost.takeOverQa(id);
+    return cdpHost.takeOverQa(id, action);
   });
 
   ipcMain.handle(

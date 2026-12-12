@@ -35,7 +35,9 @@ use crate::{
     middleware::signed_ws::{MaybeSignedWebSocket, SignedWsUpgrade},
 };
 
+mod native;
 mod qa;
+use api_types::browser_qa::BrowserOperation;
 
 pub fn router() -> Router<DeploymentImpl> {
     Router::new()
@@ -692,6 +694,21 @@ async fn save_ui_screenshot(
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum BrowserRpcRequest {
+    Control {
+        operation: BrowserOperation,
+    },
+    Select {
+        target: String,
+        value: String,
+    },
+    SetChecked {
+        target: String,
+        checked: bool,
+    },
+    Dialog {
+        accept: bool,
+        prompt: Option<String>,
+    },
     Open {
         url: String,
         #[serde(default)]
@@ -901,6 +918,26 @@ fn prepare_preview(req: BrowserRpcRequest) -> Result<BrowserRpcRequest, ApiError
         ));
     }
     let args = match &req {
+        Control {
+            operation: BrowserOperation::Select { target, value },
+        }
+        | Select { target, value } => {
+            json!({"target":target,"condition":"select","expected":value})
+        }
+        Control {
+            operation: BrowserOperation::SetChecked { target, checked },
+        }
+        | SetChecked { target, checked } => {
+            json!({"target":target,"condition":"set_checked","expected":checked})
+        }
+        Dialog { accept, prompt } => {
+            return Ok(Control {
+                operation: BrowserOperation::Dialog {
+                    accept: *accept,
+                    prompt: prompt.clone(),
+                },
+            });
+        }
         Inspect { target } => json!({"target":target,"condition":"inspect"}),
         WaitFor {
             target,
@@ -1068,6 +1105,9 @@ async fn route_electron_rpc(
     req: &BrowserRpcRequest,
     qa_id: Option<Uuid>,
 ) -> Result<BrowserRpcResponse, ApiError> {
+    if let BrowserRpcRequest::Control { operation } = req {
+        return native::control(workspace_id, issue_id, project_key, qa_id, None, operation).await;
+    }
     let mut payload = serde_json::to_value(req).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     if let Some(steps) = input_plan(req)? {
         payload = json!({"action":"input","steps":steps});
@@ -1094,7 +1134,11 @@ async fn route_electron_rpc(
         | BrowserRpcRequest::MockRoutes { .. }
         | BrowserRpcRequest::ResetRoutes
         | BrowserRpcRequest::NetworkMode { .. } => Ok(BrowserRpcResponse::Eval { value: val }),
-        BrowserRpcRequest::Inspect { .. }
+        BrowserRpcRequest::Select { .. }
+        | BrowserRpcRequest::SetChecked { .. }
+        | BrowserRpcRequest::Dialog { .. }
+        | BrowserRpcRequest::Control { .. }
+        | BrowserRpcRequest::Inspect { .. }
         | BrowserRpcRequest::WaitFor { .. }
         | BrowserRpcRequest::Assert { .. } => unreachable!("normalized before dispatch"),
 
@@ -1164,6 +1208,10 @@ async fn browser_rpc(
             | BrowserRpcRequest::MockRoutes { .. }
             | BrowserRpcRequest::ResetRoutes
             | BrowserRpcRequest::NetworkMode { .. }
+            | BrowserRpcRequest::Select { .. }
+            | BrowserRpcRequest::SetChecked { .. }
+            | BrowserRpcRequest::Dialog { .. }
+            | BrowserRpcRequest::Control { .. }
             | BrowserRpcRequest::Inspect { .. }
             | BrowserRpcRequest::WaitFor { .. }
             | BrowserRpcRequest::Assert { .. }
@@ -1278,6 +1326,9 @@ async fn standalone_rpc(
         && !matches!(req, BrowserRpcRequest::ResetRoutes)
     {
         return Err(ApiError::BadRequest("User took over the preview".into()));
+    }
+    if let BrowserRpcRequest::Control { operation } = &req {
+        return native::control(workspace_id, issue_id, "", None, Some(&session), operation).await;
     }
     let resp = match req {
         BrowserRpcRequest::Open {
@@ -1404,7 +1455,11 @@ async fn standalone_rpc(
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             BrowserRpcResponse::Ok { ok: true }
         }
-        BrowserRpcRequest::Inspect { .. }
+        BrowserRpcRequest::Select { .. }
+        | BrowserRpcRequest::SetChecked { .. }
+        | BrowserRpcRequest::Dialog { .. }
+        | BrowserRpcRequest::Control { .. }
+        | BrowserRpcRequest::Inspect { .. }
         | BrowserRpcRequest::WaitFor { .. }
         | BrowserRpcRequest::Assert { .. } => unreachable!("normalized before dispatch"),
         BrowserRpcRequest::Scroll {

@@ -36,6 +36,10 @@ function jsonBody(raw: unknown) {
 // One instance per webContents. Never put response bodies or headers into the log.
 export class PreviewNetwork {
   private log: Entry[] = [];
+  private frames: Entry[] = [];
+  get hasFixtures() {
+    return this.fixtures.size > 0;
+  }
   private fixtures = new Map<string, unknown>();
   private origin = '';
   private throttled = false;
@@ -76,10 +80,38 @@ export class PreviewNetwork {
         timestamp: p.timestamp,
         has_body: !!p.request.hasPostData,
       });
+    } else if (method === 'Network.webSocketCreated') {
+      try {
+        const url = new URL(p.url);
+        url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
+        this.record({
+          request_id: p.requestId,
+          origin: url.origin,
+          path: url.pathname,
+          socket: true,
+        });
+      } catch {
+        return;
+      }
     } else if (
       method === 'Network.webSocketFrameReceived' ||
       method === 'Network.webSocketFrameSent'
     ) {
+      const entry = this.find(p.requestId);
+      if (
+        entry?.socket &&
+        p.response?.opcode === 1 &&
+        Buffer.byteLength(p.response.payloadData ?? '') <= 4096 &&
+        ['localhost', '127.0.0.1', '[::1]'].includes(
+          new URL(String(entry.origin)).hostname
+        )
+      ) {
+        const body = jsonBody(p.response.payloadData);
+        if (body && typeof body === 'object') {
+          this.frames.push({ socket_id: p.requestId, event: method, body });
+          if (this.frames.length > 20) this.frames.shift();
+        }
+      }
       this.record({
         socket_id: p.requestId,
         event: method,
@@ -97,8 +129,12 @@ export class PreviewNetwork {
       if (!entry) return;
       if (method === 'Network.responseReceived') {
         entry.status = p.response.status;
+        entry.protocol = p.response.protocol;
+        entry.cached = p.response.fromDiskCache;
+        entry.timing = p.response.timing;
         entry.mime = p.response.mimeType;
       } else {
+        entry.encoded_bytes = p.encodedDataLength;
         entry.duration_ms = Math.round(
           (p.timestamp - Number(entry.timestamp)) * 1000
         );
@@ -143,13 +179,18 @@ export class PreviewNetwork {
     const requestId = req.request_id;
     if (!requestId) {
       const requests = this.log.slice();
-      if (req.clear) this.log = [];
+      if (req.clear) {
+        this.log = [];
+        this.frames = [];
+      }
       return { requests, mock_paths: [...this.fixtures.keys()] };
     }
     const entry = this.find(requestId);
     if (!entry || entry.origin !== localOrigin(wc))
       throw Error('Unknown request or origin mismatch');
     const detail = { ...entry };
+    if (entry.socket)
+      detail.frames = this.frames.filter((f) => f.socket_id === requestId);
     if (entry.has_body) {
       const data = await wc.debugger
         .sendCommand('Network.getRequestPostData', { requestId })

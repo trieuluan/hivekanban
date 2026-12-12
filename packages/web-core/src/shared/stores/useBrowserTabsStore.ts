@@ -21,6 +21,7 @@ interface BrowserTabsState {
     workspaceId: string,
     url?: string,
     opts?: {
+      tabId?: string;
       activate?: boolean;
       agentControlled?: boolean;
       title?: string;
@@ -103,7 +104,7 @@ export const useBrowserTabsStore = create<BrowserTabsState>((set, get) => ({
 
   createTab: (workspaceId, url = 'about:blank', opts) => {
     const activate = opts?.activate ?? true;
-    const id = makeTabId();
+    const id = opts?.tabId ?? makeTabId();
     const tab: BrowserTabItem = {
       id,
       initialUrl: url,

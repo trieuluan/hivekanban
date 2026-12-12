@@ -305,7 +305,21 @@ fn html(
             } else {
                 "–"
             };
-            out.push_str(&format!("<li>{mark} {label} {condition}</li>"));
+            let event = &r["timeline"][i];
+            out.push_str(&format!("<li>{mark} {label} {condition}"));
+            if event["simulated"] == true {
+                out.push_str(" · mô phỏng");
+            }
+            if event["frame_unavailable"] == true {
+                out.push_str(" · thiếu ảnh");
+            }
+            if let Some(ms) = event["elapsed_ms"].as_u64() {
+                out.push_str(&format!(" · {ms} ms"));
+            }
+            if let Some(src) = event["frame"].as_str() {
+                out.push_str(&format!("<details><summary>Xem bước {}</summary><img loading='lazy' alt='{}' src='{}'></details>",i+1,label,escape(src)));
+            }
+            out.push_str("</li>");
         }
         out.push_str("</ol></details><div>");
         for (label, file) in [
@@ -491,7 +505,7 @@ mod tests {
                     mode,
                     chrome: Some(manager.isolated_tab(workspace, &project).await.unwrap()),
                 };
-                let mut report = tab.execute(case).await.unwrap();
+                let mut report = tab.execute(case, false, &AtomicU64::new(0)).await.unwrap();
                 assert_eq!(report["status"], "PASS", "{report}");
                 let path = Path::new(report["png"].as_str().unwrap());
                 let dest = r.artifacts.join(path.file_name().unwrap());

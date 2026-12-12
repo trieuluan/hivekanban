@@ -16,9 +16,8 @@ Crew supplies a typed plan to the `preview_qa` MCP tool. A server worker runs
 the plan through the existing CDP adapters. Electron creates a hidden window
 with a fresh in-memory partition. Standalone Chrome creates a separate browser
 context. The worker checks the page origin before each step and before collecting
-evidence. It never selects a visible tab as a fallback. Owner takeover or Crew
-termination interrupts the work. An explicit monitor takeover keeps the window
-open for the owner. Tab cleanup also runs on request cancellation.
+evidence. It never selects a visible tab as a fallback. A workspace reset or Crew
+termination interrupts the work. Monitor takeover pauses the worker. Tab cleanup also runs on request cancellation.
 
 Use a dedicated local test app disconnected from production. Browser storage
 is isolated. The app's database, backend, subrequests and WebSockets may still
@@ -38,9 +37,10 @@ Set the optional top-level `mode` when calling `preview_qa`.
 The monitor reads JPEG frames from the isolated CDP target and draws a virtual
 pointer for mouse and touch actions. It never moves the system pointer.
 Changing workspace or collapsing the monitor stops live frame polling without
-reloading the target. Choose **Tiếp quản** to interrupt QA and show the same page
-in its own Electron window. This removes temporary network overrides. Close
-that window when done to release the temporary session.
+reloading the target. Choose **Tiếp quản** to pause at a step boundary
+and show the same page with its temporary network overrides. Choose
+**Trả quyền cho Crew** to resume. See [ADR-059](ADR-059-native-preview-controls.md)
+for timing and baseline rules.
 
 ### Example
 

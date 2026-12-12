@@ -73,7 +73,7 @@ struct McpPreviewWorkspaceRequest {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct McpPreviewTargetRequest {
     #[schemars(
-        description = "Element ref from preview_snapshot (e.g. 'e4') or CSS selector (e.g. 'button[type=submit]')"
+        description = "Element ref from preview_snapshot (e.g. 'e4') or CSS, role=button|Save, label=Email, text=Save, iframe >>> button, my-host >>> button"
     )]
     target: String,
     #[schemars(description = "Optional workspace ID")]
@@ -256,6 +256,22 @@ impl McpServer {
 
 #[tool_router(router = preview_tools_router, vis = "pub(super)")]
 impl McpServer {
+    #[tool(
+        description = "Native Preview forms, dialog, files, metrics, accessibility, storage and desktop tabs. Targets accept CSS, role=button|Save, text=Save, label=Email and iframe or open shadow paths like iframe >>> my-form >>> label=Email. Use dialog before triggering. Storage writes only qa_ keys on loopback. Never provide secrets."
+    )]
+    async fn preview_control(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(req): rmcp::handler::server::wrapper::Parameters<
+            api_types::browser_qa::PreviewControl,
+        >,
+    ) -> ToolCallResult {
+        self.call_preview_rpc(
+            req.workspace_id,
+            serde_json::json!({"action":"control","operation":req.operation}),
+        )
+        .await
+    }
+
     #[tool(
         description = "Run isolated browser QA in disposable Chromium tabs on synthetic loopback apps. Use mode auto for a single interactive case, visible for live debugging on desktop, headless for unattended QA. End each case with wait_for. Use viewports for a single case at up to three sizes. Set record=true only for non-sensitive synthetic data. Pass replay_id with optional max_diff_percent to rerun. Returns status, HTML report and PNG evidence. Never use on live data. Omit review_goal unless owner authorized HiveRouter review."
     )]
@@ -545,7 +561,7 @@ impl McpServer {
         self.call_preview_rpc(req.workspace_id, payload).await
     }
     #[tool(
-        description = "List recent CDP requests including successes, status, timing and WebSocket frame metadata. Pass request_id for local JSON request/response details. clear resets history."
+        description = "List recent CDP requests including successes, status, timing and WebSocket frame metadata. Pass request_id for same-origin local JSON request/response details, or socket_id as request_id for recent redacted local JSON frames. clear resets history."
     )]
     async fn preview_requests(
         &self,

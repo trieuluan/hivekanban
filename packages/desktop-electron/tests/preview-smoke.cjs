@@ -203,21 +203,137 @@ if (!process.versions.electron) {
         assert.ok(live);
         const win = host.qaTabs.get(live.id).hiddenWindow;
         await read('window.testValue=42');
-        assert.ok(await host.takeOverQa(live.id));
-        await assert.rejects(qa('snapshot'), /took over/);
-        await qa('qa_close');
+        const gate = () => qa('qa_gate', { step: 2 });
+        assert.ok(await host.takeOverQa(live.id, 'pause'));
+        assert.equal((await gate()).paused, true);
+        assert.equal((await host.qaFrame(null, 0)).phase, 'paused');
+        assert.ok(await host.takeOverQa(live.id, 'take'));
+        assert.equal((await gate()).owner, true);
+        await assert.rejects(qa('snapshot'), /paused/);
         assert.equal(
           await win.webContents.executeJavaScript('window.testValue'),
           42
         );
-        win.destroy();
-        await qa('qa_close');
+        assert.ok(await host.takeOverQa(live.id, 'resume'));
+        assert.deepEqual(await gate(), {
+          paused: false,
+          owner: false,
+          assisted: true,
+        });
+        assert.equal(await read('window.testValue'), 42);
+        assert.equal(win.isVisible(), false);
+        win.webContents.debugger.detach();
+        assert.equal(await read('window.testValue'), 42);
+        const diagnostic = (kind, opts = {}) =>
+          qa('diagnostic', { operation: { kind, ...opts } });
+        assert.ok(
+          (await diagnostic('metrics')).metrics.some(
+            (m) => m.name === 'JSHeapUsedSize'
+          )
+        );
+        assert.ok((await diagnostic('accessibility')).nodes.length);
+        assert.ok((await diagnostic('trace')).data.startsWith('/9j/'));
+        await diagnostic('dialog', { accept: true, prompt: 'ok' });
+        assert.equal(await read("prompt('continue?')"), 'ok');
+        await read(`(async()=>{const frame=document.createElement('iframe');frame.id='fixture';
+          frame.srcdoc='<section></section>';const ready=new Promise(r=>frame.onload=()=>r(true));
+          document.body.prepend(frame);await ready;
+          frame.contentDocument.querySelector('section').attachShadow({mode:'open'}).innerHTML=
+            '<label>Choice<input type=checkbox></label><select><option>A</option><option>B</option></select><button onclick="this.textContent=123">Save</button>';return true})()`);
+        const path = '#fixture >>> section >>> ';
+        const inspect = (condition, target, expected) =>
+          read(
+            probe +
+              '(' +
+              JSON.stringify({ condition, target: path + target, expected }) +
+              ')'
+          );
+        await inspect('set_checked', 'label=Choice', true);
+        assert.equal((await inspect('checked', 'input')).ok, true);
+        await inspect('select', 'select', 'B');
+        assert.equal((await inspect('value', 'select', 'B')).ok, true);
+        await qa('click', { target: path + 'role=button|Save', probe });
+        assert.equal((await inspect('visible', 'text=123')).ok, true);
+        await read("document.querySelector('iframe').remove();true");
+        await read(
+          "document.body.innerHTML='<button id=late disabled>Go</button>'; setTimeout(()=>late.outerHTML='<button id=late onclick=window.clicked=true>Go</button>',120);true"
+        );
+        await qa('click', { target: '#late', probe });
+        assert.equal(await read('window.clicked'), true);
+        await read(
+          "document.body.insertAdjacentHTML('beforeend','<div id=overlay style=position:fixed;inset:0;background:black></div>');true"
+        );
+        await assert.rejects(
+          qa('click', { target: '#late', probe }),
+          /covered.*overlay/
+        );
+        await qa('open', { url: 'about:blank' });
+        await qa('mock_routes', {
+          origin,
+          start_path: '/chart',
+          routes: { '/api/trace': { source: 'fixture' } },
+        });
+        assert.equal(await read('window.initial'), 'fixture');
+        win.webContents.debugger.detach();
         await assert.rejects(qa('snapshot'), /closed/);
         await qa('qa_start');
         host.setUserTakeOver({ workspaceId: 'smoke', active: true });
         await assert.rejects(qa('snapshot'), /closed/);
         await assert.rejects(qa('qa_start'), /took over/);
         assert.equal(host.qaTabs.size, 0);
+        const { BrowserWindow } = require('electron');
+        const windows = new Map();
+        const mount = async (tabId) => {
+          const win = new BrowserWindow({ show: false });
+          windows.set(tabId, win);
+          await win.loadURL(origin);
+          await host.registerWebview({
+            workspaceId: 'smoke',
+            projectKey: 'test',
+            tabId,
+            webContentsId: win.webContents.id,
+          });
+        };
+        await mount('owner');
+        host.emitUiEvent = (event) => {
+          if (event.type !== 'manage_tab') return;
+          if (event.action === 'open') void mount(event.tabId);
+          if (event.action === 'close') windows.get(event.tabId).destroy();
+        };
+        const tabs = (kind, opts = {}) =>
+          rpc('tabs', { operation: { kind, ...opts } });
+        const { tab_id } = await tabs('new_tab', { url: origin });
+        assert.equal((await tabs('tabs')).length, 2);
+        await tabs('switch_tab', { tab_id: 'owner' });
+        assert.equal(
+          (await tabs('tabs')).find((t) => t.selected).tab_id,
+          'owner'
+        );
+        await assert.rejects(
+          tabs('close_tab', { tab_id: 'owner' }),
+          /extra tab/
+        );
+        await tabs('close_tab', { tab_id });
+        assert.ok(windows.get(tab_id).isDestroyed());
+        const tab = host.findSessionForWorkspace('smoke');
+        const wc = windows.get('owner').webContents;
+        tab.network.event(wc, 'Network.webSocketCreated', {
+          requestId: 'ws',
+          url: origin.replace('http', 'ws') + '/socket',
+        });
+        tab.network.event(wc, 'Network.webSocketFrameReceived', {
+          requestId: 'ws',
+          response: {
+            opcode: 1,
+            payloadData: JSON.stringify({ token: 'private', count: 3 }),
+          },
+        });
+        const detail = await rpc('requests', { request_id: 'ws' });
+        assert.deepEqual(detail.frames[0].body, {
+          token: '[redacted]',
+          count: 3,
+        });
+        windows.get('owner').destroy();
         console.log('Electron preview smoke passed');
       } finally {
         host.stop();

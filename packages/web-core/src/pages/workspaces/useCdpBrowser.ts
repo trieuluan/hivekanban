@@ -41,7 +41,10 @@ interface UseCdpBrowserOptions {
   iframeRef: RefObject<HTMLIFrameElement | null>;
 }
 
-export function useCdpBrowser({ workspaceId, iframeRef }: UseCdpBrowserOptions) {
+export function useCdpBrowser({
+  workspaceId,
+  iframeRef,
+}: UseCdpBrowserOptions) {
   const queryClient = useQueryClient();
   const wsRef = useRef<WebSocket | null>(null);
   const desktopBridge = getDesktopBridge();
@@ -78,6 +81,22 @@ export function useCdpBrowser({ workspaceId, iframeRef }: UseCdpBrowserOptions) 
       if (event.workspaceId && event.workspaceId !== workspaceId) return;
 
       switch (event.type) {
+        case 'qa_changed':
+        case 'close_active_tab':
+          // Handled by QaMonitor and AuxiliaryPaneContainer, respectively.
+          break;
+        case 'manage_tab': {
+          const store = useBrowserTabsStore.getState();
+          if (event.action === 'open')
+            store.createTab(workspaceId, event.url, {
+              tabId: event.tabId,
+              agentControlled: true,
+            });
+          else if (event.action === 'switch')
+            store.setActiveTab(workspaceId, event.tabId);
+          else store.closeTab(workspaceId, event.tabId);
+          break;
+        }
         case 'open_tab': {
           const uiStore = useUiPreferencesStore.getState();
           const tabsStore = useBrowserTabsStore.getState();
@@ -163,7 +182,9 @@ export function useCdpBrowser({ workspaceId, iframeRef }: UseCdpBrowserOptions) 
           if (disposed) return;
           setConnected(true);
           if (!getDesktopBridge()) {
-            ws.send(JSON.stringify({ type: 'set_engine_mode', mode: 'iframe' }));
+            ws.send(
+              JSON.stringify({ type: 'set_engine_mode', mode: 'iframe' })
+            );
           }
         };
 

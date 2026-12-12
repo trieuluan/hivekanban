@@ -5,6 +5,8 @@ import {
   CaretRightIcon,
   CursorClickIcon,
   HandPalmIcon,
+  PauseIcon,
+  PlayIcon,
   MinusIcon,
   PlusIcon,
 } from '@phosphor-icons/react';
@@ -55,7 +57,11 @@ export function QaMonitor({ workspaceId }: { workspaceId: string | null }) {
   }, [workspaceId, index, collapsed]);
 
   if (!frame) return null;
-  const { cursor, width, height } = frame;
+  const { cursor, width, height, phase } = frame;
+  const suspended = phase === 'paused' || phase === 'owner';
+  const busy = phase === 'finishing' || phase === 'pending';
+  const control = (action: 'take' | 'pause' | 'resume') =>
+    void getDesktopBridge()?.takeOverQa(frame.id, action);
   const ratio = width / height;
   const size = large ? 'min(80vw, 1120px)' : 'min(42vw, 540px)';
   return (
@@ -66,7 +72,7 @@ export function QaMonitor({ workspaceId }: { workspaceId: string | null }) {
     >
       <header className="flex items-center gap-2 bg-secondary p-2 text-base text-high">
         <span className="size-2 shrink-0 rounded-full bg-brand animate-pulse" />
-        <strong>QA</strong>
+        <strong>QA {frame.step}</strong>
         <span className="min-w-0 flex-1 truncate" title={frame.name}>
           {frame.name}
         </span>
@@ -141,14 +147,32 @@ export function QaMonitor({ workspaceId }: { workspaceId: string | null }) {
               {width} × {height}
             </span>
             <span className="flex-1 truncate text-brand">{cursor?.label}</span>
+            {phase !== 'owner' && (
+              <button
+                type="button"
+                disabled={busy}
+                className="rounded-md p-1 text-high hover:text-brand"
+                aria-label={suspended ? 'Tiếp tục' : 'Tạm dừng'}
+                onClick={() => control(suspended ? 'resume' : 'pause')}
+              >
+                {suspended ? <PlayIcon size={16} /> : <PauseIcon size={16} />}
+              </button>
+            )}
             <button
               type="button"
-              title="Dừng QA và mở phiên này trong cửa sổ riêng"
-              className="flex items-center gap-1 rounded-md bg-brand px-2 py-1 text-white"
-              onClick={() => void getDesktopBridge()?.takeOverQa(frame.id)}
+              disabled={busy}
+              title="Tạm dừng giữa các bước. Có tối đa 60 giây để trả quyền."
+              className="flex items-center gap-1 rounded-md bg-brand px-2 py-1 text-white disabled:opacity-60"
+              onClick={() => control(phase === 'owner' ? 'resume' : 'take')}
             >
               <HandPalmIcon size={14} />
-              Tiếp quản
+              {phase === 'owner'
+                ? 'Trả quyền cho Crew'
+                : phase === 'pending'
+                  ? 'Đang dừng…'
+                  : phase === 'finishing'
+                    ? 'Đang lưu'
+                    : 'Tiếp quản'}
             </button>
           </footer>
         </>

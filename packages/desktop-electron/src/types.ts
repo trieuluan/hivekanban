@@ -18,6 +18,8 @@ export interface SetTakeOverPayload {
 }
 
 export interface QaFrame {
+  phase: 'running' | 'paused' | 'pending' | 'owner' | 'finishing';
+  step?: number;
   id: string;
   name: string;
   width: number;
@@ -28,6 +30,13 @@ export interface QaFrame {
 }
 
 export type ElectronBrowserUiEvent =
+  | {
+      type: 'manage_tab';
+      action: 'switch' | 'open' | 'close';
+      tabId: string;
+      workspaceId: string;
+      url?: string;
+    }
   | { type: 'qa_changed'; workspaceId: string }
   | {
       type: 'open_tab';
@@ -87,7 +96,10 @@ export interface DesktopBridge {
     workspaceId: string | null,
     index: number
   ) => Promise<QaFrame | null>;
-  takeOverQa: (id: string) => Promise<boolean>;
+  takeOverQa: (
+    id: string,
+    action?: 'take' | 'pause' | 'resume'
+  ) => Promise<boolean>;
   registerWebview: (payload: RegisterWebviewPayload) => Promise<void>;
   unregisterWebview: (payload: UnregisterWebviewPayload) => Promise<void>;
   openWebviewDevTools: (webContentsId: number) => Promise<void>;

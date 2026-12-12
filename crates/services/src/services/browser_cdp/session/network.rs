@@ -4,6 +4,7 @@ use crate::services::browser_cdp::automation::{Routes, local_origin, validate_ro
 #[derive(Default)]
 pub(super) struct Network {
     log: VecDeque<Value>,
+    frames: VecDeque<Value>,
     routes: Routes,
     origin: String,
     generation: u64,
@@ -33,7 +34,37 @@ impl Network {
                     "has_body":p["request"]["hasPostData"]==true
                 }));
             }
+            "Network.webSocketCreated" => {
+                if let Ok(mut url) = url::Url::parse(p["url"].as_str().unwrap_or_default()) {
+                    let scheme = if url.scheme() == "wss" {
+                        "https"
+                    } else {
+                        "http"
+                    };
+                    let _ = url.set_scheme(scheme);
+                    self.push(json!({"request_id":id,"origin":url.origin().ascii_serialization(),"path":url.path(),"socket":true}));
+                }
+            }
             "Network.webSocketFrameReceived" | "Network.webSocketFrameSent" => {
+                if p["response"]["opcode"] == 1
+                    && p["response"]["payloadData"]
+                        .as_str()
+                        .is_some_and(|s| s.len() <= 4096)
+                    && self.log.iter().any(|e| {
+                        e["request_id"] == *id
+                            && e["socket"] == true
+                            && local_origin(e["origin"].as_str().unwrap_or_default()).is_ok()
+                    })
+                {
+                    let body = json_body(&p["response"]["payloadData"]);
+                    if body.is_object() || body.is_array() {
+                        if self.frames.len() >= 20 {
+                            self.frames.pop_front();
+                        }
+                        self.frames
+                            .push_back(json!({"socket_id":id,"event":method,"body":body}));
+                    }
+                }
                 self.push(json!({"socket_id":id,"event":method,"timestamp":p["timestamp"],"size":p["response"]["payloadData"].as_str().map(str::len)}));
             }
             "Network.responseReceived" | "Network.loadingFailed" | "Network.loadingFinished" => {
@@ -42,8 +73,12 @@ impl Network {
                 };
                 if method == "Network.responseReceived" {
                     entry["status"] = p["response"]["status"].clone();
+                    entry["protocol"] = p["response"]["protocol"].clone();
+                    entry["cached"] = p["response"]["fromDiskCache"].clone();
+                    entry["timing"] = p["response"]["timing"].clone();
                     entry["mime"] = p["response"]["mimeType"].clone();
                 } else {
+                    entry["encoded_bytes"] = p["encodedDataLength"].clone();
                     entry["duration_ms"] = json!(
                         ((p["timestamp"].as_f64().unwrap_or_default()
                             - entry["timestamp"].as_f64().unwrap_or_default())
@@ -103,7 +138,7 @@ impl Network {
 }
 
 impl WorkspaceBrowserSession {
-    async fn command(&self, method: &str, params: Value) -> Result<Value> {
+    pub(super) async fn command(&self, method: &str, params: Value) -> Result<Value> {
         self.browser
             .transport
             .call(Some(&self.session_id), method, params)
@@ -130,6 +165,7 @@ impl WorkspaceBrowserSession {
             let out = json!({"requests":qa.log,"mock_paths":qa.routes.keys().collect::<Vec<_>>()});
             if clear {
                 qa.log.clear();
+                qa.frames.clear();
             }
             return Ok(out);
         };
@@ -140,6 +176,14 @@ impl WorkspaceBrowserSession {
             .find(|e| e["request_id"] == id)
             .cloned()
             .context("Unknown request_id")?;
+        if entry["socket"] == true {
+            entry["frames"] = json!(
+                qa.frames
+                    .iter()
+                    .filter(|v| v["socket_id"] == id)
+                    .collect::<Vec<_>>()
+            );
+        }
         drop(qa);
         let current = self.eval_js("location.origin").await?;
         anyhow::ensure!(
@@ -256,6 +300,7 @@ impl WorkspaceBrowserSession {
         Ok(())
     }
     pub async fn reset_routes(&self) -> Result<()> {
+        self.dialog.lock().await.take();
         let mut qa = self.qa.lock().await;
         self.reset_locked(&mut qa).await
     }
@@ -332,6 +377,13 @@ mod tests {
             routes,
             ..Default::default()
         };
+        qa.record(
+            "Network.webSocketCreated",
+            &json!({"requestId":"socket","url":"ws://localhost:1234/chat?token=secret"}),
+        );
+        qa.record("Network.webSocketFrameReceived",&json!({"requestId":"socket","response":{"opcode":1,"payloadData":r#"{"token":"secret","n":4}"#}}));
+        assert_eq!(qa.frames[0]["body"], json!({"token":"[redacted]","n":4}));
+        assert!(!json!(qa.log).to_string().contains("secret"));
         for (method, url) in [
             ("POST", "http://localhost:1234/api/trace"),
             ("GET", "http://localhost:1234/api/other"),

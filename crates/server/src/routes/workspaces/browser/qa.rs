@@ -143,7 +143,78 @@ impl Tab<'_> {
         }
     }
 
-    async fn execute(&self, case: &QaCase) -> Result<Value, ApiError> {
+    // Only the gate is idempotent. Never retry an input after a lost reply.
+    async fn gate(&self, step: usize, done: bool, paused: &AtomicU64) -> Result<bool, ApiError> {
+        if self.chrome.is_some() || self.mode == QaMode::Headless {
+            return Ok(false);
+        }
+        let mut assisted = false;
+        let mut retries = 0;
+        loop {
+            let reply = electron_host_bridge()
+                .call_rpc(
+                    self.workspace,
+                    self.project,
+                    json!({"action":"qa_gate","qa_id":self.id,"step":step,"done":done}),
+                )
+                .await;
+            match reply {
+                Ok(v) if v["paused"] == false => return Ok(assisted || v["assisted"] == true),
+                Ok(v) if v["paused"] == true => {
+                    assisted |= v["owner"] == true;
+                    if paused.fetch_add(200, Ordering::SeqCst) >= 60000 {
+                        return Err(invalid("Owner pause exceeded 60 seconds"));
+                    }
+                }
+                Err(e)
+                    if retries < 15
+                        && (e.contains("disconnected") || e.contains("not connected")) =>
+                {
+                    retries += 1;
+                }
+                Err(e) => return Err(invalid(e)),
+                _ => return Err(invalid("Desktop needs an update to support QA handoff")),
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    async fn trace(&self, index: usize) -> Result<String, ApiError> {
+        let op = json!({"kind":"trace"});
+        let result = if let Some(tab) = &self.chrome {
+            tab.session.diagnostic(op).await.map_err(invalid)?
+        } else {
+            electron_host_bridge()
+                .call_rpc(
+                    self.workspace,
+                    self.project,
+                    json!({"action":"diagnostic","operation":op,"qa_id":self.id}),
+                )
+                .await
+                .map_err(invalid)?
+        };
+        let data = result["data"]
+            .as_str()
+            .filter(|v| v.len() <= 1048576)
+            .ok_or_else(|| invalid("Trace frame too large"))?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(invalid)?;
+        let dir = utils::path::artifacts_dir()?
+            .join(self.issue.unwrap_or(self.workspace).to_string())
+            .join(self.workspace.to_string());
+        tokio::fs::create_dir_all(&dir).await?;
+        let name = format!("qa-{}-step-{index}.jpg", self.id);
+        tokio::fs::write(dir.join(&name), bytes).await?;
+        Ok(name)
+    }
+
+    async fn execute(
+        &self,
+        case: &QaCase,
+        record: bool,
+        paused: &AtomicU64,
+    ) -> Result<Value, ApiError> {
         use BrowserRpcRequest::*;
         if self.chrome.is_none() {
             let handshake = electron_host_bridge()
@@ -184,9 +255,24 @@ impl Tab<'_> {
         }
         let origin = automation::local_origin(&case.url).map_err(invalid)?;
         let mut report = json!({"status":"PASS","steps_completed":0,"checks":[]});
+        let mut assisted = false;
+        let mut timeline = Vec::new();
         for (i, step) in case.steps.iter().enumerate() {
+            assisted |= self.gate(i + 1, false, paused).await?;
+            let start = std::time::Instant::now();
             self.check_origin(&origin).await?;
             let result = self.send(command(step)?).await;
+            let mut event = json!({"action":json!(step)["action"],"elapsed_ms":start.elapsed().as_millis(),"ok":result.is_ok()});
+            if matches!(&result,Ok(BrowserRpcResponse::Eval{value}) if value["simulated"]==true) {
+                event["simulated"] = json!(true);
+            }
+            if record && !matches!(step, QaStep::Dialog { .. }) {
+                match self.trace(i + 1).await {
+                    Ok(frame) => event["frame"] = json!(frame),
+                    Err(_) => event["frame_unavailable"] = json!(true),
+                }
+            }
+            timeline.push(event);
             if let Err(e) = result {
                 let reason = e.to_string();
                 report["status"] = json!(if matches!(step, QaStep::WaitFor { .. })
@@ -210,6 +296,14 @@ impl Tab<'_> {
                     .push(json!({"step":i+1,"condition":condition}));
             }
             report["steps_completed"] = json!(i + 1);
+        }
+        assisted |= self.gate(timeline.len(), true, paused).await?;
+        report["timeline"] = json!(timeline);
+        report["assisted"] = json!(assisted);
+        if assisted && report["status"] == "PASS" {
+            report["status"] = json!("BLOCKED");
+            report["reason"] =
+                json!("Owner intervened. Rerun unattended before accepting the baseline.");
         }
         self.check_origin(&origin).await?;
         if let BrowserRpcResponse::Console { entries } = self.send(Console { clear: false }).await?
@@ -337,6 +431,7 @@ pub(super) async fn run(
     let mut reports = Vec::new();
     let mut interrupted = false;
     for case in &plan.cases {
+        let paused = AtomicU64::new(0);
         let task = async {
             let chrome = if desktop {
                 None
@@ -357,7 +452,7 @@ pub(super) async fn run(
                 chrome,
                 mode,
             };
-            tab.execute(case).await
+            tab.execute(case, plan.record, &paused).await
         };
         let cancelled = async {
             while let Ok(other) = resets.recv().await {
@@ -366,7 +461,16 @@ pub(super) async fn run(
                 }
             }
         };
-        let timeout = tokio::time::timeout(Duration::from_secs(25), task);
+        let timeout = async {
+            let started = tokio::time::Instant::now();
+            loop {
+                let deadline = 25000 + paused.load(Ordering::SeqCst).min(60000);
+                tokio::time::sleep_until(started + Duration::from_millis(deadline)).await;
+                if deadline == 25000 + paused.load(Ordering::SeqCst).min(60000) {
+                    break;
+                }
+            }
+        };
         let outcome = tokio::select! {
             biased;
             _ = cancelled => {
@@ -374,15 +478,18 @@ pub(super) async fn run(
                 reports.push(json!({"status":"BLOCKED","reason":"Preview reset or taken over"}));
                 break;
             }
-            result = timeout => result.unwrap_or_else(|_|Err(invalid("QA case timeout"))),
+            _=timeout=>Err(invalid("QA case timeout")),
+            result=task=>result,
         };
         let report = outcome.unwrap_or_else(|e| {
             let reason = e.to_string().chars().take(500).collect::<String>();
             json!({"status":"BLOCKED","reason":reason})
         });
-        let taken_over = report["reason"]
-            .as_str()
-            .is_some_and(|s| s.contains("Owner took over QA session"));
+        let taken_over = report["reason"].as_str().is_some_and(|s| {
+            s.contains("Owner took over QA session")
+                || s.contains("Owner pause exceeded")
+                || s.contains("QA tab closed")
+        });
         reports.push(report);
         if taken_over {
             interrupted = true;
@@ -517,12 +624,96 @@ mod tests {
             mode: QaMode::Headless,
             chrome: Some(manager.isolated_tab(workspace, &project).await.unwrap()),
         };
-        let report = tab.execute(case).await.unwrap();
+        let report = tab.execute(case, true, &AtomicU64::new(0)).await.unwrap();
         assert_eq!(report["status"], "PASS", "{report}");
         assert_eq!(report["mock_hits"], 1);
         assert_eq!(owner.eval_js("localStorage.owner").await.unwrap(), "mine");
         let png = std::path::Path::new(report["png"].as_str().unwrap());
         assert!(std::fs::read(png).unwrap().starts_with(b"\x89PNG"));
+        for item in report["timeline"].as_array().unwrap() {
+            let path = png.parent().unwrap().join(item["frame"].as_str().unwrap());
+            assert!(std::fs::read(&path).unwrap().starts_with(&[255, 216]));
+            std::fs::remove_file(path).unwrap();
+        }
+        let session = &tab.chrome.as_ref().unwrap().session;
+        session.reset_routes().await.unwrap();
+        session.eval_js(r#"document.body.innerHTML='<input type=file id=file><a id=link href="/">download</a><select><option>A</option><option>B</option></select><input type=radio id=r>';true"#).await.unwrap();
+        async fn action(tab: &Tab<'_>, value: Value) -> Value {
+            let op: BrowserOperation = serde_json::from_value(value).unwrap();
+            let reply = tab
+                .send(prepare_preview(BrowserRpcRequest::Control { operation: op }).unwrap())
+                .await
+                .unwrap();
+            json!(reply)["value"].clone()
+        }
+        assert!(action(&tab, json!({"kind":"metrics"})).await["JSHeapUsedSize"].is_number());
+        assert!(
+            action(&tab, json!({"kind":"accessibility"})).await["nodes"]
+                .as_array()
+                .unwrap()
+                .len()
+                > 1
+        );
+        action(
+            &tab,
+            json!({"kind":"upload","target":"#file","name":"test.txt","text":"hello"}),
+        )
+        .await;
+        assert_eq!(
+            session
+                .eval_js("document.querySelector('#file').files[0].text()")
+                .await
+                .unwrap(),
+            "hello"
+        );
+        let file = action(&tab, json!({"kind":"download","target":"#link"})).await;
+        assert!(file["bytes"].as_u64().unwrap() > 0);
+        std::fs::remove_file(file["path"].as_str().unwrap()).unwrap();
+        action(
+            &tab,
+            json!({"kind":"set_checked","target":"#r","checked":true}),
+        )
+        .await;
+        action(&tab, json!({"kind":"select","target":"select","value":"B"})).await;
+        assert_eq!(
+            session
+                .eval_js(
+                    "[document.querySelector('#r').checked,document.querySelector('select').value]"
+                )
+                .await
+                .unwrap(),
+            json!([true, "B"])
+        );
+        for area in ["cookie", "local", "session"] {
+            action(
+                &tab,
+                json!({"kind":"storage","area":area,"key":"qa_test","value":"foo"}),
+            )
+            .await;
+            assert!(
+                action(&tab, json!({"kind":"storage","area":area})).await["keys"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("qa_test"))
+            );
+            action(
+                &tab,
+                json!({"kind":"storage","area":area,"key":"qa_test","remove":true}),
+            )
+            .await;
+        }
+        action(
+            &tab,
+            json!({"kind":"dialog","accept":true,"prompt":"reply"}),
+        )
+        .await;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(4), session.eval_js("prompt('hello')"))
+                .await
+                .unwrap()
+                .unwrap(),
+            "reply"
+        );
         std::fs::remove_file(png).unwrap();
         std::fs::remove_dir(png.parent().unwrap()).unwrap();
         std::fs::remove_dir(png.parent().unwrap().parent().unwrap()).unwrap();

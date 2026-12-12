@@ -64,6 +64,18 @@ pub struct QaCase {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum QaStep {
+    Select {
+        target: String,
+        value: String,
+    },
+    SetChecked {
+        target: String,
+        checked: bool,
+    },
+    Dialog {
+        accept: bool,
+        prompt: Option<String>,
+    },
     Click {
         target: String,
     },
@@ -98,4 +110,66 @@ pub enum QaStep {
         expected: Option<String>,
         timeout_ms: Option<u64>,
     },
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct PreviewControl {
+    #[serde(skip_serializing)]
+    pub workspace_id: Option<Uuid>,
+    pub operation: BrowserOperation,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BrowserOperation {
+    Select {
+        target: String,
+        value: String,
+    },
+    SetChecked {
+        target: String,
+        checked: bool,
+    },
+    /// Attach a small synthetic text file on a loopback app.
+    Upload {
+        target: String,
+        name: String,
+        text: String,
+    },
+    /// Save a same-origin loopback link (up to 1 MiB) as a binary artifact.
+    Download {
+        target: String,
+    },
+    /// Arm the next native alert/confirm/prompt for 10 seconds before clicking.
+    Dialog {
+        accept: bool,
+        prompt: Option<String>,
+    },
+    Metrics,
+    Accessibility,
+    /// Inspect key names or set/delete one qa_ prefixed key on a loopback app.
+    Storage {
+        area: StorageArea,
+        key: Option<String>,
+        value: Option<String>,
+        remove: Option<bool>,
+    },
+    Tabs,
+    NewTab {
+        url: String,
+    },
+    SwitchTab {
+        tab_id: String,
+    },
+    CloseTab {
+        tab_id: String,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageArea {
+    Local,
+    Session,
+    Cookie,
 }

@@ -503,6 +503,7 @@ struct SessionInnerState {
 
 pub struct WorkspaceBrowserSession {
     qa: Mutex<network::Network>,
+    dialog: Mutex<Option<(Instant, Value)>>,
     workspace_id: Uuid,
     project_key: String,
     browser: Arc<ProjectBrowser>,
@@ -619,6 +620,7 @@ impl WorkspaceBrowserSession {
 
         let session = Arc::new(Self {
             qa: Mutex::default(),
+            dialog: Mutex::default(),
             workspace_id,
             project_key,
             browser,
@@ -648,7 +650,46 @@ impl WorkspaceBrowserSession {
         self.browser.is_healthy().await
     }
 
+    pub async fn diagnostic(&self, op: Value) -> Result<Value> {
+        match op["kind"].as_str() {
+            Some("trace") => {
+                self.command(
+                    "Page.captureScreenshot",
+                    json!({"format":"jpeg","quality":42,"captureBeyondViewport":false}),
+                )
+                .await
+            }
+            Some("metrics") => {
+                self.command("Performance.enable", json!({})).await?;
+                self.command("Performance.getMetrics", json!({})).await
+            }
+            Some("accessibility") => {
+                self.command("Accessibility.getFullAXTree", json!({"depth":8}))
+                    .await
+            }
+            Some("dialog") => {
+                *self.dialog.lock().await = Some((
+                    Instant::now(),
+                    json!({"accept":op["accept"],"promptText":op["prompt"].as_str().unwrap_or_default()}),
+                ));
+                Ok(json!({"armed_ms":10000}))
+            }
+            _ => Err(anyhow!("Invalid diagnostic")),
+        }
+    }
+
     async fn handle_cdp_event(&self, method: &str, params: Value) {
+        if method == "Page.javascriptDialogOpening"
+            && let Some((at, reply)) = self.dialog.lock().await.take()
+            && at.elapsed() < Duration::from_secs(10)
+            && !self.state.read().await.user_took_over
+            && matches!(
+                params["type"].as_str(),
+                Some("alert" | "prompt" | "confirm")
+            )
+        {
+            let _ = self.command("Page.handleJavaScriptDialog", reply).await;
+        }
         if method.starts_with("Network.") || method == "Fetch.requestPaused" {
             self.network_event(method, &params).await;
         }

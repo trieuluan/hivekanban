@@ -35,7 +35,8 @@ const bridge: DesktopBridge = {
   openExternal: (url) => ipcRenderer.invoke('desktop:open-external', url),
   qaFrame: (workspaceId, index) =>
     ipcRenderer.invoke('browser:qa-frame', workspaceId, index),
-  takeOverQa: (id) => ipcRenderer.invoke('browser:qa-takeover', id),
+  takeOverQa: (id, action) =>
+    ipcRenderer.invoke('browser:qa-takeover', id, action),
   registerWebview: (payload: RegisterWebviewPayload) =>
     ipcRenderer.invoke('browser:register-webview', payload),
   unregisterWebview: (payload: UnregisterWebviewPayload) =>

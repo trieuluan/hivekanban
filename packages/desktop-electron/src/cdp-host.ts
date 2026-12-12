@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { PreviewNetwork, type NetworkRequest } from './preview-network';
 import { BrowserWindow, webContents, type WebContents } from 'electron';
 import WebSocket from 'ws';
@@ -82,9 +83,18 @@ interface TabSession {
   agentActive: boolean;
   userTookOver: boolean;
   awaitingSignIn: boolean;
+  dialog?: boolean;
   debuggerAttached: boolean;
   agentHoldTimer?: NodeJS.Timeout;
-  qa?: { mode: 'visible' | 'auto' | 'headless'; name: string; ready: boolean };
+  qa?: {
+    mode: 'visible' | 'auto' | 'headless';
+    name: string;
+    ready: boolean;
+    phase?: QaFrame['phase'];
+    step?: number;
+    assisted?: boolean;
+    pending?: 'pause' | 'take';
+  };
   cursor?: { x: number; y: number; label: string; time: number };
 }
 
@@ -95,7 +105,10 @@ type RpcEnvelope = {
   request: NetworkRequest & {
     steps?: Array<{ method: string; params: Record<string, unknown>; delay_ms: number }>;
     probe?: string;
+    operation?: { kind: string; accept?: boolean; prompt?: string; url?: string; tab_id?: string };
     qa_id?: string;
+    step?: number;
+    done?: boolean;
     name?: string;
     qa_mode?: 'visible' | 'auto' | 'headless';
     action: string;
@@ -236,7 +249,12 @@ export class CdpDebuggerHost {
 
     socket.on('close', () => {
       if (this.ws === socket) {
-        this.closeQaTabs();
+        // Keep isolated targets through a short transport reconnect. Never replay input.
+        const disconnected = new Set(this.qaTabs.keys());
+        setTimeout(() => {
+          if (this.ws?.readyState !== WebSocket.OPEN)
+            for (const key of disconnected) this.closeQaTabs(undefined, key);
+        }, 4500).unref();
         for (const session of this.tabs.values()) {
           const wc = webContents.fromId(session.webContentsId);
           if (wc) void session.network.reset(wc).catch(() => {});
@@ -392,6 +410,8 @@ export class CdpDebuggerHost {
       return {
         id,
         name: tab.qa!.name,
+        phase: tab.qa!.pending ? 'pending' : (tab.qa!.phase ?? 'running'),
+        step: tab.qa!.step,
         width: tab.viewportWidth,
         height: tab.viewportHeight,
         jpeg: data,
@@ -403,24 +423,37 @@ export class CdpDebuggerHost {
     }
   }
 
-  async takeOverQa(id: string): Promise<boolean> {
+  async takeOverQa(id: string, action: 'pause' | 'take' | 'resume' = 'take'): Promise<boolean> {
     const tab = this.qaTabs.get(id);
     const win = tab?.hiddenWindow;
+    const qa = tab?.qa;
     if (
-      !tab?.qa?.ready ||
-      tab.qa.mode === 'headless' ||
+      !tab ||
+      !qa?.ready ||
+      qa.mode === 'headless' ||
       tab.userTookOver ||
       !win ||
-      win.isDestroyed()
+      win.isDestroyed() ||
+      qa.phase === 'finishing'
     )
       return false;
-    tab.userTookOver = true;
+    if (action === 'resume') {
+      if (qa.phase === 'owner') win.hide();
+      qa.pending = undefined;
+      qa.phase = 'running';
+    } else if (action === 'take' || action === 'pause') {
+      qa.pending = action;
+    } else return false;
     this.emitUiEvent({ type: 'qa_changed', workspaceId: tab.workspaceId });
-    // Keep the same webContents. The owner closes this temporary window when done.
-    await tab.network.reset(win.webContents).catch(() => {});
-    if (win.isDestroyed()) return false;
-    win.show();
     return true;
+  }
+
+  private clearDialog(tab: TabSession) {
+    if (!tab.dialog) return;
+    tab.dialog = false;
+    const wc = webContents.fromId(tab.webContentsId);
+    if (wc && !wc.isDestroyed())
+      void wc.executeJavaScript('window.__hiveRestoreDialog?.()').catch(() => {});
   }
 
   private pointer(tab: TabSession, pt: { x: number; y: number }, label: string) {
@@ -442,6 +475,11 @@ export class CdpDebuggerHost {
   private closeQaTabs(workspaceId?: string, key?: string): void {
     for (const [id, tab] of this.qaTabs) {
       if ((workspaceId && tab.workspaceId !== workspaceId) || (key && key !== id)) continue;
+      if (tab.qa?.phase === 'owner' && !this.stopped) {
+        tab.userTookOver = true;
+        this.emitUiEvent({ type: 'qa_changed', workspaceId: tab.workspaceId });
+        continue;
+      }
       if (tab.userTookOver && !this.stopped) continue;
       this.qaTabs.delete(id);
       clearTimeout(tab.agentHoldTimer);
@@ -460,6 +498,7 @@ export class CdpDebuggerHost {
     for (const session of this.tabs.values()) {
       if (session.workspaceId !== payload.workspaceId) continue;
       if (payload.tabId && session.tabId !== payload.tabId) continue;
+      this.clearDialog(session);
       session.userTookOver = payload.active;
       const wc = webContents.fromId(session.webContentsId);
       if (payload.active && wc) void session.network.reset(wc).catch(() => {});
@@ -509,7 +548,7 @@ export class CdpDebuggerHost {
       }
       session.debuggerAttached = true;
 
-      wc.debugger.on('message', (_event, method, params) => {
+      const listener = (_event: Electron.Event, method: string, params: any) => {
         session.network.event(wc, method, params);
         if (method === 'Runtime.consoleAPICalled') {
           const args = Array.isArray(params?.args) ? params.args : [];
@@ -572,6 +611,21 @@ export class CdpDebuggerHost {
             timestamp_ms: Date.now(),
           });
         }
+      };
+      wc.debugger.on('message', listener);
+      wc.debugger.once('detach', () => {
+        session.debuggerAttached = false;
+        this.clearDialog(session);
+        wc.debugger.off('message', listener);
+        // Reattaching cannot restore interception before the page sends another request.
+        if (
+          session.qa &&
+          session.network.hasFixtures &&
+          !wc.isDestroyed() &&
+          [...this.qaTabs.values()].includes(session)
+        ) {
+          session.hiddenWindow?.destroy();
+        }
       });
 
       const withTimeout = <T>(p: Promise<T>, ms = 2500): Promise<T | undefined> =>
@@ -611,6 +665,10 @@ export class CdpDebuggerHost {
       session.networkErrors.shift();
     }
     this.emitAgentState(session);
+  }
+
+  workspaceForWebview(id: number) {
+    return [...this.tabs.values()].find((t) => t.webContentsId === id)?.workspaceId;
   }
 
   private findSessionForWorkspace(workspaceId: string): TabSession | null {
@@ -677,7 +735,7 @@ export class CdpDebuggerHost {
       win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       win.webContents.session.setPermissionRequestHandler((_wc, _perm, respond) => respond(false));
       win.webContents.session.on('will-download', (event) => event.preventDefault());
-      const expiry = setTimeout(() => this.closeQaTabs(workspaceId, qaKey), 45000);
+      const expiry = setTimeout(() => this.closeQaTabs(workspaceId, qaKey), 100000);
       win.once('closed', () => {
         clearTimeout(expiry);
         this.qaTabs.delete(qaKey);
@@ -901,6 +959,24 @@ export class CdpDebuggerHost {
       qa = this.qaTabs.get(key);
       if (!qa) throw new Error('QA tab closed or taken over');
       this.ensureNotTakenOver(qa);
+      if (request.action === 'qa_gate' && qa.qa) {
+        const state = qa.qa;
+        state.step = request.step;
+        if (state.pending) {
+          state.phase = state.pending === 'take' ? 'owner' : 'paused';
+          state.pending = undefined;
+          this.clearDialog(qa);
+          if (state.phase === 'owner') {
+            state.assisted = true;
+            qa.hiddenWindow?.show();
+          }
+          this.emitUiEvent({ type: 'qa_changed', workspaceId });
+        }
+        const paused = state.phase === 'paused' || state.phase === 'owner';
+        if (!paused && request.done) state.phase = 'finishing';
+        return { paused, owner: state.phase === 'owner', assisted: !!state.assisted };
+      }
+      if (qa.qa?.phase === 'owner' || qa.qa?.phase === 'paused') throw Error('QA paused');
     }
 
     if (request.action === 'finish_preview') {
@@ -908,10 +984,49 @@ export class CdpDebuggerHost {
       for (const session of this.tabs.values()) {
         if (session.workspaceId !== workspaceId) continue;
         const wc = webContents.fromId(session.webContentsId);
+        this.clearDialog(session);
         if (wc) await session.network.reset(wc);
       }
       return { ok: true };
     }
+    if (request.action === 'tabs') {
+      const op = request.operation!;
+      const tabs = [...this.tabs.values()].filter(
+        (t) => t.workspaceId === workspaceId && !t.isHiddenFallback
+      );
+      if (!tabs.length) throw Error('Open Workbench Preview first');
+      if (op.kind === 'tabs')
+        return tabs.map((tab) => ({
+          tab_id: tab.tabId,
+          title: webContents.fromId(tab.webContentsId)?.getTitle(),
+          selected: this.findSessionForWorkspace(workspaceId) === tab,
+        }));
+      if (tabs.some((t) => t.userTookOver)) throw Error('Owner controls Preview');
+      if (op.kind === 'new_tab') {
+        if (tabs.length >= 16) throw Error('Too many tabs');
+        const tabId = 'agent-' + randomUUID();
+        this.emitUiEvent({ type: 'manage_tab', action: 'open', workspaceId, tabId, url: op.url });
+        for (let i = 0; i < 80; i++) {
+          if (this.tabs.has(this.tabKey(workspaceId, tabId))) return { tab_id: tabId };
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        throw Error('Tab did not mount. List tabs before retrying.');
+      }
+      const tab = tabs.find((t) => t.tabId === op.tab_id);
+      if (!tab) throw Error('Unknown tab in this workspace');
+      if (op.kind === 'close_tab' && (!tab.tabId.startsWith('agent-') || tabs.length === 1))
+        throw Error('Can only close an extra tab opened by preview_control');
+      if (op.kind === 'switch_tab')
+        this.preferredTabByWorkspace.set(workspaceId, this.tabKey(workspaceId, tab.tabId));
+      this.emitUiEvent({
+        type: 'manage_tab',
+        action: op.kind === 'close_tab' ? 'close' : 'switch',
+        workspaceId,
+        tabId: tab.tabId,
+      });
+      return { tab_id: tab.tabId };
+    }
+
     if (request.action === 'state') {
       const existing = this.findSessionForWorkspace(workspaceId);
       if (!existing) {
@@ -989,6 +1104,49 @@ export class CdpDebuggerHost {
     await this.attachDebugger(session, wc);
 
     switch (request.action) {
+      case 'diagnostic': {
+        this.ensureNotTakenOver(session);
+        const op = request.operation!;
+        if (op.kind === 'trace')
+          return wc.debugger.sendCommand('Page.captureScreenshot', {
+            format: 'jpeg',
+            quality: 42,
+            captureBeyondViewport: false,
+          });
+        if (op.kind === 'metrics') {
+          await wc.debugger.sendCommand('Performance.enable');
+          return wc.debugger.sendCommand('Performance.getMetrics');
+        }
+        if (op.kind === 'accessibility')
+          return wc.debugger.sendCommand('Accessibility.getFullAXTree', { depth: 8 });
+        if (op.kind === 'dialog') {
+          // Electron rejects window.prompt before issuing a CDP dialog event.
+          const reply = JSON.stringify({ accept: !!op.accept, prompt: op.prompt ?? '' });
+          await wc.executeJavaScript(`(()=>{
+            window.__hiveRestoreDialog?.();
+            const reply=${reply}, original={}, handlers={};
+            const expires=Date.now()+10000;
+            const restore=()=>{
+              clearTimeout(timer);
+              for(const k of Object.keys(original))if(window[k]===handlers[k])window[k]=original[k];
+              if(window.__hiveRestoreDialog===restore) delete window.__hiveRestoreDialog;
+            };
+            const timer=setTimeout(restore,10000);
+            window.__hiveRestoreDialog=restore;
+            for(const k of ['alert','confirm','prompt']){
+              original[k]=window[k];
+              window[k]=handlers[k]=(...args)=>{
+                restore();
+                if(Date.now()>=expires)return original[k].apply(window,args);
+                return k==='alert'?undefined:k==='confirm'?reply.accept:reply.accept?reply.prompt:null;
+              };
+            }
+          })()`);
+          session.dialog = true;
+          return { armed_ms: 10000, simulated: true };
+        }
+        throw Error('Unsupported diagnostic');
+      }
       case 'resize': {
         this.ensureNotTakenOver(session);
         this.markAgentBusy(session, true);
