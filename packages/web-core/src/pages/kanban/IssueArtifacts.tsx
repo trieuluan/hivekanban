@@ -36,6 +36,7 @@ export type Artifact = {
 };
 
 const key = ['artifacts'];
+const artifactPageSize = 60;
 const previewLimit = 2 * 1024 * 1024;
 
 export function useArtifacts() {
@@ -251,6 +252,8 @@ export function IssueArtifacts({
   const [expandedOldGroups, setExpandedOldGroups] = useState<
     Record<string, boolean>
   >({});
+  const [limits, setLimits] = useState<Record<string, number>>({});
+  useEffect(() => setLimits({}), [issueId, searchQuery, typeFilter, sortOrder]);
   const [pruning, setPruning] = useState(false);
   const returnFocus = useRef<HTMLElement | null>(null);
 
@@ -501,6 +504,7 @@ export function IssueArtifacts({
         </div>
       )}
       {scopeGroups.map((group, groupIdx) => {
+        const limit = limits[group.id] ?? artifactPageSize;
         const isOld = groupIdx > 0;
         const isExpanded = !isOld || !!expandedOldGroups[group.id];
         return (
@@ -565,7 +569,7 @@ export function IssueArtifacts({
                     : 'divide-y divide-border overflow-hidden rounded-lg border border-border bg-panel/70'
                 )}
               >
-                {group.files.map((file) => {
+                {group.files.slice(0, limit).map((file) => {
                   const url = fileUrl(issueId, file.path);
                   const fileKind = previewKind(file);
                   const relTime = formatRelativeTime(file.created_at);
@@ -752,6 +756,22 @@ export function IssueArtifacts({
                   );
                 })}
               </div>
+            )}
+            {isExpanded && group.files.length > limit && (
+              <button
+                type="button"
+                className="w-full rounded-md border border-border py-2 text-xs text-normal hover:bg-panel"
+                onClick={() =>
+                  setLimits((current) => ({
+                    ...current,
+                    [group.id]: limit + artifactPageSize,
+                  }))
+                }
+              >
+                Xem thêm{' '}
+                {Math.min(artifactPageSize, group.files.length - limit)} tệp ·
+                Đã hiện {limit}/{group.files.length}
+              </button>
             )}
           </div>
         );

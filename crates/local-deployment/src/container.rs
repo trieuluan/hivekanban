@@ -275,6 +275,33 @@ fn inspect_progress_snapshot(
     )
 }
 
+// Detached tmux sessions survive backend restarts. Derive the scratch path
+// from the execution ID so re-adoption and cleanup need no persisted path.
+fn crew_temp_path(id: Uuid) -> PathBuf {
+    utils::path::get_hivekanban_home_dir()
+        .join("crew-tmp")
+        .join(id.to_string())
+}
+
+async fn create_crew_temp(path: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = tokio::fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder
+        .recursive(true)
+        .create(path.parent().unwrap())
+        .await?;
+    builder.recursive(false).create(path).await
+}
+
+async fn cleanup_crew_temp(id: Uuid) {
+    if let Err(error) = tokio::fs::remove_dir_all(crew_temp_path(id)).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%id, %error, "Could not clean up Crew temporary files");
+    }
+}
+
 impl LocalContainerService {
     /// ADR-028: when routing is on and 9router answers, point a Claude Code
     /// or Codex run at it through its environment and, unless a model was
@@ -1175,6 +1202,7 @@ impl LocalContainerService {
         // session that exited while a tool approval was pending) so the headed
         // bridge's blocked HTTP request returns promptly rather than timing out.
         self.approvals.cancel_for_execution_process(exec_id);
+        cleanup_crew_temp(exec_id).await;
         executors::plugins::cleanup_run_skills(&utils::assets::asset_dir(), &exec_id.to_string());
 
         if !ExecutionProcess::was_stopped(&db.pool, exec_id).await
@@ -3240,6 +3268,7 @@ impl ContainerService for LocalContainerService {
                     self.readopt_detached(&process, &cfg).await;
                     continue; // leave status = running
                 }
+                cleanup_crew_temp(process.id).await;
                 tracing::info!(
                     "Detached tmux session for execution {} is gone; marking completed",
                     process.id
@@ -3262,6 +3291,7 @@ impl ContainerService for LocalContainerService {
                 continue;
             }
 
+            cleanup_crew_temp(process.id).await;
             tracing::info!(
                 "Found orphaned execution process {} for session {}",
                 process.id,
@@ -3990,7 +4020,8 @@ impl ContainerService for LocalContainerService {
                 prompt.push_str(&attachments_block);
             }
         }
-        if artifact_issue.is_some() {
+        let has_crew_output = is_coding_agent_request && (!captain || artifact_issue.is_some());
+        if has_crew_output {
             let is_follow_up = matches!(
                 artifact_action.typ,
                 ExecutorActionType::CodingAgentFollowUpRequest(_)
@@ -4002,11 +4033,13 @@ impl ContainerService for LocalContainerService {
                 }
                 _ => None,
             };
-            if let Some(prompt) = prompt {
-                if !captain && !prompt.trim_start().starts_with('/') {
+            if let Some(prompt) = prompt
+                && !prompt.trim_start().starts_with('/')
+            {
+                if !captain {
                     prompt.push_str("\nBefore ending your turn, stop temporary verification servers and watchers you started. Preserve pre-existing services, managed previews and services the owner requested to keep running.");
                 }
-                prompt.push_str("\nFile output not committed to git must be written to $HIVEKANBAN_ARTIFACTS_DIR.");
+                prompt.push_str("\nKeep only deliverables, plans, mockups and their assets, reports and QA evidence in $HIVEKANBAN_ARTIFACTS_DIR. Use $HIVEKANBAN_TEMP_DIR for scratch scripts, caches, service logs and browser profiles (Chrome --user-data-dir=\"$HIVEKANBAN_TEMP_DIR/chrome\"). Stop temporary browsers before finishing. This scratch directory is removed when this execution ends.");
                 if is_follow_up {
                     prompt.push_str("\n$HIVEKANBAN_ARTIFACTS_DIR is shared across follow-up turns in this workspace: update existing artifact files in place and remove any obsolete files no longer in your final output set.");
                 }
@@ -4273,6 +4306,12 @@ impl ContainerService for LocalContainerService {
         })
         .await;
 
+        if has_crew_output {
+            let temp = crew_temp_path(execution_process.id);
+            create_crew_temp(&temp).await.map_err(|e| anyhow!(e))?;
+            env.insert("HIVEKANBAN_TEMP_DIR", temp.to_string_lossy());
+        }
+
         // Interactive (detached tmux) path: run the agent's TUI in a tmux
         // session instead of a headless child. The shared `start_execution`
         // wrapper still creates the MsgStore + turn and wires up `normalize_logs`
@@ -4288,7 +4327,7 @@ impl ContainerService for LocalContainerService {
                 }
                 _ => current_dir.clone(),
             };
-            return self
+            let result = self
                 .start_detached_tmux(
                     execution_process,
                     executor_action,
@@ -4298,6 +4337,15 @@ impl ContainerService for LocalContainerService {
                     env,
                 )
                 .await;
+            if result.is_err()
+                && !terminal::tmux_has_session(&interactive::tmux_session_name(
+                    execution_process.id,
+                ))
+                .await
+            {
+                cleanup_crew_temp(execution_process.id).await;
+            }
+            return result;
         }
 
         // Create the child and stream, add to execution tracker with timeout
@@ -4309,6 +4357,7 @@ impl ContainerService for LocalContainerService {
         let mut spawned = match spawned_res {
             Ok(Ok(child)) => child,
             Ok(Err(err)) => {
+                cleanup_crew_temp(execution_process.id).await;
                 executors::plugins::cleanup_run_skills(
                     &utils::assets::asset_dir(),
                     &execution_process.id.to_string(),
@@ -4316,6 +4365,7 @@ impl ContainerService for LocalContainerService {
                 return Err(err.into());
             }
             Err(_) => {
+                cleanup_crew_temp(execution_process.id).await;
                 executors::plugins::cleanup_run_skills(
                     &utils::assets::asset_dir(),
                     &execution_process.id.to_string(),
@@ -4331,6 +4381,7 @@ impl ContainerService for LocalContainerService {
             .await
         {
             let _ = command::kill_process_group(&mut spawned.child).await;
+            cleanup_crew_temp(execution_process.id).await;
             return Err(e);
         }
 
@@ -4404,6 +4455,8 @@ impl ContainerService for LocalContainerService {
             }
             if let Err(e) = terminal::tmux_kill_session(&handle.tmux_session).await {
                 tracing::warn!("Failed to kill tmux session {}: {}", handle.tmux_session, e);
+            } else {
+                cleanup_crew_temp(execution_process.id).await;
             }
             // Stop the tail/poller tasks promptly.
             handle.tail_handle.abort();
@@ -4484,6 +4537,7 @@ impl ContainerService for LocalContainerService {
             }
         }
         self.remove_child_from_store(&execution_process.id).await;
+        cleanup_crew_temp(execution_process.id).await;
 
         // Mark the process finished in the MsgStore and wait for DB persistence
         let db_stream_handle = self.take_db_stream_handle(&execution_process.id).await;
@@ -5559,5 +5613,30 @@ mod vibe_attachment_paths_tests {
             heartbeat,
             other_system
         ]));
+    }
+}
+
+#[cfg(test)]
+mod crew_temp_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn crew_temp_is_unique_and_cleanup_is_scoped() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let first = crew_temp_path(a);
+        let second = crew_temp_path(b);
+        assert!(!first.starts_with(utils::path::artifacts_dir().unwrap()));
+        create_crew_temp(&first).await.unwrap();
+        create_crew_temp(&second).await.unwrap();
+        assert!(create_crew_temp(&first).await.is_err());
+        tokio::fs::write(first.join("Local State"), b"test")
+            .await
+            .unwrap();
+        cleanup_crew_temp(a).await;
+        cleanup_crew_temp(a).await;
+        assert!(!first.exists());
+        assert!(second.is_dir());
+        cleanup_crew_temp(b).await;
     }
 }

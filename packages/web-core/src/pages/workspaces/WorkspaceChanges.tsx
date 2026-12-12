@@ -29,6 +29,7 @@ import {
 import type { AuxiliaryGitPillState } from '@vibe/ui/components/AuxiliaryPaneHeader';
 import type { Workspace, RepoWithTargetBranch } from 'shared/types';
 import type { Artifact } from '@/pages/kanban/IssueArtifacts';
+import { sourceHighlights } from './sourceHighlights';
 import { useDiffs, useDiffStats } from '@/shared/stores/useWorkspaceDiffStore';
 import { useWorkspacePanelState } from '@/shared/stores/useUiPreferencesStore';
 import {
@@ -342,7 +343,7 @@ function ChangesProvider({ workspace, repos, children }: Required<Props>) {
 
         {artifactFiles.length > 0 ? (
           <div className="space-y-0.5">
-            {artifactFiles.slice(0, 3).map((file) => {
+            {sourceHighlights(artifactFiles).map((file) => {
               const isImage = isImageFileOrMime(file.name, file.mime);
               return (
                 <button

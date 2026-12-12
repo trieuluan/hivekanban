@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeMap,
-    ffi::OsStr,
     path::{Component, Path, PathBuf},
 };
 
@@ -84,12 +83,46 @@ fn resolve(issue_dir: &Path, path: &str) -> Result<PathBuf, Error> {
     Ok(target)
 }
 
-const MAX_ARTIFACTS_COLLECTED: usize = 500;
-
-fn should_skip_artifact_dir(name: &OsStr) -> bool {
+// Only skip runtime trees. A file named Preferences, a .log report or a
+// directory named chrome may itself be a valid deliverable.
+fn should_skip_artifact_dir(dir: &Path) -> bool {
     matches!(
-        name.to_str(),
-        Some("node_modules" | "target" | "main-target" | ".git" | ".next" | "dist" | ".turbo")
+        dir.file_name().and_then(|n| n.to_str()),
+        Some(
+            "node_modules"
+                | "target"
+                | "main-target"
+                | ".git"
+                | ".next"
+                | "dist"
+                | ".turbo"
+                | ".cache"
+                | "__pycache__"
+                | ".pytest_cache"
+                | ".venv"
+        )
+    ) || (dir.join("Local State").is_file()
+        && (dir.join("Default").is_dir()
+            || dir.join("Last Version").is_file()
+            || dir.join("Variations").is_file()))
+        || (dir.join("Preferences").is_file()
+            && (dir.join("Secure Preferences").is_file() || dir.join("GPUCache").is_dir()))
+}
+
+fn skip_transient_file(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(|n| n.to_str()),
+        Some(
+            ".DS_Store"
+                | "Thumbs.db"
+                | "SingletonCookie"
+                | "SingletonLock"
+                | "SingletonSocket"
+                | "DevToolsActivePort"
+        )
+    ) || matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("crdownload" | "tmp" | "pyc")
     )
 }
 
@@ -99,23 +132,23 @@ fn collect(
     execution_id: Uuid,
     files: &mut Vec<Artifact>,
 ) -> Result<(), Error> {
-    if files.len() >= MAX_ARTIFACTS_COLLECTED {
-        return Ok(());
-    }
     for entry in std::fs::read_dir(dir).map_err(io_error)? {
-        if files.len() >= MAX_ARTIFACTS_COLLECTED {
-            break;
-        }
         let entry = entry.map_err(io_error)?;
         let kind = entry.file_type().map_err(io_error)?;
         if kind.is_dir() {
-            if should_skip_artifact_dir(&entry.file_name()) {
+            if should_skip_artifact_dir(&entry.path()) {
                 continue;
             }
             collect(issue_dir, &entry.path(), execution_id, files)?;
         } else if kind.is_file() {
-            let metadata = entry.metadata().map_err(io_error)?;
             let path = entry.path();
+            if skip_transient_file(&path) {
+                continue;
+            }
+            let metadata = match entry.metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                result => result.map_err(io_error)?,
+            };
             let relative = path
                 .strip_prefix(issue_dir)
                 .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
@@ -173,15 +206,24 @@ fn list(issue_dir: &Path) -> Result<Vec<Artifact>, Error> {
 async fn issue_list(
     AxumPath(issue_id): AxumPath<Uuid>,
 ) -> Result<Json<ApiResponse<Vec<Artifact>>>, Error> {
-    let files = list(
-        &utils::path::artifacts_dir()
-            .map_err(io_error)?
-            .join(issue_id.to_string()),
-    )?;
+    let dir = utils::path::artifacts_dir()
+        .map_err(io_error)?
+        .join(issue_id.to_string());
+    // Search, group counts and selection need the complete sorted metadata.
+    // The UI pages the rendered files within each execution.
+    let files = tokio::task::spawn_blocking(move || list(&dir))
+        .await
+        .map_err(|e| io_error(std::io::Error::other(e)))??;
     Ok(Json(ApiResponse::success(files)))
 }
 
 async fn global_list() -> Result<Json<ApiResponse<BTreeMap<Uuid, Vec<Artifact>>>>, Error> {
+    tokio::task::spawn_blocking(global_list_blocking)
+        .await
+        .map_err(|e| io_error(std::io::Error::other(e)))?
+}
+
+fn global_list_blocking() -> Result<Json<ApiResponse<BTreeMap<Uuid, Vec<Artifact>>>>, Error> {
     let root = utils::path::artifacts_dir().map_err(io_error)?;
     let mut issues = BTreeMap::new();
     match std::fs::read_dir(&root) {
@@ -531,6 +573,38 @@ mod tests {
         body::to_bytes,
         http::{Request, header},
     };
+
+    #[test]
+    fn artifacts_filter_profiles_without_losing_deliverables_after_500() {
+        let temp = tempfile::tempdir().unwrap();
+        let run = temp.path().join(Uuid::new_v4().to_string());
+        let profile = run.join("any-name");
+        std::fs::create_dir_all(profile.join("Default")).unwrap();
+        std::fs::write(profile.join("Local State"), b"{}").unwrap();
+        let chrome = run.join("chrome");
+        std::fs::create_dir_all(&chrome).unwrap();
+        std::fs::write(chrome.join("Preferences"), b"example").unwrap();
+        std::fs::write(run.join("pending.crdownload"), b"").unwrap();
+        for i in 0..501 {
+            std::fs::write(run.join(format!("{i}.png")), b"").unwrap();
+        }
+        let report = run.join("qa.md");
+        std::fs::File::create(&report)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10))
+            .unwrap();
+        let before = list(temp.path()).unwrap();
+        assert_eq!(before.len(), 503);
+        assert_eq!(before[0].name, "qa.md");
+        assert!(before.iter().any(|a| a.name == "Preferences"));
+        std::fs::write(profile.join("Default/Preferences"), b"{}").unwrap();
+        let after = list(temp.path()).unwrap();
+        assert_eq!(
+            serde_json::to_value(before).unwrap(),
+            serde_json::to_value(after).unwrap()
+        );
+        assert!(profile.join("Default/Preferences").is_file());
+    }
 
     #[test]
     fn artifact_responses_are_sandboxed_and_not_sniffed() {
