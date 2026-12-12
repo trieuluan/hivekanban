@@ -223,7 +223,187 @@ async fn global_list() -> Result<Json<ApiResponse<BTreeMap<Uuid, Vec<Artifact>>>
         .map_err(|e| io_error(std::io::Error::other(e)))?
 }
 
+#[derive(Serialize)]
+struct Summary {
+    issue_id: Uuid,
+    count: usize,
+    total: u64,
+    latest: DateTime<Utc>,
+    version: String,
+}
+
+fn summarize(issue_id: Uuid, files: &[Artifact]) -> Option<Summary> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let latest = files.first()?.created_at;
+    let mut hash = DefaultHasher::new();
+    let mut total = 0;
+    for file in files {
+        (&file.path, file.size, file.created_at).hash(&mut hash);
+        total += file.size;
+    }
+    Some(Summary {
+        issue_id,
+        count: files.len(),
+        total,
+        latest,
+        version: format!("{:x}", hash.finish()),
+    })
+}
+
+async fn summaries() -> Result<Json<ApiResponse<Vec<Summary>>>, Error> {
+    let data = tokio::task::spawn_blocking(|| scan(|id, files| summarize(id, &files)))
+        .await
+        .map_err(|e| io_error(std::io::Error::other(e)))??;
+    Ok(Json(ApiResponse::success(data.into_values().collect())))
+}
+
+// Resolve only the cards in the active filter. Reject stale selections even
+// if the number of files stayed the same.
+fn selection_snapshot(
+    root: &Path,
+    versions: BTreeMap<Uuid, String>,
+) -> Result<BTreeMap<Uuid, Vec<Artifact>>, Error> {
+    versions
+        .into_iter()
+        .map(|(id, version)| {
+            let files = list(&root.join(id.to_string()))?;
+            if !summarize(id, &files).is_some_and(|s| s.version == version) {
+                return Err((StatusCode::CONFLICT, "Artifacts changed".into()));
+            }
+            Ok((id, files))
+        })
+        .collect()
+}
+
+async fn selection(
+    Json(versions): Json<BTreeMap<Uuid, String>>,
+) -> Result<Json<ApiResponse<BTreeMap<Uuid, Vec<Artifact>>>>, Error> {
+    let root = utils::path::artifacts_dir().map_err(io_error)?;
+    let data = tokio::task::spawn_blocking(move || selection_snapshot(&root, versions))
+        .await
+        .map_err(|e| io_error(std::io::Error::other(e)))??;
+    Ok(Json(ApiResponse::success(data)))
+}
+
+#[derive(Deserialize)]
+struct SelectedFile {
+    issue_id: Uuid,
+    path: String,
+    size: u64,
+    created_at: DateTime<Utc>,
+}
+
+fn delete_selected(root: &Path, file: &SelectedFile) -> Result<(), Error> {
+    let dir = root.join(file.issue_id.to_string());
+    let path = resolve(&dir, &file.path)?;
+    let relative = Path::new(&file.path);
+    if relative.components().count() < 2
+        || relative
+            .iter()
+            .next()
+            .and_then(|run| run.to_str()?.parse::<Uuid>().ok())
+            .is_none()
+        || skip_transient_file(&path)
+        || relative
+            .ancestors()
+            .skip(1)
+            .take_while(|p| p.components().count() > 1)
+            .any(|p| should_skip_artifact_dir(&dir.join(p)))
+    {
+        return Err((StatusCode::BAD_REQUEST, "Invalid selection".into()));
+    }
+    let metadata = path.metadata().map_err(io_error)?;
+    if metadata.len() != file.size
+        || DateTime::<Utc>::from(
+            metadata
+                .modified()
+                .or_else(|_| metadata.created())
+                .map_err(io_error)?,
+        ) != file.created_at
+    {
+        return Err((StatusCode::CONFLICT, "Artifact changed".into()));
+    }
+    std::fs::remove_file(path).map_err(io_error)
+}
+
+async fn bulk_delete(
+    Json(files): Json<Vec<SelectedFile>>,
+) -> Result<Json<ApiResponse<Vec<usize>>>, Error> {
+    if files.is_empty() || files.len() > 100 {
+        return Err((StatusCode::BAD_REQUEST, "Expected 1–100 files".into()));
+    }
+    let root = utils::path::artifacts_dir().map_err(io_error)?;
+    let failed = tokio::task::spawn_blocking(move || {
+        files
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| delete_selected(&root, f).err().map(|_| i))
+            .collect()
+    })
+    .await
+    .map_err(|e| io_error(std::io::Error::other(e)))?;
+    Ok(Json(ApiResponse::success(failed)))
+}
+
+fn thumbnail(path: &Path) -> Option<Vec<u8>> {
+    use image::{ImageFormat, ImageReader, Limits};
+    if path.metadata().ok()?.len() > 32 * 1024 * 1024 {
+        return None;
+    }
+    let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    if !matches!(
+        reader.format(),
+        Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
+    ) {
+        return None;
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(12000);
+    limits.max_image_height = Some(12000);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?.thumbnail(420, 240);
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
+async fn preview_image(
+    AxumPath(issue_id): AxumPath<Uuid>,
+    Query(query): Query<ArtifactQuery>,
+) -> Result<Response, Error> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let dir = utils::path::artifacts_dir()
+        .map_err(io_error)?
+        .join(issue_id.to_string());
+    let path = query
+        .path
+        .ok_or((StatusCode::BAD_REQUEST, "Missing path".into()))?;
+    let permit = SLOTS.acquire().await.expect("static semaphore");
+    let data = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        thumbnail(&resolve(&dir, &path)?).ok_or((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Thumbnail unavailable".into(),
+        ))
+    })
+    .await
+    .map_err(|e| io_error(std::io::Error::other(e)))??;
+    Ok((
+        [
+            ("content-type", "image/png"),
+            ("cache-control", "private, max-age=3600"),
+        ],
+        data,
+    )
+        .into_response())
+}
+
 fn global_list_blocking() -> Result<Json<ApiResponse<BTreeMap<Uuid, Vec<Artifact>>>>, Error> {
+    Ok(Json(ApiResponse::success(scan(|_, files| Some(files))?)))
+}
+
+fn scan<T>(map: impl Fn(Uuid, Vec<Artifact>) -> Option<T>) -> Result<BTreeMap<Uuid, T>, Error> {
     let root = utils::path::artifacts_dir().map_err(io_error)?;
     let mut issues = BTreeMap::new();
     match std::fs::read_dir(&root) {
@@ -234,7 +414,9 @@ fn global_list_blocking() -> Result<Json<ApiResponse<BTreeMap<Uuid, Vec<Artifact
                     && let Ok(issue_id) = entry.file_name().to_string_lossy().parse()
                 {
                     let files = list(&entry.path())?;
-                    if !files.is_empty() {
+                    if !files.is_empty()
+                        && let Some(files) = map(issue_id, files)
+                    {
                         issues.insert(issue_id, files);
                     }
                 }
@@ -243,7 +425,7 @@ fn global_list_blocking() -> Result<Json<ApiResponse<BTreeMap<Uuid, Vec<Artifact
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(io_error(error)),
     }
-    Ok(Json(ApiResponse::success(issues)))
+    Ok(issues)
 }
 
 async fn file(
@@ -427,6 +609,10 @@ async fn delete(
 pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
         .route("/artifacts", get(global_list))
+        .route("/artifacts/summary", get(summaries))
+        .route("/artifacts/selection", axum::routing::post(selection))
+        .route("/artifacts/bulk-delete", axum::routing::post(bulk_delete))
+        .route("/issues/{issue_id}/artifacts/thumbnail", get(preview_image))
         .route(
             "/issues/{issue_id}/artifacts",
             get(issue_list).delete(delete),
@@ -573,6 +759,55 @@ mod tests {
         body::to_bytes,
         http::{Request, header},
     };
+
+    #[test]
+    fn selected_delete_checks_version_and_preserves_neighbors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let issue_id = Uuid::new_v4();
+        let dir = tmp.path().join(issue_id.to_string());
+        let run = dir.join(Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("a"), b"a").unwrap();
+        std::fs::write(run.join("b"), b"bb").unwrap();
+        let files = list(&dir).unwrap();
+        let s = summarize(issue_id, &files).unwrap();
+        assert_eq!((s.count, s.total), (2, 3));
+        let versions = BTreeMap::from([(issue_id, s.version.clone())]);
+        assert!(selection_snapshot(tmp.path(), versions.clone()).is_ok());
+        let f = &files[0];
+        let mut selected = SelectedFile {
+            issue_id,
+            path: f.path.clone(),
+            size: f.size,
+            created_at: f.created_at,
+        };
+        std::fs::write(dir.join(&f.path), b"changed").unwrap();
+        assert!(selection_snapshot(tmp.path(), versions).is_err());
+        assert!(delete_selected(tmp.path(), &selected).is_err());
+        assert_ne!(
+            s.version,
+            summarize(issue_id, &list(&dir).unwrap()).unwrap().version
+        );
+        selected.path = "../a".into();
+        assert!(delete_selected(tmp.path(), &selected).is_err());
+        let other = &files[1];
+        selected.path = other.path.clone();
+        selected.size = other.size;
+        selected.created_at = other.created_at;
+        delete_selected(tmp.path(), &selected).unwrap();
+        assert!(dir.join(&f.path).is_file());
+        assert!(!dir.join(&other.path).exists());
+    }
+
+    #[test]
+    fn thumbnail_is_bounded_and_original_is_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("test.png");
+        image::RgbImage::new(840, 480).save(&path).unwrap();
+        let thumb = image::load_from_memory(&thumbnail(&path).unwrap()).unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (420, 240));
+        assert_eq!(image::image_dimensions(path).unwrap(), (840, 480));
+    }
 
     #[test]
     fn artifacts_filter_profiles_without_losing_deliverables_after_500() {

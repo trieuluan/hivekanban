@@ -1,12 +1,13 @@
 import {
   Children,
   useCallback,
+  useMemo,
   useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
 } from 'react';
-import { useQueries, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueries, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { CaretLeft, CaretRight } from '@phosphor-icons/react';
 import type { Issue } from 'shared/remote-types';
@@ -18,11 +19,18 @@ import {
   type Artifact,
   previewKind,
   size,
-  useArtifacts,
 } from '@/pages/kanban/IssueArtifacts';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import { artifactGroups, executionGroups, type ArtifactFile } from './groups';
 
+import {
+  deleteBatches,
+  entries,
+  keyOf,
+  toggle,
+  type Entry,
+  type Picks,
+} from './bulk';
 function ExecutionFiles({
   children,
   view,
@@ -49,13 +57,21 @@ function ExecutionFiles({
     const element = rail.current;
     if (!element || view !== 'grid' || expanded) return;
     element.scrollLeft = savedPosition.current;
-    const update = () =>
-      setEdges({
+    const update = () => {
+      const next = {
         overflow: element.scrollWidth > element.clientWidth + 1,
         start: element.scrollLeft <= 1,
         end:
           element.scrollLeft + element.clientWidth >= element.scrollWidth - 1,
-      });
+      };
+      setEdges((prev) =>
+        prev.start === next.start &&
+        prev.end === next.end &&
+        prev.overflow === next.overflow
+          ? prev
+          : next
+      );
+    };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(element);
@@ -74,7 +90,7 @@ function ExecutionFiles({
             {headerLeft}
           </div>
         )}
-        <div className="-mx-base divide-y divide-border/70 border-t border-border/70 sm:-mx-double">
+        <div className="-mx-base divide-y divide-border/70 border-t border-border/70 sm:-mx-base">
           {children}
         </div>
       </div>
@@ -153,7 +169,50 @@ function ExecutionFiles({
   );
 }
 
+function Check({
+  items,
+  picks,
+  onToggle,
+  label,
+  disabled,
+  className = '',
+  range,
+}: {
+  items: Entry[];
+  picks: Picks;
+  onToggle: (items: Entry[], checked: boolean) => void;
+  label: string;
+  disabled: boolean;
+  className?: string;
+  range?: (checked: boolean, shift: boolean) => void;
+}) {
+  const count = items.filter((f) => picks.has(keyOf(f))).length;
+  return (
+    <input
+      type="checkbox"
+      ref={(el) => {
+        if (el) el.indeterminate = count > 0 && count < items.length;
+      }}
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      checked={count === items.length}
+      onChange={(e) => {
+        const checked = e.currentTarget.checked;
+        if (range)
+          range(
+            checked,
+            'shiftKey' in e.nativeEvent && !!e.nativeEvent.shiftKey
+          );
+        else onToggle(items, checked);
+      }}
+      className={'size-4 shrink-0 cursor-pointer accent-brand ' + className}
+    />
+  );
+}
+
 function IssueArtifactCard({
+  filteredView,
   issueId,
   files,
   issue,
@@ -161,177 +220,194 @@ function IssueArtifactCard({
   label,
   view,
   busy,
-  onRemove,
-  onPruneOld,
+  onDelete,
   onOpenFile,
+  picks,
+  onToggle,
 }: {
+  filteredView: boolean;
   issueId: string;
   files: ArtifactFile[];
   issue: Issue | undefined;
   projectName?: string;
   label: string;
   view: 'grid' | 'list';
-  busy: string | null;
-  onRemove: (issueId: string, label: string) => void;
-  onPruneOld: (
-    issueId: string,
-    label: string,
-    oldFiles: ArtifactFile[]
-  ) => void;
+  busy: boolean;
+  onDelete: (items: Entry[], label: string) => void;
   onOpenFile: (issueId: string, file: Artifact, trigger: HTMLElement) => void;
+  picks: Picks;
+  onToggle: (items: Entry[], checked: boolean) => void;
 }) {
-  const executions = Array.from(executionGroups(files));
-  const [selectedExec, setSelectedExec] = useState<string>(
-    () => executions[0]?.[0] ?? 'all'
-  );
-
-  const activeExec =
-    selectedExec === 'all' || executions.some(([id]) => id === selectedExec)
-      ? selectedExec
-      : (executions[0]?.[0] ?? 'all');
-
-  const visibleFiles =
-    activeExec === 'all'
+  const runs = Array.from(executionGroups(files));
+  const [run, setRun] = useState('latest');
+  const active =
+    run === 'all' || runs.slice(1).some(([id]) => id === run) ? run : 'latest';
+  const visible =
+    active === 'all'
       ? files
-      : (executions.find(([id]) => id === activeExec)?.[1] ?? files);
-
-  const latestTime = (list: ArtifactFile[]) =>
-    new Date(
-      list.reduce(
-        (latest, f) =>
-          Date.parse(f.created_at) > Date.parse(latest) ? f.created_at : latest,
-        list[0].created_at
-      )
-    ).toLocaleString();
-
-  const shortTime = (list: ArtifactFile[]) =>
-    new Date(
-      list.reduce(
-        (latest, f) =>
-          Date.parse(f.created_at) > Date.parse(latest) ? f.created_at : latest,
-        list[0].created_at
-      )
-    ).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-  const executionHeader =
-    executions.length > 1 ? (
-      <div className="flex flex-wrap items-center gap-1.5">
-        {executions.map(([execId, execFiles], idx) => {
-          const isSelected = activeExec === execId;
-          return (
-            <button
-              key={execId}
-              type="button"
-              aria-pressed={isSelected}
-              onClick={() => setSelectedExec(execId)}
-              title={`${execId} · ${latestTime(execFiles)}`}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ${
-                isSelected
-                  ? 'border-brand/60 bg-brand/15 font-medium text-brand'
-                  : 'border-border bg-secondary/50 text-low hover:text-high'
-              }`}
-            >
-              {idx === 0 && (
-                <span
-                  className="size-1.5 rounded-full bg-success"
-                  aria-hidden
-                />
-              )}
-              <span>
-                {idx === 0 ? 'Mới nhất · ' : ''}
-                {execId.slice(0, 8)} ({execFiles.length}) ·{' '}
-                {shortTime(execFiles)}
-              </span>
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          aria-pressed={activeExec === 'all'}
-          onClick={() => setSelectedExec('all')}
-          className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
-            activeExec === 'all'
-              ? 'border-brand/60 bg-brand/15 font-medium text-brand'
-              : 'border-border bg-secondary/50 text-low hover:text-high'
-          }`}
-        >
-          Tất cả ({files.length})
-        </button>
-      </div>
-    ) : (
-      executions[0] && (
-        <p className="text-xs text-low" title={executions[0][0]}>
-          Execution {executions[0][0].slice(0, 8)} · {executions[0][1].length}{' '}
-          {executions[0][1].length === 1 ? 'file' : 'files'} ·{' '}
-          {latestTime(executions[0][1])}
-        </p>
-      )
-    );
-
+      : (runs.find(([id]) => id === active) ?? runs[0])[1];
+  const all = entries(issueId, files);
+  const current = entries(issueId, visible);
+  const count = all.filter((f) => picks.has(keyOf(f))).length;
+  const check = { picks, onToggle, disabled: busy };
+  const [offset, setOffset] = useState(0);
+  const start = offset >= visible.length ? 0 : offset;
+  const anchor = useRef<string | null>(null);
+  const executionHeader = (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-low">
+      <Check
+        {...check}
+        items={current}
+        label={active === 'all' ? 'Chọn mọi lần chạy' : 'Chọn lần chạy này'}
+      />
+      <select
+        aria-label="Lần chạy"
+        className="max-w-full rounded border border-border bg-panel px-2 py-1 text-normal"
+        value={active}
+        onChange={(e) => {
+          setRun(e.target.value);
+          setOffset(0);
+          anchor.current = null;
+        }}
+      >
+        {runs.map(([id, list], i) => (
+          <option key={id} value={i === 0 ? 'latest' : id}>
+            {i === 0 ? 'Mới nhất · ' : ''}
+            {id.slice(0, 8)} · {list.length} tệp ·{' '}
+            {new Date(list[0].created_at).toLocaleString()}
+          </option>
+        ))}
+        {runs.length > 1 && (
+          <option value="all">Tất cả lần chạy ({files.length} tệp)</option>
+        )}
+      </select>
+      {visible.length > 60 && (
+        <>
+          <button
+            disabled={!start}
+            onClick={() => setOffset(start - 60)}
+            aria-label="60 tệp trước"
+            className="disabled:opacity-30"
+          >
+            <CaretLeft />
+          </button>
+          {start + 1}–{Math.min(start + 60, visible.length)} / {visible.length}
+          <button
+            disabled={start + 60 >= visible.length}
+            onClick={() => setOffset(start + 60)}
+            aria-label="60 tệp sau"
+            className="disabled:opacity-30"
+          >
+            <CaretRight />
+          </button>
+        </>
+      )}
+    </div>
+  );
   return (
-    <article className="space-y-base rounded-lg border border-border/70 bg-panel p-base sm:p-double">
-      <header className="flex flex-wrap items-start justify-between gap-base">
-        <div className="min-w-0">
-          <p className="font-mono text-xs font-semibold text-brand">
-            {issue?.simple_id ?? 'Orphan'}
-            {projectName && (
-              <span className="ml-1.5 font-sans font-normal text-low">
-                · {projectName}
-              </span>
-            )}
-          </p>
-          <h2 className="break-words text-lg font-semibold text-high">
-            {issue?.title ?? label}
-          </h2>
-        </div>
-        <div className="flex items-center gap-base">
+    <article
+      className={`space-y-2 rounded-lg border bg-panel p-base ${count ? 'border-brand/60' : 'border-border'}`}
+    >
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <Check
+            {...check}
+            items={all}
+            label={`Chọn các tệp đang lọc của card · ${label} · ${all.length} tệp`}
+          />
           {issue && (
             <a
-              className="rounded-md border border-border bg-secondary/60 px-2.5 py-1 text-xs font-medium text-high hover:bg-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand"
+              title={projectName}
+              className="shrink-0 rounded bg-brand/10 px-1.5 font-mono text-xs font-semibold text-brand"
               href={`/projects/${issue.project_id}/issues/${issue.id}?tab=artifacts`}
             >
-              Mở card ↗
+              {issue.simple_id} ↗
             </a>
           )}
-          {executions.length > 1 && (
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() =>
-                onPruneOld(
-                  issueId,
-                  label,
-                  executions.slice(1).flatMap(([, list]) => list)
-                )
-              }
-              className="rounded-md border border-error/35 bg-error/10 px-2.5 py-1 text-xs text-error hover:bg-error/20 disabled:opacity-50"
-            >
-              Chỉ giữ bản mới nhất
-            </button>
-          )}
-          <button
-            type="button"
-            disabled={busy !== null}
-            onClick={() => onRemove(issueId, label)}
-            className="px-half py-half text-xs text-low hover:text-error disabled:opacity-50"
+          <h2
+            className="truncate text-sm font-semibold text-high"
+            title={label}
           >
-            {busy === issueId ? 'Deleting…' : 'Xóa card artifacts'}
-          </button>
+            {issue?.title ?? label}
+          </h2>
+          <span className="hidden truncate text-xs text-low md:block">
+            {projectName}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-low">
+          <span className={count ? 'text-brand' : ''}>
+            {count ? `Đã chọn ${count}/` : ''}
+            {files.length} tệp · {size(all.reduce((n, f) => n + f.size, 0))}
+          </span>
+          {!filteredView && !picks.size && (
+            <>
+              {runs.length > 1 && (
+                <button
+                  disabled={busy}
+                  className="hover:text-error"
+                  onClick={() =>
+                    onDelete(
+                      entries(
+                        issueId,
+                        runs.slice(1).flatMap(([, list]) => list)
+                      ),
+                      'các lần chạy cũ của ' + label
+                    )
+                  }
+                >
+                  Chỉ giữ bản mới nhất
+                </button>
+              )}
+              <button
+                disabled={busy}
+                className="hover:text-error"
+                onClick={() => onDelete(all, label)}
+              >
+                Xoá tệp của card
+              </button>
+            </>
+          )}
         </div>
       </header>
-
-      <ExecutionFiles view={view} label={label} headerLeft={executionHeader}>
-        {visibleFiles.map((file) => {
+      <ExecutionFiles
+        key={active + start}
+        view={view}
+        label={label}
+        headerLeft={executionHeader}
+      >
+        {visible.slice(start, start + 60).map((file, index) => {
           const kind = previewKind(file);
+          const item = current[start + index];
+          const selected = picks.has(keyOf(item));
           return (
             <div
               key={file.path}
-              className={
-                view === 'list'
-                  ? 'flex items-center justify-between gap-base px-base py-2.5 transition-colors hover:bg-secondary/30 sm:px-double'
-                  : 'flex min-w-0 flex-col overflow-hidden rounded-lg border border-border/70 bg-primary/50 transition-colors hover:border-border'
-              }
+              className={`relative flex min-w-0 overflow-hidden ${view === 'list' ? 'items-center gap-base px-double py-2' : 'flex-col rounded-lg border'} ${selected ? 'border-brand bg-brand/10' : 'border-border bg-primary/50 hover:bg-secondary/40'}`}
             >
+              <Check
+                {...check}
+                items={[item]}
+                label={'Chọn ' + file.name}
+                className={
+                  view === 'grid' ? 'absolute left-2 top-2 z-10 shadow' : ''
+                }
+                range={(checked, shift) => {
+                  const from = current.findIndex(
+                    (f) => keyOf(f) === anchor.current
+                  );
+                  const to = start + index;
+                  onToggle(
+                    shift && from >= 0
+                      ? current.slice(
+                          Math.min(from, to),
+                          Math.max(from, to) + 1
+                        )
+                      : [item],
+                    checked
+                  );
+                  anchor.current = keyOf(item);
+                }}
+              />
               <button
                 type="button"
                 aria-label={`Open ${file.name}`}
@@ -345,11 +421,31 @@ function IssueArtifactCard({
                 }
               >
                 <span
-                  className={`flex shrink-0 items-center justify-center overflow-hidden bg-secondary text-low ${view === 'list' ? 'h-10 w-14 rounded' : 'h-32 w-full border-b border-border/50 sm:h-36'}`}
+                  className={`flex shrink-0 items-center justify-center overflow-hidden bg-secondary text-low ${view === 'list' ? 'h-10 w-14 rounded' : 'h-24 w-full border-b border-border/50'}`}
                 >
                   {kind === 'image' ? (
                     <img
-                      src={fileUrl(issueId, file.path)}
+                      loading="lazy"
+                      decoding="async"
+                      src={
+                        ['image/png', 'image/jpeg', 'image/webp'].includes(
+                          file.mime
+                        )
+                          ? '/api/issues/' +
+                            issueId +
+                            '/artifacts/thumbnail?' +
+                            new URLSearchParams({
+                              path: file.path,
+                              v: file.created_at,
+                            })
+                          : fileUrl(issueId, file.path)
+                      }
+                      onError={(e) => {
+                        if (
+                          e.currentTarget.src.includes('/artifacts/thumbnail?')
+                        )
+                          e.currentTarget.src = fileUrl(issueId, file.path);
+                      }}
                       alt=""
                       className="h-full w-full object-cover"
                     />
@@ -436,252 +532,433 @@ function IssueArtifactCard({
   );
 }
 
+type Summary = {
+  issue_id: string;
+  count: number;
+  total: number;
+  latest: string;
+  version: string;
+};
+async function read<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  if (!res.ok) throw new Error();
+  const body = await res.json();
+  if (!body.success) throw new Error();
+  return body.data;
+}
 export function ArtifactsDashboard() {
-  const { data: artifacts, isLoading, error } = useArtifacts();
   const projects = useProjects();
   const client = useQueryClient();
   const [sort, setSort] = useState<'date' | 'size'>('date');
   const [view, setView] = useState<'grid' | 'list'>('grid');
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('all');
-  const [busy, setBusy] = useState<string | null>(null);
-  const [deleteError, setDeleteError] = useState('');
+  const [project, setProject] = useState('all');
+  const [text, setText] = useState('');
+  const [kind, setKind] = useState('all');
+  const [page, setPage] = useState(0);
+  const [picks, setPicks] = useState<Picks>(new Map());
+  const [progress, setProgress] = useState('');
+  const [error, setError] = useState('');
+  const busy = !!progress;
   const [selection, setSelection] = useState<{
     issueId: string;
     file: Artifact;
+    files: Artifact[];
   } | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
-  const selectPreview = useCallback((file: Artifact | null) => {
-    setSelection((current) => (current && file ? { ...current, file } : null));
-  }, []);
+  const selectPreview = useCallback(
+    (file: Artifact | null) =>
+      setSelection((prev) => (prev && file ? { ...prev, file } : null)),
+    []
+  );
+  const search = text.trim().toLowerCase();
+  const filtering = !!search || kind !== 'all';
+  const summary = useQuery({
+    queryKey: ['artifacts', 'summary'],
+    queryFn: () => read<Summary[]>('/api/artifacts/summary'),
+    enabled: !filtering,
+    staleTime: 30000,
+    refetchOnWindowFocus: !picks.size,
+    refetchInterval: busy || picks.size ? false : 60000,
+  });
+  const full = useQuery({
+    queryKey: ['artifacts', 'search'],
+    queryFn: () => read<Record<string, Artifact[]>>('/api/artifacts'),
+    enabled: filtering,
+    staleTime: 30000,
+    refetchOnWindowFocus: !picks.size,
+    refetchInterval: filtering && !busy && !picks.size ? 60000 : false,
+  });
   const issueQueries = useQueries({
-    queries: (projects.data ?? []).map((project) => ({
-      queryKey: ['artifact-issues', project.id],
-      refetchInterval: 5000,
+    combine: (queries) => ({
+      data: queries.flatMap((q) => q.data ?? []),
+      pending: queries.some((q) => q.isLoading),
+      error: queries.some((q) => q.isError),
+    }),
+    queries: projects.data.map((p) => ({
+      queryKey: ['artifact-issues', p.id],
+      staleTime: 60000,
       queryFn: async (): Promise<Issue[]> => {
-        const response = await makeRequest(
-          `/v1/fallback/issues?${new URLSearchParams({ project_id: project.id })}`
+        const res = await makeRequest(
+          '/v1/fallback/issues?' + new URLSearchParams({ project_id: p.id })
         );
-        if (!response.ok) throw new Error('Could not load cards');
-        const body = await response.json();
-        if (!Array.isArray(body.issues))
-          throw new Error('Could not load cards');
+        if (!res.ok) throw new Error();
+        const body = await res.json();
+        if (!Array.isArray(body.issues)) throw new Error();
         return body.issues;
       },
     })),
   });
-  const issues = new Map(
-    issueQueries
-      .flatMap((query) => query.data ?? [])
-      .map((issue) => [issue.id, issue])
+  const issues = useMemo(
+    () => new Map(issueQueries.data.map((i) => [i.id, i])),
+    [issueQueries.data]
   );
-  const metadataLoading =
-    projects.isLoading || issueQueries.some((query) => query.isLoading);
-  const metadataError =
-    projects.isError || issueQueries.some((query) => query.isError);
-  const projectNames = new Map(
-    (projects.data ?? []).map((p) => [p.id, p.name])
-  );
-  const groups = artifactGroups(
-    (artifacts ?? {}) as Record<string, ArtifactFile[]>,
-    sort
-  );
-  const filteredGroups =
-    selectedProjectId === 'all'
-      ? groups
-      : groups.filter(
-          (g) => issues.get(g.issueId)?.project_id === selectedProjectId
+  const metadataError = projects.isError || issueQueries.error;
+  const pending = projects.isLoading || issueQueries.pending;
+  const { groups, matched } = useMemo(() => {
+    const matched: Record<string, Artifact[]> = {};
+    if (filtering) {
+      for (const [id, files] of Object.entries(full.data ?? {})) {
+        const issue = issues.get(id);
+        const matchCard =
+          !search ||
+          [id, issue?.simple_id, issue?.title].some((v) =>
+            v?.toLowerCase().includes(search)
+          );
+        const list = files.filter(
+          (f) =>
+            (matchCard || f.path.toLowerCase().includes(search)) &&
+            (kind === 'all' || previewKind(f) === kind)
         );
-  const total = filteredGroups.reduce((sum, group) => sum + group.total, 0);
-  const totalFiles = filteredGroups.reduce(
-    (sum, group) => sum + group.files.length,
-    0
+        if (list.length) matched[id] = list;
+      }
+    }
+    const groups: Summary[] = filtering
+      ? artifactGroups(matched, sort).map((g) => ({
+          issue_id: g.issueId,
+          count: g.files.length,
+          total: g.total,
+          latest: g.latest,
+          version: '',
+        }))
+      : [...(summary.data ?? [])].sort((a, b) =>
+          sort === 'size'
+            ? b.total - a.total
+            : Date.parse(b.latest) - Date.parse(a.latest)
+        );
+    return { groups, matched };
+  }, [filtering, full.data, issues, kind, search, sort, summary.data]);
+  const filtered = groups.filter(
+    (g) => project === 'all' || issues.get(g.issue_id)?.project_id === project
   );
-
-  async function remove(issueId: string, label: string) {
+  const total = filtered.reduce((n, g) => n + g.total, 0);
+  const count = filtered.reduce((n, g) => n + g.count, 0);
+  const pages = Math.max(1, Math.ceil(filtered.length / 8));
+  const current = Math.min(page, pages - 1);
+  const visible = filtered.slice(current * 8, current * 8 + 8);
+  const details = useQueries({
+    queries: visible.map((g) => ({
+      queryKey: ['artifacts', g.issue_id, g.version],
+      enabled: !filtering,
+      queryFn: () =>
+        read<Artifact[]>('/api/issues/' + g.issue_id + '/artifacts'),
+      staleTime: Infinity,
+      gcTime: 60000,
+    })),
+  });
+  const main = useRef<HTMLElement>(null);
+  const loading = filtering ? full.isLoading : summary.isLoading;
+  const failed = filtering ? full.isError : summary.isError;
+  function reset() {
+    setPicks(new Map());
+    setPage(0);
+    setError('');
+  }
+  function onToggle(items: Entry[], checked: boolean) {
+    setPicks((prev) => toggle(prev, items, checked));
+    setError('');
+  }
+  async function selectAll() {
+    setProgress('Đang chọn…');
+    setError('');
+    try {
+      const source = filtering
+        ? matched
+        : await read<Record<string, Artifact[]>>('/api/artifacts/selection', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(
+              Object.fromEntries(filtered.map((g) => [g.issue_id, g.version]))
+            ),
+          });
+      const items = filtered.flatMap((g) =>
+        entries(g.issue_id, source[g.issue_id] ?? [])
+      );
+      if (items.length !== count) {
+        throw new Error();
+      }
+      setPicks(toggle(new Map(), items, true));
+    } catch {
+      if (!filtering) void summary.refetch();
+      setError(
+        'Danh sách đã thay đổi hoặc tải không thành công. Vui lòng thử lại.'
+      );
+    } finally {
+      setProgress('');
+    }
+  }
+  async function remove(items: Entry[], label: string) {
+    const amount = size(items.reduce((n, f) => n + f.size, 0));
+    const cards = new Set(items.map((f) => f.issue_id)).size;
     const confirmed = await ConfirmDialog.show({
-      title: `Delete artifacts for ${label}?`,
-      message: 'All artifact files for this card will be permanently deleted.',
-      confirmText: 'Delete artifacts',
-      cancelText: 'Cancel',
+      title: `Xoá vĩnh viễn ${items.length} tệp?`,
+      message: `${label} · ${cards} card · ${amount}. Thao tác này không thể hoàn tác.`,
       variant: 'destructive',
+      confirmText: 'Xoá tệp',
+      cancelText: 'Huỷ',
     });
     if (confirmed !== 'confirmed') return;
-    setBusy(issueId);
-    setDeleteError('');
+    setProgress('Đang xoá…');
+    setError('');
     try {
-      const response = await fetch(`/api/issues/${issueId}/artifacts`, {
-        method: 'DELETE',
-      });
-      if (!response.ok) throw new Error('Delete failed');
-      const body = await response.json();
-      if (!body.success) throw new Error('Delete failed');
+      const missed = await deleteBatches(items, (n) =>
+        setProgress(`Đã xử lý ${n}/${items.length} tệp`)
+      );
+      setPicks(new Map());
+      if (missed.length)
+        setError(
+          `${missed.length} tệp chưa xác nhận xoá. Hãy kiểm tra lại danh sách trước khi chọn lại.`
+        );
       await client.invalidateQueries({ queryKey: ['artifacts'] });
-    } catch {
-      setDeleteError('Could not delete artifacts. Please try again.');
     } finally {
-      setBusy(null);
+      setProgress('');
     }
   }
-
-  async function pruneOld(
-    issueId: string,
-    label: string,
-    oldFiles: ArtifactFile[]
-  ) {
-    const result = await ConfirmDialog.show({
-      title: 'Chỉ giữ bản mới nhất?',
-      message: `Xoá ${oldFiles.length} tệp artifacts cũ của “${label}”, chỉ giữ lại workspace/bản mới nhất?`,
-      confirmText: 'Xoá bản cũ',
-      variant: 'destructive',
-    });
-    if (result !== 'confirmed') return;
-    setBusy(issueId);
-    setDeleteError('');
-    try {
-      await Promise.all(
-        oldFiles.map(async (f) => {
-          const response = await fetch(
-            `/api/issues/${issueId}/artifacts?${new URLSearchParams({ path: f.path })}`,
-            { method: 'DELETE' }
-          );
-          if (!response.ok || !(await response.json()).success) {
-            throw new Error('Delete failed');
-          }
-        })
-      );
-      setSelection((prev) =>
-        prev?.issueId === issueId &&
-        oldFiles.some((f) => f.path === prev.file.path)
-          ? null
-          : prev
-      );
-      await client.invalidateQueries({ queryKey: ['artifacts'] });
-    } catch {
-      setDeleteError('Could not delete old artifacts. Please try again.');
-    } finally {
-      setBusy(null);
-    }
-  }
-
+  const control =
+    'rounded-md border border-border bg-panel px-2 py-1.5 text-xs text-normal disabled:opacity-40';
+  const pager = (
+    <nav className="flex items-center justify-end gap-2 text-xs text-low">
+      <button
+        className={control}
+        disabled={!current || busy}
+        aria-label="Trang trước"
+        onClick={() => {
+          setPage(current - 1);
+          main.current?.scrollTo(0, 0);
+        }}
+      >
+        <CaretLeft />
+      </button>
+      {current + 1} / {pages}
+      <button
+        className={control}
+        disabled={current + 1 >= pages || busy}
+        aria-label="Trang sau"
+        onClick={() => {
+          setPage(current + 1);
+          main.current?.scrollTo(0, 0);
+        }}
+      >
+        <CaretRight />
+      </button>
+    </nav>
+  );
   return (
-    <main className="h-full overflow-y-auto p-double text-normal">
-      <div className="mx-auto max-w-5xl space-y-double">
-        <header className="flex flex-wrap items-end justify-between gap-base">
-          <div>
-            <h1 className="text-xl font-semibold text-high">Artifacts</h1>
-            <p className="text-low">
-              {filteredGroups.length} card · {totalFiles} file từ các lần chạy ·{' '}
-              {size(total)}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            {(projects.data?.length ?? 0) > 1 && (
-              <label className="flex items-center gap-1.5 rounded-md border border-border bg-panel px-2.5 py-1 text-xs text-low">
-                <span>Project:</span>
-                <select
-                  value={selectedProjectId}
-                  onChange={(event) => setSelectedProjectId(event.target.value)}
-                  className="bg-transparent font-medium text-high focus:outline-none"
-                >
-                  <option value="all">Tất cả</option>
-                  {(projects.data ?? []).map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <div
-              role="group"
-              aria-label="Kiểu hiển thị"
-              className="inline-flex rounded-md border border-border bg-panel p-0.5"
-            >
-              {(['grid', 'list'] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={view === mode}
-                  onClick={() => setView(mode)}
-                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand ${view === mode ? 'bg-brand font-semibold text-white' : 'text-low hover:text-high'}`}
-                >
-                  {mode === 'grid' ? 'Grid' : 'List'}
-                </button>
-              ))}
-            </div>
-            <label className="flex items-center gap-1.5 rounded-md border border-border bg-panel px-2.5 py-1 text-xs text-low">
-              <span>Sort by:</span>
-              <select
-                value={sort}
-                onChange={(event) =>
-                  setSort(event.target.value as 'date' | 'size')
-                }
-                className="bg-transparent font-medium text-high focus:outline-none"
-              >
-                <option value="date">Newest</option>
-                <option value="size">Size</option>
-              </select>
-            </label>
-          </div>
+    <main
+      ref={main}
+      className="h-full overflow-y-auto p-base text-normal sm:p-double"
+    >
+      <div className="mx-auto max-w-6xl space-y-base">
+        <header className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-xl font-semibold text-high">Artifacts</h1>
+          <span className="text-sm text-low">
+            {filtered.length} card · {count} tệp · {size(total)}
+          </span>
         </header>
-        {isLoading && <p>Loading artifacts…</p>}
-        {error && (
-          <p role="alert" className="text-error">
-            Could not load artifacts.
+        <fieldset
+          disabled={busy}
+          className="flex min-w-0 flex-wrap items-center gap-2"
+        >
+          <select
+            aria-label="Dự án"
+            className={control + ' max-w-full'}
+            value={project}
+            onChange={(e) => {
+              reset();
+              setProject(e.target.value);
+            }}
+          >
+            <option value="all">Tất cả dự án</option>
+            {projects.data.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <input
+            type="search"
+            aria-label="Tìm tệp, card, lần chạy"
+            placeholder="Tìm tệp, card, lần chạy…"
+            value={text}
+            onChange={(e) => {
+              reset();
+              setText(e.target.value);
+            }}
+            className={control + ' min-w-0 flex-auto'}
+          />
+          <select
+            aria-label="Loại tệp"
+            className={control}
+            value={kind}
+            onChange={(e) => {
+              reset();
+              setKind(e.target.value);
+            }}
+          >
+            <option value="all">Mọi loại tệp</option>
+            {[
+              'image',
+              'video',
+              'audio',
+              'markdown',
+              'html',
+              'text',
+              'unsupported',
+            ].map((k) => (
+              <option key={k} value={k}>
+                {k === 'unsupported' ? 'Khác' : k.toUpperCase()}
+              </option>
+            ))}
+          </select>
+          <select
+            className={control}
+            aria-label="Sắp xếp"
+            value={sort}
+            onChange={(e) => {
+              setPage(0);
+              setSort(e.target.value as typeof sort);
+            }}
+          >
+            <option value="date">Mới nhất</option>
+            <option value="size">Dung lượng</option>
+          </select>
+          {(['grid', 'list'] as const).map((m) => (
+            <button
+              key={m}
+              aria-pressed={view === m}
+              className={
+                control + ' aria-pressed:border-brand aria-pressed:text-brand'
+              }
+              onClick={() => setView(m)}
+            >
+              {m === 'grid' ? 'Lưới' : 'Danh sách'}
+            </button>
+          ))}
+          <button
+            className={control}
+            onClick={() =>
+              void client.invalidateQueries({ queryKey: ['artifacts'] })
+            }
+          >
+            Làm mới
+          </button>
+        </fieldset>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-panel px-base py-1 text-xs">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              className="size-4 accent-brand"
+              disabled={busy || !count || pending || failed || metadataError}
+              ref={(el) => {
+                if (el)
+                  el.indeterminate = picks.size > 0 && picks.size !== count;
+              }}
+              checked={!!count && picks.size === count}
+              onChange={(e) =>
+                e.target.checked ? void selectAll() : setPicks(new Map())
+              }
+            />
+            Chọn toàn bộ {count} tệp theo bộ lọc (mọi trang)
+          </label>
+          {pager}
+        </div>
+        {loading && <p>Đang tải…</p>}
+        {(failed || metadataError || error) && (
+          <p role="alert" className="sticky top-0 z-20 bg-panel p-2 text-error">
+            {error || 'Không tải được dữ liệu. Vui lòng làm mới.'}
           </p>
         )}
-        {metadataError && (
-          <p role="alert" className="text-error">
-            Could not load card details. Retry by refreshing this page.
-          </p>
-        )}
-        {deleteError && (
-          <p role="alert" className="text-error">
-            {deleteError}
-          </p>
-        )}
-        {!isLoading && !error && filteredGroups.length === 0 && (
-          <p className="text-low">No artifacts yet.</p>
+        {!loading && !failed && !pending && !filtered.length && (
+          <p>Không có tệp phù hợp.</p>
         )}
         <ul className="space-y-base">
-          {filteredGroups.map((group) => {
-            const issue = issues.get(group.issueId);
-            const label = issue
-              ? `${issue.simple_id} ${issue.title}`
-              : metadataLoading || metadataError
-                ? group.issueId
-                : `Orphan · ${group.issueId}`;
+          {visible.map((g, i) => {
+            const id = g.issue_id;
+            const files = filtering ? matched[id] : details[i]?.data;
+            const issue = issues.get(id);
             return (
-              <li key={group.issueId}>
-                <IssueArtifactCard
-                  issueId={group.issueId}
-                  files={group.files}
-                  issue={issue}
-                  projectName={
-                    issue ? projectNames.get(issue.project_id) : undefined
-                  }
-                  label={label}
-                  view={view}
-                  busy={busy}
-                  onRemove={(id, lbl) => void remove(id, lbl)}
-                  onPruneOld={(id, lbl, oldFiles) =>
-                    void pruneOld(id, lbl, oldFiles)
-                  }
-                  onOpenFile={(id, file, trigger) => {
-                    returnFocus.current = trigger;
-                    setSelection({ issueId: id, file });
-                  }}
-                />
+              <li key={id}>
+                {files?.length ? (
+                  <IssueArtifactCard
+                    filteredView={filtering}
+                    issueId={id}
+                    files={files}
+                    issue={issue}
+                    projectName={
+                      issue
+                        ? projects.projectsById.get(issue.project_id)?.name
+                        : undefined
+                    }
+                    label={issue ? issue.simple_id + ' ' + issue.title : id}
+                    view={view}
+                    busy={busy}
+                    picks={picks}
+                    onToggle={onToggle}
+                    onDelete={(items, label) => void remove(items, label)}
+                    onOpenFile={(issueId, file, trigger) => {
+                      returnFocus.current = trigger;
+                      setSelection({ issueId, file, files });
+                    }}
+                  />
+                ) : (
+                  <p>
+                    {details[i]?.isLoading
+                      ? 'Đang tải…'
+                      : 'Không tải được tệp. Vui lòng làm mới.'}
+                  </p>
+                )}
               </li>
             );
           })}
         </ul>
+        {pages > 1 && pager}
+        {(busy || picks.size > 0) && (
+          <div className="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-brand/60 bg-panel p-base text-sm shadow-lg">
+            <span role="status">
+              {progress ||
+                `Đã chọn ${picks.size} tệp · ${size(Array.from(picks.values()).reduce((n, f) => n + f.size, 0))}`}
+            </span>
+            {!busy && (
+              <div className="flex items-center gap-base">
+                <button onClick={() => setPicks(new Map())}>Huỷ chọn</button>
+                <button
+                  className="rounded-md bg-error px-3 py-1.5 font-medium text-white"
+                  onClick={() =>
+                    void remove(
+                      [...picks.values()],
+                      'Các tệp đã chọn trên mọi trang'
+                    )
+                  }
+                >
+                  Xoá {picks.size} tệp
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         <ArtifactLightbox
           issueId={selection?.issueId ?? ''}
           selected={selection?.file ?? null}
-          navigableFiles={
-            selection ? ((artifacts ?? {})[selection.issueId] ?? []) : []
-          }
+          navigableFiles={selection?.files ?? []}
           returnFocus={returnFocus}
           setSelected={selectPreview}
         />
