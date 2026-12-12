@@ -127,6 +127,42 @@ fn coding_agent_stall_timeout() -> Option<Duration> {
     (secs > 0).then(|| Duration::from_secs(secs))
 }
 
+/// How long a CLI may sit idle, waiting only on background tasks, before we stop it.
+/// Applies to CLIs without their own post-turn watchdog (Claude Code has one).
+/// `0` disables. Env: `HIVEKANBAN_BG_IDLE_GRACE_SECS` (default 120s).
+fn background_idle_grace() -> Option<Duration> {
+    let secs = std::env::var("HIVEKANBAN_BG_IDLE_GRACE_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(120);
+    (secs > 0).then(|| Duration::from_secs(secs))
+}
+
+/// True when the newest non-heartbeat entry is the CLI saying it is idle and only
+/// waiting for background tasks (e.g. `Waiting for 1 background task(s) to finish...`).
+fn is_waiting_on_background_tasks(history: &[utils::log_msg::LogMsg]) -> bool {
+    let mut latest: std::collections::BTreeMap<usize, NormalizedEntry> =
+        std::collections::BTreeMap::new();
+    for msg in history {
+        if let utils::log_msg::LogMsg::JsonPatch(patch) = msg
+            && let Some((idx, entry)) = extract_normalized_entry_from_patch(patch)
+        {
+            latest.insert(idx, entry);
+        }
+    }
+    latest
+        .values()
+        .rev()
+        .find(|e| !matches!(e.entry_type, NormalizedEntryType::Heartbeat { .. }))
+        .is_some_and(|e| {
+            if !matches!(e.entry_type, NormalizedEntryType::SystemMessage) {
+                return false;
+            }
+            let c = e.content.trim().to_ascii_lowercase();
+            c.starts_with("waiting for ") && c.contains("background task")
+        })
+}
+
 fn coding_agent_max_stall_timeout() -> Duration {
     let secs = std::env::var("HIVEKANBAN_AGENT_MAX_STALL_TIMEOUT_SECS")
         .ok()
@@ -1401,6 +1437,7 @@ impl LocalContainerService {
         exec_id: &Uuid,
         exit_signal: Option<ExecutorExitSignal>,
         is_coding_agent: bool,
+        generic_bg_idle_watchdog: bool,
     ) -> JoinHandle<()> {
         let exec_id = *exec_id;
         let child_store = self.child_store.clone();
@@ -1449,6 +1486,34 @@ impl LocalContainerService {
                 std::future::pending::<()>().boxed()
             };
 
+            let bg_idle_grace = (is_coding_agent && generic_bg_idle_watchdog)
+                .then(background_idle_grace)
+                .flatten();
+            let mut bg_idle_future = if let Some(grace) = bg_idle_grace {
+                let container_watch = container.clone();
+                async move {
+                    let mut waiting_since: Option<Instant> = None;
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        let waiting = match container_watch.get_msg_store_by_id(&exec_id).await {
+                            Some(store) => is_waiting_on_background_tasks(&store.get_history()),
+                            None => false,
+                        };
+                        if !waiting {
+                            waiting_since = None;
+                        } else if waiting_since.is_none() {
+                            waiting_since = Some(Instant::now());
+                        }
+                        if waiting_since.is_some_and(|t| t.elapsed() >= grace) {
+                            return;
+                        }
+                    }
+                }
+                .boxed()
+            } else {
+                std::future::pending::<()>().boxed()
+            };
+
             let status_result: std::io::Result<std::process::ExitStatus>;
 
             // Wait for process to exit, exit signal from executor, or stall watchdog
@@ -1475,6 +1540,34 @@ impl LocalContainerService {
                 // Process exit
                 exit_status_result = &mut process_exit_rx => {
                     status_result = exit_status_result.unwrap_or_else(|e| Err(std::io::Error::other(e)));
+                }
+                // Agent finished its turn and is only idling on background tasks (usually a
+                // dev server it forgot to stop): close the session cleanly.
+                _ = &mut bg_idle_future => {
+                    tracing::warn!(
+                        "Execution {} idle on background tasks for {:?}; closing session",
+                        exec_id,
+                        bg_idle_grace
+                    );
+                    if let Some(store) = container.get_msg_store_by_id(&exec_id).await {
+                        let idx = executors::logs::utils::EntryIndexProvider::start_from(&store).next();
+                        let entry = executors::logs::NormalizedEntry {
+                            timestamp: None,
+                            entry_type: NormalizedEntryType::SystemMessage,
+                            content: "Agent finished but background tasks were still running; stopped them and closed the session. Use `schedule_wakeup` for long waits.".to_string(),
+                            metadata: None,
+                        };
+                        store.push_patch(
+                            executors::logs::utils::ConversationPatch::add_normalized_entry(idx, entry),
+                        );
+                    }
+                    if let Some(child_lock) = child_store.read().await.get(&exec_id).cloned() {
+                        let mut child = child_lock.write().await;
+                        if let Err(err) = command::kill_process_group(&mut child).await {
+                            tracing::error!("Failed to kill process group after bg idle grace: {} {}", exec_id, err);
+                        }
+                    }
+                    status_result = Ok(success_exit_status());
                 }
                 // Universal mid-turn stall watchdog across all CLIs
                 _ = &mut stall_future => {
@@ -4211,8 +4304,16 @@ impl ContainerService for LocalContainerService {
         // Spawn unified exit monitor: watches OS exit and optional executor signal
         let is_coding_agent =
             execution_process.run_reason == ExecutionProcessRunReason::CodingAgent;
-        let hn =
-            self.spawn_exit_monitor(&execution_process.id, spawned.exit_signal, is_coding_agent);
+        let generic_bg_idle_watchdog = !matches!(
+            executor_action.base_executor(),
+            Some(BaseCodingAgent::ClaudeCode | BaseCodingAgent::ClaudeCodeHeaded)
+        );
+        let hn = self.spawn_exit_monitor(
+            &execution_process.id,
+            spawned.exit_signal,
+            is_coding_agent,
+            generic_bg_idle_watchdog,
+        );
         self.add_exit_monitor_handle(execution_process.id, hn).await;
 
         Ok(())
@@ -5271,5 +5372,73 @@ mod vibe_attachment_paths_tests {
         assert_eq!(count, 1);
         assert!(!has_pending_approval);
         assert_eq!(explicit_timeout, Some(Duration::from_millis(420_000)));
+    }
+
+    #[test]
+    fn detects_background_task_idle_wait_only_when_latest_non_heartbeat() {
+        use executors::logs::NormalizedEntryType;
+        use utils::log_msg::LogMsg;
+
+        let waiting = LogMsg::JsonPatch(
+            executors::logs::utils::ConversationPatch::add_normalized_entry(
+                0,
+                executors::logs::NormalizedEntry {
+                    timestamp: None,
+                    entry_type: NormalizedEntryType::SystemMessage,
+                    content: "Waiting for 1 background task(s) to finish...".to_string(),
+                    metadata: None,
+                },
+            ),
+        );
+        let heartbeat = LogMsg::JsonPatch(
+            executors::logs::utils::ConversationPatch::add_normalized_entry(
+                1,
+                executors::logs::NormalizedEntry {
+                    timestamp: None,
+                    entry_type: NormalizedEntryType::Heartbeat { count: 1 },
+                    content: String::new(),
+                    metadata: None,
+                },
+            ),
+        );
+        let assistant = LogMsg::JsonPatch(
+            executors::logs::utils::ConversationPatch::add_normalized_entry(
+                2,
+                executors::logs::NormalizedEntry {
+                    timestamp: None,
+                    entry_type: NormalizedEntryType::AssistantMessage,
+                    content: "Resuming after background task".to_string(),
+                    metadata: None,
+                },
+            ),
+        );
+        let other_system = LogMsg::JsonPatch(
+            executors::logs::utils::ConversationPatch::add_normalized_entry(
+                3,
+                executors::logs::NormalizedEntry {
+                    timestamp: None,
+                    entry_type: NormalizedEntryType::SystemMessage,
+                    content: "Session started".to_string(),
+                    metadata: None,
+                },
+            ),
+        );
+
+        assert!(!is_waiting_on_background_tasks(&[]));
+        assert!(is_waiting_on_background_tasks(&[waiting.clone()]));
+        assert!(is_waiting_on_background_tasks(&[
+            waiting.clone(),
+            heartbeat.clone()
+        ]));
+        assert!(!is_waiting_on_background_tasks(&[
+            waiting.clone(),
+            heartbeat.clone(),
+            assistant
+        ]));
+        assert!(!is_waiting_on_background_tasks(&[
+            waiting,
+            heartbeat,
+            other_system
+        ]));
     }
 }

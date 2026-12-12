@@ -18,6 +18,7 @@ mac:
     - dmg
     - zip
 linux:
+  executableName: hivekanban
   icon: assets/icon.png
   target:
     - AppImage

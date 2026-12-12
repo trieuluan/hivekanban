@@ -31,11 +31,62 @@ const POST_TURN_BG_BASH_DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 const POST_TURN_BG_BASH_MIN_TIMEOUT: Duration = Duration::from_secs(120);
 const POST_TURN_BG_BASH_MAX_TIMEOUT: Duration = Duration::from_secs(600);
 const POST_TURN_STDIN_CLOSE_GRACE: Duration = Duration::from_millis(1500);
+/// Grace for long-lived servers/watchers (dev servers, `tail -f`, ...) left running
+/// after the agent already finished its turn. They never exit on their own, so waiting
+/// for the full bash timeout only keeps the session hanging.
+const POST_TURN_BG_DAEMON_GRACE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BgTaskKind {
     Subagent,
     Bash,
+    /// Background bash that is a never-ending server/watcher.
+    Daemon,
+}
+
+/// Whether a background bash command is a long-lived server/watcher that never exits
+/// by itself (as opposed to a finite build/test that is worth waiting for).
+fn is_daemon_command(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    const PATTERNS: &[&str] = &[
+        "npm run dev",
+        "npm start",
+        "npm run start",
+        "npm run serve",
+        "pnpm dev",
+        "pnpm run dev",
+        "pnpm start",
+        "pnpm run serve",
+        "yarn dev",
+        "yarn start",
+        "bun dev",
+        "bun run dev",
+        "next dev",
+        "nuxt dev",
+        "astro dev",
+        "ng serve",
+        "webpack serve",
+        "webpack-dev-server",
+        "vite preview",
+        "trunk serve",
+        "uvicorn",
+        "gunicorn",
+        "flask run",
+        "manage.py runserver",
+        "http.server",
+        "cargo watch",
+        "nodemon",
+        "npx serve",
+        "tail -f",
+        "sleep infinity",
+    ];
+    if PATTERNS.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    // Bare `vite` / `vite --port ...` is a dev server; `vite build` and `vitest` are not.
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    tokens.iter().any(|t| t.rsplit('/').next() == Some("vite"))
+        && !tokens.iter().any(|t| *t == "build")
 }
 
 #[derive(Debug, Clone)]
@@ -94,7 +145,7 @@ fn compute_post_turn_watchdog_deadline(
                 let max_at = post_turn_started_at + POST_TURN_BG_MAX_TIMEOUT;
                 stall_at.min(max_at)
             }
-            BgTaskKind::Bash => post_turn_started_at + info.timeout,
+            BgTaskKind::Bash | BgTaskKind::Daemon => post_turn_started_at + info.timeout,
         };
         if earliest.is_none_or(|(best, _)| deadline < best) {
             earliest = Some((deadline, info.kind));
@@ -265,6 +316,17 @@ fn resolve_post_turn_watchdog_outcome(
         .any(|info| info.kind == BgTaskKind::Bash);
     let graceful_subagent_cleanup =
         main_turn_succeeded && expired_kind == BgTaskKind::Subagent && !has_pending_bash;
+    let graceful_daemon_cleanup =
+        main_turn_succeeded && expired_kind == BgTaskKind::Daemon && !has_pending_bash;
+
+    if graceful_daemon_cleanup {
+        return PostTurnWatchdogOutcome {
+            exit_result: ExecutorExitResult::Success,
+            is_fatal_error: false,
+            notice_summary: "Background server/watcher was left running after the turn finished; stopped it and closed the completed session.",
+            stopped_tool_use_ids,
+        };
+    }
 
     if graceful_subagent_cleanup {
         return PostTurnWatchdogOutcome {
@@ -279,7 +341,7 @@ fn resolve_post_turn_watchdog_outcome(
         BgTaskKind::Subagent => {
             "Background subagent stalled after main turn completed (no step progress for 2m); automatically stopping session."
         }
-        BgTaskKind::Bash => {
+        BgTaskKind::Bash | BgTaskKind::Daemon => {
             "Background bash command exceeded post-turn timeout (up to 10m); automatically stopping session. For waits > 2m, prefer calling `schedule_wakeup` and ending the turn."
         }
     };
@@ -630,7 +692,18 @@ impl ProtocolPeer {
                                                         .is_some_and(|n| {
                                                             n.eq_ignore_ascii_case("bash")
                                                         });
-                                                    let info = if is_bash {
+                                                    let is_daemon = is_bash
+                                                        && item
+                                                            .pointer("/input/command")
+                                                            .and_then(|v| v.as_str())
+                                                            .is_some_and(is_daemon_command);
+                                                    let info = if is_daemon {
+                                                        BgTaskInfo {
+                                                            kind: BgTaskKind::Daemon,
+                                                            timeout: POST_TURN_BG_DAEMON_GRACE,
+                                                            task_id: None,
+                                                        }
+                                                    } else if is_bash {
                                                         BgTaskInfo {
                                                             kind: BgTaskKind::Bash,
                                                             timeout: resolve_bg_bash_timeout(
@@ -879,11 +952,74 @@ mod tests {
 
     use super::{
         BgTaskInfo, BgTaskKind, ExecutorExitResult, POST_TURN_BG_BASH_MAX_TIMEOUT,
-        POST_TURN_BG_BASH_MIN_TIMEOUT, POST_TURN_BG_STALL_TIMEOUT,
-        compute_post_turn_watchdog_deadline, prune_bg_tasks_on_list_changed,
+        POST_TURN_BG_BASH_MIN_TIMEOUT, POST_TURN_BG_DAEMON_GRACE, POST_TURN_BG_STALL_TIMEOUT,
+        compute_post_turn_watchdog_deadline, is_daemon_command, prune_bg_tasks_on_list_changed,
         prune_bg_tasks_on_task_updated, resolve_bg_bash_timeout,
         resolve_post_turn_watchdog_outcome, result_message_succeeded,
     };
+
+    #[test]
+    fn classifies_daemons_but_not_finite_builds() {
+        for cmd in [
+            "pnpm run dev -- --port 5180",
+            "cd app && npm run dev",
+            "vite --host 127.0.0.1 --port 5180",
+            "npx vite",
+            "python3 -m http.server 8000",
+            "uvicorn main:app --reload",
+            "cargo watch -x run",
+            "tail -f logs/app.log",
+        ] {
+            assert!(is_daemon_command(cmd), "{cmd} should be a daemon");
+        }
+        for cmd in [
+            "cargo build --release",
+            "cargo test --lib",
+            "pnpm run build",
+            "vite build",
+            "vitest run",
+            "npx vitest",
+            "pytest -q",
+        ] {
+            assert!(!is_daemon_command(cmd), "{cmd} should NOT be a daemon");
+        }
+    }
+
+    #[test]
+    fn daemon_is_cut_after_short_grace_and_finite_bash_keeps_long_timeout() {
+        let t0 = Instant::now();
+        let mut tasks = HashMap::new();
+        tasks.insert(
+            "daemon".to_string(),
+            BgTaskInfo {
+                kind: BgTaskKind::Daemon,
+                timeout: POST_TURN_BG_DAEMON_GRACE,
+                task_id: None,
+            },
+        );
+        let (deadline, kind) = compute_post_turn_watchdog_deadline(&tasks, t0, t0).unwrap();
+        assert_eq!(kind, BgTaskKind::Daemon);
+        assert_eq!(deadline, t0 + POST_TURN_BG_DAEMON_GRACE);
+
+        // A finite build running alongside keeps the session alive: the daemon's expiry
+        // alone must not be treated as a clean cleanup when bash is still pending.
+        tasks.insert(
+            "build".to_string(),
+            BgTaskInfo {
+                kind: BgTaskKind::Bash,
+                timeout: Duration::from_secs(600),
+                task_id: None,
+            },
+        );
+        let outcome = resolve_post_turn_watchdog_outcome(true, BgTaskKind::Daemon, &tasks);
+        assert!(outcome.is_fatal_error);
+
+        // Daemon alone after a successful turn is a clean, non-fatal cleanup.
+        tasks.remove("build");
+        let outcome = resolve_post_turn_watchdog_outcome(true, BgTaskKind::Daemon, &tasks);
+        assert!(matches!(outcome.exit_result, ExecutorExitResult::Success));
+        assert!(!outcome.is_fatal_error);
+    }
 
     #[test]
     fn resolves_bg_bash_timeout_with_clamping() {
