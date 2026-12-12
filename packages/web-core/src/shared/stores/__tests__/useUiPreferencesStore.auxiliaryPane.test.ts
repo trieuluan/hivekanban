@@ -3,7 +3,11 @@ import {
   RIGHT_MAIN_PANEL_MODES,
   useUiPreferencesStore,
 } from '../useUiPreferencesStore';
-import { useBrowserTabsStore } from '../useBrowserTabsStore';
+import {
+  preparePreviewTab,
+  keepsPreviewAlive,
+  useBrowserTabsStore,
+} from '../useBrowserTabsStore';
 import {
   openInWorkbench,
   useWorkbenchInspectorStore,
@@ -111,6 +115,27 @@ describe('useUiPreferencesStore & useBrowserTabsStore', () => {
     expect(useBrowserTabsStore.getState().activeTabIdByWorkspace[wsId]).toBe(
       manualId
     );
+  });
+
+  it('mounts one blank native target per workspace without navigating a manual tab', () => {
+    const store = useBrowserTabsStore.getState();
+    const manual = store.createTab('a', 'https://manual.test');
+    preparePreviewTab('a', 'preview-p', 'p', true);
+    preparePreviewTab('a', 'preview-p', 'p', true);
+    preparePreviewTab('b', 'preview-p', 'p', false);
+    const state = useBrowserTabsStore.getState();
+    expect(state.tabsByWorkspace.a).toHaveLength(2);
+    expect(state.activeTabIdByWorkspace.a).toBe(manual);
+    expect(state.tabsByWorkspace.a[0].url).toBe('https://manual.test');
+    expect(state.tabsByWorkspace.a[1]).toMatchObject({
+      initialUrl: 'about:blank',
+      projectKey: 'p',
+    });
+    expect(state.tabsByWorkspace.b).toHaveLength(1);
+    expect(keepsPreviewAlive(state.tabsByWorkspace.a[1])).toBe(true);
+    const idle = { ...state.tabsByWorkspace.a[1], previewStarted: undefined };
+    expect(keepsPreviewAlive(idle)).toBe(false);
+    expect(keepsPreviewAlive({ ...idle, awaitingSignIn: true })).toBe(true);
   });
 
   it('opens diff-first inspector tabs for modified files and code-only tabs cleanly', () => {

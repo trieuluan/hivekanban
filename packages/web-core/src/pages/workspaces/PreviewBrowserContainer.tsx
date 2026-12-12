@@ -98,7 +98,11 @@ function normalizeOmniboxUrl(
     }
   }
 
-  if (/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|:\d+|[a-z0-9-]+:\d+)/i.test(trimmed)) {
+  if (
+    /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|:\d+|[a-z0-9-]+:\d+)/i.test(
+      trimmed
+    )
+  ) {
     const withHost = trimmed.startsWith(':') ? `localhost${trimmed}` : trimmed;
     return `http://${withHost}`;
   }
@@ -202,12 +206,15 @@ export function PreviewBrowserContainer({
     const seedUrl =
       (hasOverride ? overrideUrl : urlInfo?.url) ?? 'https://www.google.com';
     ensureInitialTab(targetWorkspaceId, seedUrl);
-  }, [ensureInitialTab, hasOverride, overrideUrl, targetWorkspaceId, urlInfo?.url]);
+  }, [
+    ensureInitialTab,
+    hasOverride,
+    overrideUrl,
+    targetWorkspaceId,
+    urlInfo?.url,
+  ]);
 
-  const tabsList = useMemo(
-    () => browserTabs ?? [],
-    [browserTabs]
-  );
+  const tabsList = useMemo(() => browserTabs ?? [], [browserTabs]);
   const activeTab = useMemo(
     () => tabsList.find((t) => t.id === activeBrowserTabId) ?? tabsList[0],
     [activeBrowserTabId, tabsList]
@@ -222,9 +229,9 @@ export function PreviewBrowserContainer({
   // Fallback iframe URL (when viewed outside Electron desktop)
   const effectiveUrl = hasOverride
     ? overrideUrl
-    : (activeTab?.url && activeTab.url !== 'about:blank'
-        ? activeTab.url
-        : urlInfo?.url);
+    : activeTab?.url && activeTab.url !== 'about:blank'
+      ? activeTab.url
+      : urlInfo?.url;
   const fallbackIframeUrl = useMemo(() => {
     if (isElectron || !effectiveUrl) return undefined;
     try {
@@ -689,9 +696,11 @@ export function PreviewBrowserContainer({
       fallbackIframeUrl={fallbackIframeUrl}
       fallbackSandbox={PREVIEW_IFRAME_SANDBOX}
       agentCursor={cdp.agentCursor}
-      agentActive={cdp.agentActive}
-      userTookOver={cdp.userTookOver}
-      awaitingSignIn={cdp.awaitingSignIn}
+      agentActive={isElectron ? activeTab?.agentControlled : cdp.agentActive}
+      userTookOver={isElectron ? activeTab?.userTookOver : cdp.userTookOver}
+      awaitingSignIn={
+        isElectron ? activeTab?.awaitingSignIn : cdp.awaitingSignIn
+      }
       onToggleTakeOver={(active) => cdp.setTakeOver(active, activeTab?.id)}
       onQuickOpenUrl={navigateToUrl}
       autoDetectedUrl={urlInfo?.url ?? undefined}
@@ -741,7 +750,9 @@ export function PreviewBrowserContainer({
       </div>
       <div className="flex-1 overflow-y-auto p-2 space-y-1">
         {cdp.consoleLogs.length === 0 && cdp.networkErrors.length === 0 && (
-          <div className="text-low">Chưa có console log hoặc network error nào.</div>
+          <div className="text-low">
+            Chưa có console log hoặc network error nào.
+          </div>
         )}
         {cdp.networkErrors.map((err, idx) => (
           <div key={`net-${idx}`} className="text-error break-all">
@@ -780,7 +791,9 @@ export function PreviewBrowserContainer({
   const isViewingArtifactMockup = Boolean(
     targetWorkspaceId &&
       displayedPreviewUrl &&
-      displayedPreviewUrl.includes(`/api/artifact-preview/${targetWorkspaceId}/`) &&
+      displayedPreviewUrl.includes(
+        `/api/artifact-preview/${targetWorkspaceId}/`
+      ) &&
       planTab
   );
   const planKey = planTab

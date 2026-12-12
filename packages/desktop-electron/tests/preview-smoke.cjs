@@ -162,7 +162,10 @@ if (!process.versions.electron) {
         assert.equal(zoom.after.css_height, 450);
         assert.equal((await rpc('zoom_status')).css_width, 720);
         assert.equal((await rpc('zoom_status')).layout_emulated, false);
-        assert.equal((await rpc('zoom', { percent: 100 })).after.css_width, 1440);
+        assert.equal(
+          (await rpc('zoom', { percent: 100 })).after.css_width,
+          1440
+        );
         await rpc('zoom', { percent: 200 });
         assert.deepEqual(
           await evaluate('[innerWidth,innerHeight,visualViewport.scale]'),
@@ -445,6 +448,47 @@ if (!process.versions.electron) {
           token: '[redacted]',
           count: 3,
         });
+        // Simulate the Workbench mounting a cold agent tab alongside a manual tab.
+        let agentTab;
+        let latest;
+        host.getMainWindow = () => windows.get('owner');
+        host.emitUiEvent = (event) => {
+          if (event.type === 'agent_state') latest = event;
+          if (event.type === 'open_tab' && !agentTab) {
+            agentTab = event.tabId;
+            assert.equal(event.projectKey, 'test');
+            void mount(agentTab);
+          }
+        };
+        await rpc('open', { url: origin + '/dashboard' });
+        assert.equal(wc.getURL(), origin + '/');
+        assert.equal(latest.tabId, agentTab);
+        assert.ok(latest.previewStarted);
+        const managed = windows.get(agentTab).webContents;
+        await managed.executeJavaScript(
+          "document.body.innerHTML='<input type=password>'"
+        );
+        await assert.rejects(rpc('snapshot'), /Sign-in required/);
+        assert.ok(latest.userTookOver && latest.awaitingSignIn);
+        await assert.rejects(rpc('open', { url: origin }), /Sign-in required/);
+        await assert.rejects(rpc('console'), /Sign-in required/);
+        await rpc('finish_preview');
+        assert.equal(latest.previewStarted, undefined);
+        assert.ok(latest.awaitingSignIn);
+        await managed.executeJavaScript(
+          "document.body.innerHTML='<button>Dashboard</button>'"
+        );
+        host.setUserTakeOver({
+          workspaceId: 'smoke',
+          tabId: agentTab,
+          active: false,
+        });
+        assert.equal(latest.userTookOver, false);
+        assert.equal(latest.awaitingSignIn, false);
+        assert.equal((await rpc('snapshot')).elements.length, 1);
+        await rpc('open', { url: origin + '/login' });
+        assert.ok(latest.awaitingSignIn);
+        windows.get(agentTab).destroy();
         windows.get('owner').destroy();
         console.log('Electron preview smoke passed');
       } finally {

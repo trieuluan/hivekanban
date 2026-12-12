@@ -3,6 +3,7 @@ import type { ExecutionProcess } from 'shared/types';
 import type { QaLive } from '@vibe/ui/lib/platform';
 import type { PatchTypeWithKey } from '@/shared/hooks/useConversationHistory/types';
 import {
+  previewActivity,
   processActivities,
   qaActivity,
   reconcileActivity,
@@ -41,6 +42,19 @@ function tool(action_type: object): PatchTypeWithKey {
   } as PatchTypeWithKey;
 }
 describe('workspace activity', () => {
+  it('routes login attention back to the same tab without showing URL secrets', () => {
+    const row = previewActivity({
+      id: 'tab',
+      url: 'https://app.test/path?secret=sensitive',
+      awaitingSignIn: true,
+    } as Parameters<typeof previewActivity>[0]);
+    expect(row).toMatchObject({
+      detail: 'Cần đăng nhập · app.test',
+      state: 'attention',
+      target: { type: 'preview', id: 'tab' },
+    });
+    expect(reconcileActivity([row], [], 0)).toEqual([]);
+  });
   it('counts finished QA steps and preserves the exact session', () => {
     expect(running.progress).toEqual({ done: 1, total: 2 });
     expect(running.target).toEqual({ type: 'qa', id: 'a' });

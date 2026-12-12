@@ -27,6 +27,7 @@ export interface BrowserTabDescriptor {
   canGoBack: boolean;
   canGoForward: boolean;
   agentControlled?: boolean;
+  projectKey?: string;
   navTarget?: { url: string; seq: number };
 }
 
@@ -107,9 +108,7 @@ function normalizeNavUrl(raw: string, workspaceId?: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return 'about:blank';
   if (/^artifact:\/\//i.test(trimmed) && workspaceId) {
-    const rel = trimmed
-      .replace(/^artifact:\/\//i, '')
-      .replace(/^\/+/, '');
+    const rel = trimmed.replace(/^artifact:\/\//i, '').replace(/^\/+/, '');
     if (rel) {
       const origin =
         typeof window !== 'undefined' && window.location?.origin
@@ -214,11 +213,11 @@ export const ElectronBrowserView = forwardRef<
         return desktopBridge.captureWebviewScreenshot(wcId, fullPage);
       },
     }),
-    [activeTabId, desktopBridge, onQuickOpenUrl]
+    [activeTabId, desktopBridge, onQuickOpenUrl, workspaceId]
   );
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
-  const partition = `persist:project-${(projectKey || 'default').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+
   const isBlankActive =
     !activeTab || !activeTab.url || activeTab.url === 'about:blank';
 
@@ -259,11 +258,13 @@ export const ElectronBrowserView = forwardRef<
         {desktopBridge ? (
           tabs.map((tab) => {
             const isActive = tab.id === activeTabId;
+            const key = tab.projectKey || projectKey || 'default';
+            const partition = `persist:project-${key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
             return (
               <WebviewTabSurface
-                key={tab.id}
+                key={partition + ':' + tab.id}
                 workspaceId={workspaceId}
-                projectKey={projectKey}
+                projectKey={key}
                 partition={partition}
                 tab={tab}
                 isActive={isActive}
@@ -360,7 +361,7 @@ export const ElectronBrowserView = forwardRef<
                   weight="fill"
                 />
                 <span className="text-high font-medium truncate">
-                  Đăng nhập trực tiếp trên tab này rồi tiếp tục
+                  Cần đăng nhập · Crew đã tạm dừng
                 </span>
                 <button
                   type="button"
@@ -368,7 +369,7 @@ export const ElectronBrowserView = forwardRef<
                   className="inline-flex items-center gap-1 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 text-[11px] font-medium shrink-0 transition-colors"
                 >
                   <PlayIcon className="size-3" weight="fill" />
-                  <span>Đã đăng nhập</span>
+                  <span>Trả quyền cho Crew</span>
                 </button>
               </>
             ) : userTookOver ? (
@@ -401,7 +402,7 @@ export const ElectronBrowserView = forwardRef<
                   className="inline-flex items-center gap-1 rounded-full bg-red-600 hover:bg-red-500 text-white px-2.5 py-1 text-[11px] font-medium shrink-0 transition-colors"
                 >
                   <StopIcon className="size-3" weight="fill" />
-                  <span>Stop</span>
+                  <span>Tiếp quản</span>
                 </button>
               </>
             )}
@@ -434,6 +435,7 @@ function WebviewTabSurface({
   onTabUpdate,
 }: WebviewTabSurfaceProps) {
   const elRef = useRef<ElectronWebviewElement | null>(null);
+  const initialTab = useRef(tab);
   const initialSrcRef = useRef(tab.initialUrl || 'about:blank');
   const lastHandledSeqRef = useRef<number>(tab.navTarget?.seq ?? 0);
   const onTabUpdateRef = useRef(onTabUpdate);
@@ -451,7 +453,7 @@ function WebviewTabSurface({
     void wv.loadURL(nextUrl).catch(() => {
       wv.src = nextUrl;
     });
-  }, [tab.navTarget]);
+  }, [tab.navTarget, workspaceId]);
 
   useEffect(() => {
     const wv = elRef.current;
@@ -462,8 +464,8 @@ function WebviewTabSurface({
     const syncNavMeta = () => {
       try {
         onTabUpdateRef.current(tab.id, {
-          url: wv.getURL() || tab.url,
-          title: wv.getTitle() || tab.title,
+          url: wv.getURL() || initialTab.current.url,
+          title: wv.getTitle() || initialTab.current.title,
           canGoBack: wv.canGoBack(),
           canGoForward: wv.canGoForward(),
         });
@@ -474,12 +476,14 @@ function WebviewTabSurface({
 
     const applyArtifactSafeScroll = () => {
       try {
-        const currentUrl = wv.getURL() || tab.url || '';
+        const currentUrl = wv.getURL() || initialTab.current.url || '';
         if (
           currentUrl.includes('/api/artifact-preview/') &&
           typeof wv.executeJavaScript === 'function'
         ) {
-          void wv.executeJavaScript(ARTIFACT_SAFE_SCROLL_SCRIPT).catch(() => {});
+          void wv
+            .executeJavaScript(ARTIFACT_SAFE_SCROLL_SCRIPT)
+            .catch(() => {});
         }
       } catch {
         // ignore if webview not ready

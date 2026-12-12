@@ -98,24 +98,14 @@ export function useCdpBrowser({
           break;
         }
         case 'open_tab': {
-          const uiStore = useUiPreferencesStore.getState();
-          const tabsStore = useBrowserTabsStore.getState();
-          if (event.agentControlled) {
-            tabsStore.openFromAgent(workspaceId, event.url);
-            uiStore.openAuxiliaryTab(
-              RIGHT_MAIN_PANEL_MODES.PREVIEW,
-              workspaceId
-            );
-          } else {
-            tabsStore.createTab(workspaceId, event.url, {
-              activate: event.activate ?? true,
-              agentControlled: false,
-            });
-            uiStore.openAuxiliaryTab(
-              RIGHT_MAIN_PANEL_MODES.PREVIEW,
-              workspaceId
-            );
-          }
+          // Agent requests are owned by WorkspacesLayout, including cold opens.
+          if (event.agentControlled) break;
+          useBrowserTabsStore.getState().createTab(workspaceId, event.url, {
+            activate: event.activate ?? true,
+          });
+          useUiPreferencesStore
+            .getState()
+            .openAuxiliaryTab('preview', workspaceId);
           break;
         }
         case 'agent_cursor':
@@ -139,8 +129,23 @@ export function useCdpBrowser({
             setNetworkErrorCount(event.networkErrorCount);
           }
           if (event.tabId) {
-            useBrowserTabsStore.getState().updateTab(workspaceId, event.tabId, {
-              agentControlled: Boolean(event.agentActive),
+            const store = useBrowserTabsStore.getState();
+            if (
+              !event.previewStarted &&
+              !event.userTookOver &&
+              !event.agentActive &&
+              store.tabsByWorkspace[workspaceId]?.some(
+                (t) => t.id === event.tabId && t.backgrounded
+              )
+            ) {
+              store.closeTab(workspaceId, event.tabId);
+              break;
+            }
+            store.updateTab(workspaceId, event.tabId, {
+              previewStarted: event.previewStarted,
+              agentControlled: Boolean(
+                event.previewStarted || event.agentActive
+              ),
               userTookOver: Boolean(event.userTookOver),
               awaitingSignIn: Boolean(event.awaitingSignIn),
             });

@@ -22,7 +22,10 @@ import {
   useUiPreferencesStore,
   useWorkspacePanelState,
 } from '@/shared/stores/useUiPreferencesStore';
-import { useBrowserTabsStore } from '@/shared/stores/useBrowserTabsStore';
+import {
+  keepsPreviewAlive,
+  useBrowserTabsStore,
+} from '@/shared/stores/useBrowserTabsStore';
 import {
   isImageFileOrMime,
   useWorkbenchInspectorStore,
@@ -57,6 +60,7 @@ export interface AuxiliaryPaneContainerProps {
   workspace: Workspace;
   repos: RepoWithTargetBranch[];
   activeMode: RightMainPanelMode;
+  background?: boolean;
   className?: string;
 }
 
@@ -64,6 +68,7 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
   workspace,
   repos,
   activeMode,
+  background,
   className,
 }: AuxiliaryPaneContainerProps) {
   const { gitPill, projectId, artifactsCount } = useWorkspaceChanges();
@@ -237,13 +242,15 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
     if (!isPreviewTabOpen || !rawBrowserTabs || rawBrowserTabs.length === 0) {
       return undefined;
     }
-    return rawBrowserTabs.map((t) => ({
-      id: t.id,
-      url: t.url,
-      title: t.title,
-      isLoading: t.isLoading,
-      agentControlled: t.agentControlled,
-    }));
+    return rawBrowserTabs
+      .filter((t) => !t.backgrounded)
+      .map((t) => ({
+        id: t.id,
+        url: t.url,
+        title: t.title,
+        isLoading: t.isLoading,
+        agentControlled: t.agentControlled,
+      }));
   }, [isPreviewTabOpen, rawBrowserTabs]);
 
   const handleSelectBrowserTab = useCallback(
@@ -256,6 +263,21 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
 
   const handleCloseBrowserTab = useCallback(
     (tabId: string) => {
+      const current = useBrowserTabsStore
+        .getState()
+        .tabsByWorkspace[workspace.id]?.find((t) => t.id === tabId);
+      if (current && keepsPreviewAlive(current)) {
+        const store = useBrowserTabsStore.getState();
+        const other = store.tabsByWorkspace[workspace.id]?.find(
+          (t) => t.id !== tabId && !t.backgrounded
+        );
+        if (other) {
+          store.updateTab(workspace.id, tabId, { backgrounded: true });
+          if (store.activeTabIdByWorkspace[workspace.id] === tabId)
+            store.setActiveTab(workspace.id, other.id);
+        } else closeAuxiliaryTab(RIGHT_MAIN_PANEL_MODES.PREVIEW);
+        return;
+      }
       const remaining = useBrowserTabsStore
         .getState()
         .closeTab(workspace.id, tabId);
@@ -362,6 +384,7 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
   ]);
 
   useEffect(() => {
+    if (background) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = isMac() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (
@@ -397,7 +420,7 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
       window.removeEventListener('keydown', onKeyDown);
       unsubscribeDesktop?.();
     };
-  }, [handleCloseActiveWorkbenchItem, workspace.id]);
+  }, [background, handleCloseActiveWorkbenchItem, workspace.id]);
 
   const showTrafficLightClearance = Boolean(
     desktopShell?.isDesktopApp &&
@@ -463,7 +486,9 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
       />
 
       {/* Keep PreviewBrowser mounted whenever the Browser tab is open so webview / debugger stay attached */}
-      {(isPreviewTabOpen || isPreview) && (
+      {(isPreviewTabOpen ||
+        isPreview ||
+        rawBrowserTabs?.some(keepsPreviewAlive)) && (
         <div
           className={cn(
             'flex-1 min-h-0 flex flex-col',

@@ -8,6 +8,8 @@ export type BrowserTabPreferredScreenSize =
   | 'responsive';
 
 export interface BrowserTabItem extends BrowserTabDescriptor {
+  previewStarted?: number;
+  backgrounded?: boolean;
   awaitingSignIn?: boolean;
   userTookOver?: boolean;
   preferredScreenSize?: BrowserTabPreferredScreenSize;
@@ -209,10 +211,17 @@ export const useBrowserTabsStore = create<BrowserTabsState>((set, get) => ({
     const idx = current.findIndex((t) => t.id === tabId);
     if (idx === -1) return current.length;
     const nextTabs = current.filter((t) => t.id !== tabId);
+    if (nextTabs.length && nextTabs.every((t) => t.backgrounded))
+      nextTabs[0] = { ...nextTabs[0], backgrounded: false };
     const activeId = get().activeTabIdByWorkspace[workspaceId];
     let nextActive = activeId;
     if (activeId === tabId) {
-      nextActive = nextTabs[Math.max(0, idx - 1)]?.id ?? '';
+      const neighbor = nextTabs[Math.max(0, idx - 1)];
+      nextActive =
+        (neighbor?.backgrounded
+          ? nextTabs.find((t) => !t.backgrounded)
+          : neighbor
+        )?.id ?? '';
     }
     set((s) => ({
       tabsByWorkspace: {
@@ -228,6 +237,12 @@ export const useBrowserTabsStore = create<BrowserTabsState>((set, get) => ({
   },
 
   setActiveTab: (workspaceId, tabId) => {
+    if (
+      get().tabsByWorkspace[workspaceId]?.some(
+        (t) => t.id === tabId && t.backgrounded
+      )
+    )
+      get().updateTab(workspaceId, tabId, { backgrounded: false });
     set((s) => ({
       activeTabIdByWorkspace: {
         ...s.activeTabIdByWorkspace,
@@ -251,3 +266,42 @@ export const useBrowserTabsStore = create<BrowserTabsState>((set, get) => ({
     });
   },
 }));
+
+// Only Electron navigates the dedicated tab. Register it at about:blank so
+// the CDP host can apply emulation before the first request.
+export function preparePreviewTab(
+  workspaceId: string,
+  tabId: string,
+  projectKey: string,
+  protectManual: boolean
+) {
+  const store = useBrowserTabsStore.getState();
+  const tabs = store.tabsByWorkspace[workspaceId] ?? [];
+  const existing = tabs.find((tab) => tab.id === tabId);
+  const active = tabs.find(
+    (tab) => tab.id === store.activeTabIdByWorkspace[workspaceId]
+  );
+  const activate = !(
+    protectManual &&
+    active &&
+    !active.agentControlled &&
+    active.url !== 'about:blank'
+  );
+  if (!existing)
+    store.createTab(workspaceId, 'about:blank', {
+      tabId,
+      agentControlled: true,
+      activate,
+    });
+  else if (activate) store.setActiveTab(workspaceId, tabId);
+  useBrowserTabsStore.getState().updateTab(workspaceId, tabId, {
+    projectKey,
+    backgrounded: false,
+    agentControlled: true,
+    previewStarted: existing?.previewStarted ?? Date.now(),
+  });
+}
+
+export function keepsPreviewAlive(tab: BrowserTabItem) {
+  return !!(tab.previewStarted || tab.awaitingSignIn || tab.userTookOver);
+}

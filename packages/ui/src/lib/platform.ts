@@ -50,6 +50,7 @@ export type ElectronBrowserUiEvent =
       workspaceId: string;
       url: string;
       tabId?: string;
+      projectKey?: string;
       agentControlled?: boolean;
       activate?: boolean;
     }
@@ -65,6 +66,7 @@ export type ElectronBrowserUiEvent =
       type: "agent_state";
       workspaceId: string;
       tabId?: string;
+      previewStarted?: number;
       agentActive: boolean;
       userTookOver: boolean;
       awaitingSignIn?: boolean;

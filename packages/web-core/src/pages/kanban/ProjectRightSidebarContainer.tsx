@@ -15,7 +15,10 @@ import {
 } from '@phosphor-icons/react';
 import { getDesktopBridge } from '@vibe/ui/lib/platform';
 import { openLocalApiWebSocket } from '@/shared/lib/localApiTransport';
-import { useBrowserTabsStore } from '@/shared/stores/useBrowserTabsStore';
+import {
+  preparePreviewTab,
+  useBrowserTabsStore,
+} from '@/shared/stores/useBrowserTabsStore';
 import {
   RIGHT_MAIN_PANEL_MODES,
   useUiPreferencesStore,
@@ -229,7 +232,10 @@ export function WorkspaceSessionPanel({
     const unsubscribeDesktop = bridge?.onBrowserCommand((event) => {
       if (event.workspaceId && event.workspaceId !== workspaceId) return;
       if (event.type === 'open_tab' && event.agentControlled) {
-        useBrowserTabsStore.getState().openFromAgent(workspaceId, event.url);
+        if (event.tabId && event.projectKey)
+          preparePreviewTab(workspaceId, event.tabId, event.projectKey, false);
+        else
+          useBrowserTabsStore.getState().openFromAgent(workspaceId, event.url);
         useUiPreferencesStore
           .getState()
           .openAuxiliaryTab(RIGHT_MAIN_PANEL_MODES.PREVIEW, workspaceId);

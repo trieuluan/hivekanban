@@ -7,6 +7,7 @@ import { extractLiveBackgroundWaitMessage } from '@/features/workspace-chat/mode
 import { parseBackgroundWait } from '@vibe/ui/lib/backgroundWait';
 import { formatProcessDisplayInfo } from '@/shared/lib/processDisplayLabel';
 
+import type { BrowserTabItem } from '@/shared/stores/useBrowserTabsStore';
 export type Activity = {
   id: string;
   title: string;
@@ -17,9 +18,32 @@ export type Activity = {
   progress?: { done: number; total: number };
   target:
     | { type: 'qa'; id: string }
+    | { type: 'preview'; id: string }
     | { type: 'logs' | 'server'; id: string }
     | Extract<WorkbenchOpenAction, { type: 'subagent' | 'bg_task' }>;
 };
+
+export function previewActivity(tab: BrowserTabItem): Activity {
+  let host = '';
+  try {
+    host = new URL(tab.url).host;
+  } catch {
+    /* tab is mounting */
+  }
+  const message = tab.awaitingSignIn
+    ? 'Cần đăng nhập'
+    : tab.userTookOver
+      ? 'Bạn đang điều khiển'
+      : '';
+  return {
+    id: 'preview:' + tab.id,
+    title: 'Preview',
+    detail: [message, host].filter(Boolean).join(' · ') || 'Đang mở trang',
+    started: tab.previewStarted ?? 0,
+    state: tab.awaitingSignIn || tab.userTookOver ? 'attention' : 'running',
+    target: { type: 'preview', id: tab.id },
+  };
+}
 
 export function qaActivity(q: QaLive): Activity {
   const total = q.plan.length;

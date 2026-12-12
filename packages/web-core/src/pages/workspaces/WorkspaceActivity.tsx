@@ -20,7 +20,10 @@ import type { PatchTypeWithKey } from '@/shared/hooks/useConversationHistory/typ
 import { useLogsPanelActions } from '@/shared/hooks/useLogsPanel';
 import { useWorkspacePanelState } from '@/shared/stores/useUiPreferencesStore';
 import { openInWorkbench } from '@/shared/stores/useWorkbenchInspectorStore';
-import { useBrowserTabsStore } from '@/shared/stores/useBrowserTabsStore';
+import {
+  keepsPreviewAlive,
+  useBrowserTabsStore,
+} from '@/shared/stores/useBrowserTabsStore';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
 import { useLogStream } from '@/shared/hooks/useLogStream';
 import { usePreviewUrl } from '@/shared/hooks/usePreviewUrl';
@@ -28,6 +31,7 @@ import { useQaStore } from './QaWorkbench';
 import {
   type Activity,
   processActivities,
+  previewActivity,
   qaActivity,
   reconcileActivity,
 } from './workspaceActivityModel';
@@ -84,12 +88,16 @@ function Tracker({
     () => processActivities(executionProcessesVisible, entries, sessionId),
     [executionProcessesVisible, entries, sessionId]
   );
+  const browserTabs = useBrowserTabsStore(
+    (s) => s.tabsByWorkspace[workspaceId]
+  );
   const snapshot = useMemo(
     () => [
+      ...(browserTabs ?? []).filter(keepsPreviewAlive).map(previewActivity),
       ...live.filter((q) => q.workspaceId === workspaceId).map(qaActivity),
       ...tasks,
     ],
-    [live, workspaceId, tasks]
+    [browserTabs, live, workspaceId, tasks]
   );
   const [rows, setRows] = useState<Activity[]>([]);
   const [collapsed, setCollapsed] = useState(false);
@@ -115,6 +123,10 @@ function Tracker({
   function open(target: Activity['target'], url?: string) {
     close();
     switch (target.type) {
+      case 'preview':
+        useBrowserTabsStore.getState().setActiveTab(workspaceId, target.id);
+        openAuxiliaryTab('preview');
+        break;
       case 'qa':
         useQaStore.setState({ selectedId: target.id });
         openAuxiliaryTab('qa');

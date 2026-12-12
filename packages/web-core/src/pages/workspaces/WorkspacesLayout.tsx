@@ -45,6 +45,7 @@ import {
   useWorkspacePanelState,
 } from '@/shared/stores/useUiPreferencesStore';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
+import { useManagedPreview } from './useManagedPreview';
 import { isMac } from '@vibe/ui/lib/platform';
 
 function WorkspaceFloatingIslandSlot() {
@@ -117,7 +118,12 @@ export function WorkspacesLayout() {
       : 'create-mode-seed-default';
 
   const isMobile = useIsMobile();
-  const [mobileTab] = useMobileActiveTab();
+  const [mobileTab, setMobileTab] = useMobileActiveTab();
+  const keepPreview = useManagedPreview(
+    isCreateMode ? undefined : selectedWorkspace?.id,
+    isMobile,
+    setMobileTab
+  );
   const mainContainerRef = useRef<WorkspacesMainContainerHandle>(null);
 
   const handleWorkspaceCreated = useCallback(
@@ -384,7 +390,10 @@ export function WorkspacesLayout() {
           <div className="flex h-full">
             <Group
               orientation="horizontal"
-              className="flex-1 min-w-0 h-full"
+              className={cn(
+                'flex-1 min-w-0 h-full',
+                keepPreview && !isRightPanelVisible && '[&>#right-main]:!hidden'
+              )}
               defaultLayout={defaultLayout}
               onLayoutChange={onLayoutChange}
             >
@@ -435,21 +444,20 @@ export function WorkspacesLayout() {
                 />
               )}
 
-              {isRightPanelVisible &&
-                selectedWorkspace &&
-                rightMainPanelMode !== null && (
-                  <Panel
-                    id="right-main"
-                    minSize="25%"
-                    className="min-w-0 h-full overflow-hidden"
-                  >
-                    <AuxiliaryPaneContainer
-                      workspace={selectedWorkspace}
-                      repos={repos}
-                      activeMode={rightMainPanelMode}
-                    />
-                  </Panel>
-                )}
+              {(isRightPanelVisible || keepPreview) && selectedWorkspace && (
+                <Panel
+                  id="right-main"
+                  minSize="25%"
+                  className="min-w-0 h-full overflow-hidden"
+                >
+                  <AuxiliaryPaneContainer
+                    workspace={selectedWorkspace}
+                    repos={repos}
+                    activeMode={rightMainPanelMode ?? 'preview'}
+                    background={!isRightPanelVisible}
+                  />
+                </Panel>
+              )}
             </Group>
           </div>
         </WorkspaceChanges>
