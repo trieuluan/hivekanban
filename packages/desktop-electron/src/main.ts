@@ -368,6 +368,15 @@ function registerIpcHandlers(): void {
     autoUpdater.quitAndInstall();
   });
 
+  ipcMain.handle("browser:qa-frame", (event, workspaceId: string | null, index: number) => {
+    if (event.sender !== mainWindow?.webContents) return null;
+    return cdpHost.qaFrame(workspaceId, index);
+  });
+  ipcMain.handle("browser:qa-takeover", (event, id: string) => {
+    if (event.sender !== mainWindow?.webContents) return false;
+    return cdpHost.takeOverQa(id);
+  });
+
   ipcMain.handle(
     "browser:register-webview",
     async (_e, payload: RegisterWebviewPayload) => {

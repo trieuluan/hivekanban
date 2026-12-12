@@ -257,7 +257,7 @@ impl McpServer {
 #[tool_router(router = preview_tools_router, vis = "pub(super)")]
 impl McpServer {
     #[tool(
-        description = "Run isolated browser QA in disposable Chromium tabs on synthetic loopback apps. End each case with wait_for. Returns check outcomes, diagnostics and PNG evidence. Never use on live data. Omit review_goal unless owner authorized HiveRouter review."
+        description = "Run isolated browser QA in disposable Chromium tabs on synthetic loopback apps. Use mode auto for a single interactive case, visible for live debugging on desktop, headless for unattended QA. End each case with wait_for. Returns check outcomes, diagnostics and PNG evidence. Never use on live data. Omit review_goal unless owner authorized HiveRouter review."
     )]
     async fn preview_qa(
         &self,

@@ -3,6 +3,7 @@ import { BrowserWindow, webContents, type WebContents } from 'electron';
 import WebSocket from 'ws';
 import type {
   ElectronBrowserUiEvent,
+  QaFrame,
   RegisterWebviewPayload,
   SetTakeOverPayload,
   UnregisterWebviewPayload,
@@ -83,6 +84,8 @@ interface TabSession {
   awaitingSignIn: boolean;
   debuggerAttached: boolean;
   agentHoldTimer?: NodeJS.Timeout;
+  qa?: { mode: 'visible' | 'auto' | 'headless'; name: string; ready: boolean };
+  cursor?: { x: number; y: number; label: string; time: number };
 }
 
 type RpcEnvelope = {
@@ -93,6 +96,8 @@ type RpcEnvelope = {
     steps?: Array<{ method: string; params: Record<string, unknown>; delay_ms: number }>;
     probe?: string;
     qa_id?: string;
+    name?: string;
+    qa_mode?: 'visible' | 'auto' | 'headless';
     action: string;
     url?: string;
     mobile?: boolean | null;
@@ -356,9 +361,88 @@ export class CdpDebuggerHost {
     }
   }
 
+  private notifyQaReady(session: TabSession) {
+    if (!session.qa || session.qa.mode === 'headless') return;
+    session.qa.ready = true;
+    this.emitUiEvent({ type: 'qa_changed', workspaceId: session.workspaceId });
+  }
+
+  async qaFrame(workspaceId: string | null, index: number): Promise<QaFrame | null> {
+    const tabs = [...this.qaTabs.entries()].filter(
+      ([, tab]) =>
+        tab.qa?.ready &&
+        !tab.userTookOver &&
+        (tab.qa.mode === 'visible' || (tab.qa.mode === 'auto' && tab.workspaceId === workspaceId))
+    );
+    const selected = tabs[index % tabs.length];
+    if (!selected) return null;
+    const [id, tab] = selected;
+    const wc = webContents.fromId(tab.webContentsId);
+    if (!wc || wc.isDestroyed()) return null;
+    try {
+      // Capture the emulated viewport, never the owner's WebContents or the desktop.
+      const { data } = await wc.debugger.sendCommand('Page.captureScreenshot', {
+        format: 'jpeg',
+        quality: 55,
+        captureBeyondViewport: false,
+        optimizeForSpeed: true,
+      });
+      if (!data || this.qaTabs.get(id) !== tab || tab.userTookOver) return null;
+      const c = tab.cursor;
+      return {
+        id,
+        name: tab.qa!.name,
+        width: tab.viewportWidth,
+        height: tab.viewportHeight,
+        jpeg: data,
+        count: tabs.length,
+        cursor: c && Date.now() - c.time < 1800 ? { x: c.x, y: c.y, label: c.label } : undefined,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async takeOverQa(id: string): Promise<boolean> {
+    const tab = this.qaTabs.get(id);
+    const win = tab?.hiddenWindow;
+    if (
+      !tab?.qa?.ready ||
+      tab.qa.mode === 'headless' ||
+      tab.userTookOver ||
+      !win ||
+      win.isDestroyed()
+    )
+      return false;
+    tab.userTookOver = true;
+    this.emitUiEvent({ type: 'qa_changed', workspaceId: tab.workspaceId });
+    // Keep the same webContents. The owner closes this temporary window when done.
+    await tab.network.reset(win.webContents).catch(() => {});
+    if (win.isDestroyed()) return false;
+    win.show();
+    return true;
+  }
+
+  private pointer(tab: TabSession, pt: { x: number; y: number }, label: string) {
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
+    if (tab.qa) {
+      tab.cursor = { x: pt.x, y: pt.y, label, time: Date.now() };
+    } else if (!tab.isHiddenFallback) {
+      this.emitUiEvent({
+        type: 'agent_cursor',
+        workspaceId: tab.workspaceId,
+        tabId: tab.tabId,
+        x: pt.x,
+        y: pt.y,
+        label,
+      });
+    }
+  }
+
   private closeQaTabs(workspaceId?: string, key?: string): void {
     for (const [id, tab] of this.qaTabs) {
       if ((workspaceId && tab.workspaceId !== workspaceId) || (key && key !== id)) continue;
+      if (tab.userTookOver && !this.stopped) continue;
       this.qaTabs.delete(id);
       clearTimeout(tab.agentHoldTimer);
       if (tab.hiddenWindow && !tab.hiddenWindow.isDestroyed()) {
@@ -597,6 +681,7 @@ export class CdpDebuggerHost {
       win.once('closed', () => {
         clearTimeout(expiry);
         this.qaTabs.delete(qaKey);
+        if (session.qa?.mode !== 'headless') this.emitUiEvent({ type: 'qa_changed', workspaceId });
       });
     } else {
       this.tabs.set(key, session);
@@ -673,6 +758,7 @@ export class CdpDebuggerHost {
 
   private ensureNotTakenOver(session: TabSession): void {
     if (session.userTookOver) {
+      if (session.qa) throw new Error('Owner took over QA session');
       throw new Error(
         'User took over browser control; wait for user to hand control back before acting.'
       );
@@ -801,13 +887,20 @@ export class CdpDebuggerHost {
         return { ok: true };
       }
       if (request.action === 'qa_start') {
-        if ([...this.tabs.values()].some((t) => t.workspaceId === workspaceId && t.userTookOver))
+        if (
+          [...this.tabs.values(), ...this.qaTabs.values()].some(
+            (t) => t.workspaceId === workspaceId && t.userTookOver
+          )
+        )
           throw new Error('User took over the preview');
-        await this.ensureHiddenFallbackSession(workspaceId, projectKey, key);
-        return { qa_id: request.qa_id };
+        const tab = await this.ensureHiddenFallbackSession(workspaceId, projectKey, key);
+        const mode = request.qa_mode ?? 'headless';
+        tab.qa = { mode, name: request.name ?? 'QA', ready: false };
+        return { qa_id: request.qa_id, mode };
       }
       qa = this.qaTabs.get(key);
       if (!qa) throw new Error('QA tab closed or taken over');
+      this.ensureNotTakenOver(qa);
     }
 
     if (request.action === 'finish_preview') {
@@ -877,6 +970,7 @@ export class CdpDebuggerHost {
         await wc.loadURL(targetUrl);
       }
 
+      if (targetUrl !== 'about:blank') this.notifyQaReady(session);
       if (isAuthWallUrl(wc.getURL() || targetUrl)) {
         session.awaitingSignIn = true;
         this.emitAgentState(session);
@@ -967,15 +1061,7 @@ export class CdpDebuggerHost {
         this.markAgentBusy(session, true);
         const pt = await this.resolveTargetPoint(wc, request.target ?? '', request.probe);
         this.ensureNotTakenOver(session);
-        if (!qa)
-          this.emitUiEvent({
-            type: 'agent_cursor',
-            workspaceId,
-            tabId: session.tabId,
-            x: pt.x,
-            y: pt.y,
-            label: `Click ${request.target}`,
-          });
+        this.pointer(session, pt, 'Click');
         await wc.debugger.sendCommand('Input.dispatchMouseEvent', {
           type: 'mouseMoved',
           x: pt.x,
@@ -1003,15 +1089,7 @@ export class CdpDebuggerHost {
         this.markAgentBusy(session, true);
         const pt = await this.resolveTargetPoint(wc, request.target ?? '', request.probe);
         this.ensureNotTakenOver(session);
-        if (!qa)
-          this.emitUiEvent({
-            type: 'agent_cursor',
-            workspaceId,
-            tabId: session.tabId,
-            x: pt.x,
-            y: pt.y,
-            label: `Hover ${request.target}`,
-          });
+        this.pointer(session, pt, 'Hover');
         await wc.debugger.sendCommand('Input.dispatchMouseEvent', {
           type: 'mouseMoved',
           x: pt.x,
@@ -1025,15 +1103,7 @@ export class CdpDebuggerHost {
         this.markAgentBusy(session, true);
         const pt = await this.resolveTargetPoint(wc, request.target ?? '', request.probe);
         this.ensureNotTakenOver(session);
-        if (!qa)
-          this.emitUiEvent({
-            type: 'agent_cursor',
-            workspaceId,
-            tabId: session.tabId,
-            x: pt.x,
-            y: pt.y,
-            label: `Type into ${request.target}`,
-          });
+        this.pointer(session, pt, 'Type');
         await wc.debugger.sendCommand('Input.dispatchMouseEvent', {
           type: 'mousePressed',
           x: pt.x,
@@ -1048,10 +1118,12 @@ export class CdpDebuggerHost {
           button: 'left',
           clickCount: 1,
         });
+        this.ensureNotTakenOver(session);
         await wc.debugger.sendCommand('Input.insertText', {
           text: request.text ?? '',
         });
         if (request.submit) {
+          this.ensureNotTakenOver(session);
           await wc.debugger.sendCommand('Input.dispatchKeyEvent', {
             type: 'keyDown',
             key: 'Enter',
@@ -1085,6 +1157,26 @@ export class CdpDebuggerHost {
             throw Error('Enable mobile emulation before touch gestures');
           if (step.delay_ms) await new Promise((resolve) => setTimeout(resolve, step.delay_ms));
           this.ensureNotTakenOver(session);
+          const params = step.params;
+          if (step.method === 'Input.dispatchMouseEvent') {
+            const label =
+              params.type === 'mouseMoved' ? (params.buttons ? 'Drag' : 'Move') : 'Click';
+            this.pointer(session, { x: Number(params.x), y: Number(params.y) }, label);
+          } else if (
+            step.method === 'Input.dispatchTouchEvent' &&
+            Array.isArray(params.touchPoints) &&
+            params.touchPoints.length
+          ) {
+            this.pointer(
+              session,
+              params.touchPoints[0],
+              params.touchPoints.length > 1
+                ? 'Pinch'
+                : params.type === 'touchMove'
+                  ? 'Swipe'
+                  : 'Touch'
+            );
+          }
           await wc.debugger.sendCommand(step.method, step.params);
         }
         return { ok: true };
@@ -1092,9 +1184,12 @@ export class CdpDebuggerHost {
       case 'requests':
         this.ensureNotTakenOver(session);
         return session.network.requests(wc, request);
-      case 'mock_routes':
+      case 'mock_routes': {
         this.ensureNotTakenOver(session);
-        return session.network.mock(wc, request);
+        const result = await session.network.mock(wc, request);
+        this.notifyQaReady(session);
+        return result;
+      }
       case 'reset_routes':
         return session.network.reset(wc);
       case 'network_mode':
@@ -1111,6 +1206,7 @@ export class CdpDebuggerHost {
               y: Math.round(session.viewportHeight / 2),
             };
         this.ensureNotTakenOver(session);
+        this.pointer(session, pt, 'Scroll');
         await wc.debugger.sendCommand('Input.dispatchMouseEvent', {
           type: 'mouseWheel',
           x: pt.x,

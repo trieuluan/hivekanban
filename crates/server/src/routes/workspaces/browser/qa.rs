@@ -1,6 +1,6 @@
 //! Short-lived browser worker. QA never borrows the owner's current tab.
 use super::*;
-use api_types::browser_qa::{BrowserQa, QaCase, QaStep};
+use api_types::browser_qa::{BrowserQa, QaCase, QaMode, QaStep};
 use services::services::{
     browser_cdp::session::{IsolatedTab, subscribe_preview_resets},
     nine_router::{ComboRole, NineRouterSettings},
@@ -90,6 +90,7 @@ struct Tab<'a> {
     id: Uuid,
     bridge: WorkspaceBridgeEntry,
     chrome: Option<IsolatedTab>,
+    mode: QaMode,
 }
 
 impl Drop for Tab<'_> {
@@ -148,11 +149,13 @@ impl Tab<'_> {
                 .call_rpc(
                     self.workspace,
                     self.project,
-                    json!({"action":"qa_start","qa_id":self.id}),
+                    json!({"action":"qa_start","qa_id":self.id,"qa_mode":self.mode,"name":case.name}),
                 )
                 .await
                 .map_err(invalid)?;
-            if handshake["qa_id"] != json!(self.id) {
+            if handshake["qa_id"] != json!(self.id)
+                || (self.mode != QaMode::Headless && handshake["mode"] != json!(self.mode))
+            {
                 return Err(invalid("Desktop does not support isolated QA"));
             }
         }
@@ -308,6 +311,14 @@ async fn review(cfg: &NineRouterSettings, goal: &str, reports: &[Value]) -> Opti
     )
 }
 
+fn effective_mode(plan: &BrowserQa, desktop: bool) -> Result<QaMode, ApiError> {
+    match plan.mode {
+        QaMode::Visible if !desktop => Err(invalid("Visible QA requires the desktop Workbench")),
+        QaMode::Auto if !desktop || plan.cases.len() > 1 => Ok(QaMode::Headless),
+        mode => Ok(mode),
+    }
+}
+
 pub(super) async fn run(
     Extension(workspace): Extension<Workspace>,
     State(deployment): State<DeploymentImpl>,
@@ -322,6 +333,7 @@ pub(super) async fn run(
     let id = workspace.id;
     let (project, issue) = resolve_project_and_issue(&deployment, id).await;
     let desktop = electron_host_bridge().is_connected().await;
+    let mode = effective_mode(&plan, desktop)?;
     let mut reports = Vec::new();
     for case in &plan.cases {
         let task = async {
@@ -342,6 +354,7 @@ pub(super) async fn run(
                 id: Uuid::new_v4(),
                 bridge: WorkspaceBridgeEntry::new(),
                 chrome,
+                mode,
             };
             tab.execute(case).await
         };
@@ -366,9 +379,18 @@ pub(super) async fn run(
         });
         report["name"] = json!(case.name);
         report["mocked"] = json!(case.routes.is_some());
+        let taken_over = report["reason"]
+            .as_str()
+            .is_some_and(|s| s.contains("Owner took over QA session"));
         reports.push(report);
+        if taken_over {
+            return Ok(Json(ApiResponse::success(json!({
+                "status":"BLOCKED","reason":"Owner took over QA session","cases":reports
+            }))));
+        }
     }
-    let mut result = json!({"engine":if desktop{"electron"}else{"chromium"},"cases":reports});
+    let mut result =
+        json!({"mode":mode,"engine":if desktop{"electron"}else{"chromium"},"cases":reports});
     if let Some(goal) = plan.review_goal {
         let cfg = deployment.config().read().await.nine_router.clone();
         let executor =
@@ -402,6 +424,15 @@ mod tests {
     fn preview_qa_contract() {
         let mut plan: BrowserQa = serde_json::from_value(sample()).unwrap();
         validate(&plan).unwrap();
+        assert_eq!(effective_mode(&plan, true).unwrap(), QaMode::Auto);
+        assert_eq!(effective_mode(&plan, false).unwrap(), QaMode::Headless);
+        let mut batch = sample();
+        batch["cases"] = json!([sample()["cases"][0], sample()["cases"][0]]);
+        let mut batch: BrowserQa = serde_json::from_value(batch).unwrap();
+        assert_eq!(effective_mode(&batch, true).unwrap(), QaMode::Headless);
+        batch.mode = QaMode::Visible;
+        assert_eq!(effective_mode(&batch, true).unwrap(), QaMode::Visible);
+        assert!(effective_mode(&batch, false).is_err());
         plan.cases[0].url = "https://example.org/".into();
         assert!(validate(&plan).is_err());
         let mut payload = sample();
@@ -481,6 +512,7 @@ mod tests {
             project: &project,
             id: Uuid::new_v4(),
             bridge: WorkspaceBridgeEntry::new(),
+            mode: QaMode::Headless,
             chrome: Some(manager.isolated_tab(workspace, &project).await.unwrap()),
         };
         let report = tab.execute(case).await.unwrap();

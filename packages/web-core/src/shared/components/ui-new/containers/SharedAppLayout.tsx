@@ -27,6 +27,7 @@ import { useDesktopFullscreen } from '@/shared/hooks/useDesktopFullscreen';
 import { useDesktopHistoryNavigation } from '@/shared/hooks/useDesktopHistoryNavigation';
 
 import { DesktopSidebarHeader } from '@vibe/ui/components/DesktopSidebarHeader';
+import { QaMonitor } from './QaMonitor';
 import { DesktopShellContext } from './DesktopShellContext';
 import { DesktopTitlebarContainer } from './DesktopTitlebarContainer';
 import { NavbarContainer } from './NavbarContainer';
@@ -991,6 +992,20 @@ export function SharedAppLayout() {
                       : 'grid grid-cols-[304px_1fr] grid-rows-[minmax(0,1fr)] h-screen'
                 )}
               >
+                {isDesktopApp && (
+                  <QaMonitor
+                    key={
+                      currentDestination?.kind === 'workspace'
+                        ? currentDestination.workspaceId
+                        : 'background'
+                    }
+                    workspaceId={
+                      currentDestination?.kind === 'workspace'
+                        ? currentDestination.workspaceId
+                        : null
+                    }
+                  />
+                )}
                 {isDesktopApp ? (
                   !isMobile ? (
                     <>

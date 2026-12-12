@@ -154,7 +154,10 @@ if (!process.versions.electron) {
         const qa_id = require('node:crypto').randomUUID();
         const qa = (action, args = {}) => rpc(action, { qa_id, ...args });
         await evaluate("localStorage.owner='mine'");
-        assert.deepEqual(await qa('qa_start'), { qa_id });
+        assert.deepEqual(await qa('qa_start', { qa_mode: 'auto' }), {
+          qa_id,
+          mode: 'auto',
+        });
         await qa('open', {
           url: origin,
           width: 320,
@@ -170,6 +173,44 @@ if (!process.versions.electron) {
         await qa('click', { target: '#layers', probe });
         assert.equal(await read('d.open'), true);
         assert.equal(await evaluate('localStorage.owner'), 'mine');
+        const frame = await host.qaFrame('smoke', 0);
+        assert.ok(frame.jpeg.startsWith('/9j/'));
+        assert.equal(frame.cursor.label, 'Click');
+        assert.equal(await host.qaFrame('elsewhere', 0), null);
+        assert.equal((await host.qaFrame('smoke', 0)).id, frame.id);
+        assert.equal(await read('d.open'), true);
+        await qa('input', {
+          steps: [
+            {
+              method: 'Input.dispatchMouseEvent',
+              params: { type: 'mouseMoved', x: 64, y: 82, buttons: 1 },
+            },
+          ],
+        });
+        assert.deepEqual((await host.qaFrame('smoke', 0)).cursor, {
+          x: 64,
+          y: 82,
+          label: 'Drag',
+        });
+        await qa('qa_close');
+        await qa('qa_start', { qa_mode: 'headless' });
+        await qa('open', { url: origin });
+        assert.equal(await host.qaFrame('smoke', 0), null);
+        await qa('qa_close');
+        await qa('qa_start', { qa_mode: 'visible' });
+        await qa('open', { url: origin });
+        const live = await host.qaFrame(null, 0);
+        assert.ok(live);
+        const win = host.qaTabs.get(live.id).hiddenWindow;
+        await read('window.testValue=42');
+        assert.ok(await host.takeOverQa(live.id));
+        await assert.rejects(qa('snapshot'), /took over/);
+        await qa('qa_close');
+        assert.equal(
+          await win.webContents.executeJavaScript('window.testValue'),
+          42
+        );
+        win.destroy();
         await qa('qa_close');
         await assert.rejects(qa('snapshot'), /closed/);
         await qa('qa_start');

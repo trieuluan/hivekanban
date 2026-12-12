@@ -24,7 +24,8 @@ const bridge: DesktopBridge = {
   isWindowFullscreen: () => ipcRenderer.invoke('desktop:is-fullscreen'),
   showNotification: (payload) =>
     ipcRenderer.invoke('desktop:show-notification', payload),
-  onFullscreenChanged: (cb) => subscribe<boolean>('desktop:fullscreen-changed', cb),
+  onFullscreenChanged: (cb) =>
+    subscribe<boolean>('desktop:fullscreen-changed', cb),
   onNotificationClicked: (cb) =>
     subscribe<{ deeplinkPath: string }>('desktop:notification-clicked', cb),
   onUpdateReady: (cb) =>
@@ -32,6 +33,9 @@ const bridge: DesktopBridge = {
   restartAndInstallUpdate: () =>
     ipcRenderer.invoke('desktop:install-update-and-restart'),
   openExternal: (url) => ipcRenderer.invoke('desktop:open-external', url),
+  qaFrame: (workspaceId, index) =>
+    ipcRenderer.invoke('browser:qa-frame', workspaceId, index),
+  takeOverQa: (id) => ipcRenderer.invoke('browser:qa-takeover', id),
   registerWebview: (payload: RegisterWebviewPayload) =>
     ipcRenderer.invoke('browser:register-webview', payload),
   unregisterWebview: (payload: UnregisterWebviewPayload) =>
@@ -39,7 +43,10 @@ const bridge: DesktopBridge = {
   openWebviewDevTools: (webContentsId: number) =>
     ipcRenderer.invoke('browser:open-devtools', { webContentsId }),
   captureWebviewScreenshot: (webContentsId: number, fullPage = false) =>
-    ipcRenderer.invoke('browser:capture-screenshot', { webContentsId, fullPage }),
+    ipcRenderer.invoke('browser:capture-screenshot', {
+      webContentsId,
+      fullPage,
+    }),
   setBrowserTakeOver: (payload: SetTakeOverPayload) =>
     ipcRenderer.invoke('browser:set-take-over', payload),
   onBrowserCommand: (cb: (event: ElectronBrowserUiEvent) => void) =>
