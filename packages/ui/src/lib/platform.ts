@@ -13,6 +13,7 @@ export interface QaLive {
   logs: string[];
   network: string[];
   dom: string[];
+  zoomPercent?: number;
   started: number;
 }
 export interface QaDock {

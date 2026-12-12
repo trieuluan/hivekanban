@@ -1,3 +1,4 @@
+import { setNativeZoom, zoomStatus } from './native-zoom';
 import { QaSurface, scaleQaInput } from './qa-surface';
 import type { QaLive, QaDock } from './types';
 import { randomUUID } from 'node:crypto';
@@ -89,6 +90,8 @@ interface TabSession {
   dialog?: boolean;
   debuggerAttached: boolean;
   agentHoldTimer?: NodeJS.Timeout;
+  layoutZoom?: boolean;
+  nativeZoom?: { host: string; original: number; applied: number };
   qa?: {
     mode: 'visible' | 'auto' | 'headless';
     name: string;
@@ -124,6 +127,7 @@ type RpcEnvelope = {
     action: string;
     url?: string;
     mobile?: boolean | null;
+    percent?: number;
     zoom_percent?: number | null;
     width?: number | null;
     height?: number | null;
@@ -494,6 +498,7 @@ export class CdpDebuggerHost {
         step: q.step ?? 0,
         width: t.viewportWidth,
         height: t.viewportHeight,
+        zoomPercent: Math.round(wc.getZoomFactor() * 100),
         started: q.started,
         plan: q.plan,
         timeline: q.timeline,
@@ -593,6 +598,10 @@ export class CdpDebuggerHost {
 
   private pointer(tab: TabSession, pt: { x: number; y: number }, label: string) {
     if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
+    // Only the painted pointer uses physical view coordinates. CDP input
+    // stays in CSS pixels even when the native page zoom changes.
+    const factor = webContents.fromId(tab.webContentsId)?.getZoomFactor() ?? 1;
+    pt = { x: pt.x * factor, y: pt.y * factor };
     if (tab.qa) {
       tab.surface?.point(pt.x, pt.y, label);
       tab.cursor = { x: pt.x, y: pt.y, label, time: Date.now() };
@@ -973,6 +982,18 @@ export class CdpDebuggerHost {
     }
   }
 
+  private restoreZoom(session: TabSession, wc: WebContents) {
+    const saved = session.nativeZoom;
+    if (!saved || session.userTookOver || wc.isDestroyed()) return;
+    if (
+      /^https?:/.test(wc.getURL()) &&
+      new URL(wc.getURL()).hostname === saved.host &&
+      Math.abs(wc.getZoomFactor() - saved.applied) < 0.001
+    )
+      wc.setZoomFactor(saved.original);
+    session.nativeZoom = undefined;
+  }
+
   private async applyViewportEmulation(
     session: TabSession,
     wc: WebContents,
@@ -984,7 +1005,9 @@ export class CdpDebuggerHost {
       reset?: boolean;
     }
   ): Promise<void> {
-    if (opts.reset || typeof opts.mobile === 'boolean' || (opts.width && opts.height)) {
+    if (opts.reset || (opts.width && opts.height) || typeof opts.mobile === 'boolean') {
+      if (!session.qa) this.restoreZoom(session, wc);
+      session.layoutZoom = !opts.reset && !!opts.zoom_percent && opts.zoom_percent !== 100;
       const enabled = opts.reset ? false : (opts.mobile ?? Number(opts.width) <= 480);
       await wc.debugger.sendCommand('Emulation.setTouchEmulationEnabled', {
         enabled,
@@ -1168,7 +1191,10 @@ export class CdpDebuggerHost {
         if (session.workspaceId !== workspaceId) continue;
         const wc = webContents.fromId(session.webContentsId);
         this.clearDialog(session);
-        if (wc) await session.network.reset(wc);
+        if (wc) {
+          this.restoreZoom(session, wc);
+          await session.network.reset(wc);
+        }
       }
       return { ok: true };
     }
@@ -1260,6 +1286,7 @@ export class CdpDebuggerHost {
       this.ensureNotTakenOver(session);
       this.markAgentBusy(session, true);
 
+      this.restoreZoom(session, wc);
       await session.network.reset(wc);
       await this.applyViewportEmulation(session, wc, request);
 
@@ -1279,10 +1306,10 @@ export class CdpDebuggerHost {
       return this.getStateSnapshot(session, wc);
     }
 
-    const session =
-      qa ??
-      this.findSessionForWorkspace(workspaceId) ??
-      (await this.ensureHiddenFallbackSession(workspaceId, projectKey));
+    const current = qa ?? this.findSessionForWorkspace(workspaceId);
+    const zoomRequest = request.action === 'zoom' || request.action === 'zoom_status';
+    if (zoomRequest && !current) throw Error('Call preview_open first');
+    const session = current ?? (await this.ensureHiddenFallbackSession(workspaceId, projectKey));
     const wc = webContents.fromId(session.webContentsId);
     if (!wc || wc.isDestroyed()) {
       throw new Error('Active Electron webview session not found');
@@ -1339,6 +1366,34 @@ export class CdpDebuggerHost {
           return { armed_ms: 10000, simulated: true };
         }
         throw Error('Unsupported diagnostic');
+      }
+      case 'zoom_status':
+      case 'zoom': {
+        this.ensureNotTakenOver(session);
+        if (!/^https?:/.test(wc.getURL())) throw Error('Open a web page first');
+        if (request.action === 'zoom_status')
+          return { ...(await zoomStatus(wc)), layout_emulated: !!session.layoutZoom };
+        if (session.mobile || session.layoutZoom)
+          throw Error(
+            'Reset emulation with preview_resize(reset=true) or use desktop dimensions without zoom_percent'
+          );
+        this.markAgentBusy(session, true);
+        const host = new URL(wc.getURL()).hostname;
+        const original =
+          session.nativeZoom?.host === host ? session.nativeZoom.original : wc.getZoomFactor();
+        if (typeof request.percent !== 'number') throw Error('Missing native zoom percent');
+        const measured = await setNativeZoom(wc, request.percent, () =>
+          this.ensureNotTakenOver(session)
+        );
+        if (!session.qa) session.nativeZoom = { host, original, applied: wc.getZoomFactor() };
+        session.surface?.prime();
+        if (session.qa?.ready && session.qa.mode !== 'headless')
+          this.emitUiEvent({ type: 'qa_changed', workspaceId });
+        if (!session.surface) {
+          session.viewportWidth = measured.after.css_width;
+          session.viewportHeight = measured.after.css_height;
+        }
+        return measured;
       }
       case 'resize': {
         this.ensureNotTakenOver(session);
@@ -1553,10 +1608,10 @@ export class CdpDebuggerHost {
         this.markAgentBusy(session, true);
         const pt = request.target
           ? await this.resolveTargetPoint(wc, request.target, request.probe)
-          : {
-              x: Math.round(session.viewportWidth / 2),
-              y: Math.round(session.viewportHeight / 2),
-            };
+          : await zoomStatus(wc).then(({ css_width, css_height }) => ({
+              x: Math.round(css_width / 2),
+              y: Math.round(css_height / 2),
+            }));
         this.ensureNotTakenOver(session);
         this.pointer(session, pt, 'Scroll');
         await input('Input.dispatchMouseEvent', {

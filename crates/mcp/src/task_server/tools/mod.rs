@@ -840,6 +840,8 @@ mod tests {
             "preview_open".to_string(),
             "preview_press_key".to_string(),
             "preview_resize".to_string(),
+            "preview_zoom".to_string(),
+            "preview_zoom_status".to_string(),
             "preview_screenshot".to_string(),
             "preview_scroll".to_string(),
             "preview_snapshot".to_string(),

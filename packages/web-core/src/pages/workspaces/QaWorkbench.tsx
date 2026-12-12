@@ -251,7 +251,8 @@ function NativeCanvas({ qa }: { qa: QaLive }) {
         <span className="font-mono text-normal">
           {width} × {height}
         </span>
-        {!result && <span>{Math.round(scale * 100)}%</span>}
+        {qa.zoomPercent && <span>Zoom {qa.zoomPercent}%</span>}
+        {!result && <span>Khung {Math.round(scale * 100)}%</span>}
       </div>
       <div
         ref={ref}

@@ -63,6 +63,14 @@ fn validate(plan: &BrowserQa) -> Result<(), ApiError> {
                 "Use a named local case with valid viewport and 1-20 steps ending in wait_for",
             ));
         }
+        if case
+            .native_zoom_percent
+            .is_some_and(|z| !(50..=300).contains(&z) || regression::viewport(case).2)
+        {
+            return Err(invalid(
+                "Native zoom requires a desktop case and 50-300 percent",
+            ));
+        }
         if let Some(routes) = &case.routes {
             automation::validate_routes(&origin, routes).map_err(invalid)?;
             automation::validate_start_path(Some(&url[url::Position::BeforePath..]), false)
@@ -286,6 +294,18 @@ impl Tab<'_> {
         }
         let origin = automation::local_origin(&case.url).map_err(invalid)?;
         let mut report = json!({"status":"PASS","steps_completed":0,"checks":[]});
+        if let Some(percent) = case.native_zoom_percent {
+            self.check_origin(&origin).await?;
+            let BrowserRpcResponse::Eval { value } = self.send(Zoom { percent }).await? else {
+                return Err(invalid("Missing native zoom measurements"));
+            };
+            if value["verified"] != true || value["after"]["percent"] != percent {
+                return Err(invalid(
+                    "Native zoom or viewport change could not be verified",
+                ));
+            }
+            report["native_zoom"] = value;
+        }
         let mut assisted = false;
         let mut timeline = Vec::new();
         for (i, step) in case.steps.iter().enumerate() {
@@ -368,6 +388,18 @@ impl Tab<'_> {
             && (report["console_errors"] != 0 || report["network_errors"] != 0)
         {
             report["status"] = json!("FAIL");
+        }
+        if let Some(percent) = case.native_zoom_percent {
+            let BrowserRpcResponse::Eval { value } = self.send(ZoomStatus).await? else {
+                return Err(invalid("Missing final zoom measurement"));
+            };
+            if (value["percent"] != percent || value["verified"] != true)
+                && report["status"] == "PASS"
+            {
+                report["status"] = json!("BLOCKED");
+                report["reason"] = json!("Native zoom changed before final capture");
+            }
+            report["native_zoom"]["final"] = value;
         }
         if let BrowserRpcResponse::Screenshot { path, .. } = self
             .send(Screenshot {
@@ -476,6 +508,11 @@ pub(super) async fn run(
     for case in &plan.cases {
         let paused = AtomicU64::new(0);
         let task = async {
+            if !desktop && case.native_zoom_percent.is_some() {
+                return Err(invalid(
+                    "Native zoom requires HiveKanban Desktop with the Electron host connected",
+                ));
+            }
             let chrome = if desktop {
                 None
             } else {
@@ -588,6 +625,13 @@ mod tests {
         );
         assert_eq!(effective_mode(&plan, true).unwrap(), QaMode::Auto);
         assert_eq!(effective_mode(&plan, false).unwrap(), QaMode::Headless);
+        let mut zoom = sample();
+        zoom["cases"][0]["native_zoom_percent"] = json!(200);
+        assert!(validate(&serde_json::from_value(zoom.clone()).unwrap()).is_err());
+        zoom["cases"][0]["width"] = json!(1440);
+        validate(&serde_json::from_value(zoom.clone()).unwrap()).unwrap();
+        zoom["cases"][0]["native_zoom_percent"] = json!(301);
+        assert!(validate(&serde_json::from_value(zoom).unwrap()).is_err());
         let mut batch = sample();
         batch["cases"] = json!([sample()["cases"][0], sample()["cases"][0]]);
         let mut batch: BrowserQa = serde_json::from_value(batch).unwrap();

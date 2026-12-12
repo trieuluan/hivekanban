@@ -272,6 +272,19 @@ fn html(
             "Local"
         };
         out.push_str(&format!("<section><h2><span class='{state}'>{state}</span> {}</h2><p>{w} × {h} · {device} · {source}</p>",escape(&case.name)));
+        if let Some(z) = case.native_zoom_percent {
+            out.push_str(&format!("<p>Native zoom requested · {z}%</p>"));
+            for key in ["before", "after", "final"] {
+                let v = &r["native_zoom"][key];
+                if let (Some(p), Some(w), Some(h)) = (
+                    v["percent"].as_u64(),
+                    v["css_width"].as_u64(),
+                    v["css_height"].as_u64(),
+                ) {
+                    out.push_str(&format!("<code>{key} · {p}% · {w} × {h} CSS px</code> "));
+                }
+            }
+        }
         for (label, key) in [
             ("Console", "console_errors"),
             ("Network", "network_errors"),
@@ -360,6 +373,21 @@ mod tests {
             "viewports":[{"width":320,"height":568},{"width":1440,"height":900}]}))
         .unwrap()
     }
+    #[test]
+    fn preview_qa_native_zoom_report() {
+        let mut plan = sample();
+        plan.cases[0].native_zoom_percent = Some(200);
+        let report = json!({"status":"PASS","native_zoom":{
+            "before":{"percent":100,"css_width":1440,"css_height":900},
+            "after":{"percent":200,"css_width":720,"css_height":450},
+            "final":{"percent":200,"css_width":720,"css_height":450}
+        }});
+        let page = html("PASS", "electron", None, &plan.cases, &[report]);
+        assert!(page.contains("before · 100% · 1440 × 900 CSS px"));
+        assert!(page.contains("after · 200% · 720 × 450 CSS px"));
+        assert!(page.contains("final · 200% · 720 × 450 CSS px"));
+    }
+
     #[tokio::test]
     async fn preview_qa_record_and_compare() {
         let dir = tempfile::tempdir().unwrap();

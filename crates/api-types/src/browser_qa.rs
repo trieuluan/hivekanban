@@ -55,6 +55,9 @@ pub struct QaCase {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub mobile: Option<bool>,
+    /// Real Electron page zoom, 50-300 percent, desktop cases only. Verifies the CSS viewport before and after. Omit for normal zoom.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_zoom_percent: Option<u32>,
     /// Optional synthetic GET responses keyed by exact /api/... paths.
     pub routes: Option<BTreeMap<String, Value>>,
     /// Up to 20 actions. End with a check. Use CSS selectors.

@@ -718,6 +718,10 @@ pub enum BrowserRpcRequest {
         #[serde(default)]
         height: Option<u32>,
     },
+    Zoom {
+        percent: u32,
+    },
+    ZoomStatus,
     Resize {
         zoom_percent: Option<u32>,
         #[serde(default)]
@@ -880,6 +884,11 @@ fn input_plan(req: &BrowserRpcRequest) -> Result<Option<Vec<automation::Step>>, 
 
 fn prepare_preview(req: BrowserRpcRequest) -> Result<BrowserRpcRequest, ApiError> {
     use BrowserRpcRequest::*;
+    if matches!(&req, Zoom {percent} if !(50..=300).contains(percent)) {
+        return Err(ApiError::BadRequest(
+            "Native zoom must be 50 to 300 percent".into(),
+        ));
+    }
     if let Resize {
         width: Some(w),
         height: Some(h),
@@ -1129,7 +1138,9 @@ async fn route_electron_rpc(
         .await
         .map_err(ApiError::BadRequest)?;
     match req {
-        BrowserRpcRequest::Gesture { .. }
+        BrowserRpcRequest::Zoom { .. }
+        | BrowserRpcRequest::ZoomStatus
+        | BrowserRpcRequest::Gesture { .. }
         | BrowserRpcRequest::Requests { .. }
         | BrowserRpcRequest::MockRoutes { .. }
         | BrowserRpcRequest::ResetRoutes
@@ -1251,6 +1262,15 @@ async fn browser_rpc(
         return Ok(Json(ApiResponse::success(resp)));
     }
 
+    if matches!(
+        req,
+        BrowserRpcRequest::Zoom { .. } | BrowserRpcRequest::ZoomStatus
+    ) {
+        return Err(ApiError::BadRequest(
+            "Native browser zoom requires HiveKanban Desktop with the Electron host connected"
+                .into(),
+        ));
+    }
     if let BrowserRpcRequest::Open { ref url, .. } = req {
         let _ = bridge_entry
             .control_tx
@@ -1331,6 +1351,9 @@ async fn standalone_rpc(
         return native::control(workspace_id, issue_id, "", None, Some(&session), operation).await;
     }
     let resp = match req {
+        BrowserRpcRequest::Zoom { .. } | BrowserRpcRequest::ZoomStatus => {
+            return Err(ApiError::BadRequest("Native zoom requires Electron".into()));
+        }
         BrowserRpcRequest::Open {
             url,
             mobile,

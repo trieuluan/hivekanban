@@ -18,6 +18,21 @@ Keep the existing Electron and standalone Chromium CDP adapters. Use typed
 operations through the workspace Preview MCP server. The web iframe fallback
 stays unchanged.
 
+### Native page zoom on desktop
+
+Use `preview_open` on a desktop page, `preview_zoom` with `percent=200`,
+then `preview_zoom_status` to read the current zoom. Use 100 to reset.
+Electron changes the page zoom factor. Chromium independently reports
+the visual viewport zoom, pinch scale and CSS layout dimensions.
+The separate `preview_resize` option `zoom_percent` simulates layout reflow.
+Reset that emulation before testing native page zoom.
+
+For isolated QA, add `"native_zoom_percent": 200` to a desktop case in
+`preview_qa`. At a fixed 1440 × 900 viewport, expect approximately 720 × 450
+CSS pixels. The JSON and HTML reports retain before, after and final readings.
+The Workbench fit scale is independent of browser zoom. This requires the
+Electron host even in headless mode. Chrome Settings UI is outside this test.
+
 ### Target a control
 
 Use CSS, snapshot references, or exact locators such as `role=button|Save`,

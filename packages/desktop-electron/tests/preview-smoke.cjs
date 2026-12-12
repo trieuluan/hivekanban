@@ -149,8 +149,27 @@ if (!process.versions.electron) {
           await evaluate('[innerWidth,devicePixelRatio]'),
           [720, 4]
         );
+        assert.equal((await rpc('zoom_status')).layout_emulated, true);
+        await assert.rejects(rpc('zoom', { percent: 200 }), /Reset emulation/);
         await rpc('resize', { reset: true });
         assert.equal(await evaluate('navigator.maxTouchPoints'), 0);
+        await rpc('resize', { width: 1440, height: 900, mobile: false });
+        await assert.rejects(rpc('zoom', { percent: 301 }), /50 to 300/);
+        const zoom = await rpc('zoom', { percent: 200 });
+        assert.equal(zoom.verified, true);
+        assert.equal(zoom.before.css_width, 1440);
+        assert.equal(zoom.after.chromium_percent, 200);
+        assert.equal(zoom.after.css_height, 450);
+        assert.equal((await rpc('zoom_status')).css_width, 720);
+        assert.equal((await rpc('zoom_status')).layout_emulated, false);
+        assert.equal((await rpc('zoom', { percent: 100 })).after.css_width, 1440);
+        await rpc('zoom', { percent: 200 });
+        assert.deepEqual(
+          await evaluate('[innerWidth,innerHeight,visualViewport.scale]'),
+          [720, 450, 1]
+        );
+        await rpc('finish_preview');
+        assert.equal((await rpc('zoom_status')).percent, 100);
         const qa_id = require('node:crypto').randomUUID();
         const qa = (action, args = {}) => rpc(action, { qa_id, ...args });
         await evaluate("localStorage.owner='mine'");
@@ -257,6 +276,22 @@ if (!process.versions.electron) {
         assert.equal(await read('localStorage.owner'), 'worker');
         await qa('click', { target: '#layers', probe });
         assert.equal(await read('d.open'), true);
+        await read('d.close();true');
+        await qa('resize', { width: 1440, height: 900, mobile: false });
+        assert.equal(host.dockQa({ ...bounds, width: 720, height: 450 }), true);
+        const measured = await qa('zoom', { percent: 200 });
+        assert.equal(measured.after.css_width, 720);
+        assert.equal((await host.qaLive('smoke'))[0].zoomPercent, 200);
+        assert.equal((await rpc('zoom_status')).percent, 100);
+        await qa('click', { target: '#layers', probe });
+        assert.equal(await read('d.open'), true);
+        const zoomPng = Buffer.from(
+          (await qa('screenshot')).png_base64,
+          'base64'
+        );
+        assert.equal(zoomPng.readUInt32BE(16), 2880);
+        host.dockQa({ id: frame.id });
+        assert.equal((await qa('zoom_status')).percent, 200);
         host.getMainWindow = () => null;
         dock.destroy();
         await qa('qa_gate', {

@@ -31,6 +31,13 @@ struct McpPreviewOpenRequest {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct McpPreviewZoomRequest {
+    workspace_id: Option<Uuid>,
+    /// Native page zoom percentage from 50 to 300. Use 100 to reset.
+    percent: u32,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct McpPreviewResizeRequest {
     /// Emulate desktop layout zoom by scaling CSS viewport and pixel ratio (100-300). Supply width and height.
     zoom_percent: Option<u32>,
@@ -273,7 +280,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Run isolated browser QA in disposable Chromium tabs on synthetic loopback apps. Use mode auto for a single interactive case, visible for live debugging on desktop, headless for unattended QA. End each case with wait_for. Use viewports for a single case at up to three sizes. Set record=true only for non-sensitive synthetic data. Pass replay_id with optional max_diff_percent to rerun. Returns status, HTML report and PNG evidence. Never use on live data. Omit review_goal unless owner authorized HiveRouter review."
+        description = "Run isolated browser QA in disposable Chromium tabs on synthetic loopback apps. Use mode auto for a single interactive case, visible for live debugging on desktop, headless for unattended QA. For real desktop zoom set native_zoom_percent:200 on a case. Electron creates the isolated page automatically. End each case with wait_for. Use viewports for a single case at up to three sizes. Set record=true only for non-sensitive synthetic data. Pass replay_id with optional max_diff_percent to rerun. Returns status, HTML report and PNG evidence. Never use on live data. Omit review_goal unless owner authorized HiveRouter review."
     )]
     async fn preview_qa(
         &self,
@@ -303,6 +310,38 @@ impl McpServer {
                 "width": req.width,
                 "height": req.height,
             }),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Set native page zoom on the current desktop Electron Preview after preview_open. Use percent=200 for 200%, 100 to reset. Returns measured browser zoom and CSS viewport before and after. For isolated preview_qa use case.native_zoom_percent."
+    )]
+    async fn preview_zoom(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(req): rmcp::handler::server::wrapper::Parameters<
+            McpPreviewZoomRequest,
+        >,
+    ) -> ToolCallResult {
+        self.call_preview_rpc(
+            req.workspace_id,
+            serde_json::json!({"action":"zoom","percent":req.percent}),
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Read Electron native zoom, Chromium zoom, CSS viewport and pinch scale of the current desktop Preview without changing the page."
+    )]
+    async fn preview_zoom_status(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(req): rmcp::handler::server::wrapper::Parameters<
+            McpPreviewWorkspaceRequest,
+        >,
+    ) -> ToolCallResult {
+        self.call_preview_rpc(
+            req.workspace_id,
+            serde_json::json!({"action":"zoom_status"}),
         )
         .await
     }
