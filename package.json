@@ -1,6 +1,6 @@
 {
   "name": "hivekanban",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "bin": {
     "hivekanban": "npx-cli/bin/cli.js"
