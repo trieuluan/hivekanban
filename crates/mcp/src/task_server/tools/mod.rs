@@ -835,6 +835,7 @@ mod tests {
             "preview_eval".to_string(),
             "preview_hover".to_string(),
             "preview_network".to_string(),
+            "preview_qa".to_string(),
             "preview_open".to_string(),
             "preview_press_key".to_string(),
             "preview_resize".to_string(),

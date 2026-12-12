@@ -92,6 +92,7 @@ type RpcEnvelope = {
   request: NetworkRequest & {
     steps?: Array<{ method: string; params: Record<string, unknown>; delay_ms: number }>;
     probe?: string;
+    qa_id?: string;
     action: string;
     url?: string;
     mobile?: boolean | null;
@@ -140,6 +141,7 @@ function isAuthWallUrl(rawUrl: string): boolean {
 }
 
 export class CdpDebuggerHost {
+  private qaTabs = new Map<string, TabSession>();
   private tabs = new Map<string, TabSession>();
   private preferredTabByWorkspace = new Map<string, string>();
   private waitersByWorkspace = new Map<string, Array<(session: TabSession) => void>>();
@@ -163,6 +165,7 @@ export class CdpDebuggerHost {
 
   stop(): void {
     this.stopped = true;
+    this.closeQaTabs();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -228,6 +231,7 @@ export class CdpDebuggerHost {
 
     socket.on('close', () => {
       if (this.ws === socket) {
+        this.closeQaTabs();
         for (const session of this.tabs.values()) {
           const wc = webContents.fromId(session.webContentsId);
           if (wc) void session.network.reset(wc).catch(() => {});
@@ -352,7 +356,23 @@ export class CdpDebuggerHost {
     }
   }
 
+  private closeQaTabs(workspaceId?: string, key?: string): void {
+    for (const [id, tab] of this.qaTabs) {
+      if ((workspaceId && tab.workspaceId !== workspaceId) || (key && key !== id)) continue;
+      this.qaTabs.delete(id);
+      clearTimeout(tab.agentHoldTimer);
+      if (tab.hiddenWindow && !tab.hiddenWindow.isDestroyed()) {
+        const wc = tab.hiddenWindow.webContents;
+        const partition = wc.session;
+        void tab.network.reset(wc).catch(() => {});
+        tab.hiddenWindow.destroy();
+        void partition.clearStorageData().catch(() => {});
+      }
+    }
+  }
+
   setUserTakeOver(payload: SetTakeOverPayload): void {
+    if (payload.active) this.closeQaTabs(payload.workspaceId);
     for (const session of this.tabs.values()) {
       if (session.workspaceId !== payload.workspaceId) continue;
       if (payload.tabId && session.tabId !== payload.tabId) continue;
@@ -532,9 +552,10 @@ export class CdpDebuggerHost {
 
   private async ensureHiddenFallbackSession(
     workspaceId: string,
-    projectKey: string
+    projectKey: string,
+    qaKey?: string
   ): Promise<TabSession> {
-    const existing = this.findSessionForWorkspace(workspaceId);
+    const existing = qaKey ? this.qaTabs.get(qaKey) : this.findSessionForWorkspace(workspaceId);
     if (existing) return existing;
 
     const win = new BrowserWindow({
@@ -542,7 +563,7 @@ export class CdpDebuggerHost {
       width: 1280,
       height: 800,
       webPreferences: {
-        partition: `persist:project-${sanitizeKey(projectKey)}`,
+        partition: qaKey ? `qa-${qaKey}` : `persist:project-${sanitizeKey(projectKey)}`,
         contextIsolation: true,
         sandbox: true,
       },
@@ -567,8 +588,20 @@ export class CdpDebuggerHost {
       awaitingSignIn: false,
       debuggerAttached: false,
     };
-    this.tabs.set(key, session);
-    this.preferredTabByWorkspace.set(workspaceId, key);
+    if (qaKey) {
+      this.qaTabs.set(qaKey, session);
+      win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      win.webContents.session.setPermissionRequestHandler((_wc, _perm, respond) => respond(false));
+      win.webContents.session.on('will-download', (event) => event.preventDefault());
+      const expiry = setTimeout(() => this.closeQaTabs(workspaceId, qaKey), 45000);
+      win.once('closed', () => {
+        clearTimeout(expiry);
+        this.qaTabs.delete(qaKey);
+      });
+    } else {
+      this.tabs.set(key, session);
+      this.preferredTabByWorkspace.set(workspaceId, key);
+    }
     await win.loadURL('about:blank').catch(() => undefined);
     await this.attachDebugger(session, win.webContents);
     return session;
@@ -759,7 +792,26 @@ export class CdpDebuggerHost {
   private async executeRpc(msg: RpcEnvelope): Promise<unknown> {
     const { workspace_id: workspaceId, project_key: projectKey, request } = msg;
 
+    let qa: TabSession | undefined;
+    if (request.qa_id !== undefined) {
+      if (!/^[a-f0-9-]{36}$/.test(request.qa_id)) throw new Error('Invalid QA id');
+      const key = this.tabKey(workspaceId, request.qa_id);
+      if (request.action === 'qa_close') {
+        this.closeQaTabs(workspaceId, key);
+        return { ok: true };
+      }
+      if (request.action === 'qa_start') {
+        if ([...this.tabs.values()].some((t) => t.workspaceId === workspaceId && t.userTookOver))
+          throw new Error('User took over the preview');
+        await this.ensureHiddenFallbackSession(workspaceId, projectKey, key);
+        return { qa_id: request.qa_id };
+      }
+      qa = this.qaTabs.get(key);
+      if (!qa) throw new Error('QA tab closed or taken over');
+    }
+
     if (request.action === 'finish_preview') {
+      this.closeQaTabs(workspaceId);
       for (const session of this.tabs.values()) {
         if (session.workspaceId !== workspaceId) continue;
         const wc = webContents.fromId(session.webContentsId);
@@ -798,15 +850,16 @@ export class CdpDebuggerHost {
 
     if (request.action === 'open') {
       const targetUrl = request.url || 'about:blank';
-      this.emitUiEvent({
-        type: 'open_tab',
-        workspaceId,
-        url: targetUrl,
-        agentControlled: true,
-        activate: false,
-      });
+      if (!qa)
+        this.emitUiEvent({
+          type: 'open_tab',
+          workspaceId,
+          url: targetUrl,
+          agentControlled: true,
+          activate: false,
+        });
 
-      let session = await this.waitForRegisteredTab(workspaceId, 700);
+      let session = qa ?? (await this.waitForRegisteredTab(workspaceId, 700));
       if (!session) {
         session = await this.ensureHiddenFallbackSession(workspaceId, projectKey);
       }
@@ -832,6 +885,7 @@ export class CdpDebuggerHost {
     }
 
     const session =
+      qa ??
       this.findSessionForWorkspace(workspaceId) ??
       (await this.ensureHiddenFallbackSession(workspaceId, projectKey));
     const wc = webContents.fromId(session.webContentsId);
@@ -912,14 +966,16 @@ export class CdpDebuggerHost {
         this.ensureNotTakenOver(session);
         this.markAgentBusy(session, true);
         const pt = await this.resolveTargetPoint(wc, request.target ?? '', request.probe);
-        this.emitUiEvent({
-          type: 'agent_cursor',
-          workspaceId,
-          tabId: session.tabId,
-          x: pt.x,
-          y: pt.y,
-          label: `Click ${request.target}`,
-        });
+        this.ensureNotTakenOver(session);
+        if (!qa)
+          this.emitUiEvent({
+            type: 'agent_cursor',
+            workspaceId,
+            tabId: session.tabId,
+            x: pt.x,
+            y: pt.y,
+            label: `Click ${request.target}`,
+          });
         await wc.debugger.sendCommand('Input.dispatchMouseEvent', {
           type: 'mouseMoved',
           x: pt.x,
@@ -946,14 +1002,16 @@ export class CdpDebuggerHost {
         this.ensureNotTakenOver(session);
         this.markAgentBusy(session, true);
         const pt = await this.resolveTargetPoint(wc, request.target ?? '', request.probe);
-        this.emitUiEvent({
-          type: 'agent_cursor',
-          workspaceId,
-          tabId: session.tabId,
-          x: pt.x,
-          y: pt.y,
-          label: `Hover ${request.target}`,
-        });
+        this.ensureNotTakenOver(session);
+        if (!qa)
+          this.emitUiEvent({
+            type: 'agent_cursor',
+            workspaceId,
+            tabId: session.tabId,
+            x: pt.x,
+            y: pt.y,
+            label: `Hover ${request.target}`,
+          });
         await wc.debugger.sendCommand('Input.dispatchMouseEvent', {
           type: 'mouseMoved',
           x: pt.x,
@@ -966,14 +1024,16 @@ export class CdpDebuggerHost {
         this.ensureNotTakenOver(session);
         this.markAgentBusy(session, true);
         const pt = await this.resolveTargetPoint(wc, request.target ?? '', request.probe);
-        this.emitUiEvent({
-          type: 'agent_cursor',
-          workspaceId,
-          tabId: session.tabId,
-          x: pt.x,
-          y: pt.y,
-          label: `Type into ${request.target}`,
-        });
+        this.ensureNotTakenOver(session);
+        if (!qa)
+          this.emitUiEvent({
+            type: 'agent_cursor',
+            workspaceId,
+            tabId: session.tabId,
+            x: pt.x,
+            y: pt.y,
+            label: `Type into ${request.target}`,
+          });
         await wc.debugger.sendCommand('Input.dispatchMouseEvent', {
           type: 'mousePressed',
           x: pt.x,
@@ -1050,6 +1110,7 @@ export class CdpDebuggerHost {
               x: Math.round(session.viewportWidth / 2),
               y: Math.round(session.viewportHeight / 2),
             };
+        this.ensureNotTakenOver(session);
         await wc.debugger.sendCommand('Input.dispatchMouseEvent', {
           type: 'mouseWheel',
           x: pt.x,

@@ -151,6 +151,32 @@ if (!process.versions.electron) {
         );
         await rpc('resize', { reset: true });
         assert.equal(await evaluate('navigator.maxTouchPoints'), 0);
+        const qa_id = require('node:crypto').randomUUID();
+        const qa = (action, args = {}) => rpc(action, { qa_id, ...args });
+        await evaluate("localStorage.owner='mine'");
+        assert.deepEqual(await qa('qa_start'), { qa_id });
+        await qa('open', {
+          url: origin,
+          width: 320,
+          height: 568,
+          mobile: true,
+        });
+        const read = async (expression) =>
+          (await qa('eval', { expression })).value;
+        assert.equal(await read("localStorage.getItem('owner')"), null);
+        await read(
+          "localStorage.owner='worker';layers.disabled=true;setTimeout(()=>layers.disabled=false,150);true"
+        );
+        await qa('click', { target: '#layers', probe });
+        assert.equal(await read('d.open'), true);
+        assert.equal(await evaluate('localStorage.owner'), 'mine');
+        await qa('qa_close');
+        await assert.rejects(qa('snapshot'), /closed/);
+        await qa('qa_start');
+        host.setUserTakeOver({ workspaceId: 'smoke', active: true });
+        await assert.rejects(qa('snapshot'), /closed/);
+        await assert.rejects(qa('qa_start'), /took over/);
+        assert.equal(host.qaTabs.size, 0);
         console.log('Electron preview smoke passed');
       } finally {
         host.stop();

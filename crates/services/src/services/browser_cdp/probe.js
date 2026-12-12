@@ -1,6 +1,8 @@
 // Evaluated by both CDP engines. Recompute geometry after scrolling or layout changes.
 async function previewProbe({ target, condition, expected, timeout_ms = 0 }) {
-  const deadline = performance.now() + timeout_ms;
+  const deadline =
+    performance.now() + (condition === 'point' ? 1500 : timeout_ms);
+  let previous;
   const ref = /^@?e\d+$/.test(target);
   const lookup = () =>
     ref
@@ -76,11 +78,16 @@ async function previewProbe({ target, condition, expected, timeout_ms = 0 }) {
       case 'inspect':
         return state;
       case 'point':
-        if (!reachable || disabled)
+        if (reachable && !disabled) {
+          if (previous?.el === el && previous.x === x && previous.y === y)
+            return { x, y };
+          previous = { el, x, y };
+        } else previous = undefined;
+        if (performance.now() >= deadline)
           throw Error(
             'Target missing, disabled or covered: ' + JSON.stringify(state.hit)
           );
-        return { x, y };
+        break;
       case 'visible':
         ok = visible;
         break;

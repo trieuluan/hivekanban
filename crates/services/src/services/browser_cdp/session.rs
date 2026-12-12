@@ -528,10 +528,25 @@ impl WorkspaceBrowserSession {
         project_key: String,
         browser: Arc<ProjectBrowser>,
     ) -> Result<Arc<Self>> {
+        Self::attach_target(
+            workspace_id,
+            project_key,
+            browser,
+            json!({"url":"about:blank"}),
+        )
+        .await
+    }
+
+    async fn attach_target(
+        workspace_id: Uuid,
+        project_key: String,
+        browser: Arc<ProjectBrowser>,
+        params: Value,
+    ) -> Result<Arc<Self>> {
         browser.touch().await;
         let created = browser
             .transport
-            .call(None, "Target.createTarget", json!({ "url": "about:blank" }))
+            .call(None, "Target.createTarget", params)
             .await?;
         let target_id = created["targetId"]
             .as_str()
@@ -938,6 +953,7 @@ impl WorkspaceBrowserSession {
             }
         }
         if took_over {
+            let _ = RESET_PREVIEW.send(self.workspace_id);
             let _ = self.reset_routes().await;
         }
         self.broadcast_state().await;
@@ -1313,6 +1329,9 @@ impl WorkspaceBrowserSession {
     async fn resolve_target_center(&self, target: &str) -> Result<(f64, f64)> {
         let js = super::automation::probe(json!({"condition":"point","target":target}));
         let val = self.eval_js(&js).await?;
+        if self.state.read().await.user_took_over {
+            return Err(anyhow!("User took over the preview"));
+        }
         let x = val["x"]
             .as_f64()
             .ok_or_else(|| anyhow!("Target '{target}' not found in DOM or snapshot refs"))?;
@@ -1648,6 +1667,45 @@ impl BrowserCdpManager {
         Ok(spawned)
     }
 
+    pub async fn isolated_tab(&self, workspace_id: Uuid, project_key: &str) -> Result<IsolatedTab> {
+        if let Some(slot) = self
+            .workspace_sessions
+            .get(&workspace_id)
+            .map(|v| v.clone())
+            && let Some(session) = slot.lock().await.clone()
+            && session.state_snapshot().await.user_took_over
+        {
+            return Err(anyhow!("User took over the preview"));
+        }
+        let browser = self.ensure_project_browser(project_key).await?;
+        let ctx = browser
+            .transport
+            .call(
+                None,
+                "Target.createBrowserContext",
+                json!({"disposeOnDetach":true}),
+            )
+            .await?;
+        let guard = ContextGuard {
+            browser: browser.clone(),
+            id: ctx["browserContextId"]
+                .as_str()
+                .ok_or_else(|| anyhow!("Missing browser context"))?
+                .to_owned(),
+        };
+        let session = WorkspaceBrowserSession::attach_target(
+            workspace_id,
+            project_key.to_owned(),
+            browser,
+            json!({"url":"about:blank","browserContextId":guard.id,"background":true}),
+        )
+        .await?;
+        Ok(IsolatedTab {
+            session,
+            _guard: guard,
+        })
+    }
+
     pub async fn get_or_create_session(
         &self,
         workspace_id: Uuid,
@@ -1669,6 +1727,32 @@ impl BrowserCdpManager {
             WorkspaceBrowserSession::attach(workspace_id, project_key.to_string(), browser).await?;
         *slot = Some(Arc::clone(&sess));
         Ok(sess)
+    }
+}
+
+pub struct IsolatedTab {
+    pub session: Arc<WorkspaceBrowserSession>,
+    _guard: ContextGuard,
+}
+
+struct ContextGuard {
+    browser: Arc<ProjectBrowser>,
+    id: String,
+}
+
+impl Drop for ContextGuard {
+    fn drop(&mut self) {
+        let browser = self.browser.clone();
+        let params = json!({"browserContextId":self.id});
+        tokio::spawn(async move {
+            if let Err(e) = browser
+                .transport
+                .call(None, "Target.disposeBrowserContext", params)
+                .await
+            {
+                tracing::warn!(%e,"Could not dispose QA browser context");
+            }
+        });
     }
 }
 

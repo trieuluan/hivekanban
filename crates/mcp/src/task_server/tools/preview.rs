@@ -229,11 +229,19 @@ impl McpServer {
         workspace_id: Option<Uuid>,
         payload: serde_json::Value,
     ) -> ToolCallResult {
+        self.call_browser(workspace_id, "rpc", payload).await
+    }
+    async fn call_browser(
+        &self,
+        workspace_id: Option<Uuid>,
+        endpoint: &str,
+        payload: serde_json::Value,
+    ) -> ToolCallResult {
         let ws_id = match self.resolve_preview_workspace_id(workspace_id) {
             Ok(id) => id,
             Err(e) => return Ok(McpServer::tool_error(e)),
         };
-        let url = self.url(&format!("/api/workspaces/{ws_id}/browser/rpc"));
+        let url = self.url(&format!("/api/workspaces/{ws_id}/browser/{endpoint}"));
         let val: serde_json::Value =
             match self.send_json(self.client.post(&url).json(&payload)).await {
                 Ok(v) => v,
@@ -248,6 +256,19 @@ impl McpServer {
 
 #[tool_router(router = preview_tools_router, vis = "pub(super)")]
 impl McpServer {
+    #[tool(
+        description = "Run isolated browser QA in disposable Chromium tabs on synthetic loopback apps. End each case with wait_for. Returns check outcomes, diagnostics and PNG evidence. Never use on live data. Omit review_goal unless owner authorized HiveRouter review."
+    )]
+    async fn preview_qa(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(req): rmcp::handler::server::wrapper::Parameters<
+            api_types::browser_qa::BrowserQa,
+        >,
+    ) -> ToolCallResult {
+        self.call_browser(req.workspace_id, "qa", serde_json::json!(req))
+            .await
+    }
+
     #[tool(
         description = "Open or navigate to a live URL or artifact:// HTML mockup inside the HiveKanban workspace Chromium CDP Preview Browser."
     )]

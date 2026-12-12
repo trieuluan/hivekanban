@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Deserializer};
 
+pub mod browser_qa;
 pub mod export;
 pub mod issue;
 pub mod issue_comment;

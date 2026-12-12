@@ -35,11 +35,14 @@ use crate::{
     middleware::signed_ws::{MaybeSignedWebSocket, SignedWsUpgrade},
 };
 
+mod qa;
+
 pub fn router() -> Router<DeploymentImpl> {
     Router::new()
         .route("/ws", get(browser_ws))
         .route("/state", get(get_browser_state))
         .route("/rpc", post(browser_rpc))
+        .route("/qa", post(qa::run))
         .route("/screenshot", post(save_ui_screenshot))
 }
 
@@ -1063,6 +1066,7 @@ async fn route_electron_rpc(
     project_key: &str,
     bridge_entry: &WorkspaceBridgeEntry,
     req: &BrowserRpcRequest,
+    qa_id: Option<Uuid>,
 ) -> Result<BrowserRpcResponse, ApiError> {
     let mut payload = serde_json::to_value(req).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     if let Some(steps) = input_plan(req)? {
@@ -1076,6 +1080,9 @@ async fn route_electron_rpc(
             | BrowserRpcRequest::Scroll { .. }
     ) {
         payload["probe"] = json!(automation::PROBE);
+    }
+    if let Some(id) = qa_id {
+        payload["qa_id"] = json!(id);
     }
     let val = electron_host_bridge()
         .call_rpc(workspace_id, project_key, payload)
@@ -1184,8 +1191,15 @@ async fn browser_rpc(
     // When running in HiveKanban Electron desktop, route preview_* tools directly to
     // the single in-process Chromium <webview> via webContents.debugger CDP 1.3.
     if electron_host_bridge().is_connected().await {
-        let resp =
-            route_electron_rpc(workspace.id, issue_id, &project_key, &bridge_entry, &req).await?;
+        let resp = route_electron_rpc(
+            workspace.id,
+            issue_id,
+            &project_key,
+            &bridge_entry,
+            &req,
+            None,
+        )
+        .await?;
         return Ok(Json(ApiResponse::success(resp)));
     }
 
@@ -1249,6 +1263,17 @@ async fn browser_rpc(
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
 
+    let resp = standalone_rpc(workspace.id, issue_id, &bridge_entry, session, req).await?;
+    Ok(Json(ApiResponse::success(resp)))
+}
+
+async fn standalone_rpc(
+    workspace_id: Uuid,
+    issue_id: Option<Uuid>,
+    bridge_entry: &WorkspaceBridgeEntry,
+    session: Arc<WorkspaceBrowserSession>,
+    req: BrowserRpcRequest,
+) -> Result<BrowserRpcResponse, ApiError> {
     if session.state_snapshot().await.user_took_over
         && !matches!(req, BrowserRpcRequest::ResetRoutes)
     {
@@ -1422,12 +1447,12 @@ async fn browser_rpc(
                             .sync_state_and_capture_screenshot(&exported, full_page)
                             .await
                             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-                        write_screenshot_png(workspace.id, issue_id, filename, &png).await?
+                        write_screenshot_png(workspace_id, issue_id, filename, &png).await?
                     }
                     Err(_) => {
                         save_workspace_screenshot(
                             &session,
-                            workspace.id,
+                            workspace_id,
                             issue_id,
                             filename,
                             full_page,
@@ -1436,7 +1461,7 @@ async fn browser_rpc(
                     }
                 }
             } else {
-                save_workspace_screenshot(&session, workspace.id, issue_id, filename, full_page)
+                save_workspace_screenshot(&session, workspace_id, issue_id, filename, full_page)
                     .await?
             };
             let _ = bridge_entry
@@ -1450,7 +1475,7 @@ async fn browser_rpc(
         }
     };
 
-    Ok(Json(ApiResponse::success(resp)))
+    Ok(resp)
 }
 
 #[cfg(test)]
