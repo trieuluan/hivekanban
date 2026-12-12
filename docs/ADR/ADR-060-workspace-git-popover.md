@@ -12,18 +12,27 @@ already had a branch button. Either surface may be hidden.
 
 ## Decision
 
-One workspace provider owns the popover and its anchor. The composer button,
-Workbench branch button and V G shortcut open the same controls. Opening Git
-leaves the pane selection unchanged. Choosing a diff or artifact opens its
-existing Workbench view. Switching workspaces dismisses the popover.
+One workspace provider owns the Changes & Sources surface. On Git workspaces:
+- When the Right Workbench is closed, it renders as a Codex-style floating
+  island in the top-right lane of the chat canvas (without overlapping messages
+  or showing a bottom approval bar in the composer).
+- When the Right Workbench is open, the floating island hides completely from
+  chat so the conversation retains 100% of its column width; the topbar Git
+  button, Workbench header `gitPill` button, and `V G` shortcut open a
+  temporary top-right popover instead.
+- Opening Git leaves the pane selection unchanged. Choosing a diff or artifact
+  opens its existing Workbench view. Switching workspaces resets local notes
+  state and dismisses any temporary popover.
 
-Keep repository operations in the existing Git panel and route each operation
-by repository ID. Use the current revision approval state for both push buttons
-and merge. The popover adds no new authorization path.
+Keep repository operations in the existing Git panel (with a compact `codex`
+presentation variant for desktop) and route each operation by repository ID. Use
+the current revision approval state for both push buttons and merge. The surface
+adds no new authorization path.
 
-Show recent artifacts and let the active chat supply its own draft attachments
-and upload handler. Workspace information groups the session IDs, preview
-controls and notes. Flush pending note edits on unmount.
+Show recent artifacts in `Sources` and let the active chat supply its own draft
+attachments and upload `+` trigger. Workspace information (`Ghi chú`) groups the
+session IDs, preview controls, and compact notes. Flush pending note edits on
+unmount.
 
 ## Consequences
 

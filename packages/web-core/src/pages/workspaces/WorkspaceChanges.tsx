@@ -18,26 +18,34 @@ import {
 } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import {
-  GitBranchIcon,
-  GitDiffIcon,
-  FileIcon,
-  XIcon,
+  ArrowUpRightIcon,
   CaretDownIcon,
+  FileTextIcon,
+  ImageIcon,
+  LinkIcon,
+  MinusIcon,
+  XIcon,
 } from '@phosphor-icons/react';
 import type { AuxiliaryGitPillState } from '@vibe/ui/components/AuxiliaryPaneHeader';
 import type { Workspace, RepoWithTargetBranch } from 'shared/types';
 import type { Artifact } from '@/pages/kanban/IssueArtifacts';
 import { useDiffs, useDiffStats } from '@/shared/stores/useWorkspaceDiffStore';
 import { useWorkspacePanelState } from '@/shared/stores/useUiPreferencesStore';
-import { openInWorkbench } from '@/shared/stores/useWorkbenchInspectorStore';
+import {
+  isImageFileOrMime,
+  openInWorkbench,
+} from '@/shared/stores/useWorkbenchInspectorStore';
 import { isDirectWorkspaceRepos } from '@/shared/lib/directFolder';
 import { WorkspaceChangesContext } from '@/shared/hooks/WorkspaceChangesContext';
+import { deriveWorkspaceChangesSurfaceState } from '@/shared/hooks/workspaceChangesSurface';
+import { cn } from '@/shared/lib/utils';
 
 type Props = {
   workspace?: Workspace;
   repos: RepoWithTargetBranch[];
   children: ReactNode;
 };
+
 export function WorkspaceChanges({ workspace, repos, children }: Props) {
   if (!workspace) return children;
   return (
@@ -52,29 +60,84 @@ function ChangesProvider({ workspace, repos, children }: Required<Props>) {
   const stats = useDiffStats();
   const { openAuxiliaryTab, rightMainPanelMode: panelMode } =
     useWorkspacePanelState(workspace.id);
-  const anchor = useRef<HTMLElement | null>(null);
-  const [sources, setSources] = useState<HTMLDivElement | null>(null);
-  const headerTrigger = useRef<HTMLButtonElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [opened, setOpened] = useState<string | null>(null);
-  const open = opened === workspace.id;
-  const toggle = useCallback(
-    (element: HTMLElement) => {
-      anchor.current = element;
-      setOpened((current) => (current === workspace.id ? null : workspace.id));
+
+  const anchorElRef = useRef<HTMLElement | null>(null);
+  const virtualAnchorRef = useRef({
+    getBoundingClientRect: () => {
+      if (anchorElRef.current && anchorElRef.current.isConnected) {
+        return anchorElRef.current.getBoundingClientRect();
+      }
+      const right =
+        typeof window !== 'undefined' ? window.innerWidth - 24 : 800;
+      return new DOMRect(Math.max(0, right), 48, 0, 0);
     },
-    [workspace.id]
+  });
+
+  const headerTrigger = useRef<HTMLButtonElement>(null);
+  const [sources, setSources] = useState<HTMLDivElement | null>(null);
+  const [uploadSlot, setUploadSlot] = useState<HTMLSpanElement | null>(null);
+  const [collapsedByWorkspace, setCollapsedByWorkspace] = useState<
+    Record<string, boolean>
+  >({});
+  const [popoverWorkspaceId, setPopoverWorkspaceId] = useState<string | null>(
+    null
   );
+  const [notesOpen, setNotesOpen] = useState(false);
+
+  const isDirectWorkspace = useMemo(
+    () => isDirectWorkspaceRepos(repos),
+    [repos]
+  );
+  const hasGit = !isDirectWorkspace && repos.length > 0;
+  const isWorkbenchOpen = panelMode !== null;
+  const isUserCollapsed = Boolean(collapsedByWorkspace[workspace.id]);
+  const { showFloatingIsland, popoverOpen } =
+    deriveWorkspaceChangesSurfaceState({
+      hasGit,
+      isWorkbenchOpen,
+      isUserCollapsed,
+      isPopoverForWorkspace: popoverWorkspaceId === workspace.id,
+    });
+
+  const closePopover = useCallback(() => {
+    setPopoverWorkspaceId(null);
+  }, []);
+
+  const handleToggle = useCallback(
+    (element?: HTMLElement | null) => {
+      if (hasGit && !isWorkbenchOpen) {
+        setCollapsedByWorkspace((prev) => ({
+          ...prev,
+          [workspace.id]: !prev[workspace.id],
+        }));
+        return;
+      }
+      anchorElRef.current = element ?? headerTrigger.current ?? null;
+      setPopoverWorkspaceId((curr) =>
+        curr === workspace.id ? null : workspace.id
+      );
+    },
+    [hasGit, isWorkbenchOpen, workspace.id]
+  );
+
   useEffect(() => {
-    setOpened(null);
+    setNotesOpen(false);
+    setPopoverWorkspaceId(null);
+  }, [workspace.id]);
+
+  useEffect(() => {
+    setPopoverWorkspaceId(null);
+  }, [isWorkbenchOpen]);
+
+  useEffect(() => {
     const shortcut = (event: Event) => {
       if ((event as CustomEvent).detail !== workspace.id) return;
-      const button = trigger.current ?? headerTrigger.current;
-      if (button) toggle(button);
+      handleToggle(headerTrigger.current);
     };
     window.addEventListener('workspace:toggle-git', shortcut);
     return () => window.removeEventListener('workspace:toggle-git', shortcut);
-  }, [workspace.id, toggle]);
+  }, [workspace.id, handleToggle]);
+
   const { activeWorkspaces, archivedWorkspaces } = useWorkspaceContext();
   const { workspaces: remoteWorkspaces } = useWorkspacesContext();
   const { data: branchStatus, isLoading: isBranchStatusLoading } =
@@ -104,7 +167,7 @@ function ChangesProvider({ workspace, repos, children }: Required<Props>) {
       const body = await response.json();
       return body?.success && Array.isArray(body.data) ? body.data : [];
     },
-    enabled: open || !!panelMode,
+    enabled: showFloatingIsland || popoverOpen || isWorkbenchOpen,
     refetchInterval: 5000,
   });
 
@@ -146,11 +209,6 @@ function ChangesProvider({ workspace, repos, children }: Required<Props>) {
     isMerged,
   });
 
-  const isDirectWorkspace = useMemo(
-    () => isDirectWorkspaceRepos(repos),
-    [repos]
-  );
-
   const gitPill = useMemo<AuxiliaryGitPillState>(() => {
     const uncommittedCount = branchStatus?.reduce(
       (sum, r) => sum + (r.uncommitted_count ?? 0),
@@ -185,7 +243,7 @@ function ChangesProvider({ workspace, repos, children }: Required<Props>) {
       onApprove:
         status === 'needs_approval' ? () => void approval.approve() : undefined,
       anchorRef: headerTrigger,
-      onOpenGit: toggle,
+      onOpenGit: handleToggle,
     };
   }, [
     approval,
@@ -193,157 +251,107 @@ function ChangesProvider({ workspace, repos, children }: Required<Props>) {
     headOid,
     isDirectWorkspace,
     isMerged,
-    toggle,
+    handleToggle,
     repos,
     selectedSummaryWs?.isRunning,
     workspace.branch,
   ]);
 
-  const hasGit = !isDirectWorkspace && repos.length > 0;
-  const conflictCount =
-    branchStatus?.reduce(
-      (sum, r) => sum + (r.conflicted_files?.length ?? 0),
-      0
-    ) ?? 0;
-  const ahead =
-    branchStatus?.reduce((sum, r) => sum + (r.commits_ahead ?? 0), 0) ?? 0;
-  const label = conflictCount
-    ? 'Xung đột'
-    : gitPill.status === 'merged'
-      ? 'Đã merge'
-      : gitPill.status === 'approved'
-        ? 'Đã duyệt'
-        : gitPill.status === 'needs_approval'
-          ? 'Chờ duyệt'
-          : stats.files_changed
-            ? stats.files_changed + ' tệp'
-            : workspace.branch;
-  const totals = (
-    <span className="inline-flex shrink-0 gap-1 font-mono tabular-nums">
-      <span className="text-success">+{stats.lines_added}</span>
-      <span className="text-error">−{stats.lines_removed}</span>
-    </span>
-  );
-  const button = hasGit ? (
-    <button
-      type="button"
-      ref={trigger}
-      onClick={(e) => toggle(e.currentTarget)}
-      aria-haspopup="dialog"
-      aria-expanded={open}
-      title={workspace.branch + ' · Git (V G)'}
-      className="inline-flex min-w-0 max-w-[18rem] items-center gap-1.5 rounded bg-panel px-2 py-1 text-base text-normal hover:bg-tertiary hover:text-high focus-visible:ring-1 focus-visible:ring-brand"
-    >
-      <GitBranchIcon className="size-icon-sm shrink-0" />
-      <span
-        className={
-          'truncate ' +
-          (conflictCount
-            ? 'text-error'
-            : gitPill.status === 'needs_approval'
-              ? 'text-warning'
-              : gitPill.status === 'approved'
-                ? 'text-success'
-                : '')
-        }
-      >
-        {label}
-      </span>
-      {stats.files_changed > 0 ? totals : null}
-      {ahead > 0 && gitPill.status === 'approved' && (
-        <span className="shrink-0 text-success">↑{ahead}</span>
+  const renderCard = (mode: 'floating' | 'popover') => (
+    <div
+      className={cn(
+        'new-design rounded-2xl border border-border/80 bg-secondary p-3 text-xs text-normal shadow-2xl overflow-y-auto overscroll-contain',
+        mode === 'floating'
+          ? 'w-[268px] xl:w-[292px] max-h-[calc(100%-12px)]'
+          : 'w-[304px] max-w-[calc(100vw-24px)] max-h-[min(640px,var(--radix-popover-content-available-height))]'
       )}
-      <CaretDownIcon className="size-icon-xs shrink-0" />
-    </button>
-  ) : undefined;
-  const close = () => setOpened(null);
-  return (
-    <WorkspaceChangesContext.Provider
-      value={{
-        workspaceId: workspace.id,
-        projectId: linkedIssue?.project_id,
-        artifactsCount: artifactFiles.length,
-        button,
-        gitPill,
-        sources,
-      }}
     >
-      {children}
-      <Popover.Root
-        open={open}
-        onOpenChange={(next) => {
-          if (!next) close();
-        }}
-      >
-        <Popover.Anchor virtualRef={anchor} />
-        <Popover.Portal>
-          <Popover.Content
-            side="top"
-            align="start"
-            sideOffset={8}
-            collisionPadding={12}
-            aria-label="Thay đổi và thông tin workspace"
-            onInteractOutside={(event) => {
-              if (anchor.current?.contains(event.target as Node))
-                event.preventDefault();
-            }}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              if (document.activeElement === document.body)
-                anchor.current?.focus({ preventScroll: true });
-            }}
-            className="new-design z-50 w-[390px] max-w-[calc(100vw-24px)] max-h-[min(680px,var(--radix-popover-content-available-height))] overflow-y-auto overscroll-contain rounded-xl border border-border bg-secondary text-base text-normal shadow-2xl"
-          >
-            <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border bg-secondary px-base py-2">
-              <span className="font-medium text-high">
-                {hasGit ? 'Thay đổi' : 'Workspace'}
-              </span>
-              {hasGit && (
+      {hasGit && (
+        <>
+          <div className="flex items-center justify-between gap-2 px-1.5 pb-1.5">
+            <span className="font-medium text-low">Changes</span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-low transition-colors hover:bg-panel hover:text-high"
+                title="Mở tab Changes (Diff) trong Workbench"
+                onClick={() => {
+                  closePopover();
+                  openAuxiliaryTab('changes');
+                }}
+              >
+                <span>
+                  Xem Diff
+                  {stats.files_changed > 0 ? ` · ${stats.files_changed}` : ''}
+                </span>
+                <ArrowUpRightIcon className="size-3.5" />
+              </button>
+              {mode === 'floating' ? (
                 <button
                   type="button"
-                  className="ml-auto flex min-w-0 items-center gap-1.5 rounded px-2 py-1 hover:bg-panel hover:text-high"
-                  onClick={() => {
-                    close();
-                    openAuxiliaryTab('changes');
-                  }}
+                  aria-label="Ẩn hộp thay đổi"
+                  title="Ẩn hộp thay đổi (mở lại qua V G)"
+                  className="rounded-md p-1 text-low transition-colors hover:bg-panel hover:text-high"
+                  onClick={() =>
+                    setCollapsedByWorkspace((prev) => ({
+                      ...prev,
+                      [workspace.id]: true,
+                    }))
+                  }
                 >
-                  <GitDiffIcon className="size-icon-sm" />
-                  Xem Diff · {stats.files_changed} tệp {totals}
+                  <MinusIcon className="size-3.5" weight="bold" />
                 </button>
+              ) : (
+                <Popover.Close
+                  aria-label="Đóng"
+                  className="rounded-md p-1 text-low transition-colors hover:bg-panel hover:text-high"
+                >
+                  <XIcon className="size-3.5" />
+                </Popover.Close>
               )}
+            </div>
+          </div>
+
+          <GitPanelContainer
+            variant="codex"
+            selectedWorkspace={workspace}
+            repos={repos}
+          />
+
+          <div className="my-2.5 h-px bg-border/70" />
+        </>
+      )}
+
+      <div>
+        <div className="flex items-center justify-between gap-2 px-1.5 pb-1.5">
+          <span className="font-medium text-low">Sources</span>
+          <div className="flex items-center gap-1">
+            <span ref={setUploadSlot} className="inline-flex items-center" />
+            {!hasGit && mode === 'popover' && (
               <Popover.Close
                 aria-label="Đóng"
-                className="rounded p-1 hover:bg-panel"
+                className="rounded-md p-1 text-low transition-colors hover:bg-panel hover:text-high"
               >
-                <XIcon className="size-icon-sm" />
+                <XIcon className="size-3.5" />
               </Popover.Close>
-            </div>
-            {hasGit && (
-              <GitPanelContainer selectedWorkspace={workspace} repos={repos} />
             )}
-            <div className="border-t border-border px-base py-2">
-              <div className="flex items-center justify-between gap-2 py-1">
-                <span className="font-medium text-high">Tài liệu</span>
-                <button
-                  type="button"
-                  className="text-low hover:text-high"
-                  onClick={() => {
-                    close();
-                    openAuxiliaryTab('artifacts');
-                  }}
-                >
-                  Xem tất cả ({artifactFiles.length})
-                </button>
-              </div>
-              <div ref={setSources} />
-              {artifactFiles.slice(0, 3).map((file) => (
+          </div>
+        </div>
+
+        <div ref={setSources} className="mb-1 space-y-1 empty:hidden" />
+
+        {artifactFiles.length > 0 ? (
+          <div className="space-y-0.5">
+            {artifactFiles.slice(0, 3).map((file) => {
+              const isImage = isImageFileOrMime(file.name, file.mime);
+              return (
                 <button
                   type="button"
                   key={file.path}
-                  className="flex w-full items-center gap-2 rounded py-1.5 text-left hover:bg-panel hover:text-high"
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-normal transition-colors hover:bg-panel hover:text-high"
                   title={file.path}
                   onClick={() => {
-                    close();
+                    closePopover();
                     openInWorkbench(workspace.id, {
                       type: 'artifact',
                       issueId: effectiveArtifactsId,
@@ -354,22 +362,113 @@ function ChangesProvider({ workspace, repos, children }: Required<Props>) {
                     });
                   }}
                 >
-                  <FileIcon className="size-icon-sm shrink-0" />
+                  {isImage ? (
+                    <ImageIcon className="size-4 shrink-0 text-low" />
+                  ) : (
+                    <FileTextIcon className="size-4 shrink-0 text-low" />
+                  )}
                   <span className="truncate">{file.name}</span>
                 </button>
-              ))}
-            </div>
-            <details className="border-t border-border">
-              <summary className="cursor-pointer px-base py-2.5 font-medium hover:text-high">
-                Thông tin workspace & ghi chú
-              </summary>
-              <HeadedSessionIds workspace={workspace} />
-              <PreviewControlsContainer
-                workspaceId={workspace.id}
-                className="border-b border-border"
-              />
-              <WorkspaceNotesContainer />
-            </details>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="px-2 py-1 text-low">Chưa có tài liệu</p>
+        )}
+
+        <div className="mt-1.5 flex items-center justify-between border-t border-border/60 px-1 pt-1.5">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-low transition-colors hover:bg-panel hover:text-high"
+            onClick={() => {
+              closePopover();
+              openAuxiliaryTab('artifacts');
+            }}
+          >
+            <LinkIcon className="size-3.5" />
+            <span>View all ({artifactFiles.length})</span>
+          </button>
+
+          <button
+            type="button"
+            aria-expanded={notesOpen}
+            onClick={() => setNotesOpen((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-low transition-colors hover:bg-panel hover:text-high"
+          >
+            <span>Ghi chú</span>
+            <CaretDownIcon
+              className={cn(
+                'size-3 transition-transform',
+                notesOpen && 'rotate-180'
+              )}
+            />
+          </button>
+        </div>
+
+        {notesOpen && (
+          <div className="mt-2 space-y-2 border-t border-border/70 pt-2">
+            <HeadedSessionIds workspace={workspace} />
+            <PreviewControlsContainer
+              workspaceId={workspace.id}
+              className="border-b border-border/60"
+            />
+            <WorkspaceNotesContainer compact />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const floatingIsland = showFloatingIsland ? (
+    <aside
+      data-testid="workspace-floating-changes"
+      aria-label="Thay đổi và tài liệu workspace"
+      className="new-design flex shrink-0 flex-col items-end bg-primary pt-3 pr-3 pl-1"
+    >
+      {renderCard('floating')}
+    </aside>
+  ) : null;
+
+  return (
+    <WorkspaceChangesContext.Provider
+      value={{
+        workspaceId: workspace.id,
+        projectId: linkedIssue?.project_id,
+        artifactsCount: artifactFiles.length,
+        hasGit,
+        floatingIsland,
+        gitPill,
+        sources,
+        uploadSlot,
+      }}
+    >
+      {children}
+      <Popover.Root
+        open={popoverOpen}
+        onOpenChange={(next) => {
+          if (!next) closePopover();
+        }}
+      >
+        <Popover.Anchor virtualRef={virtualAnchorRef} />
+        <Popover.Portal>
+          <Popover.Content
+            side="bottom"
+            align="end"
+            sideOffset={8}
+            collisionPadding={12}
+            aria-label="Thay đổi và thông tin workspace"
+            onInteractOutside={(event) => {
+              if (anchorElRef.current?.contains(event.target as Node))
+                event.preventDefault();
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              if (document.activeElement === document.body)
+                anchorElRef.current?.focus({ preventScroll: true });
+            }}
+            className="z-50 outline-none"
+          >
+            {renderCard('popover')}
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>

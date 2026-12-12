@@ -27,6 +27,7 @@ import {
   type WorkspacesMainContainerHandle,
 } from './WorkspacesMainContainer';
 import { WorkspaceChanges } from './WorkspaceChanges';
+import { useWorkspaceChanges } from '@/shared/hooks/WorkspaceChangesContext';
 import { RightSidebar } from './RightSidebar';
 import { AuxiliaryPaneContainer } from './AuxiliaryPaneContainer';
 import { WorkspaceQuickFileOpenDialog } from './WorkspaceQuickFileOpenDialog';
@@ -44,6 +45,11 @@ import {
 } from '@/shared/stores/useUiPreferencesStore';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
 import { isMac } from '@vibe/ui/lib/platform';
+
+function WorkspaceFloatingIslandSlot() {
+  const { floatingIsland } = useWorkspaceChanges();
+  return <>{floatingIsland ?? null}</>;
+}
 
 export function WorkspacesLayout() {
   const desktopShell = useDesktopShell();
@@ -390,26 +396,29 @@ export function WorkspacesLayout() {
                       isCreateMode={isCreateMode}
                     />
                   )}
-                  <div className="flex-1 min-h-0 overflow-hidden">
-                    {isCreateMode ? (
-                      <CreateChatBoxContainer
-                        onWorkspaceCreated={handleWorkspaceCreated}
-                      />
-                    ) : (
-                      <WorkspacesMainContainer
-                        ref={mainContainerRef}
-                        selectedWorkspace={selectedWorkspace ?? null}
-                        selectedSession={selectedSession}
-                        selectedSessionId={selectedSessionId}
-                        sessions={sessions}
-                        repos={repos}
-                        onSelectSession={selectSession}
-                        isLoading={isLoading}
-                        isSessionsLoading={isSessionsLoading}
-                        isNewSessionMode={isNewSessionMode}
-                        onStartNewSession={startNewSession}
-                      />
-                    )}
+                  <div className="flex flex-1 min-h-0 overflow-hidden bg-primary">
+                    <div className="flex-1 min-w-0 h-full overflow-hidden">
+                      {isCreateMode ? (
+                        <CreateChatBoxContainer
+                          onWorkspaceCreated={handleWorkspaceCreated}
+                        />
+                      ) : (
+                        <WorkspacesMainContainer
+                          ref={mainContainerRef}
+                          selectedWorkspace={selectedWorkspace ?? null}
+                          selectedSession={selectedSession}
+                          selectedSessionId={selectedSessionId}
+                          sessions={sessions}
+                          repos={repos}
+                          onSelectSession={selectSession}
+                          isLoading={isLoading}
+                          isSessionsLoading={isSessionsLoading}
+                          isNewSessionMode={isNewSessionMode}
+                          onStartNewSession={startNewSession}
+                        />
+                      )}
+                    </div>
+                    {!isCreateMode && <WorkspaceFloatingIslandSlot />}
                   </div>
                 </Panel>
               )}

@@ -4,7 +4,11 @@ import { useWorkspaceNotes } from '@/features/workspace/model/hooks/useWorkspace
 import WYSIWYGEditor from '@/shared/components/WYSIWYGEditor';
 import { SpinnerIcon } from '@phosphor-icons/react';
 
-export function WorkspaceNotesContainer() {
+export function WorkspaceNotesContainer({
+  compact = false,
+}: {
+  compact?: boolean;
+}) {
   const { t } = useTranslation('common');
   const { workspace } = useWorkspaceContext();
   const workspaceId = workspace?.id;
@@ -28,13 +32,19 @@ export function WorkspaceNotesContainer() {
   }
 
   return (
-    <div className="p-base flex flex-col flex-1 min-h-0 overflow-y-auto">
+    <div
+      className={
+        compact
+          ? 'p-1.5 flex flex-col flex-1 min-h-0 overflow-y-auto'
+          : 'p-base flex flex-col flex-1 min-h-0 overflow-y-auto'
+      }
+    >
       <WYSIWYGEditor
         placeholder={t('notes.placeholder')}
         value={content}
         onChange={setContent}
         autoFocus={false}
-        className="min-h-[300px]"
+        className={compact ? 'min-h-[96px]' : 'min-h-[300px]'}
       />
     </div>
   );

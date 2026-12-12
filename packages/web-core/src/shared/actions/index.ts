@@ -1673,6 +1673,7 @@ export const Actions = {
 export const NavbarActionGroups = {
   left: [Actions.ArchiveWorkspace] as NavbarItem[],
   right: [
+    Actions.ToggleGitMode,
     Actions.ToggleRightSidebar,
     NavbarDivider,
     Actions.SpawnOrchestrator,
