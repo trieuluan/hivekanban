@@ -48,7 +48,11 @@ const ForcePushDialogImpl = create<ForcePushDialogProps>((props) => {
   const handleConfirm = async () => {
     setError(null);
     try {
-      await forcePush.mutateAsync({ repo_id: repoId });
+      await forcePush.mutateAsync({
+        repo_id: repoId,
+        await_approval: false,
+        target: 'workspace',
+      });
     } catch {
       // Error already handled by onError callback
     }

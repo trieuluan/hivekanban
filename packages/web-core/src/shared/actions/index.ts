@@ -1051,7 +1051,10 @@ export const Actions = {
       });
 
       if (confirmResult === 'confirmed') {
-        await workspacesApi.merge(workspaceId, { repo_id: repoId });
+        await workspacesApi.merge(workspaceId, {
+          repo_id: repoId,
+          await_approval: false,
+        });
         invalidateWorkspaceQueries(ctx.queryClient, workspaceId);
       }
     },
@@ -1121,7 +1124,11 @@ export const Actions = {
       ctx.hasOpenPR &&
       ctx.hasUnpushedCommits,
     execute: async (ctx, workspaceId, repoId) => {
-      const result = await workspacesApi.push(workspaceId, { repo_id: repoId });
+      const result = await workspacesApi.push(workspaceId, {
+        repo_id: repoId,
+        await_approval: false,
+        target: 'workspace',
+      });
       if (!result.success) {
         if (result.error?.type === 'force_push_required') {
           throw new Error(

@@ -390,6 +390,7 @@ export function InReviewApprovalPopup({
         await pushMutation.mutateAsync({
           repo_id: repoId,
           await_approval: false,
+          target: 'workspace',
         });
       } else {
         setBusy('push');

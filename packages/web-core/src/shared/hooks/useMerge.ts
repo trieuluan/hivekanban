@@ -18,6 +18,7 @@ export function useMerge(
       if (!workspaceId) return Promise.resolve();
       return workspacesApi.merge(workspaceId, {
         repo_id: params.repoId,
+        await_approval: false,
       });
     },
     onSuccess: () => {

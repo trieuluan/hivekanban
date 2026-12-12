@@ -140,7 +140,8 @@ export function GitPanelContainer({
                 weight="bold"
               />
               <span className="truncate font-medium">
-                Đã duyệt &amp; hoàn thành · {linkedIssue.approval_owner ?? 'owner'}
+                Đã duyệt &amp; hoàn thành ·{' '}
+                {linkedIssue.approval_owner ?? 'owner'}
               </span>
             </div>
             <span className="rounded bg-emerald-950/60 px-1.5 py-0.5 text-[11px] text-emerald-300 shrink-0">
@@ -401,7 +402,14 @@ export function GitPanelContainer({
           ),
         };
       }),
-    [repoInfos, pushStates, approval.mode, approval.isApproved, linkedIssue, isMerged]
+    [
+      repoInfos,
+      pushStates,
+      approval.mode,
+      approval.isApproved,
+      linkedIssue,
+      isMerged,
+    ]
   );
 
   // Handle opening command bar for repo actions
@@ -456,7 +464,11 @@ export function GitPanelContainer({
       // Track which repo we're pushing
       currentPushRepoRef.current = repoId;
       setPushStates((prev) => ({ ...prev, [repoId]: 'pending' }));
-      pushMutation.mutate({ repo_id: repoId, await_approval: false });
+      pushMutation.mutate({
+        repo_id: repoId,
+        await_approval: false,
+        target: 'workspace',
+      });
     },
     [pushMutation]
   );

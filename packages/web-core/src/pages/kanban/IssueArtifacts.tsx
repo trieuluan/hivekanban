@@ -889,20 +889,6 @@ export function ArtifactLightbox({
               navigableFiles.length
           ]
         );
-      } else if (kind !== 'image') {
-        return;
-      } else if (event.key === '+' || event.key === '=') {
-        event.preventDefault();
-        setZoomMode('actual');
-        setZoomScale((s) => Math.min(3, Number((s + 0.25).toFixed(2))));
-      } else if (event.key === '-') {
-        event.preventDefault();
-        setZoomMode('actual');
-        setZoomScale((s) => Math.max(0.25, Number((s - 0.25).toFixed(2))));
-      } else if (event.key === '0' || event.key.toLowerCase() === 'f') {
-        event.preventDefault();
-        setZoomMode((m) => (m === 'fit' ? 'actual' : 'fit'));
-        setZoomScale(1);
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
