@@ -1,3 +1,28 @@
+export interface QaLive {
+  result?: string;
+  finalFrame?: string;
+  id: string;
+  workspaceId: string;
+  name: string;
+  phase: QaFrame["phase"];
+  step: number;
+  width: number;
+  height: number;
+  plan: string[];
+  timeline: { elapsed_ms: number; ok: boolean }[];
+  logs: string[];
+  network: string[];
+  dom: string[];
+  started: number;
+}
+export interface QaDock {
+  id: string;
+  workspaceId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 export interface QaFrame {
   phase: "running" | "paused" | "pending" | "owner" | "finishing";
   step?: number;
@@ -73,6 +98,14 @@ export interface DesktopBridge {
   onUpdateReady: (cb: (payload: { newVersion: string }) => void) => () => void;
   restartAndInstallUpdate: () => Promise<void>;
   openExternal: (url: string) => Promise<void>;
+  qaLive?: (workspaceId: string, domId?: string) => Promise<QaLive[]>;
+  qaViewport?: (
+    id: string,
+    width: number,
+    height: number,
+    mobile: boolean,
+  ) => Promise<boolean>;
+  dockQa?: (bounds: QaDock | { id: string }) => Promise<boolean>;
   qaFrame: (
     workspaceId: string | null,
     index: number,

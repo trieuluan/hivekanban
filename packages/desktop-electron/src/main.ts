@@ -369,9 +369,21 @@ function registerIpcHandlers(): void {
     autoUpdater.quitAndInstall();
   });
 
+  ipcMain.handle("browser:qa-viewport", (event, id: string, width: number, height: number, mobile: boolean) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return false;
+    return cdpHost.qaViewport(id, width, height, mobile);
+  });
+  ipcMain.handle("browser:qa-live", (event, workspaceId: string, domId?: string) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return [];
+    return cdpHost.qaLive(workspaceId, domId);
+  });
+  ipcMain.handle("browser:qa-dock", (event, bounds) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return false;
+    return cdpHost.dockQa(bounds);
+  });
   ipcMain.handle("browser:qa-frame", (event, workspaceId: string | null, index: number) => {
     if (event.sender !== mainWindow?.webContents) return null;
-    return cdpHost.qaFrame(workspaceId, index);
+    return cdpHost.qaFrame(workspaceId, index, true);
   });
   ipcMain.handle("browser:qa-takeover", (event, id: string, action?: "take" | "pause" | "resume") => {
     if (event.sender !== mainWindow?.webContents) return false;

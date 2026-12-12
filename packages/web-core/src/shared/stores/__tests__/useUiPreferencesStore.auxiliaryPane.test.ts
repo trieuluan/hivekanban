@@ -56,6 +56,7 @@ describe('useUiPreferencesStore & useBrowserTabsStore', () => {
   it('defines all unified auxiliary pane modes including inspector', () => {
     expect(RIGHT_MAIN_PANEL_MODES).toEqual({
       CHANGES: 'changes',
+      QA: 'qa',
       LOGS: 'logs',
       PREVIEW: 'preview',
       ARTIFACTS: 'artifacts',

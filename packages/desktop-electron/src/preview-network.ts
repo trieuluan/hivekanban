@@ -44,6 +44,20 @@ export class PreviewNetwork {
   private origin = '';
   private throttled = false;
   private timer?: NodeJS.Timeout;
+  summary() {
+    return this.log
+      .filter((r) => r.path)
+      .slice(-40)
+      .map((r) =>
+        [
+          r.status ?? (r.error ? 'ERR' : '…'),
+          r.method ?? 'WS',
+          String(r.path).slice(0, 120),
+          r.duration_ms != null ? r.duration_ms + ' ms' : '',
+          r.mocked ? 'mock' : '',
+        ].join(' ')
+      );
+  }
   private record(entry: Entry) {
     this.log.push(entry);
     if (this.log.length > 200) this.log.shift();

@@ -31,10 +31,10 @@ Set the optional top-level `mode` when calling `preview_qa`.
 | Mode | Behavior |
 | --- | --- |
 | `auto` (default) | Show a single case while its workspace is open. Batches and standalone Chrome run in the background. |
-| `visible` | Show a floating monitor across desktop workspaces. Requires the Electron host. |
+| `visible` | Use the native tab in the active workspace and a floating monitor elsewhere. Requires the Electron host. |
 | `headless` | Never display the monitor. Use for unattended Captain jobs. |
 
-The monitor reads JPEG frames from the isolated CDP target and draws a virtual
+[ADR-061](ADR-061-native-qa-tab.md) embeds the isolated Chromium view directly in the active desktop workspace. The floating monitor reads JPEG frames from the isolated CDP target and draws a virtual
 pointer for mouse and touch actions. It never moves the system pointer.
 Changing workspace or collapsing the monitor stops live frame polling without
 reloading the target. Choose **Tiếp quản** to pause at a step boundary

@@ -1,3 +1,4 @@
+import { QaWorkbench, useQaStore } from './QaWorkbench';
 import { useWorkspaceChanges } from '@/shared/hooks/WorkspaceChangesContext';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -66,6 +67,9 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
   className,
 }: AuxiliaryPaneContainerProps) {
   const { gitPill, projectId, artifactsCount } = useWorkspaceChanges();
+  const qaLabel = useQaStore(
+    (s) => s.live.find((q) => q.workspaceId === workspace.id)?.name
+  );
   const desktopShell = useDesktopShell();
   const diffs = useDiffs();
   const diffViewMode = useDiffViewStore((s) => s.mode);
@@ -447,6 +451,7 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
         onLaunchBrowserUrl={handleLaunchBrowserUrl}
         diffCount={diffs.length}
         artifactsCount={artifactsCount}
+        qaLabel={qaLabel ? 'QA · ' + qaLabel.slice(0, 24) : undefined}
         gitPill={gitPill}
         isMaximized={!isLeftMainPanelVisible}
         onToggleMaximize={handleToggleMaximize}
@@ -476,6 +481,9 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
       )}
 
       {/* Changes Tab: Diff view + collapsible File Tree + internal Diff controls */}
+      {effectiveActiveMode === 'qa' && (
+        <QaWorkbench workspaceId={workspace.id} />
+      )}
       {isChanges && (
         <div className="flex flex-1 min-h-0 overflow-hidden relative animate-in fade-in-0 duration-150 ease-out motion-reduce:animate-none">
           <div

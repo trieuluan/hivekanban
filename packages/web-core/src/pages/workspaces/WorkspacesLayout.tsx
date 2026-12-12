@@ -26,6 +26,7 @@ import {
   WorkspacesMainContainer,
   type WorkspacesMainContainerHandle,
 } from './WorkspacesMainContainer';
+import { QaCoordinator } from './QaWorkbench';
 import { WorkspaceChanges } from './WorkspaceChanges';
 import { useWorkspaceChanges } from '@/shared/hooks/WorkspaceChangesContext';
 import { RightSidebar } from './RightSidebar';
@@ -374,6 +375,12 @@ export function WorkspacesLayout() {
           }
           repos={repos}
         >
+          {selectedWorkspace && !isCreateMode && (
+            <QaCoordinator
+              key={selectedWorkspace.id}
+              workspaceId={selectedWorkspace.id}
+            />
+          )}
           <div className="flex h-full">
             <Group
               orientation="horizontal"

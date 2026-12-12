@@ -11,6 +11,27 @@ fn invalid(e: impl ToString) -> ApiError {
     ApiError::BadRequest(e.to_string())
 }
 
+// Send action kinds only. Typed text, selectors and fixture contents stay out of the monitor.
+fn monitor_plan(case: &QaCase) -> Vec<String> {
+    case.steps
+        .iter()
+        .map(|step| {
+            let action = json!(step);
+            let kind = action["action"].as_str().unwrap_or_default();
+            match step {
+                QaStep::PressKey { key }
+                    if matches!(key.as_str(), "Escape" | "Enter" | "Tab" | "Space") =>
+                {
+                    format!("{kind} {key}")
+                }
+                QaStep::WaitFor { condition, .. } => format!("{kind} {condition}"),
+                QaStep::Gesture { kind, .. } => format!("gesture {kind}"),
+                _ => kind.to_owned(),
+            }
+        })
+        .collect()
+}
+
 fn command(step: &QaStep) -> Result<BrowserRpcRequest, ApiError> {
     let req = serde_json::from_value(json!(step)).map_err(invalid)?;
     input_plan(&req)?;
@@ -144,18 +165,28 @@ impl Tab<'_> {
     }
 
     // Only the gate is idempotent. Never retry an input after a lost reply.
-    async fn gate(&self, step: usize, done: bool, paused: &AtomicU64) -> Result<bool, ApiError> {
+    async fn gate(
+        &self,
+        step: usize,
+        done: bool,
+        timeline: &[Value],
+        paused: &AtomicU64,
+    ) -> Result<bool, ApiError> {
         if self.chrome.is_some() || self.mode == QaMode::Headless {
             return Ok(false);
         }
         let mut assisted = false;
+        let progress: Vec<_> = timeline
+            .iter()
+            .map(|v| json!({"ok":v["ok"],"elapsed_ms":v["elapsed_ms"]}))
+            .collect();
         let mut retries = 0;
         loop {
             let reply = electron_host_bridge()
                 .call_rpc(
                     self.workspace,
                     self.project,
-                    json!({"action":"qa_gate","qa_id":self.id,"step":step,"done":done}),
+                    json!({"action":"qa_gate","qa_id":self.id,"step":step,"done":done,"timeline":progress}),
                 )
                 .await;
             match reply {
@@ -221,7 +252,7 @@ impl Tab<'_> {
                 .call_rpc(
                     self.workspace,
                     self.project,
-                    json!({"action":"qa_start","qa_id":self.id,"qa_mode":self.mode,"name":case.name}),
+                    json!({"action":"qa_start","qa_id":self.id,"qa_mode":self.mode,"name":case.name,"plan":monitor_plan(case)}),
                 )
                 .await
                 .map_err(invalid)?;
@@ -258,7 +289,7 @@ impl Tab<'_> {
         let mut assisted = false;
         let mut timeline = Vec::new();
         for (i, step) in case.steps.iter().enumerate() {
-            assisted |= self.gate(i + 1, false, paused).await?;
+            assisted |= self.gate(i + 1, false, &timeline, paused).await?;
             let start = std::time::Instant::now();
             self.check_origin(&origin).await?;
             let result = self.send(command(step)?).await;
@@ -297,7 +328,7 @@ impl Tab<'_> {
             }
             report["steps_completed"] = json!(i + 1);
         }
-        assisted |= self.gate(timeline.len(), true, paused).await?;
+        assisted |= self.gate(timeline.len(), true, &timeline, paused).await?;
         report["timeline"] = json!(timeline);
         report["assisted"] = json!(assisted);
         if assisted && report["status"] == "PASS" {
@@ -346,6 +377,18 @@ impl Tab<'_> {
             .await?
         {
             report["png"] = json!(path);
+        }
+        if self.chrome.is_none() && self.mode != QaMode::Headless {
+            // UI evidence must not change the runner verdict or hold up teardown.
+            let _ = tokio::time::timeout(
+                Duration::from_millis(650),
+                electron_host_bridge().call_rpc(
+                    self.workspace,
+                    self.project,
+                    json!({"action":"qa_result","qa_id":self.id,"result":report["status"]}),
+                ),
+            )
+            .await;
         }
         Ok(report)
     }
@@ -533,6 +576,16 @@ mod tests {
     fn preview_qa_contract() {
         let mut plan: BrowserQa = serde_json::from_value(sample()).unwrap();
         validate(&plan).unwrap();
+        assert_eq!(
+            monitor_plan(&plan.cases[0]),
+            [
+                "click",
+                "wait_for visible",
+                "press_key Escape",
+                "wait_for hidden",
+                "wait_for focused"
+            ]
+        );
         assert_eq!(effective_mode(&plan, true).unwrap(), QaMode::Auto);
         assert_eq!(effective_mode(&plan, false).unwrap(), QaMode::Headless);
         let mut batch = sample();

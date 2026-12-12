@@ -11,6 +11,7 @@ import {
   GlobeIcon,
   ImageIcon,
   LightningIcon,
+  TestTubeIcon,
   MagnifyingGlassIcon,
   PlusIcon,
   SidebarSimpleIcon,
@@ -24,6 +25,7 @@ import { Tooltip } from './Tooltip';
 
 export type AuxiliaryPaneTabId =
   | 'preview'
+  | 'qa'
   | 'changes'
   | 'artifacts'
   | 'logs'
@@ -88,6 +90,7 @@ export interface AuxiliaryPaneHeaderProps {
   diffCount?: number;
   artifactsCount?: number;
   browserErrorCount?: number;
+  qaLabel?: string;
   gitPill?: AuxiliaryGitPillState;
   isMaximized: boolean;
   onToggleMaximize: () => void;
@@ -134,6 +137,7 @@ const TABS: TabDef[] = [
 ];
 
 const TAB_BY_ID: Record<Exclude<AuxiliaryPaneTabId, 'inspector'>, TabDef> = {
+  qa: { id: 'qa', label: 'QA', menuLabel: 'QA', icon: TestTubeIcon },
   preview: TABS[0],
   changes: TABS[1],
   artifacts: TABS[2],
@@ -169,6 +173,7 @@ export function AuxiliaryPaneHeader({
   diffCount,
   artifactsCount,
   browserErrorCount,
+  qaLabel,
   gitPill,
   isMaximized,
   onToggleMaximize,
@@ -321,7 +326,10 @@ export function AuxiliaryPaneHeader({
                 aria-label="Show Sidebar"
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-sm text-low hover:bg-primary/60 hover:text-high transition-[transform,background-color,color] duration-150 ease-out active:scale-95 motion-reduce:transition-none"
               >
-                <SidebarSimpleIcon className="size-icon-base" weight="regular" />
+                <SidebarSimpleIcon
+                  className="size-icon-base"
+                  weight="regular"
+                />
               </button>
             </Tooltip>
             <div className="mx-1 h-5 w-px shrink-0 bg-border" />
@@ -446,7 +454,9 @@ export function AuxiliaryPaneHeader({
                       type="button"
                       role="tab"
                       aria-selected={isBrowserActive}
-                      data-testid={idx === 0 ? 'aux-tab-preview' : `aux-tab-${bTab.id}`}
+                      data-testid={
+                        idx === 0 ? 'aux-tab-preview' : `aux-tab-${bTab.id}`
+                      }
                       onClick={() => {
                         onSelectMode('preview');
                         onSelectBrowserTab?.(bTab.id);
@@ -472,7 +482,9 @@ export function AuxiliaryPaneHeader({
                           weight={isBrowserActive ? 'bold' : 'regular'}
                         />
                       )}
-                      <span className="truncate">{bTab.title || 'Browser'}</span>
+                      <span className="truncate">
+                        {bTab.title || 'Browser'}
+                      </span>
                       {isBrowserActive &&
                         browserErrorCount !== undefined &&
                         browserErrorCount > 0 && (
@@ -483,7 +495,9 @@ export function AuxiliaryPaneHeader({
                     </button>
                     <button
                       type="button"
-                      data-testid={idx === 0 ? 'aux-close-preview' : `aux-close-${bTab.id}`}
+                      data-testid={
+                        idx === 0 ? 'aux-close-preview' : `aux-close-${bTab.id}`
+                      }
                       aria-label={`Đóng tab ${bTab.title || 'Browser'}`}
                       title={`Đóng tab ${bTab.title || 'Browser'}`}
                       onClick={(e) => {
@@ -621,7 +635,9 @@ export function AuxiliaryPaneHeader({
                     )}
                     weight={isActive ? 'bold' : 'regular'}
                   />
-                  <span>{tab.label}</span>
+                  <span>
+                    {tab.id === 'qa' && qaLabel ? qaLabel : tab.label}
+                  </span>
                   {badge !== undefined && (
                     <span
                       className={cn(
@@ -935,7 +951,8 @@ export function AuxiliaryPaneHeader({
                     {gitPill.branchName}
                   </div>
 
-                  {((gitPill.status === 'needs_approval' && gitPill.onApprove) ||
+                  {((gitPill.status === 'needs_approval' &&
+                    gitPill.onApprove) ||
                     gitPill.onOpenGit) && (
                     <div className="flex items-center gap-1.5 pt-1 border-t border-border/60">
                       {gitPill.status === 'needs_approval' &&

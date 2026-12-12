@@ -154,10 +154,16 @@ if (!process.versions.electron) {
         const qa_id = require('node:crypto').randomUUID();
         const qa = (action, args = {}) => rpc(action, { qa_id, ...args });
         await evaluate("localStorage.owner='mine'");
-        assert.deepEqual(await qa('qa_start', { qa_mode: 'auto' }), {
-          qa_id,
-          mode: 'auto',
-        });
+        assert.deepEqual(
+          await qa('qa_start', {
+            qa_mode: 'auto',
+            plan: ['click', 'wait_for visible'],
+          }),
+          {
+            qa_id,
+            mode: 'auto',
+          }
+        );
         await qa('open', {
           url: origin,
           width: 320,
@@ -174,6 +180,10 @@ if (!process.versions.electron) {
         assert.equal(await read('d.open'), true);
         assert.equal(await evaluate('localStorage.owner'), 'mine');
         const frame = await host.qaFrame('smoke', 0);
+        assert.deepEqual(await host.qaLive('other', frame.id), []);
+        const [details] = await host.qaLive('smoke', frame.id);
+        assert.ok(details.dom.some((line) => line.includes('dialog')));
+        assert.deepEqual(details.plan, ['click', 'wait_for visible']);
         assert.ok(frame.jpeg.startsWith('/9j/'));
         assert.equal(frame.cursor.label, 'Click');
         assert.equal(await host.qaFrame('elsewhere', 0), null);
@@ -192,7 +202,74 @@ if (!process.versions.electron) {
           y: 82,
           label: 'Drag',
         });
+        const dock = new (require('electron').BrowserWindow)({
+          show: false,
+          width: 880,
+          height: 700,
+        });
+        await dock.loadURL('about:blank');
+        host.getMainWindow = () => dock;
+        await read('d.close();true');
+        const bounds = {
+          id: frame.id,
+          workspaceId: 'smoke',
+          x: 12,
+          y: 30,
+          width: 160,
+          height: 284,
+        };
+        assert.equal(host.dockQa({ ...bounds, workspaceId: 'other' }), false);
+        const baseline = await qa('screenshot');
+        assert.equal(host.dockQa(bounds), true);
+        await host.qaTabs.get(frame.id).surface.ready();
+        assert.equal(host.qaTabs.get(frame.id).surface.scale, 0.5);
+        const scaled = await qa('screenshot');
+        assert.ok(baseline.png_base64);
+        assert.equal(baseline.png_base64, scaled.png_base64);
+        assert.deepEqual(await read('[innerWidth,innerHeight]'), [320, 568]);
+        await qa('click', { target: '#layers', probe });
+        assert.equal(await read('d.open'), true);
+        await read(
+          'd.close();window.touchX=0;document.ontouchstart=e=>window.touchX=e.touches[0].clientX;true'
+        );
+        await qa('input', {
+          steps: [
+            {
+              method: 'Input.dispatchTouchEvent',
+              params: { type: 'touchStart', touchPoints: [{ x: 90, y: 122 }] },
+            },
+            {
+              method: 'Input.dispatchTouchEvent',
+              params: { type: 'touchEnd', touchPoints: [] },
+            },
+          ],
+        });
+        assert.equal(await read('window.touchX'), 90);
+        assert.equal(await host.takeOverQa(frame.id, 'take'), true);
+        assert.equal((await qa('qa_gate', { step: 2 })).owner, true);
+        assert.equal(host.qaTabs.get(frame.id).hiddenWindow.isVisible(), false);
+        assert.ok(await host.qaViewport(frame.id, 390, 844, true));
+        assert.equal((await host.qaLive('smoke'))[0].width, 390);
+        await host.takeOverQa(frame.id, 'resume');
+        assert.equal((await host.qaLive('smoke'))[0].width, 320);
+        assert.equal(await host.qaViewport(frame.id, 390, 844, true), false);
+        host.dockQa({ id: frame.id });
+        assert.equal(await read('localStorage.owner'), 'worker');
+        await qa('click', { target: '#layers', probe });
+        assert.equal(await read('d.open'), true);
+        host.getMainWindow = () => null;
+        dock.destroy();
+        await qa('qa_gate', {
+          step: 2,
+          done: true,
+          timeline: [{ ok: true, elapsed_ms: 12 }],
+        });
+        await qa('qa_result', { result: 'PASS' });
         await qa('qa_close');
+        const [result] = await host.qaLive('smoke');
+        assert.equal(result.result, 'PASS');
+        assert.equal(result.timeline[0].elapsed_ms, 12);
+        assert.ok(result.finalFrame.startsWith('/9j/'));
         await qa('qa_start', { qa_mode: 'headless' });
         await qa('open', { url: origin });
         assert.equal(await host.qaFrame('smoke', 0), null);
@@ -201,7 +278,10 @@ if (!process.versions.electron) {
         await qa('open', { url: origin });
         const live = await host.qaFrame(null, 0);
         assert.ok(live);
+        assert.equal(await host.qaFrame('smoke', 0, true), null);
+        assert.equal((await host.qaFrame('elsewhere', 0, true)).id, live.id);
         const win = host.qaTabs.get(live.id).hiddenWindow;
+        const target = host.qaTabs.get(live.id).surface.page.webContents;
         await read('window.testValue=42');
         const gate = () => qa('qa_gate', { step: 2 });
         assert.ok(await host.takeOverQa(live.id, 'pause'));
@@ -210,10 +290,7 @@ if (!process.versions.electron) {
         assert.ok(await host.takeOverQa(live.id, 'take'));
         assert.equal((await gate()).owner, true);
         await assert.rejects(qa('snapshot'), /paused/);
-        assert.equal(
-          await win.webContents.executeJavaScript('window.testValue'),
-          42
-        );
+        assert.equal(await target.executeJavaScript('window.testValue'), 42);
         assert.ok(await host.takeOverQa(live.id, 'resume'));
         assert.deepEqual(await gate(), {
           paused: false,
@@ -222,7 +299,7 @@ if (!process.versions.electron) {
         });
         assert.equal(await read('window.testValue'), 42);
         assert.equal(win.isVisible(), false);
-        win.webContents.debugger.detach();
+        target.debugger.detach();
         assert.equal(await read('window.testValue'), 42);
         const diagnostic = (kind, opts = {}) =>
           qa('diagnostic', { operation: { kind, ...opts } });
@@ -274,7 +351,7 @@ if (!process.versions.electron) {
           routes: { '/api/trace': { source: 'fixture' } },
         });
         assert.equal(await read('window.initial'), 'fixture');
-        win.webContents.debugger.detach();
+        target.debugger.detach();
         await assert.rejects(qa('snapshot'), /closed/);
         await qa('qa_start');
         host.setUserTakeOver({ workspaceId: 'smoke', active: true });
