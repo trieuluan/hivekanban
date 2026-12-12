@@ -65,7 +65,7 @@ export function isNoiseSystemMessage(content: string): boolean {
   );
 }
 
-function extractLiveBackgroundWaitMessage(
+export function extractLiveBackgroundWaitMessage(
   entries: PatchTypeWithKey[]
 ): string | null {
   for (let i = entries.length - 1; i >= 0; i -= 1) {

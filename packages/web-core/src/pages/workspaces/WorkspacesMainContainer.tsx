@@ -1,3 +1,4 @@
+import { ActivityEntriesBridge } from './WorkspaceActivity';
 import {
   forwardRef,
   useCallback,
@@ -124,7 +125,6 @@ export const WorkspacesMainContainer = forwardRef<
     repos,
     onSelectSession,
     isLoading,
-    isSessionsLoading: _isSessionsLoading,
     isNewSessionMode,
     onStartNewSession,
   },
@@ -320,6 +320,7 @@ export const WorkspacesMainContainer = forwardRef<
 
   return (
     <EntriesProvider key={entriesProviderKey}>
+      <ActivityEntriesBridge />
       <MessageEditProvider>
         <WorkspacesMain
           workspaceWithSession={

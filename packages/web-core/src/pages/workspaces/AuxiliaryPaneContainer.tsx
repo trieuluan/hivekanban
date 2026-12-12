@@ -68,7 +68,7 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
 }: AuxiliaryPaneContainerProps) {
   const { gitPill, projectId, artifactsCount } = useWorkspaceChanges();
   const qaLabel = useQaStore(
-    (s) => s.live.find((q) => q.workspaceId === workspace.id)?.name
+    (s) => s.live.find((q) => q.workspaceId === workspace.id && !q.result)?.name
   );
   const desktopShell = useDesktopShell();
   const diffs = useDiffs();

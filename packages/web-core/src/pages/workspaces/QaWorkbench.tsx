@@ -10,7 +10,6 @@ import {
   SidebarSimpleIcon,
   ShieldCheckIcon,
   DeviceMobileIcon,
-  ArrowSquareOutIcon,
   TestTubeIcon,
 } from '@phosphor-icons/react';
 import { getDesktopBridge, type QaLive } from '@vibe/ui/lib/platform';
@@ -24,6 +23,7 @@ type Props = { workspaceId: string };
 type Diagnostics = 'Console' | 'Network' | 'DOM';
 export const useQaStore = create<{
   live: QaLive[];
+  selectedId?: string;
   domId?: string;
   previous: RightMainPanelMode | null;
 }>(() => ({ live: [], previous: null }));
@@ -31,12 +31,6 @@ export const useQaStore = create<{
 // Subscribe even when the right pane is closed. Opening an already-seen
 // session is an explicit user action so polling never steals focus back.
 export function QaCoordinator({ workspaceId }: Props) {
-  const active = useUiPreferencesStore(
-    (s) => s.workspacePanelStates[workspaceId]?.rightMainPanelMode
-  );
-  const session = useQaStore((s) =>
-    s.live.find((q) => q.workspaceId === workspaceId)
-  );
   useEffect(() => {
     const bridge = getDesktopBridge();
     if (!bridge?.qaLive) return;
@@ -63,9 +57,21 @@ export function QaCoordinator({ workspaceId }: Props) {
         timer = window.setTimeout(update, 1200);
         return;
       }
-      const fresh = live.some((q) => !q.result && !seen.has(q.id));
+      const current = prefs.getWorkspacePanelState(workspaceId);
+      if (
+        !live.length &&
+        (current.openTabs.includes('qa') || current.rightMainPanelMode === 'qa')
+      ) {
+        prefs.closeAuxiliaryTab('qa', workspaceId);
+      }
+      const fresh = live.find((q) => !q.result && !seen.has(q.id));
       live.forEach((q) => seen.add(q.id));
-      useQaStore.setState({ live });
+      useQaStore.setState({
+        live,
+        ...(fresh && panel.rightMainPanelMode !== 'qa'
+          ? { selectedId: fresh.id }
+          : {}),
+      });
       if (
         fresh &&
         panel.rightMainPanelMode !== 'qa' &&
@@ -92,30 +98,15 @@ export function QaCoordinator({ workspaceId }: Props) {
       off();
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', update);
-      useQaStore.setState({ live: [], previous: null, domId: undefined });
+      useQaStore.setState({
+        live: [],
+        previous: null,
+        domId: undefined,
+        selectedId: undefined,
+      });
     };
   }, [workspaceId]);
-  if (!session || active === 'qa' || session.result) return null;
-  return (
-    <button
-      type="button"
-      title={session.name}
-      onClick={() =>
-        useUiPreferencesStore.getState().openAuxiliaryTab('qa', workspaceId)
-      }
-      className="fixed bottom-4 right-4 z-40 flex items-center gap-2 rounded-lg border border-border bg-panel px-3 py-2 text-base text-high shadow-lg hover:border-brand"
-    >
-      <span
-        className={cn(
-          'size-2 rounded-full',
-          session.phase === 'running' ? 'bg-success' : 'bg-warning'
-        )}
-      />{' '}
-      QA · {session.step}/{session.plan.length || '…'}{' '}
-      <span className="text-low">Mở lại</span>
-      <ArrowSquareOutIcon className="size-icon-sm" />
-    </button>
-  );
+  return null;
 }
 
 const labels: Record<string, string> = {
@@ -422,7 +413,7 @@ const btn =
 export function QaWorkbench({ workspaceId }: Props) {
   const live = useQaStore((s) => s.live);
   const sessions = live.filter((s) => s.workspaceId === workspaceId);
-  const [selected, setSelected] = useState('');
+  const selected = useQaStore((s) => s.selectedId);
   const qa = sessions.find((s) => s.id === selected) ?? sessions[0];
   const [show, setShow] = useState<boolean>();
   const [wide, setWide] = useState(true);
@@ -506,7 +497,9 @@ export function QaWorkbench({ workspaceId }: Props) {
             aria-label="Phiên QA"
             className="max-w-32 bg-panel text-base"
             value={qa.id}
-            onChange={(e) => setSelected(e.target.value)}
+            onChange={(e) =>
+              useQaStore.setState({ selectedId: e.target.value })
+            }
           >
             {sessions.map((s) => (
               <option key={s.id} value={s.id}>

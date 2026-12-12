@@ -137,7 +137,7 @@ const TABS: TabDef[] = [
 ];
 
 const TAB_BY_ID: Record<Exclude<AuxiliaryPaneTabId, 'inspector'>, TabDef> = {
-  qa: { id: 'qa', label: 'QA', menuLabel: 'QA', icon: TestTubeIcon },
+  qa: { id: 'qa', label: 'QA', menuLabel: 'QA Browser', icon: TestTubeIcon },
   preview: TABS[0],
   changes: TABS[1],
   artifacts: TABS[2],
@@ -238,7 +238,9 @@ export function AuxiliaryPaneHeader({
   const hiddenSet = new Set(hiddenTabIds ?? []);
   const rawVisibleTabs = openTabs.length > 0 ? openTabs : [activeMode];
   const visibleTabs = rawVisibleTabs.filter((id) => !hiddenSet.has(id));
-  const menuTabs = TABS.filter((tab) => !hiddenSet.has(tab.id));
+  const menuTabs = (qaLabel ? [TAB_BY_ID.qa, ...TABS] : TABS).filter(
+    (tab) => !hiddenSet.has(tab.id)
+  );
   const hasMultiBrowserTabs = Boolean(browserTabs && browserTabs.length > 0);
 
   useEffect(() => {

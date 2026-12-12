@@ -1,3 +1,4 @@
+import { WorkspaceActivityProvider } from './WorkspaceActivity';
 import { useQuery } from '@tanstack/react-query';
 import { useBranchStatus } from '@/shared/hooks/useBranchStatus';
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
@@ -75,6 +76,7 @@ function ChangesProvider({ workspace, repos, children }: Required<Props>) {
   });
 
   const headerTrigger = useRef<HTMLButtonElement>(null);
+  const [activitySlot, setActivitySlot] = useState<HTMLDivElement | null>(null);
   const [sources, setSources] = useState<HTMLDivElement | null>(null);
   const [uploadSlot, setUploadSlot] = useState<HTMLSpanElement | null>(null);
   const [collapsedByWorkspace, setCollapsedByWorkspace] = useState<
@@ -323,6 +325,7 @@ function ChangesProvider({ workspace, repos, children }: Required<Props>) {
         </>
       )}
 
+      <div ref={setActivitySlot} />
       <div>
         <div className="flex items-center justify-between gap-2 px-1.5 pb-1.5">
           <span className="font-medium text-low">Sources</span>
@@ -420,15 +423,23 @@ function ChangesProvider({ workspace, repos, children }: Required<Props>) {
     </div>
   );
 
-  const floatingIsland = showFloatingIsland ? (
-    <aside
-      data-testid="workspace-floating-changes"
-      aria-label="Thay đổi và tài liệu workspace"
-      className="new-design pointer-events-none absolute top-3 right-3 bottom-3 z-20 flex flex-col items-end"
-    >
-      {renderCard('floating')}
-    </aside>
-  ) : null;
+  const floatingIsland =
+    showFloatingIsland || (!hasGit && !isWorkbenchOpen && !popoverOpen) ? (
+      <aside
+        data-testid="workspace-floating-changes"
+        aria-label="Thay đổi và tài liệu workspace"
+        className="new-design pointer-events-none absolute top-3 right-3 bottom-3 z-20 flex flex-col items-end"
+      >
+        {showFloatingIsland ? (
+          renderCard('floating')
+        ) : (
+          <div
+            ref={setActivitySlot}
+            className="pointer-events-auto w-[268px] empty:hidden max-h-full overflow-y-auto rounded-2xl border border-border bg-secondary p-3 text-xs text-normal shadow-2xl"
+          />
+        )}
+      </aside>
+    ) : null;
 
   return (
     <WorkspaceChangesContext.Provider
@@ -443,7 +454,13 @@ function ChangesProvider({ workspace, repos, children }: Required<Props>) {
         uploadSlot,
       }}
     >
-      {children}
+      <WorkspaceActivityProvider
+        workspaceId={workspace.id}
+        slot={activitySlot}
+        close={closePopover}
+      >
+        {children}
+      </WorkspaceActivityProvider>
       <Popover.Root
         open={popoverOpen}
         onOpenChange={(next) => {
