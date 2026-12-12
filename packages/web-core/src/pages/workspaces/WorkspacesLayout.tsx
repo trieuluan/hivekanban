@@ -396,28 +396,26 @@ export function WorkspacesLayout() {
                       isCreateMode={isCreateMode}
                     />
                   )}
-                  <div className="flex flex-1 min-h-0 overflow-hidden bg-primary">
-                    <div className="flex-1 min-w-0 h-full overflow-hidden">
-                      {isCreateMode ? (
-                        <CreateChatBoxContainer
-                          onWorkspaceCreated={handleWorkspaceCreated}
-                        />
-                      ) : (
-                        <WorkspacesMainContainer
-                          ref={mainContainerRef}
-                          selectedWorkspace={selectedWorkspace ?? null}
-                          selectedSession={selectedSession}
-                          selectedSessionId={selectedSessionId}
-                          sessions={sessions}
-                          repos={repos}
-                          onSelectSession={selectSession}
-                          isLoading={isLoading}
-                          isSessionsLoading={isSessionsLoading}
-                          isNewSessionMode={isNewSessionMode}
-                          onStartNewSession={startNewSession}
-                        />
-                      )}
-                    </div>
+                  <div className="relative flex-1 min-h-0 overflow-hidden">
+                    {isCreateMode ? (
+                      <CreateChatBoxContainer
+                        onWorkspaceCreated={handleWorkspaceCreated}
+                      />
+                    ) : (
+                      <WorkspacesMainContainer
+                        ref={mainContainerRef}
+                        selectedWorkspace={selectedWorkspace ?? null}
+                        selectedSession={selectedSession}
+                        selectedSessionId={selectedSessionId}
+                        sessions={sessions}
+                        repos={repos}
+                        onSelectSession={selectSession}
+                        isLoading={isLoading}
+                        isSessionsLoading={isSessionsLoading}
+                        isNewSessionMode={isNewSessionMode}
+                        onStartNewSession={startNewSession}
+                      />
+                    )}
                     {!isCreateMode && <WorkspaceFloatingIslandSlot />}
                   </div>
                 </Panel>

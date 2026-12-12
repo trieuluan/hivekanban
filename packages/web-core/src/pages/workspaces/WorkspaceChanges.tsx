@@ -260,9 +260,9 @@ function ChangesProvider({ workspace, repos, children }: Required<Props>) {
   const renderCard = (mode: 'floating' | 'popover') => (
     <div
       className={cn(
-        'new-design rounded-2xl border border-border/80 bg-secondary p-3 text-xs text-normal shadow-2xl overflow-y-auto overscroll-contain',
+        'new-design pointer-events-auto rounded-2xl border border-border/80 bg-secondary p-3 text-xs text-normal shadow-2xl overflow-y-auto overscroll-contain',
         mode === 'floating'
-          ? 'w-[268px] xl:w-[292px] max-h-[calc(100%-12px)]'
+          ? 'w-[268px] xl:w-[292px] max-h-full'
           : 'w-[304px] max-w-[calc(100vw-24px)] max-h-[min(640px,var(--radix-popover-content-available-height))]'
       )}
     >
@@ -423,7 +423,7 @@ function ChangesProvider({ workspace, repos, children }: Required<Props>) {
     <aside
       data-testid="workspace-floating-changes"
       aria-label="Thay đổi và tài liệu workspace"
-      className="new-design flex shrink-0 flex-col items-end bg-primary pt-3 pr-3 pl-1"
+      className="new-design pointer-events-none absolute top-3 right-3 bottom-3 z-20 flex flex-col items-end"
     >
       {renderCard('floating')}
     </aside>
