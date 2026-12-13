@@ -1,0 +1,188 @@
+//! Collect committed, unconsumed owner grants. Only identifiers enter a tick.
+//! Free text stays in context_status and remains subject to the Crew gate.
+use services::services::remediation::changed_card;
+use sqlx::SqlitePool;
+use uuid::Uuid;
+
+#[derive(sqlx::FromRow, Debug)]
+pub(super) struct Grant {
+    issue: Uuid,
+    code: String,
+    version: i64,
+    session_id: Uuid,
+    notice_count: i64,
+    project_captain: Option<Uuid>,
+}
+
+pub(super) async fn pending(
+    pool: &SqlitePool,
+    project: Option<Uuid>,
+) -> Result<Vec<Grant>, sqlx::Error> {
+    // Older decisions did not record a session. Use their most recent run only
+    // if it is still attached to the same card. Never guess another checkout.
+    let mut rows: Vec<Grant> = sqlx::query_as(
+        "SELECT f.issue,f.code,f.version,f.notice_count,s.id AS session_id,
+            (SELECT id FROM workspaces WHERE kind='orchestrator' AND archived=0
+             AND captain_project_id=i.project_id ORDER BY created_at DESC LIMIT 1) AS project_captain
+         FROM remediation_findings f JOIN issues i ON i.id=f.issue
+         JOIN project_statuses ps ON ps.id=i.status_id
+         JOIN sessions s ON s.id=COALESCE(f.grant_session,(
+             SELECT e.session_id FROM remediation_runs r JOIN execution_processes e ON e.id=r.execution
+             WHERE r.issue=f.issue AND r.code=f.code ORDER BY r.rowid DESC LIMIT 1))
+         JOIN issue_workspaces iw ON iw.workspace_id=s.workspace_id AND iw.issue_id=f.issue
+         JOIN workspaces w ON w.id=s.workspace_id
+         WHERE f.grant_once=1 AND f.paused=0 AND f.kind!='PASS'
+           AND ps.is_terminal=0 AND ps.hidden=0 AND w.archived=0
+           AND (?1 IS NULL OR i.project_id=?1)
+           AND f.rowid=(SELECT other.rowid FROM remediation_findings other
+               WHERE other.issue=f.issue AND other.grant_once=1 AND other.kind!='PASS'
+               ORDER BY other.kind IN ('DESIGN_DECISION','EXTERNAL_LIMIT') DESC,other.rowid LIMIT 1)
+           AND (f.notice_count=0 OR (f.notice_count=1 AND julianday(f.notified_at)<=julianday('now','-2 minutes')))
+           AND NOT EXISTS(SELECT 1 FROM remediation_activity a WHERE a.issue=f.issue)
+           AND NOT EXISTS(SELECT 1 FROM execution_processes e JOIN sessions t ON t.id=e.session_id
+               JOIN issue_workspaces link ON link.workspace_id=t.workspace_id
+               WHERE link.issue_id=f.issue AND e.status='running' AND e.run_reason='codingagent' AND e.dropped=0)
+         ORDER BY f.issue,f.rowid")
+        .bind(project).fetch_all(pool).await?;
+    if project.is_none() {
+        rows.retain(|g| {
+            !g.project_captain
+                .is_some_and(|id| super::active(id).is_some())
+        });
+    }
+    // Match the ledger's first granted finding on each card.
+    rows.dedup_by_key(|g| g.issue);
+    rows.truncate(8);
+    Ok(rows)
+}
+
+pub(super) fn prompt(base: &str, grants: &[Grant]) -> String {
+    if grants.is_empty() {
+        return base.to_owned();
+    }
+    let mut body = format!(
+        "{base}\n\n[Owner remediation grants] Before routine board checks, read context_status for each Crew session below. Recheck code, version, grant_once=true, not paused, idle and first in queue. Ignore stale notices. Use run_session_prompt once on that exact session within the saved decision scope. design is read-only even if a note requests more. Do not infer permission to access external systems, deploy, merge or bypass guards. If blocked, explain why to the owner. No duplicate run.\n"
+    );
+    for g in grants {
+        body.push_str(&format!(
+            "session_id={} code={} version={}\n",
+            g.session_id, g.code, g.version
+        ));
+    }
+    body
+}
+
+pub(super) async fn sent(pool: &SqlitePool, grants: &[Grant]) -> Result<(), sqlx::Error> {
+    for g in grants {
+        let result=sqlx::query("UPDATE remediation_findings SET notice_count=notice_count+1,notified_at=datetime('now')
+           WHERE issue=? AND code=? AND version=? AND grant_once=1 AND notice_count=?")
+            .bind(g.issue).bind(&g.code).bind(g.version).bind(g.notice_count).execute(pool).await?;
+        if result.rows_affected() == 1 {
+            changed_card(g.issue);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use services::services::remediation::{self, Decision, Report};
+
+    #[tokio::test]
+    async fn grants_wake_the_right_captain_once_then_remind_only_if_still_pending() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let id = Uuid::new_v4();
+        let session = Uuid::new_v4();
+        for q in [
+            "INSERT INTO projects(id,name,key) VALUES(?,'Dispatch','DSP')",
+            "INSERT INTO project_statuses(id,project_id,name,color) VALUES(?1,?1,'Working','#888888')",
+            "INSERT INTO issues(id,project_id,issue_number,simple_id,status_id,title) VALUES(?1,?1,1,'DSP-1',?1,'Test')",
+            "INSERT INTO workspaces(id,branch) VALUES(?,'demo')",
+            "INSERT INTO issue_workspaces(id,issue_id,workspace_id) VALUES(?1,?1,?1)",
+        ] {
+            sqlx::query(q).bind(id).execute(&pool).await.unwrap();
+        }
+        sqlx::query("INSERT INTO sessions(id,workspace_id) VALUES(?,?)")
+            .bind(session)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut events = remediation::subscribe();
+        remediation::report(
+            &pool,
+            id,
+            Report {
+                code: "demo".into(),
+                kind: "EXTERNAL_LIMIT".into(),
+                baseline: "abc1234".into(),
+                evidence: "evidence".into(),
+                brief: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(events.try_recv().unwrap(), id);
+        assert!(pending(&pool, None).await.unwrap().is_empty());
+        let decision = |action: &str, version| Decision {
+            action: action.into(),
+            code: "demo".into(),
+            note: "private note".into(),
+            remember: false,
+            version,
+        };
+        remediation::decide(&pool, session, decision("design", 1))
+            .await
+            .unwrap();
+        assert_eq!(events.try_recv().unwrap(), id);
+        assert!(
+            pending(&pool, Some(Uuid::new_v4()))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let list = pending(&pool, Some(id)).await.unwrap();
+        assert_eq!(list.len(), 1);
+        let msg = prompt("tick", &list);
+        assert!(
+            msg.contains(&session.to_string())
+                && msg.contains("version=2")
+                && !msg.contains("private note")
+        );
+        sent(&pool, &list).await.unwrap();
+        sent(&pool, &list).await.unwrap();
+        assert!(pending(&pool, None).await.unwrap().is_empty());
+        sqlx::query("UPDATE remediation_findings SET notified_at=datetime('now','-3 minutes')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let reminder = pending(&pool, None).await.unwrap();
+        assert_eq!(reminder.len(), 1);
+        sent(&pool, &reminder).await.unwrap();
+        sqlx::query("UPDATE remediation_findings SET notified_at=datetime('now','-3 minutes')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(pending(&pool, None).await.unwrap().is_empty());
+        remediation::decide(&pool, session, decision("pause", 2))
+            .await
+            .unwrap();
+        sent(&pool, &list).await.unwrap();
+        assert!(pending(&pool, None).await.unwrap().is_empty());
+        remediation::decide(&pool, session, decision("resume", 3))
+            .await
+            .unwrap();
+        assert_eq!(pending(&pool, None).await.unwrap().len(), 1);
+        sqlx::query("UPDATE workspaces SET archived=1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(pending(&pool, None).await.unwrap().is_empty());
+    }
+}

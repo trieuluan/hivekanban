@@ -1,3 +1,4 @@
+import { useRemediationActivity } from './useRemediationActivity';
 import { RemediationActivity } from './RemediationActivity';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -157,6 +158,9 @@ function Tracker({
     }
   }
   const { data: context } = useQuery(contextStatus(sessionId ?? ''));
+  const liveRemediation = useRemediationActivity(slot ? (sessionId ?? '') : '');
+  const remediation =
+    liveRemediation === undefined ? context?.remediation : liveRemediation;
   const latest = context?.checkpoints[0];
   const note = context?.restore_request
     ? 'Captain yêu cầu khôi phục'
@@ -171,7 +175,7 @@ function Tracker({
             ' · '
           )
         : null;
-  if (!slot || (!rows.length && !note && !context?.remediation)) return null;
+  if (!slot || (!rows.length && !note && !remediation)) return null;
   return createPortal(
     <section aria-label="Activity">
       <button
@@ -182,18 +186,20 @@ function Tracker({
       >
         Activity{' '}
         <span className="mr-auto">
-          {rows.length + (note ? 1 : 0) + (context?.remediation ? 1 : 0)}
+          {rows.length + (note ? 1 : 0) + (remediation ? 1 : 0)}
         </span>
         {collapsed ? <CaretRightIcon /> : <CaretDownIcon />}
       </button>
-      {context?.remediation &&
+      {remediation &&
         sessionId &&
         (!collapsed ||
-          context.remediation.items.some((f) => f.waiting || f.phase)) && (
+          remediation.items.some(
+            (f) => f.waiting || f.phase || f.grant_once
+          )) && (
           <RemediationActivity
             key={sessionId}
             id={sessionId}
-            state={context.remediation}
+            state={remediation}
           />
         )}
       {!collapsed && (

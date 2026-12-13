@@ -13,6 +13,7 @@
 //! one per project, ADR-032). Loops live in memory: a backend restart stops
 //! them, and spawning again restarts them.
 
+mod grants;
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
@@ -225,6 +226,7 @@ async fn run(
     token: CancellationToken,
     loop_id: Uuid,
 ) {
+    let mut changes = services::services::remediation::subscribe();
     let mut failures = 0u32;
     // Fingerprint at the last tick. The spawn's first prompt was a tick, so
     // start from the current state rather than ticking again right away.
@@ -243,6 +245,7 @@ async fn run(
         tokio::select! {
             _ = token.cancelled() => break "stopped",
             _ = tokio::time::sleep(POLL) => {}
+            _ = changes.recv() => {}
         }
         match step(
             &deployment,
@@ -323,16 +326,17 @@ async fn step(
     }
     let finished = latest.completed_at.unwrap_or(latest.started_at);
     let since = Utc::now() - finished;
-    if since < chrono::Duration::from_std(DEBOUNCE)? {
+    let project_id = Workspace::captain_project_id(pool, workspace.id).await?;
+    let grants = grants::pending(pool, project_id).await?;
+    if grants.is_empty() && since < chrono::Duration::from_std(DEBOUNCE)? {
         return Ok(Step::Wait);
     }
     // Wake on a change, or on the heartbeat while there is work in flight.
     // Owner messages don't wait for ticks; they run at once.
-    let project_id = Workspace::captain_project_id(pool, workspace.id).await?;
     let board = watch_state(deployment, project_id).await?;
     let changed = *last_board != Some(board.signature);
     let heartbeat = board.active && since >= chrono::Duration::from_std(HEARTBEAT)?;
-    if !changed && !heartbeat {
+    if !changed && !heartbeat && grants.is_empty() {
         return Ok(Step::Wait);
     }
 
@@ -353,7 +357,7 @@ async fn step(
         deployment,
         session,
         workspace,
-        tick_message(tick_prompt),
+        tick_message(&grants::prompt(tick_prompt, &grants)),
         executor_config.clone(),
         None,
         None,
@@ -369,6 +373,7 @@ async fn step(
         *failures = 0;
     }
     *last_board = Some(board.signature);
+    grants::sent(pool, &grants).await?;
     Ok(Step::Ticked)
 }
 

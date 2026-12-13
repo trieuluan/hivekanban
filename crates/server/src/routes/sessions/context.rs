@@ -156,6 +156,67 @@ pub(super) async fn action(
 }
 
 use services::services::remediation;
+// Subscribe before looking up the issue. A refresh on connect also repairs
+// events missed while the Electron window was asleep or disconnected.
+pub(super) async fn activity_events(
+    State(deployment): State<DeploymentImpl>,
+    Extension(session): Extension<Session>,
+) -> Result<
+    axum::response::Sse<
+        impl futures_util::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>,
+    >,
+    ApiError,
+> {
+    use axum::response::{
+        Sse,
+        sse::{Event, KeepAlive},
+    };
+    use tokio::sync::broadcast::error::RecvError;
+    let changes = remediation::subscribe();
+    let issue = db::models::issue_workspace::IssueWorkspace::find_issue_and_project_by_workspace(
+        &deployment.db().pool,
+        session.workspace_id,
+    )
+    .await?
+    .map(|(issue, _)| issue);
+    let stream = futures_util::stream::unfold(changes, move |mut changes| async move {
+        loop {
+            match changes.recv().await {
+                Ok(id) if Some(id) != issue => continue,
+                Err(RecvError::Closed) => return None,
+                Ok(_) | Err(RecvError::Lagged(_)) => {
+                    return Some((Ok(Event::default().data("refresh")), changes));
+                }
+            }
+        }
+    });
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+pub(super) async fn activity(
+    State(deployment): State<DeploymentImpl>,
+    Extension(session): Extension<Session>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let pool = &deployment.db().pool;
+    let mut result = remediation::status(pool, session.workspace_id)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    if result["items"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|f| f["grant_once"] == true))
+    {
+        let captains:Vec<Uuid>=sqlx::query_scalar("SELECT w.id FROM workspaces w WHERE w.kind='orchestrator' AND w.archived=0 AND
+            (w.captain_project_id IS NULL OR w.captain_project_id=(SELECT i.project_id FROM issue_workspaces iw JOIN issues i ON i.id=iw.issue_id WHERE iw.workspace_id=?))")
+            .bind(session.workspace_id).fetch_all(pool).await?;
+        result["captain_loop"] = json!(
+            captains
+                .into_iter()
+                .any(|id| crate::captain_loop::active(id).is_some())
+        );
+    }
+    Ok(ResponseJson(ApiResponse::success(result)))
+}
+
 pub(super) async fn report(
     State(deployment): State<DeploymentImpl>,
     Extension(session): Extension<Session>,
@@ -171,7 +232,7 @@ pub(super) async fn decide(
     Extension(session): Extension<Session>,
     Json(decision): Json<remediation::Decision>,
 ) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    let result = remediation::decide(&deployment.db().pool, session.workspace_id, decision)
+    let result = remediation::decide(&deployment.db().pool, session.id, decision)
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     Ok(ResponseJson(ApiResponse::success(result)))

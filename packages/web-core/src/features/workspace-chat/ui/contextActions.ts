@@ -42,6 +42,8 @@ export type Finding = {
   phase?: 'running' | 'reviewing' | null;
   waiting: boolean;
   grant_once: boolean;
+  notice_count?: number;
+  notified_at?: string | null;
   paused: boolean;
   owner_paused?: boolean;
   decision_at?: string | null;
@@ -49,6 +51,7 @@ export type Finding = {
 };
 export type RemediationStatus = {
   simple_id?: string | null;
+  captain_loop?: boolean;
   items: Finding[];
   runs: number;
   input: number | null;

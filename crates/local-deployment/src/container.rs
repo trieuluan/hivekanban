@@ -1320,6 +1320,7 @@ impl LocalContainerService {
             if !maintenance
                 && ctx.execution_process.run_reason == ExecutionProcessRunReason::CodingAgent
             {
+                services::services::remediation::execution_finished(&db.pool, exec_id).await;
                 let usage = self.msg_stores.try_read().ok().and_then(|stores| {
                     stores.get(&exec_id).and_then(|store| {
                         store.get_history().iter().rev().find_map(|msg| {

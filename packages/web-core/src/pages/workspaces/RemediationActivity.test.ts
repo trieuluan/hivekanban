@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DecisionBrief } from '@/features/workspace-chat/ui/contextActions';
 import {
   activeTurnLabel,
+  grantLabel,
   deriveDecisionSubmission,
   formatCompactCost,
   formatCompactTokens,
@@ -213,4 +214,11 @@ it('parses saved decision mode prefixes and notes cleanly', () => {
     modeLabel: '',
     note: 'plain note',
   });
+});
+
+it('separates granted, sent, reminded and inactive Captain states', () => {
+  expect(grantLabel(0, true, true)).toContain('chờ gửi');
+  expect(grantLabel(1, true, true)).toContain('chờ Crew');
+  expect(grantLabel(2, true, false)).toContain('reminded');
+  expect(grantLabel(0, false, false)).toContain('No automatic loop');
 });

@@ -10,7 +10,29 @@ use db::models::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
+use tokio::sync::broadcast;
 use uuid::Uuid;
+
+// Invalidation hints only. All readers re-check the committed ledger.
+static CHANGES: std::sync::LazyLock<broadcast::Sender<Uuid>> =
+    std::sync::LazyLock::new(|| broadcast::channel(128).0);
+pub fn subscribe() -> broadcast::Receiver<Uuid> {
+    CHANGES.subscribe()
+}
+pub fn changed_card(issue: Uuid) {
+    let _ = CHANGES.send(issue);
+}
+
+pub async fn execution_finished(pool: &SqlitePool, execution: Uuid) {
+    if let Ok(Some(issue)) =
+        sqlx::query_scalar::<_, Uuid>("SELECT issue FROM remediation_runs WHERE execution=?")
+            .bind(execution)
+            .fetch_optional(pool)
+            .await
+    {
+        changed_card(issue);
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -140,6 +162,8 @@ pub struct Finding {
     attempts: i64,
     phase: Option<String>,
     decision_at: Option<String>,
+    notified_at: Option<String>,
+    notice_count: i64,
 }
 impl Finding {
     // Repeated evidence also sets paused, but still needs its first owner decision.
@@ -437,6 +461,7 @@ pub async fn report(pool: &SqlitePool, ws: Uuid, r: Report) -> Result<Value> {
         OR (SELECT COUNT(*) FROM remediation_runs WHERE issue=? AND code=?)>=?)")
         .bind(&brief_json).bind(issue).bind(&r.code).bind(&r.kind).bind(&evidence).bind(&r.baseline)
         .bind(issue).bind(&r.code).bind(settings.limit(&r.kind)).execute(pool).await?.rows_affected()==1 {
+        changed_card(issue);
         return status(pool,ws).await;
     }
     let changed=sqlx::query("INSERT INTO remediation_findings(issue,code,kind,evidence,baseline,brief) VALUES(?,?,?,?,?,?)
@@ -454,6 +479,7 @@ pub async fn report(pool: &SqlitePool, ws: Uuid, r: Report) -> Result<Value> {
         changed.rows_affected() == 1,
         "Finding is awaiting owner action or reclassification is unsafe"
     );
+    changed_card(issue);
     status(pool, ws).await
 }
 
@@ -508,7 +534,11 @@ pub struct Decision {
     pub note: String,
     pub remember: bool,
 }
-pub async fn decide(pool: &SqlitePool, ws: Uuid, d: Decision) -> Result<Value> {
+pub async fn decide(pool: &SqlitePool, session_id: Uuid, d: Decision) -> Result<Value> {
+    let ws: Uuid = sqlx::query_scalar("SELECT workspace_id FROM sessions WHERE id=?")
+        .bind(session_id)
+        .fetch_one(pool)
+        .await?;
     let (issue, project) = card(pool, ws).await?;
     ensure!(
         matches!(d.action.as_str(), "pause" | "resume" | "design"),
@@ -525,9 +555,9 @@ pub async fn decide(pool: &SqlitePool, ws: Uuid, d: Decision) -> Result<Value> {
     );
     let id = Uuid::new_v4();
     let mut tx = pool.begin().await?;
-    let changed=sqlx::query("UPDATE remediation_findings SET decision=?,grant_once=?,paused=?,version=version+1 WHERE issue=? AND code=? AND version=? AND kind!='PASS'
+    let changed=sqlx::query("UPDATE remediation_findings SET decision=?,grant_once=?,paused=?,grant_session=?,notified_at=NULL,notice_count=0,version=version+1 WHERE issue=? AND code=? AND version=? AND kind!='PASS'
  AND NOT EXISTS(SELECT 1 FROM remediation_activity a WHERE a.issue=remediation_findings.issue AND a.code=remediation_findings.code)")
- .bind(&text).bind(d.action!="pause").bind(d.action=="pause").bind(issue).bind(&d.code).bind(d.version).execute(&mut *tx).await?;
+ .bind(&text).bind(d.action!="pause").bind(d.action=="pause").bind(session_id).bind(issue).bind(&d.code).bind(d.version).execute(&mut *tx).await?;
     ensure!(
         changed.rows_affected() == 1,
         "Decision is stale. Refresh first."
@@ -544,7 +574,38 @@ pub async fn decide(pool: &SqlitePool, ws: Uuid, d: Decision) -> Result<Value> {
  .bind(id).bind(project).bind(format!("decision-{}",id.simple())).bind(MemoryCategory::Convention.as_str()).bind(&d.note).bind(&d.code).bind(MemoryInjectMode::OnDemand.as_str()).bind(MemorySource::OwnerLearn.as_str()).bind(issue).bind(ws).execute(&mut *tx).await?;
     }
     tx.commit().await?;
+    changed_card(issue);
     status(pool, ws).await
+}
+
+// Only refund reservations that never acquired a process. A failed or killed
+// process may already have performed work and must not be retried implicitly.
+pub async fn release_unstarted(pool: &SqlitePool, execution: Uuid) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(Uuid, String, i64, bool)> = sqlx::query_as(
+        "DELETE FROM remediation_runs
+        WHERE execution=? AND NOT EXISTS(SELECT 1 FROM execution_processes WHERE id=?)
+        RETURNING issue,code,finding_version,reserved_grant",
+    )
+    .bind(execution)
+    .bind(execution)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((issue, code, version, granted)) = row {
+        sqlx::query(
+            "UPDATE remediation_findings SET grant_once=?,version=version+1
+          WHERE issue=? AND code=? AND version=? AND paused=0 AND kind!='PASS'",
+        )
+        .bind(granted)
+        .bind(issue)
+        .bind(code)
+        .bind(version)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        changed_card(issue);
+    }
+    Ok(())
 }
 
 /// Live input bypasses start_execution. Require a fresh bounded turn for a flagged card.
@@ -681,16 +742,18 @@ pub async fn prepare(
         n.rows_affected() == 1,
         "Remediation changed or already running"
     );
-    sqlx::query("INSERT INTO remediation_runs(execution,issue,code,kind,fresh,finding_version) VALUES(?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO remediation_runs(execution,issue,code,kind,fresh,finding_version,reserved_grant) VALUES(?,?,?,?,?,?,?)")
         .bind(execution)
         .bind(issue)
         .bind(&f.code)
         .bind(&f.kind)
         .bind(fresh)
         .bind(f.version+1)
+        .bind(f.grant_once)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    changed_card(issue);
     Ok(Some(launch))
 }
 
@@ -1018,6 +1081,43 @@ mod tests {
         prepare(&pool, &session, Uuid::new_v4(), &action("CODEX"), false)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn reservation_refund_requires_missing_process_and_preserves_grant() {
+        let (pool, id) = fixture().await;
+        let s = Session::find_by_id(&pool, id).await.unwrap().unwrap();
+        report(&pool, id, finding("EXTERNAL_LIMIT")).await.unwrap();
+        decide(
+            &pool,
+            id,
+            Decision {
+                code: "missing-quote".into(),
+                version: 1,
+                action: "design".into(),
+                note: "Read only".into(),
+                remember: false,
+            },
+        )
+        .await
+        .unwrap();
+        let first = Uuid::new_v4();
+        prepare(&pool, &s, first, &action("CODEX"), false)
+            .await
+            .unwrap();
+        release_unstarted(&pool, first).await.unwrap();
+        let state = status(&pool, id).await.unwrap();
+        assert_eq!(state["items"][0]["grant_once"], true);
+        assert_eq!(state["runs"], 0);
+        let second = Uuid::new_v4();
+        prepare(&pool, &s, second, &action("CODEX"), false)
+            .await
+            .unwrap();
+        complete_run(&pool, id).await;
+        release_unstarted(&pool, second).await.unwrap();
+        let state = status(&pool, id).await.unwrap();
+        assert_eq!(state["items"][0]["grant_once"], false);
+        assert_eq!(state["runs"], 1);
     }
 
     #[tokio::test]

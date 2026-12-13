@@ -22,3 +22,11 @@ A tick is sent when the fingerprint differs from the one at the last tick, at le
 - An idle or unchanged board costs no model calls; a busy board costs one turn per change burst.
 - A captain turn that itself moves cards produces one follow-up tick (it sees its own change); that tick usually ends quickly and the loop settles.
 - An agent that runs silently is only checked on the heartbeat (30 min), not every 15 min as the prompt's "silent agent" rule suggests.
+
+### Owner grants (2026-12-14)
+
+A remediation decision can leave every board timestamp unchanged. The backend loop now checks the persisted grants on each poll and on ledger notifications. An idle Captain can handle a new grant immediately. Busy sessions, queued prompts, cancellation and terminal cards retain their existing protections. A project loop takes priority over the global loop.
+
+The tick carries only Crew session identifiers, finding codes and versions. Captain must recheck context and use the normal bounded launch path. A successfully submitted tick marks a notice and leaves the grant intact. A pending grant gets at most one reminder after two minutes. Only a Crew reservation consumes a grant. If startup fails before a process exists, the matching reservation is refunded. Headed Captains continue to manage their own loop.
+
+Activity listens for card-scoped invalidations, rereads the ledger on reconnect and polls as a fallback. The UI distinguishes a grant awaiting delivery from a submitted notice and a running Crew process.

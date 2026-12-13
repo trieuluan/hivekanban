@@ -1674,7 +1674,9 @@ pub trait ContainerService {
             )
             .await;
         if result.is_err() && bounded.is_some() {
-            let _=sqlx::query("DELETE FROM remediation_runs WHERE execution=? AND NOT EXISTS(SELECT 1 FROM execution_processes WHERE id=?)").bind(id).bind(id).execute(&self.db().pool).await;
+            if let Err(err) = super::remediation::release_unstarted(&self.db().pool, id).await {
+                tracing::warn!(%err, %id, "could not release remediation reservation");
+            }
         }
         let execution = result?;
         if let Some((checkpoint, _)) = seed {

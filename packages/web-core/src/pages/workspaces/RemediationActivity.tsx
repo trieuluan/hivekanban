@@ -1,3 +1,4 @@
+import { activityKey } from './useRemediationActivity';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -334,6 +335,28 @@ export function activeTurnLabel(
   return vi ? 'Đang thực hiện' : 'In progress';
 }
 
+export function grantLabel(
+  count: number,
+  loop: boolean | undefined,
+  vi: boolean
+) {
+  if (loop === false)
+    return vi
+      ? 'Chưa có vòng chạy tự động. Kiểm tra Thuyền trưởng.'
+      : 'No automatic loop. Check your Captain.';
+  if (count >= 2)
+    return vi
+      ? 'Đã nhắc Thuyền trưởng, Crew chưa chạy'
+      : 'Captain reminded, Crew has not started';
+  if (count === 1)
+    return vi
+      ? 'Đã gửi Thuyền trưởng, chờ Crew chạy'
+      : 'Sent to Captain, waiting for Crew';
+  return vi
+    ? 'Đã cấp lượt, chờ gửi Thuyền trưởng'
+    : 'Granted, awaiting Captain notification';
+}
+
 export function RemediationActivity({
   id,
   state,
@@ -471,6 +494,28 @@ export function RemediationActivity({
                 </div>
               );
             }
+            if (f.grant_once)
+              return (
+                <button
+                  type="button"
+                  key={f.code}
+                  onClick={() => select(f)}
+                  className="block w-full rounded-lg border border-border bg-panel/60 px-2.5 py-2 text-left hover:bg-panel"
+                >
+                  <span className="block font-semibold text-high">
+                    {grantLabel(f.notice_count ?? 0, state.captain_loop, vi)}
+                  </span>
+                  <span className="mt-1 block truncate text-2xs text-low">
+                    {f.decision.startsWith('design:')
+                      ? t('Chỉ đọc', 'Read only')
+                      : t('Sửa một lượt', 'One scoped edit')}{' '}
+                    · {f.code}
+                  </span>
+                  <span className="mt-1 block text-2xs text-brand">
+                    {t('Xem hoặc đổi quyết định', 'View or change decision')}
+                  </span>
+                </button>
+              );
             if (ownerPaused(f))
               return (
                 <PausedFinding
@@ -960,6 +1005,8 @@ function Decision({
       );
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(result.message);
+      await client.cancelQueries({ queryKey: activityKey(id) });
+      client.setQueryData(activityKey(id), result.data);
       close();
     } catch (e) {
       setError(
@@ -967,6 +1014,7 @@ function Decision({
       );
       setSaving(false);
     } finally {
+      void client.invalidateQueries({ queryKey: ['remediation-activity'] });
       void client.invalidateQueries({ queryKey: ['session-context'] });
     }
   }
@@ -1347,8 +1395,8 @@ function Decision({
             </label>
             <p className="text-2xs text-low">
               {t(
-                'Áp dụng cho lượt kế tiếp · Không tự chạy, duyệt code hay triển khai.',
-                'Applies to the next turn. No automatic launch, code approval or deployment.'
+                'Cấp lượt sẽ báo Thuyền trưởng đang chạy để giao Crew. Chỉ đọc không cho phép sửa hay triển khai.',
+                'A grant notifies the active Captain to dispatch Crew. Read-only never authorizes edits or deployment.'
               )}
             </p>
           </div>
@@ -1547,8 +1595,8 @@ function Decision({
       <DialogFooter className="items-center justify-between gap-3 border-t border-border pt-3 sm:justify-between sm:space-x-0">
         <p className="text-2xs text-low">
           {t(
-            'Cấp lượt cho lần chạy tiếp theo. Không tự chạy, duyệt code hay triển khai.',
-            'Applies to the next turn. No automatic launch, code approval or deployment.'
+            'Cấp lượt sẽ báo Thuyền trưởng đang chạy để giao Crew. Chỉ đọc không cho phép sửa hay triển khai.',
+            'A grant notifies the active Captain to dispatch Crew. Read-only never authorizes edits or deployment.'
           )}
         </p>
         <div className="flex shrink-0 items-center gap-2">
