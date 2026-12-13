@@ -16,7 +16,35 @@ const commands = {
   python: 'Python · python3 -m pytest -q',
 };
 type Check = keyof typeof commands;
-type Config = {
+const rules = {
+  browser: 'CDP · Yêu cầu preview_qa đạt, không lỗi Console hoặc Network',
+  force_push: 'Chặn Git force push',
+  sensitive: 'Bảo vệ tệp nhạy cảm (.env, khóa, thông tin đăng nhập)',
+  checkout: 'Chặn đường dẫn tuyệt đối vào checkout chính',
+  lint: 'Claude Code · Chạy ESLint sau khi sửa JS, TS hoặc Vue',
+  format: 'Claude Code · Format sau khi sửa bằng rustfmt hoặc Prettier',
+};
+const permissions = {
+  pre_force_push: rules.force_push,
+  pre_sensitive: rules.sensitive,
+  pre_checkout: rules.checkout,
+  post_format: rules.format,
+  post_lint: rules.lint,
+  stop_browser: rules.browser,
+  stop_rust: commands.rust,
+  stop_web: commands.web,
+  stop_python: commands.python,
+};
+type Grant = {
+  plugin: string;
+  version: string;
+  hash: string;
+  hook: keyof typeof permissions;
+};
+const identity = (g: Grant) =>
+  JSON.stringify([g.plugin, g.version, g.hash, g.hook]);
+type Config = Record<keyof typeof rules, boolean> & {
+  grants: Grant[];
   enabled: boolean;
   seconds: number;
   retries: number;
@@ -72,6 +100,14 @@ export function VerificationSettings({
   const { data, isError } = useConfig(projectId);
   const [edited, setDraft] = useState<Config>();
   const draft = edited ?? data;
+  const catalog = useQuery({
+    queryKey: ['verification-hooks'],
+    enabled: open,
+    queryFn: () => request<Grant[]>('/v1/verification/hooks'),
+  });
+  const grants = new Map((catalog.data ?? []).map((g) => [identity(g), g]));
+  const selected = new Map((draft?.grants ?? []).map((g) => [identity(g), g]));
+  const entries = new Map([...grants, ...selected]);
   const client = useQueryClient();
   const save = useMutation({
     mutationFn: (config: Config) =>
@@ -98,7 +134,7 @@ export function VerificationSettings({
         {!compact && `Hooks & Xác minh · ${data?.enabled ? 'Bật' : 'Tắt'}`}
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="sm:max-w-xl max-h-[85vh] overflow-y-auto">
           <DialogTitle>Hooks & Xác minh</DialogTitle>
           <DialogDescription>
             Trước khi chuyển sang Review hoặc Done, Crew kiểm tra các tệp đã đổi
@@ -141,6 +177,68 @@ export function VerificationSettings({
                   </label>
                 ))}
               </div>
+              <div className="rounded-lg border border-border p-3 space-y-2 text-sm">
+                {(Object.keys(rules) as (keyof typeof rules)[]).map((k) => (
+                  <label key={k} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={!!draft[k]}
+                      onChange={(e) =>
+                        setDraft({ ...draft, [k]: e.target.checked })
+                      }
+                    />
+                    {rules[k]}
+                  </label>
+                ))}
+                <p className="text-xs text-low">
+                  Quy tắc lệnh chỉ áp dụng khi CLI gửi yêu cầu kiểm tra. Format
+                  chạy trong worktree với quyền của bạn.
+                </p>
+              </div>
+              <details
+                className="rounded-lg border border-border p-3 text-sm"
+                open={selected.size > 0}
+              >
+                <summary className="cursor-pointer font-medium">
+                  Quyền hook của plugin · {selected.size}
+                </summary>
+                <p className="my-2 text-xs text-low">
+                  Chỉ bật từng quyền ở phiên bản đã kiểm tra. Khi plugin đổi
+                  phiên bản hoặc nội dung, hãy bỏ quyền cũ và duyệt lại.
+                </p>
+                {catalog.isError ? (
+                  <p role="alert">Không đọc được danh sách plugin.</p>
+                ) : catalog.isLoading ? (
+                  <p>Đang tải…</p>
+                ) : (
+                  !entries.size && <p>Chưa có plugin hỗ trợ hivekanbanHooks.</p>
+                )}
+                {Array.from(entries, ([key, g]) => (
+                  <label key={key} className="flex gap-2 my-2 items-start">
+                    <input
+                      type="checkbox"
+                      checked={selected.has(key)}
+                      onChange={(e) => {
+                        const next = new Map(selected);
+                        if (e.target.checked) next.set(key, g);
+                        else next.delete(key);
+                        setDraft({ ...draft, grants: [...next.values()] });
+                      }}
+                    />
+                    <span className="break-all">
+                      {g.plugin} · {g.version} ·{' '}
+                      <code title={g.hash}>{g.hash.slice(0, 8)}</code> ·{' '}
+                      {permissions[g.hook]}
+                      {!grants.has(key) && catalog.isSuccess && (
+                        <span className="text-error">
+                          {' '}
+                          · Quyền đã hết hiệu lực
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                ))}
+              </details>
               <div className="flex items-center justify-between">
                 <label>
                   Giây mỗi lệnh{' '}
@@ -183,7 +281,12 @@ export function VerificationSettings({
                   !Number.isInteger(draft.seconds) ||
                   draft.seconds < 5 ||
                   draft.seconds > 600 ||
-                  (draft.enabled && !draft.checks.length)
+                  (draft.enabled &&
+                    !draft.checks.length &&
+                    !selected.size &&
+                    !(Object.keys(rules) as (keyof typeof rules)[]).some(
+                      (k) => draft[k]
+                    ))
                 }
                 onClick={() => save.mutate(draft)}
               >

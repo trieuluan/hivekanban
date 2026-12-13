@@ -117,9 +117,10 @@ impl acp::Client for AcpClient {
                     .or_else(|| v.get("cmd").and_then(|c| c.as_str()))
             })
             .or(args.tool_call.fields.title.as_deref());
-        if let Some(reason) =
-            candidate_command.and_then(crate::command_guard::check_dangerous_hang_command)
-        {
+        if let Some(reason) = candidate_command.and_then(|cmd| {
+            crate::command_guard::check_dangerous_hang_command(cmd)
+                .or_else(|| self.approvals.as_ref()?.crew_policy()?.denial(cmd))
+        }) {
             let tool_call_id = args.tool_call.tool_call_id.0.to_string();
             warn!("Blocked dangerous ACP command tool_call_id={tool_call_id}: {reason}");
             return Ok(self.deny_permission_request(&args, reason).await);

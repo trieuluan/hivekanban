@@ -1134,7 +1134,22 @@ impl ClaudeCode {
 
         let new_stdout = create_stdout_pipe_writer(&mut child)?;
         let permission_mode = self.permission_mode();
-        let hooks = self.get_hooks(env.commit_reminder);
+        let mut hooks = self.get_hooks(env.commit_reminder);
+        if let Some(policy) = self
+            .approvals_service
+            .as_ref()
+            .and_then(|s| s.crew_policy())
+            && let Some(hooks) = hooks.as_mut()
+        {
+            if policy.sensitive || !policy.protected.is_empty() {
+                if let Some(pre) = hooks["PreToolUse"].as_array_mut() {
+                    pre.insert(0,serde_json::json!({"matcher":"^(Read|Write|Edit|MultiEdit|NotebookEdit)$","hookCallbackIds":["crew_path"]}));
+                }
+            }
+            if policy.format || policy.lint {
+                hooks["PostToolUse"] = serde_json::json!([{"matcher":"^(Write|Edit|MultiEdit)$","hookCallbackIds":["crew_format"]}]);
+            }
+        }
 
         // Create cancellation token for graceful shutdown
         let cancel = CancellationToken::new();

@@ -507,11 +507,10 @@ impl AppServerClient {
                     self.enqueue_feedback(CAPTAIN_DENY_REASON.to_string()).await;
                     return Ok(());
                 }
-                if let Some(reason) = params
-                    .command
-                    .as_deref()
-                    .and_then(crate::command_guard::check_dangerous_hang_command)
-                {
+                if let Some(reason) = params.command.as_deref().and_then(|cmd| {
+                    crate::command_guard::check_dangerous_hang_command(cmd)
+                        .or_else(|| self.approvals.as_ref()?.crew_policy()?.denial(cmd))
+                }) {
                     tracing::warn!(
                         "Blocked dangerous Codex command execution item_id={call_id}: {reason}"
                     );

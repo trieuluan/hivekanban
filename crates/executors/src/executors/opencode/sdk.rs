@@ -1540,9 +1540,10 @@ async fn process_event_stream(
                         }
                     }
                 }
-                let mut blocked_reason = candidate_commands
-                    .iter()
-                    .find_map(|cmd| crate::command_guard::check_dangerous_hang_command(cmd));
+                let mut blocked_reason = candidate_commands.iter().find_map(|cmd| {
+                    crate::command_guard::check_dangerous_hang_command(cmd)
+                        .or_else(|| ctx.approvals.as_ref()?.crew_policy()?.denial(cmd))
+                });
                 if blocked_reason.is_none()
                     && ctx.captain_read_only
                     && is_captain_blocked_opencode_permission(&permission)

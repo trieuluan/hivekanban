@@ -503,6 +503,10 @@ pub(super) async fn run(
     let desktop = electron_host_bridge().is_connected().await;
     let run = regression::Run::new(id, issue, desktop)?;
     let mode = run.prepare(&mut plan).await?;
+    use services::services::verification::browser;
+    let evidence = browser::begin(&deployment.db().pool, id)
+        .await
+        .map_err(|e| invalid(e.to_string()))?;
     let mut reports = Vec::new();
     let mut interrupted = false;
     for case in &plan.cases {
@@ -577,6 +581,11 @@ pub(super) async fn run(
         }
     }
     let mut result = run.finish(&plan, mode, reports).await?;
+    if let Some(run_id) = evidence {
+        browser::finish(&deployment.db().pool, run_id, &result)
+            .await
+            .map_err(|e| invalid(e.to_string()))?;
+    }
     if interrupted {
         return Ok(Json(ApiResponse::success(result)));
     }

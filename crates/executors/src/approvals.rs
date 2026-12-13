@@ -28,6 +28,13 @@ impl ExecutorApprovalError {
 /// Abstraction for executor approval backends.
 #[async_trait]
 pub trait ExecutorApprovalService: Send + Sync {
+    fn crew_policy(&self) -> Option<&crate::command_guard::CrewPolicy> {
+        None
+    }
+    async fn after_edit(&self, _path: &str) -> Option<String> {
+        None
+    }
+
     /// Creates a tool approval request. Returns the approval_id immediately.
     async fn create_tool_approval(&self, tool_name: &str) -> Result<String, ExecutorApprovalError>;
 

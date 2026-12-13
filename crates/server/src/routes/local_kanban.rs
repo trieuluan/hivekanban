@@ -1412,6 +1412,12 @@ async fn delete_issue_tag(
     Ok(deleted())
 }
 
+async fn verification_hooks() -> Result<ResponseJson<Vec<verification::hooks::Grant>>, ApiError> {
+    verification::hooks::available()
+        .await
+        .map(ResponseJson)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))
+}
 async fn verification_settings(
     State(d): State<DeploymentImpl>,
     Path(id): Path<Uuid>,
@@ -1443,6 +1449,7 @@ async fn verification_history(
 
 pub fn router() -> Router<DeploymentImpl> {
     Router::new()
+        .route("/v1/verification/hooks", get(verification_hooks))
         .route(
             "/v1/projects/{id}/verification",
             get(verification_settings).put(configure_verification),

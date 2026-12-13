@@ -3709,17 +3709,6 @@ impl ContainerService for LocalContainerService {
             )))?;
         let current_dir = PathBuf::from(container_ref);
 
-        let approvals_service: Arc<dyn ExecutorApprovalService> =
-            match executor_action.base_executor() {
-                Some(_) => ExecutorApprovalBridge::new(
-                    self.approvals.clone(),
-                    self.db.clone(),
-                    self.notification_service.clone(),
-                    execution_process.id,
-                ),
-                None => Arc::new(NoopExecutorApprovalService {}),
-            };
-
         let repos = WorkspaceRepo::find_repos_for_workspace(&self.db.pool, workspace.id).await?;
         let repo_names: Vec<String> = repos.iter().map(|r| r.name.clone()).collect();
         let repo_context = RepoContext::new(current_dir.clone(), repo_names);
@@ -3760,6 +3749,34 @@ impl ContainerService for LocalContainerService {
             None
         };
         let captain = workspace.kind == Some(WorkspaceKind::Orchestrator);
+        let policy = if let Some((_, project)) = artifact_issue
+            && !captain
+            && !workspace.ephemeral
+        {
+            use services::services::verification;
+            let config = verification::hooks::effective(
+                verification::settings(&self.db.pool, project).await?,
+            )
+            .await?;
+            if config.enabled && config.browser {
+                env.insert("HIVEKANBAN_REQUIRE_PREVIEW_QA", "1");
+            }
+            verification::hooks::policy(&config, &current_dir, &repos)
+        } else {
+            None
+        };
+        let approvals_service: Arc<dyn ExecutorApprovalService> =
+            match executor_action.base_executor() {
+                Some(_) => ExecutorApprovalBridge::new(
+                    policy,
+                    self.approvals.clone(),
+                    self.db.clone(),
+                    self.notification_service.clone(),
+                    execution_process.id,
+                ),
+                None => Arc::new(NoopExecutorApprovalService {}),
+            };
+
         if let Some((issue_id, _)) = artifact_issue {
             let dir = utils::path::artifacts_dir()?
                 .join(issue_id.to_string())
@@ -4171,6 +4188,9 @@ impl ContainerService for LocalContainerService {
                     prompt.push_str("\nBefore ending your turn, stop temporary verification servers and watchers you started. Preserve pre-existing services, managed previews and services the owner requested to keep running.");
                 }
                 prompt.push_str("\nKeep only deliverables, plans, mockups and their assets, reports and QA evidence in $HIVEKANBAN_ARTIFACTS_DIR. Use $HIVEKANBAN_TEMP_DIR for scratch scripts, caches, service logs and browser profiles (Chrome --user-data-dir=\"$HIVEKANBAN_TEMP_DIR/chrome\"). Stop temporary browsers before finishing. This scratch directory is removed when this execution ends.");
+                if env.contains_key("HIVEKANBAN_REQUIRE_PREVIEW_QA") {
+                    prompt.push_str("\nProject verification requires a passing native preview_qa plan with zero console and network errors in this turn. Use only authorized targets. Report BLOCKED if no safe target is available.");
+                }
                 if is_follow_up {
                     prompt.push_str("\n$HIVEKANBAN_ARTIFACTS_DIR is shared across follow-up turns in this workspace: update existing artifact files in place and remove any obsolete files no longer in your final output set.");
                 }

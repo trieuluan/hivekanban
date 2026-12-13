@@ -374,3 +374,113 @@ mod tests {
         assert!(check_dangerous_hang_command("echo 'find / -name foo'").is_none());
     }
 }
+
+/// Best-effort constraints for commands that the adapter submits for approval.
+/// This parser is not an OS sandbox.
+#[derive(Debug, Default)]
+pub struct CrewPolicy {
+    pub force_push: bool,
+    pub sensitive: bool,
+    pub protected: Vec<std::path::PathBuf>,
+    pub format: bool,
+    pub lint: bool,
+    pub worktrees: Vec<std::path::PathBuf>,
+}
+impl CrewPolicy {
+    pub fn path_denial(&self, raw: &str) -> Option<String> {
+        let path = Path::new(raw);
+        if self.sensitive
+            && path.components().any(|s| {
+                let name = s.as_os_str().to_string_lossy().to_ascii_lowercase();
+                matches!(
+                    name.as_str(),
+                    ".env"
+                        | ".ssh"
+                        | ".aws"
+                        | ".npmrc"
+                        | ".netrc"
+                        | "id_rsa"
+                        | "id_ed25519"
+                        | "credentials.json"
+                ) || name.starts_with(".env.") && name != ".env.example"
+                    || name.ends_with(".pem")
+                    || name.ends_with(".key")
+            })
+        {
+            return Some("Crew policy: protected sensitive file".into());
+        }
+        if path.is_absolute() && !self.protected.is_empty() {
+            let canonical = path
+                .canonicalize()
+                .ok()
+                .or_else(|| path.parent()?.canonicalize().ok());
+            if self.protected.iter().any(|p| {
+                path.starts_with(p) || canonical.as_ref().is_some_and(|c| c.starts_with(p))
+            }) {
+                return Some(
+                    "Crew policy: use the isolated worktree instead of the main checkout".into(),
+                );
+            }
+        }
+        None
+    }
+    pub fn denial(&self, command: &str) -> Option<String> {
+        let shell = unwrap_shell_command(command);
+        for segment in split_shell_segments(&shell) {
+            let tokens = tokenize_segment(&segment);
+            if self.force_push
+                && let Some((idx, bin)) = find_command_token(&tokens)
+                && bin == "git"
+                && let Some(push) = tokens[idx + 1..].iter().position(|s| s == "push")
+                && tokens[idx + push + 2..].iter().any(|s| {
+                    s.starts_with("--force")
+                        || s == "--mirror"
+                        || s.starts_with('+')
+                        || s.starts_with('-') && !s.starts_with("--") && s.contains('f')
+                })
+            {
+                return Some("Crew policy: force push is disabled".into());
+            }
+            for arg in &tokens {
+                let raw = arg.rsplit_once('=').map_or(arg.as_str(), |(_, v)| v);
+                if let Some(reason) = self.path_denial(raw.trim_start_matches(['>', '<'])) {
+                    return Some(reason);
+                }
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    #[test]
+    fn guarded_commands() {
+        let p = CrewPolicy {
+            force_push: true,
+            sensitive: true,
+            protected: vec!["/main/project".into()],
+            ..Default::default()
+        };
+        for cmd in [
+            "git push -f origin main",
+            "git -C repo push --force-with-lease",
+            "true && git push origin +HEAD:main",
+            "cat .env.local",
+            "echo foo >.env",
+            "cd /main/project && git reset",
+            "cat ~/.ssh/config",
+        ] {
+            assert!(p.denial(cmd).is_some(), "{cmd}")
+        }
+        for cmd in [
+            "git push origin main",
+            "git status",
+            "cat .env.example",
+            "cat /main/project2/test",
+        ] {
+            assert!(p.denial(cmd).is_none(), "{cmd}")
+        }
+    }
+}

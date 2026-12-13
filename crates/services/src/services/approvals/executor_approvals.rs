@@ -13,6 +13,7 @@ use crate::services::{approvals::Approvals, notification::NotificationService};
 type ApprovalWaiter = futures::future::Shared<futures::future::BoxFuture<'static, ApprovalOutcome>>;
 
 pub struct ExecutorApprovalBridge {
+    policy: Option<executors::command_guard::CrewPolicy>,
     approvals: Approvals,
     db: DBService,
     notification_service: NotificationService,
@@ -23,12 +24,14 @@ pub struct ExecutorApprovalBridge {
 
 impl ExecutorApprovalBridge {
     pub fn new(
+        policy: Option<executors::command_guard::CrewPolicy>,
         approvals: Approvals,
         db: DBService,
         notification_service: NotificationService,
         execution_process_id: Uuid,
     ) -> Arc<Self> {
         Arc::new(Self {
+            policy,
             approvals,
             db,
             notification_service,
@@ -129,6 +132,17 @@ impl ExecutorApprovalBridge {
 
 #[async_trait]
 impl ExecutorApprovalService for ExecutorApprovalBridge {
+    fn crew_policy(&self) -> Option<&executors::command_guard::CrewPolicy> {
+        self.policy.as_ref()
+    }
+    async fn after_edit(&self, path: &str) -> Option<String> {
+        let policy = self.policy.as_ref()?;
+        crate::services::verification::hooks::after_edit(policy, path)
+            .await
+            .err()
+            .map(|e| e.to_string())
+    }
+
     async fn create_tool_approval(&self, tool_name: &str) -> Result<String, ExecutorApprovalError> {
         self.create_internal(
             tool_name,

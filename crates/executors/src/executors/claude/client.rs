@@ -328,7 +328,10 @@ impl ClaudeAgentClient {
                 .get("command")
                 .or_else(|| input.get("cmd"))
                 .and_then(|v| v.as_str());
-            if let Some(reason) = cmd.and_then(crate::command_guard::check_dangerous_hang_command) {
+            if let Some(reason) = cmd.and_then(|cmd| {
+                crate::command_guard::check_dangerous_hang_command(cmd)
+                    .or_else(|| self.approvals.as_ref()?.crew_policy()?.denial(cmd))
+            }) {
                 tracing::warn!("Blocked dangerous Bash command in Claude can_use_tool: {reason}");
                 return Ok(PermissionResult::Deny {
                     message: reason,
@@ -468,6 +471,29 @@ impl ClaudeAgentClient {
         input: serde_json::Value,
         _tool_use_id: Option<String>,
     ) -> Result<serde_json::Value, ExecutorError> {
+        if matches!(callback_id.as_str(), "crew_path" | "crew_format") {
+            let path = input
+                .pointer("/tool_input/file_path")
+                .or_else(|| input.pointer("/tool_input/notebook_path"))
+                .and_then(|v| v.as_str());
+            if let (Some(path), Some(service)) = (path, self.approvals.as_ref()) {
+                if callback_id == "crew_format" {
+                    if let Some(error) = service.after_edit(path).await {
+                        return Ok(
+                            serde_json::json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":format!("PostToolUse: {error}")}}),
+                        );
+                    }
+                } else if let Some(reason) = service
+                    .crew_policy()
+                    .and_then(|policy| policy.path_denial(path))
+                {
+                    return Ok(
+                        serde_json::json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":reason}}),
+                    );
+                }
+            }
+            return Ok(serde_json::json!({}));
+        }
         // Stop hook git check - uses `decision` (approve/block) and `reason` fields
         if callback_id == STOP_GIT_CHECK_CALLBACK_ID {
             if input
@@ -495,7 +521,10 @@ impl ClaudeAgentClient {
                 .or_else(|| input.get("command"))
                 .or_else(|| input.get("cmd"))
                 .and_then(|v| v.as_str());
-            if let Some(reason) = cmd.and_then(crate::command_guard::check_dangerous_hang_command) {
+            if let Some(reason) = cmd.and_then(|cmd| {
+                crate::command_guard::check_dangerous_hang_command(cmd)
+                    .or_else(|| self.approvals.as_ref()?.crew_policy()?.denial(cmd))
+            }) {
                 tracing::warn!("Blocked dangerous Bash command via PreToolUse hook: {reason}");
                 return Ok(serde_json::json!({
                     "hookSpecificOutput": {
@@ -878,12 +907,20 @@ mod tests {
     }
 
     struct CountingApprovalService {
+        policy: Option<crate::command_guard::CrewPolicy>,
         calls: std::sync::atomic::AtomicUsize,
         remember_for_session: bool,
     }
 
     #[async_trait::async_trait]
     impl ExecutorApprovalService for CountingApprovalService {
+        fn crew_policy(&self) -> Option<&crate::command_guard::CrewPolicy> {
+            self.policy.as_ref()
+        }
+        async fn after_edit(&self, path: &str) -> Option<String> {
+            Some(format!("test diagnostic for {path}"))
+        }
+
         async fn create_tool_approval(
             &self,
             _tool_name: &str,
@@ -920,8 +957,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn crew_hooks_deny_before_and_return_context_after_edit() {
+        let service = Arc::new(CountingApprovalService {
+            policy: Some(crate::command_guard::CrewPolicy {
+                force_push: true,
+                sensitive: true,
+                format: true,
+                ..Default::default()
+            }),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            remember_for_session: false,
+        });
+        let client = ClaudeAgentClient::new(
+            LogWriter::new(tokio::io::sink()),
+            Some(service.clone()),
+            false,
+            false,
+            None,
+            RepoContext::default(),
+            String::new(),
+            CancellationToken::new(),
+        );
+        for (id, input) in [
+            ("crew_path", serde_json::json!({"file_path":"/repo/.env"})),
+            (
+                BASH_GUARD_CALLBACK_ID,
+                serde_json::json!({"command":"git push -f"}),
+            ),
+        ] {
+            let reply = client
+                .on_hook_callback(
+                    id.to_string(),
+                    serde_json::json!({"tool_input":input}),
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "deny");
+        }
+        let reply = client
+            .on_hook_callback(
+                "crew_format".into(),
+                serde_json::json!({"tool_input":{"file_path":"app.ts"}}),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["additionalContext"],
+            "PostToolUse: test diagnostic for app.ts"
+        );
+        assert_eq!(service.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn plan_mode_prompts_only_exit_plan_mode_and_supervised_remembers_session() {
         let counting_plan = Arc::new(CountingApprovalService {
+            policy: None,
             calls: std::sync::atomic::AtomicUsize::new(0),
             remember_for_session: false,
         });
@@ -967,6 +1059,7 @@ mod tests {
         );
 
         let counting_sup = Arc::new(CountingApprovalService {
+            policy: None,
             calls: std::sync::atomic::AtomicUsize::new(0),
             remember_for_session: true,
         });
@@ -1016,6 +1109,7 @@ mod tests {
     async fn exit_plan_mode_mirrors_plan_to_artifacts_dir() {
         let temp = TempDir::new().unwrap();
         let counting_plan = Arc::new(CountingApprovalService {
+            policy: None,
             calls: std::sync::atomic::AtomicUsize::new(0),
             remember_for_session: false,
         });

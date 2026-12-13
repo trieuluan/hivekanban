@@ -1,4 +1,6 @@
 //! Opt-in verification of the committed Crew diff, independent of CLI adapters.
+pub mod browser;
+pub mod hooks;
 use super::project_config::{is_cancelled_status_name, is_finished_status};
 use anyhow::{Context, Result, ensure};
 use command_group::AsyncCommandGroup;
@@ -27,6 +29,20 @@ pub struct Config {
     pub checks: Vec<Check>,
     pub seconds: u64,
     pub retries: u8,
+    #[serde(default)]
+    pub force_push: bool,
+    #[serde(default)]
+    pub sensitive: bool,
+    #[serde(default)]
+    pub checkout: bool,
+    #[serde(default)]
+    pub format: bool,
+    #[serde(default)]
+    pub lint: bool,
+    #[serde(default)]
+    pub grants: Vec<hooks::Grant>,
+    #[serde(default)]
+    pub browser: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -35,6 +51,13 @@ impl Default for Config {
             checks: vec![Check::Rust, Check::Web],
             seconds: 120,
             retries: 2,
+            force_push: false,
+            sensitive: false,
+            checkout: false,
+            format: false,
+            lint: false,
+            grants: vec![],
+            browser: false,
         }
     }
 }
@@ -84,11 +107,20 @@ pub async fn settings(pool: &SqlitePool, id: Uuid) -> Result<Config> {
         .unwrap_or_default())
 }
 pub async fn save(pool: &SqlitePool, id: Uuid, c: &Config) -> Result<()> {
+    let resolved = hooks::effective(c.clone()).await?;
     ensure!(
         (5..=600).contains(&c.seconds)
             && c.retries <= 2
             && c.checks.len() <= 3
-            && (!c.enabled || !c.checks.is_empty())
+            && (c.grants.len() <= 64
+                && (!c.enabled
+                    || resolved.browser
+                    || !resolved.checks.is_empty()
+                    || resolved.checkout
+                    || resolved.force_push
+                    || resolved.sensitive
+                    || resolved.format
+                    || resolved.lint))
             && c.checks
                 .iter()
                 .enumerate()
@@ -120,7 +152,7 @@ struct Step {
 async fn persist(pool: &SqlitePool, ctx: &ExecutionContext, c: &Config, r: &Report) -> Result<()> {
     sqlx::query(
         "INSERT INTO verification_reports(execution_id,workspace_id,config,report) VALUES(?,?,?,?)
-         ON CONFLICT(execution_id) DO UPDATE SET report=excluded.report",
+         ON CONFLICT(execution_id) DO UPDATE SET config=excluded.config, report=excluded.report",
     )
     .bind(ctx.execution_process.id)
     .bind(ctx.workspace.id)
@@ -351,8 +383,8 @@ pub async fn active(pool: &SqlitePool, ctx: &ExecutionContext) -> Result<Option<
     if is_finished_status(&name, terminal) {
         return Ok(None);
     }
-    let c = settings(pool, id).await?;
-    Ok(c.enabled.then_some(c))
+    let c = hooks::effective(settings(pool, id).await?).await?;
+    Ok((c.enabled && (c.browser || !c.checks.is_empty())).then_some(c))
 }
 pub const FIX_PREFIX: &str = "[HiveKanban verification retry]";
 fn retry(r: &Report, prev: Option<&Report>, limit: u8) -> Option<String> {
@@ -441,6 +473,12 @@ pub async fn verify(
             snapshot(pool, ctx, c).await?.revision == r.revision,
             "Revision changed during verification"
         );
+        if c.browser {
+            let step = browser::step(pool, id).await?;
+            let blocked = step.state == "blocked";
+            r.checks.push(step);
+            ensure!(!blocked, "QA bị gián đoạn hoặc thiếu dữ liệu CDP");
+        }
         r.state = if r.checks.is_empty() {
             "skipped"
         } else if r.checks.iter().all(|s| s.state == "passed") {
@@ -461,7 +499,14 @@ pub async fn verify(
             }
         }
     }
-    let fix = retry(&r, previous.as_ref(), c.retries);
+    let mut fix = retry(&r, previous.as_ref(), c.retries);
+    if c.browser
+        && let Some(prompt) = fix.as_mut()
+    {
+        prompt.push_str(
+            "\nRerun the authorized preview_qa plan after repairing. Do not bypass authentication.",
+        );
+    }
     if r.state == "failed" && fix.is_none() {
         r.note = "Auto-fix stopped. Check the failure before continuing.".into()
     }
@@ -475,8 +520,8 @@ fn gated(name: &str, terminal: bool) -> bool {
             || name.to_lowercase().contains("duyệt"))
 }
 pub async fn guard(pool: &SqlitePool, project: Uuid, issue: Uuid, target: Uuid) -> Result<()> {
-    let c = settings(pool, project).await?;
-    if !c.enabled {
+    let c = hooks::effective(settings(pool, project).await?).await?;
+    if !c.enabled || (c.checks.is_empty() && !c.browser) {
         return Ok(());
     }
     let (name, terminal): (String, bool) =
@@ -503,7 +548,12 @@ pub async fn guard(pool: &SqlitePool, project: Uuid, issue: Uuid, target: Uuid) 
         return Ok(());
     };
     ensure!(
-        status == "completed" && config == Some(serde_json::to_string(&c)?),
+        status == "completed"
+            && config
+                .as_deref()
+                .map(serde_json::from_str::<Config>)
+                .transpose()?
+                == Some(c.clone()),
         "Crew verification required before Review/Done"
     );
     let r: Report = serde_json::from_str(&report.context("Missing verification report")?)?;
@@ -726,6 +776,18 @@ mod tests {
             .await
             .unwrap();
         let ctx = ExecutionProcess::load_context(&pool, id).await.unwrap();
+        assert!(browser::begin(&pool, id).await.unwrap().is_none());
+        c.browser = true;
+        save(&pool, id, &c).await.unwrap();
+        assert!(browser::step(&pool, id).await.is_err());
+        let run = browser::begin(&pool, id).await.unwrap().unwrap();
+        assert_eq!(browser::step(&pool, id).await.unwrap().state, "blocked");
+        let plan = serde_json::json!({
+            "status":"PASS","cases":[{"status":"PASS","console_errors":0,"network_errors":0}]
+        });
+        browser::finish(&pool, run, &plan).await.unwrap();
+        assert_eq!(browser::step(&pool, id).await.unwrap().state, "passed");
+        assert!(browser::step(&pool, Uuid::new_v4()).await.is_err());
         let outcome = verify(&pool, &ctx, &c, false).await.unwrap();
         let reports = history(&pool, id).await.unwrap();
         assert!(outcome.0, "{reports:?}");
