@@ -490,12 +490,18 @@ pub async fn status(pool: &SqlitePool, ws: Uuid) -> Result<Value> {
     };
     let settings = Policy::current().remediation;
     let findings = open(pool, issue).await?;
+    let simple_id: Option<String> = sqlx::query_scalar("SELECT simple_id FROM issues WHERE id=?")
+        .bind(issue)
+        .fetch_optional(pool)
+        .await?;
     let mut items = vec![];
     for f in findings {
         let parsed_brief = if f.brief.trim().is_empty() {
             Value::Null
         } else {
             serde_json::from_str::<DecisionBrief>(&f.brief)
+                .ok()
+                .and_then(|b| localized::checked(b, simple_id.as_deref()?))
                 .map(|b| json!(b))
                 .unwrap_or(Value::Null)
         };
@@ -513,10 +519,6 @@ pub async fn status(pool: &SqlitePool, ws: Uuid) -> Result<Value> {
     if runs == 0 && items.is_empty() {
         return Ok(Value::Null);
     }
-    let simple_id: Option<String> = sqlx::query_scalar("SELECT simple_id FROM issues WHERE id=?")
-        .bind(issue)
-        .fetch_optional(pool)
-        .await?;
     let stats: (Option<i64>,Option<i64>,Option<f64>,i64)=sqlx::query_as("SELECT sum(u.input),sum(u.output),CASE WHEN count(u.cost)=count(*) THEN sum(u.cost) END,count(u.input) FROM remediation_runs r LEFT JOIN remediation_usage u ON u.execution=r.execution WHERE r.issue=?")
  .bind(issue).fetch_one(pool).await?;
     let history:Vec<(String,String,String,bool)>=sqlx::query_as("SELECT code,kind,created_at,fresh FROM remediation_runs WHERE issue=? ORDER BY rowid DESC LIMIT 5").bind(issue).fetch_all(pool).await?;
@@ -844,6 +846,10 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (pool, id) = fixture().await;
         report(&pool, id, finding("EXTERNAL_LIMIT")).await.unwrap();
+        sqlx::query("UPDATE issues SET title='REM-77: Test'")
+            .execute(&pool)
+            .await
+            .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut router = crate::services::nine_router::NineRouterSettings {
             route_agents: true,
@@ -861,7 +867,9 @@ mod tests {
                 data.extend_from_slice(&buf[..n]);
             }
             assert!(String::from_utf8_lossy(&data).contains("Vietnamese"));
-            let content=json!({"locale":"vi","title":"Thiếu dữ liệu","summary":"Chưa có báo giá","options":[
+            assert!(String::from_utf8_lossy(&data).contains("REM-1"));
+            assert!(!String::from_utf8_lossy(&data).contains("REM-77"));
+            let content=json!({"locale":"vi","title":"Dừng REM-77","summary":"Chưa có báo giá","options":[
                 {"label":"Dừng","action":"pause","pros":"Chờ","cons":"Trễ","risk":"Thiếu","scope":"Dừng"},
                 {"label":"Đọc","action":"design","pros":"Hiểu","cons":"Chậm","risk":"Thiếu","scope":"Chỉ đọc"}]}).to_string();
             let body = json!({"choices":[{"message":{"content":content}}]}).to_string();
@@ -878,9 +886,19 @@ mod tests {
         );
         let a = a.unwrap();
         assert_eq!(a["source"], "router");
+        assert_eq!(a["brief"]["title"], "Quyết định cho REM-1");
+        let mut brief: DecisionBrief = serde_json::from_value(a["brief"].clone()).unwrap();
+        brief.options[0].scope = "Check SHA-256 on REM-1".into();
+        assert!(localized::checked(brief.clone(), "REM-1").is_some());
+        brief.options[0].scope = "Pause rem-77".into();
+        assert!(localized::checked(brief, "REM-1").is_none());
         assert_eq!(a, b.unwrap());
         server.await.unwrap();
         router.route_agents = false;
+        sqlx::query("UPDATE remediation_briefs SET body=json_set(body,'$.title','Dừng REM-77')")
+            .execute(&pool)
+            .await
+            .unwrap();
         assert_eq!(resolve(&pool, id, req("vi", 1), &router).await.unwrap(), a);
         assert_eq!(
             resolve(&pool, id, req("en", 1), &router).await.unwrap()["source"],

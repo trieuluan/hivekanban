@@ -8,6 +8,7 @@ import {
   formatCompactTokens,
   formatHistoryTimestamp,
   localizedBrief,
+  needsBrief,
   ownerPaused,
   parseSavedDecision,
   resolveActionBadge,
@@ -221,4 +222,33 @@ it('separates granted, sent, reminded and inactive Captain states', () => {
   expect(grantLabel(1, true, true)).toContain('chờ Crew');
   expect(grantLabel(2, true, false)).toContain('reminded');
   expect(grantLabel(0, false, false)).toContain('No automatic loop');
+});
+
+describe('decision preparation', () => {
+  const waiting = {
+    code: 'example',
+    kind: 'EXTERNAL_LIMIT',
+    baseline: '',
+    evidence: 'waiting',
+    decision: '',
+    version: 1,
+    attempts: 0,
+    limit: 0,
+    waiting: true,
+    grant_once: false,
+    paused: false,
+  };
+  it('prepares only waiting decisions missing the requested language', () => {
+    expect(needsBrief(waiting, true)).toBe(true);
+    const localized = {
+      ...waiting,
+      brief: { ...sampleBrief, locale: 'vi' as const },
+    };
+    expect(needsBrief(localized, true)).toBe(false);
+    expect(needsBrief(localized, false)).toBe(true);
+    expect(needsBrief({ ...waiting, owner_paused: true }, true)).toBe(false);
+    expect(needsBrief({ ...waiting, grant_once: true }, true)).toBe(false);
+    expect(needsBrief({ ...waiting, phase: 'reviewing' }, true)).toBe(false);
+    expect(needsBrief({ ...waiting, waiting: false }, true)).toBe(false);
+  });
 });

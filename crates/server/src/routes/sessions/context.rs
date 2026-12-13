@@ -222,9 +222,36 @@ pub(super) async fn report(
     Extension(session): Extension<Session>,
     Json(report): Json<remediation::Report>,
 ) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let code = report.code.clone();
     let result = remediation::report(&deployment.db().pool, session.workspace_id, report)
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    // Prepare for the owner even when the workspace is not mounted.
+    let config = deployment.config().read().await;
+    if let Some(locale) = language(config.language)
+        && let Some(item) = result["items"].as_array().and_then(|items| {
+            items
+                .iter()
+                .find(|f| f["code"] == code && f["waiting"] == true)
+        })
+        && item["brief"]["locale"] != locale
+        && let Some(version) = item["version"].as_i64()
+    {
+        let request = remediation::localized::Request {
+            code,
+            version,
+            locale: locale.into(),
+        };
+        let pool = deployment.db().pool.clone();
+        let router = config.nine_router.clone();
+        tokio::spawn(async move {
+            if let Err(error) =
+                remediation::localized::resolve(&pool, session.workspace_id, request, &router).await
+            {
+                tracing::debug!(%error,"Decision brief preparation skipped");
+            }
+        });
+    }
     Ok(ResponseJson(ApiResponse::success(result)))
 }
 pub(super) async fn decide(
