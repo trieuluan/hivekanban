@@ -827,6 +827,10 @@ impl Codex {
     ) -> Result<SpawnedChild, ExecutorError> {
         let (env, disabled_registry_names) = self.prepare_mcp_env(current_dir, &command_parts, env);
         let params = self.build_captain_aware_thread_start_params(current_dir, &env);
+        let delivery = crate::image_activity::Delivery::from_env(
+            &env,
+            crate::image_activity::Transport::CodexTurn,
+        );
         let images = env.images.clone();
         let resume_session = resume_session.map(|s| s.to_string());
 
@@ -838,16 +842,18 @@ impl Codex {
             move |client, _| async move {
                 match action {
                     CodexSessionAction::Chat { prompt } => {
-                        Self::launch_codex_agent(
-                            params,
-                            resume_session,
-                            crate::agent_input::AgentInput {
-                                text: prompt,
-                                images,
-                            },
-                            client,
-                        )
-                        .await
+                        let input = crate::agent_input::AgentInput {
+                            text: prompt,
+                            images,
+                        };
+
+                        let result =
+                            Self::launch_codex_agent(params, resume_session, input, client.clone())
+                                .await;
+                        if let Some(line) = delivery.line(result.is_ok()) {
+                            let _ = client.log_writer().log_raw(&line).await;
+                        }
+                        result
                     }
                     CodexSessionAction::Review { target } => {
                         review::launch_codex_review(params, resume_session, target, client).await

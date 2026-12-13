@@ -79,6 +79,7 @@ impl RepoContext {
 pub struct ExecutionEnv {
     /// Transient turn input only. Never exported to child environment variables.
     pub images: Vec<crate::agent_input::NativeImage>,
+    pub(crate) image_links: usize,
     pub vars: HashMap<String, String>,
     pub mcp_servers: Vec<crate::mcp_registry::InjectedMcpServer>,
     pub skill_dirs: Vec<PathBuf>,
@@ -104,6 +105,13 @@ impl std::fmt::Debug for ExecutionEnv {
 }
 
 impl ExecutionEnv {
+    /// Count only links left in this request before memory and skills are injected.
+    pub fn take_image_input(&mut self, input: crate::agent_input::AgentInput) -> String {
+        self.image_links = input.link_count();
+        self.images = input.images;
+        input.text
+    }
+
     pub fn new(
         repo_context: RepoContext,
         commit_reminder: bool,
@@ -111,6 +119,7 @@ impl ExecutionEnv {
     ) -> Self {
         Self {
             images: Vec::new(),
+            image_links: 0,
             vars: HashMap::new(),
             mcp_servers: Vec::new(),
             skill_dirs: Vec::new(),

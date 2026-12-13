@@ -443,6 +443,8 @@ impl AgyLogState {
         if trimmed.is_empty() {
             return;
         }
+        let safe_line = crate::agent_input::redact_images(trimmed);
+        let trimmed = safe_line.as_ref();
         let Ok(event) = serde_json::from_str::<AgyEvent>(trimmed) else {
             if serde_json::from_str::<serde_json::Value>(trimmed)
                 .ok()
@@ -689,9 +691,19 @@ fn build_agy_tool_action(
 ) -> (ActionType, String) {
     let p_ref = params.as_ref();
     match tool_name {
-        "read_file" | "view_file" => {
-            let raw_path =
-                extract_str_param(p_ref, &["Path", "path", "AbsolutePath"]).unwrap_or_default();
+        "read_file" | "view_file" | "view_image" | "read_image" => {
+            let raw_path = extract_str_param(
+                p_ref,
+                &[
+                    "Path",
+                    "path",
+                    "AbsolutePath",
+                    "ImagePath",
+                    "file_path",
+                    "image_path",
+                ],
+            )
+            .unwrap_or_default();
             let path = make_path_relative(&raw_path, worktree_path);
             let content = format!("`{path}`");
             (ActionType::FileRead { path }, content)
@@ -1049,6 +1061,19 @@ mod tests {
                 assert!(result.is_some());
             }
             other => panic!("expected TaskCreate, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn agy_image_viewers_produce_file_reads() {
+        for name in ["view_image", "read_image"] {
+            let (action, _) = build_agy_tool_action(
+                name,
+                Some(serde_json::json!({"ImagePath":"/repo/img.png"})),
+                None,
+                "/repo",
+            );
+            assert!(matches!(action,ActionType::FileRead{path} if path=="img.png"));
         }
     }
 

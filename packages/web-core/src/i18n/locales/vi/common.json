@@ -66,6 +66,16 @@
     "emptyTitle": "Cuộc trò chuyện còn trống",
     "emptyDescription": "Gửi tin nhắn đầu tiên để bắt đầu.",
     "viewImage": {
+      "unavailable": "Không lưu được ảnh đã tạo vào Artifacts",
+      "read": "Đã đọc ảnh · {{path}}",
+      "write": "Đã lưu ảnh · {{path}}",
+      "screenshot": "Ảnh chụp · {{path}}",
+      "generated": "Đã tạo ảnh · {{path}}",
+      "sent": "Đã gửi tới {{cli}}",
+      "failed": "Gửi tới {{cli}} thất bại",
+      "native": "{{amount}} ảnh trực tiếp",
+      "links": "{{amount}} ảnh qua đường dẫn",
+      "diagnostic": "Sự kiện CLI chưa nhận diện",
       "openImage": "Mở ảnh",
       "loadError": "Không tải được ảnh",
       "unsafePath": "Đường dẫn ảnh không hợp lệ"

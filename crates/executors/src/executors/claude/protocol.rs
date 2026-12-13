@@ -438,6 +438,10 @@ impl ProtocolPeer {
                             {
                                 Err(SteerError::TurnAlreadyFinishing)
                             } else {
+                                let delivery = crate::image_activity::Delivery::new(
+                                    &cmd.input,
+                                    crate::image_activity::Transport::ClaudeStdin,
+                                );
                                 match self.send_user_message_checked(cmd.input).await {
                                     Ok(()) => {
                                         main_turn_finished = false;
@@ -448,6 +452,9 @@ impl ProtocolPeer {
                                         last_step_progress_at = Instant::now();
                                         let steer_line = synthetic_user_steer_log_line(&cmd.prompt);
                                         let _ = client.log_message(&steer_line).await;
+                                        if let Some(line) = delivery.line(true) {
+                                            let _ = client.log_message(&line).await;
+                                        }
                                         Ok(())
                                     }
                                     Err(err) => Err(err),
@@ -847,14 +854,6 @@ impl ProtocolPeer {
         stdin.write_all(b"\n").await?;
         stdin.flush().await?;
         Ok(())
-    }
-
-    pub async fn send_user_message(
-        &self,
-        content: crate::agent_input::AgentInput,
-    ) -> Result<(), ExecutorError> {
-        let message = Message::new_user(content);
-        self.send_json(&message).await
     }
 
     /// Sends a user message while checking that stdin has not already been closed.

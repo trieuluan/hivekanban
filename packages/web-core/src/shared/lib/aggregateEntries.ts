@@ -6,6 +6,7 @@ import type {
   AggregatedThinkingGroup,
   ToolAggregationType,
 } from '@/shared/hooks/useConversationHistory/types';
+import { imageActivity } from './imageActivity';
 import { isImageRead } from './imagePath';
 
 /**
@@ -35,7 +36,7 @@ function getFileEditPath(entry: PatchTypeWithKey): string | null {
 
   const { action_type } = entryType;
   if (action_type.action === 'file_edit') {
-    return action_type.path;
+    return imageActivity(entryType) ? null : action_type.path;
   }
 
   return null;

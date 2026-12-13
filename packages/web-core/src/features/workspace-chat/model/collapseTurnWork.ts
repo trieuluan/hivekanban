@@ -3,6 +3,11 @@ import type {
   DisplayEntry,
 } from '@/shared/hooks/useConversationHistory/types';
 import { isAgentErrorText } from './describeAgentError';
+import {
+  imageActivity,
+  imageDelivery,
+  unavailableImage,
+} from '@/shared/lib/imageActivity';
 import { isImageRead } from '@/shared/lib/imagePath';
 import { parseBackgroundTaskToolUse } from '@/shared/lib/backgroundTasks';
 import { isFocusDisplayEntry } from '@/shared/lib/focusStatus';
@@ -69,7 +74,12 @@ function kindOf(entry: DisplayEntry): Kind {
     case 'user_answered_questions':
     case 'loading':
       return 'visible';
+    case 'system_message':
+      return unavailableImage(entry.content) || imageDelivery(entry.content)
+        ? 'visible'
+        : 'work';
     case 'tool_use': {
+      if (imageActivity(entryType)) return 'visible';
       const { action_type, status, tool_name } = entryType;
       if (status.status === 'pending_approval') return 'visible';
       if (action_type.action === 'plan_presentation') return 'visible';

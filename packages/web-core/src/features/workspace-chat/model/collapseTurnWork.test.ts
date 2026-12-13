@@ -354,3 +354,30 @@ describe('collapseTurnWork', () => {
     expect(g2.editedFiles).toBe(1);
   });
 });
+
+it('keeps delivery receipts and successful screenshots visible in folded turns', () => {
+  const receipt = entry({ type: 'system_message' });
+  if (receipt.type !== 'NORMALIZED_ENTRY') throw new Error();
+  Object.assign(receipt.content, {
+    metadata: {
+      ok: true,
+      image_delivery: { transport: 'claude_stdin', native: 1, links: 0 },
+    },
+  });
+  const shot = entry({
+    type: 'tool_use',
+    tool_name: 'preview_screenshot',
+    status: { status: 'success' },
+    action_type: {
+      action: 'tool',
+      tool_name: 'preview_screenshot',
+      result: { value: { path: '/test.png' } },
+    },
+  });
+  const result = collapseTurnWork(
+    [user(), receipt, tool(), tool(), shot, tool(), tool(), answer()],
+    { collapseLastTurn: true }
+  );
+  expect(result).toContain(receipt);
+  expect(result).toContain(shot);
+});

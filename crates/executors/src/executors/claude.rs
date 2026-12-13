@@ -1146,6 +1146,10 @@ impl ClaudeCode {
             .map(std::path::PathBuf::from);
 
         // Spawn task to handle the SDK client with control protocol
+        let delivery = crate::image_activity::Delivery::from_env(
+            env,
+            crate::image_activity::Transport::ClaudeStdin,
+        );
         let prompt_clone = crate::agent_input::AgentInput {
             text: combined_prompt,
             images: env.images.clone(),
@@ -1191,7 +1195,12 @@ impl ClaudeCode {
             }
 
             // Send user message
-            if let Err(e) = protocol_peer.send_user_message(prompt_clone).await {
+
+            let result = protocol_peer.send_user_message_checked(prompt_clone).await;
+            if let Some(line) = delivery.line(result.is_ok()) {
+                let _ = log_writer.log_raw(&line).await;
+            }
+            if let Err(e) = result {
                 tracing::error!("Failed to send prompt: {e}");
                 let _ = log_writer
                     .log_raw(&format!("Error: Failed to send prompt - {e}"))
@@ -1554,6 +1563,9 @@ impl ClaudeLogProcessor {
                         continue;
                     }
 
+                    // Amp and interactive transcripts bypass the headless log writer.
+                    let safe_line = crate::agent_input::redact_images(trimmed);
+                    let trimmed = safe_line.as_ref();
                     match serde_json::from_str::<ClaudeJson>(trimmed) {
                         Ok(claude_json) => {
                             if !session_id_extracted
@@ -3284,6 +3296,18 @@ impl ClaudeLogProcessor {
                 }
             }
             ClaudeJson::Unknown { data } => {
+                if data
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|t| t.starts_with("hivekanban_image_"))
+                    && let Some(entry) = crate::image_activity::normalize(&serde_json::json!(data))
+                {
+                    patches.push(ConversationPatch::add_normalized_entry(
+                        entry_index_provider.next(),
+                        entry,
+                    ));
+                    return patches;
+                }
                 if data.get("type").and_then(|v| v.as_str()) == Some("hivekanban_user_steer") {
                     if let Some(content) = data.get("content").and_then(|v| v.as_str()) {
                         let timestamp = data
@@ -3322,7 +3346,13 @@ impl ClaudeLogProcessor {
                     entry_type: NormalizedEntryType::SystemMessage,
                     content: format!(
                         "Unrecognized JSON message: {}",
-                        serde_json::to_value(data).unwrap_or_default()
+                        data.get("type")
+                            .and_then(|v| v.as_str())
+                            .filter(|name| name.len() <= 80
+                                && name
+                                    .chars()
+                                    .all(|c| c.is_ascii_alphanumeric() || "_-./:".contains(c)))
+                            .unwrap_or("unknown")
                     ),
                     metadata: None,
                 };
@@ -4405,6 +4435,22 @@ mod tests {
         let mut cc2: ClaudeCode = serde_json::from_value(serde_json::json!({})).unwrap();
         cc2.apply_overrides(&override_config(Some("opus")));
         assert_eq!(cc2.model.as_deref(), Some("opus"));
+    }
+
+    #[test]
+    fn normalizes_delivery_receipt_without_replaying_user_input() {
+        let event: ClaudeJson=serde_json::from_value(serde_json::json!({"type":"hivekanban_image_delivery","delivery":{"transport":"claude_stdin","native":1,"links":2},"ok":true})).unwrap();
+        let patches = ClaudeLogProcessor::new().normalize_entries(
+            &event,
+            "/repo",
+            &EntryIndexProvider::test_new(),
+        );
+        let entries = patches_to_entries(&patches);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].metadata.as_ref().unwrap()["image_delivery"]["native"],
+            1
+        );
     }
 
     #[test]

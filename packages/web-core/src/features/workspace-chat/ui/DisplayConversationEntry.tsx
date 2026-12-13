@@ -30,11 +30,13 @@ import { getFileIcon } from '@/shared/lib/fileTypeIcon';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
 import { useTheme } from '@/shared/hooks/useTheme';
 import WYSIWYGEditor from '@/shared/components/WYSIWYGEditor';
+import { ViewImageEntry, ImageDeliveryEntry } from './ChatImageActivity';
 import {
-  hasParentSegment,
-  isImageRead,
-  workspaceImageUrl,
-} from '@/shared/lib/imagePath';
+  imageActivity,
+  imageDelivery,
+  unavailableImage,
+} from '@/shared/lib/imageActivity';
+import { splitChatImageAttachments } from './chatImageDraft';
 import { useMessageEditContext } from '../model/contexts/MessageEditContext';
 import { useEntriesOptional } from '../model/contexts/EntriesContext';
 import { extractTodoSnapshots } from '../model/hooks/useTodos';
@@ -274,112 +276,6 @@ function getToolCommand(
 }
 
 /**
- * Inline image preview for the view_image tool.
- */
-function ViewImageEntry({
-  path,
-  toolName,
-  status,
-  workspaceId,
-  sessionId,
-}: {
-  path: string;
-  toolName: string;
-  status: ToolStatus;
-  workspaceId: string;
-  sessionId: string | undefined;
-}) {
-  const { t } = useTranslation('common');
-  const [loadError, setLoadError] = useState(false);
-
-  const imageUrl = useMemo(
-    () =>
-      workspaceId && sessionId && !hasParentSegment(path)
-        ? workspaceImageUrl(workspaceId, sessionId, path)
-        : null,
-    [workspaceId, sessionId, path]
-  );
-  const isSafePath = !hasParentSegment(path);
-
-  return (
-    <div className="flex flex-col gap-2">
-      <ChatToolSummary
-        summary={t('conversation.toolSummary.read', { path })}
-        expanded
-        status={status}
-        toolName={toolName}
-        actionType="file_read"
-      />
-      {imageUrl && isSafePath && (
-        <div className="flex flex-col gap-1.5 pl-7">
-          {loadError ? (
-            <div className="text-xs text-destructive">
-              {t('conversation.viewImage.loadError')}
-              {' — '}
-              <a
-                href={imageUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="underline"
-              >
-                {t('conversation.viewImage.openImage')}
-              </a>
-            </div>
-          ) : (
-            <>
-              <a
-                href={imageUrl}
-                target="_blank"
-                rel="noreferrer"
-                onClick={(e) => {
-                  e.preventDefault();
-                  openInWorkbench(workspaceId, {
-                    type: 'image',
-                    imageUrl,
-                    title: path.split('/').pop() || path,
-                    path,
-                  });
-                }}
-                className="group relative inline-block max-w-fit overflow-hidden rounded-md border border-border"
-              >
-                <img
-                  src={imageUrl}
-                  alt={path}
-                  className="max-h-64 max-w-full object-contain"
-                  onError={() => setLoadError(true)}
-                />
-              </a>
-              <a
-                href={imageUrl}
-                target="_blank"
-                rel="noreferrer"
-                onClick={(e) => {
-                  e.preventDefault();
-                  openInWorkbench(workspaceId, {
-                    type: 'image',
-                    imageUrl,
-                    title: path.split('/').pop() || path,
-                    path,
-                  });
-                }}
-                className="text-xs text-low hover:text-normal hover:underline"
-              >
-                {t('conversation.viewImage.openImage')}
-              </a>
-            </>
-          )}
-        </div>
-      )}
-      {!isSafePath && (
-        <div className="pl-7 text-xs text-destructive">
-          {t('conversation.viewImage.unsafePath')}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/**
  * Render tool_use entry types with appropriate components
  */
 function renderToolUseEntry(
@@ -393,6 +289,37 @@ function renderToolUseEntry(
   const sessionId = workspaceWithSession?.session?.id;
   const { action_type, status } = entryType;
 
+  const activity = imageActivity(entryType);
+  if (activity && workspaceWithSession) {
+    return (
+      <>
+        {activity.kind === 'screenshot' && (
+          <ToolSummaryEntry
+            summary={getToolSummary(entryType, t)}
+            command={getToolCommand(entryType)}
+            expansionKey={expansionKey}
+            status={status}
+            content={getToolOutput(entryType, entry.content)}
+            toolName={entryType.tool_name}
+            actionType={action_type.action}
+            workspaceId={workspaceWithSession.id}
+            sessionId={sessionId}
+          />
+        )}
+        {activity.paths.map((path) => (
+          <ViewImageEntry
+            key={[workspaceWithSession.id, sessionId, path].join(':')}
+            path={path}
+            kind={activity.kind}
+            toolName={entryType.tool_name}
+            status={status}
+            workspaceId={workspaceWithSession.id}
+            sessionId={sessionId}
+          />
+        ))}
+      </>
+    );
+  }
   // File edit - use ChatFileEntry
   if (action_type.action === 'file_edit') {
     const fileEditAction = action_type as FileEditAction;
@@ -410,23 +337,6 @@ function renderToolUseEntry(
           />
         ))}
       </>
-    );
-  }
-
-  if (
-    status.status === 'success' &&
-    action_type.action === 'file_read' &&
-    isImageRead(entryType.tool_name, action_type.action, action_type.path)
-  ) {
-    return (
-      <ViewImageEntry
-        key={`${workspaceWithSession.id}:${sessionId}:${action_type.path}`}
-        path={action_type.path}
-        toolName={entryType.tool_name}
-        status={status}
-        workspaceId={workspaceWithSession.id}
-        sessionId={sessionId}
-      />
     );
   }
 
@@ -649,18 +559,30 @@ function DisplayConversationEntry(props: Props) {
 
     case 'user_message': {
       const isSteeredMidTurn = hasSteerMetadata(entry);
+      const executor = workspaceWithSession?.session?.executor?.toUpperCase();
+      const links =
+        executor && !['CODEX', 'CLAUDE_CODE'].includes(executor)
+          ? splitChatImageAttachments(entry.content).images.length
+          : 0;
       return (
-        <UserMessageEntry
-          content={entry.content}
-          timestamp={entry.timestamp}
-          expansionKey={expansionKey}
-          workspaceId={workspaceWithSession?.id}
-          sessionId={sessionId}
-          executionProcessId={executionProcessId}
-          executorCanFork={executorCanFork}
-          resetAction={resetAction}
-          isSteeredMidTurn={isSteeredMidTurn}
-        />
+        <>
+          <UserMessageEntry
+            content={entry.content}
+            timestamp={entry.timestamp}
+            expansionKey={expansionKey}
+            workspaceId={workspaceWithSession?.id}
+            sessionId={sessionId}
+            executionProcessId={executionProcessId}
+            executorCanFork={executorCanFork}
+            resetAction={resetAction}
+            isSteeredMidTurn={isSteeredMidTurn}
+          />
+          {links > 0 && (
+            <div className="text-right text-xs text-low">
+              {t('conversation.viewImage.links', { amount: links })}
+            </div>
+          )}
+        </>
       );
     }
 
@@ -683,14 +605,30 @@ function DisplayConversationEntry(props: Props) {
         />
       );
 
-    case 'system_message':
+    case 'system_message': {
+      const delivery = imageDelivery(entry);
+      if (delivery || unavailableImage(entry))
+        return <ImageDeliveryEntry delivery={delivery} />;
+      if (entry.content.startsWith('Unrecognized JSON message:'))
+        return (
+          <details className="text-xs text-low">
+            <summary className="cursor-pointer">
+              {t('conversation.viewImage.diagnostic')}
+            </summary>
+            <code>
+              {entry.content.match(
+                /^Unrecognized JSON message: ([a-z0-9_.:/-]{1,80})$/i
+              )?.[1] ?? 'unknown'}
+            </code>
+          </details>
+        );
       return (
         <SystemMessageEntry
           content={entry.content}
           expansionKey={expansionKey}
         />
       );
-
+    }
     case 'thinking':
       // Some models (via 9router) emit empty thinking blocks; skip them.
       if (!entry.content.trim()) return null;

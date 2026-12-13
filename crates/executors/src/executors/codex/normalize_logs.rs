@@ -1574,28 +1574,32 @@ pub fn normalize_logs(
         let mut stdout_lines = msg_store.stdout_lines_stream();
 
         while let Some(Ok(line)) = stdout_lines.next().await {
-            if let Ok(val) = serde_json::from_str::<Value>(&line)
-                && val.get("type").and_then(|v| v.as_str()) == Some("hivekanban_user_steer")
-            {
-                if let Some(content) = val.get("content").and_then(|v| v.as_str()) {
-                    state.assistant = None;
-                    state.thinking = None;
-                    let timestamp = val
-                        .get("timestamp")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string);
-                    add_normalized_entry(
-                        &msg_store,
-                        &entry_index,
-                        NormalizedEntry {
-                            timestamp,
-                            entry_type: NormalizedEntryType::UserMessage,
-                            content: content.to_string(),
-                            metadata: Some(serde_json::json!({ "steer": true })),
-                        },
-                    );
+            if let Ok(val) = serde_json::from_str::<Value>(&line) {
+                if let Some(entry) = crate::image_activity::normalize(&val) {
+                    add_normalized_entry(&msg_store, &entry_index, entry);
+                    continue;
                 }
-                continue;
+                if val.get("type").and_then(|v| v.as_str()) == Some("hivekanban_user_steer") {
+                    if let Some(content) = val.get("content").and_then(|v| v.as_str()) {
+                        state.assistant = None;
+                        state.thinking = None;
+                        let timestamp = val
+                            .get("timestamp")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string);
+                        add_normalized_entry(
+                            &msg_store,
+                            &entry_index,
+                            NormalizedEntry {
+                                timestamp,
+                                entry_type: NormalizedEntryType::UserMessage,
+                                content: content.to_string(),
+                                metadata: Some(serde_json::json!({ "steer": true })),
+                            },
+                        );
+                    }
+                    continue;
+                }
             }
 
             if let Ok(error) = serde_json::from_str::<Error>(&line) {

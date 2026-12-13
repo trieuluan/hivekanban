@@ -108,6 +108,17 @@ static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 impl AgentInput {
+    pub(crate) fn link_count(&self) -> usize {
+        if !Self::has_images(&self.text) {
+            return 0;
+        }
+        IMAGE
+            .captures_iter(&self.text)
+            .filter_map(|c| c.get(1).map(|m| m.as_str()))
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    }
+
     pub fn has_images(prompt: &str) -> bool {
         !prompt.trim_start().starts_with('/') && IMAGE.is_match(prompt)
     }
@@ -189,13 +200,32 @@ impl AgentInput {
 // Redact echoed image blocks before the shared Codex/Claude log sink.
 // The original wire event remains available to protocol handling.
 pub(crate) fn redact_images(line: &str) -> Cow<'_, str> {
-    if !line.contains("base64") && !line.contains("data:image/") {
+    if !line.contains("image/")
+        && !line.contains("base64")
+        && !line.contains("imageGeneration")
+        && !line.contains("partialImage")
+    {
         return Cow::Borrowed(line);
     }
     fn redact(v: &mut Value) {
         match v {
             Value::Object(m) => {
-                if m.get("type").and_then(Value::as_str) == Some("base64") && m.contains_key("data")
+                if m.get("type").and_then(Value::as_str) == Some("imageGeneration")
+                    && m.contains_key("result")
+                {
+                    m.insert("result".into(), Value::String("[image omitted]".into()));
+                }
+                for key in ["partialImageB64", "partialImageBase64"] {
+                    if m.contains_key(key) {
+                        m.insert(key.into(), Value::String("[image omitted]".into()));
+                    }
+                }
+                if (m.get("type").and_then(Value::as_str) == Some("base64")
+                    || m.get("mimeType")
+                        .or_else(|| m.get("mime_type"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.starts_with("image/")))
+                    && m.contains_key("data")
                 {
                     m.insert("data".into(), Value::String("[image omitted]".into()));
                 }

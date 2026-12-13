@@ -233,6 +233,10 @@ impl AppServerClient {
         let Some(expected_turn_id) = self.active_turn_id.lock().await.clone() else {
             return Err(SteerError::TurnAlreadyFinishing);
         };
+        let delivery = crate::image_activity::Delivery::new(
+            &input,
+            crate::image_activity::Transport::CodexTurn,
+        );
         let request = ClientRequest::TurnSteer {
             request_id: self.next_request_id(),
             params: TurnSteerParams {
@@ -254,6 +258,9 @@ impl AppServerClient {
             Ok(_) => {
                 let steer_line = synthetic_user_steer_log_line(&prompt);
                 let _ = self.log_writer.log_raw(&steer_line).await;
+                if let Some(line) = delivery.line(true) {
+                    let _ = self.log_writer.log_raw(&line).await;
+                }
                 Ok(())
             }
             Err(err) => {
@@ -1121,6 +1128,17 @@ impl JsonRpcCallbacks for AppServerClient {
                 .and_then(|v| v.as_str())
         {
             *self.active_turn_id.lock().await = Some(turn_id.to_string());
+        }
+
+        if method == "item/completed"
+            && let Some(item) = notification.params.as_ref().and_then(|v| v.get("item"))
+            && item["type"] == "imageGeneration"
+            && item["status"] == "completed"
+            && let Some(data) = item["result"].as_str()
+        {
+            let event =
+                crate::image_activity::output_event(self.artifacts_dir.as_deref(), data).await;
+            self.log_writer.log_raw(&event).await?;
         }
 
         // Detect completed plan items in the notification stream

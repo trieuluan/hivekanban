@@ -1,3 +1,4 @@
+import { imageActivity } from '@/shared/lib/imageActivity';
 import { aggregateConsecutiveEntries } from '@/shared/lib/aggregateEntries';
 import { collapseTurnWork } from './collapseTurnWork';
 import type {
@@ -103,8 +104,30 @@ export function deriveConversationTimeline(
   previousRows: ConversationRow[],
   options: { collapseLastTurn: boolean } = { collapseLastTurn: false }
 ): DerivedConversationTimeline {
+  // Some streaming backends repeat completed blocks. Only coalesce our
+  // content-addressed output, never separate reads or subsequent turns.
+  const generated = new Set<string>();
   const displayEntries = collapseTurnWork(
-    aggregateConsecutiveEntries(entries).filter(isRenderableConversationEntry),
+    aggregateConsecutiveEntries(entries).filter((entry) => {
+      if (!isRenderableConversationEntry(entry)) return false;
+      if (entry.type === 'NORMALIZED_ENTRY') {
+        const type = entry.content.entry_type;
+        if (type.type === 'user_message') generated.clear();
+        if (
+          type.type === 'tool_use' &&
+          type.tool_name === 'generate_image' &&
+          entry.content.content === 'Generated image'
+        ) {
+          const path = imageActivity(type)?.paths[0];
+          if (path) {
+            const key = entry.executionProcessId + ':' + path;
+            if (generated.has(key)) return false;
+            generated.add(key);
+          }
+        }
+      }
+      return true;
+    }),
     {
       collapseLastTurn: options.collapseLastTurn,
       previous: previousDisplayEntries,

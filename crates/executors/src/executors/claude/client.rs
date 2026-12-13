@@ -558,7 +558,26 @@ impl ClaudeAgentClient {
     }
 
     pub async fn log_message(&self, line: &str) -> Result<(), ExecutorError> {
-        self.log_writer.log_raw(line).await
+        self.log_writer.log_raw(line).await?;
+        if line.contains("base64")
+            && let Ok(value) = serde_json::from_str::<serde_json::Value>(line)
+            && value["type"] == "assistant"
+            && value["isReplay"] != true
+            && let Some(items) = value.pointer("/message/content").and_then(|v| v.as_array())
+        {
+            for item in items {
+                if item["type"] == "image"
+                    && item["source"]["type"] == "base64"
+                    && let Some(data) = item["source"]["data"].as_str()
+                {
+                    let event =
+                        crate::image_activity::output_event(self.artifacts_dir.as_deref(), data)
+                            .await;
+                    self.log_writer.log_raw(&event).await?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 

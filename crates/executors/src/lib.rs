@@ -7,6 +7,7 @@ pub mod env;
 pub mod executor_discovery;
 pub mod executors;
 pub mod extensions;
+mod image_activity;
 pub mod interactive;
 pub mod logs;
 pub mod mcp_config;

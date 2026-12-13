@@ -66,6 +66,16 @@
     "emptyTitle": "The conversation is quiet",
     "emptyDescription": "Send a message to begin.",
     "viewImage": {
+      "unavailable": "Could not save generated image to Artifacts",
+      "read": "Read image · {{path}}",
+      "write": "Saved image · {{path}}",
+      "screenshot": "Screenshot · {{path}}",
+      "generated": "Generated image · {{path}}",
+      "sent": "Sent to {{cli}}",
+      "failed": "Could not send to {{cli}}",
+      "native": "Direct images: {{amount}}",
+      "links": "Image links: {{amount}}",
+      "diagnostic": "Unknown CLI event",
       "openImage": "Open image",
       "loadError": "Could not load image",
       "unsafePath": "Invalid image path"

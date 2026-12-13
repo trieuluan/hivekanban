@@ -1,0 +1,143 @@
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { ToolStatus } from 'shared/types';
+import { ChatToolSummary } from '@vibe/ui/components/ChatToolSummary';
+import { openInWorkbench } from '@/shared/stores/useWorkbenchInspectorStore';
+import {
+  activityUrl,
+  type imageActivity,
+  type imageDelivery,
+} from '@/shared/lib/imageActivity';
+
+export function ImageDeliveryEntry({
+  delivery,
+}: {
+  delivery: ReturnType<typeof imageDelivery>;
+}) {
+  const { t } = useTranslation('common');
+  if (!delivery)
+    return (
+      <div className="text-xs text-destructive">
+        {t('conversation.viewImage.unavailable')}
+      </div>
+    );
+
+  const { native, links, cli, ok } = delivery;
+  return (
+    <div className={ok ? 'text-xs text-low' : 'text-xs text-destructive'}>
+      {[
+        ok
+          ? t('conversation.viewImage.sent', { cli })
+          : t('conversation.viewImage.failed', { cli }),
+        native > 0 && t('conversation.viewImage.native', { amount: native }),
+        links > 0 && t('conversation.viewImage.links', { amount: links }),
+      ]
+        .filter(Boolean)
+        .join(' · ')}
+    </div>
+  );
+}
+
+/**
+ * Open the original image in Workbench, keeping the timeline lazy.
+ */
+export function ViewImageEntry({
+  kind,
+  path,
+  toolName,
+  status,
+  workspaceId,
+  sessionId,
+}: {
+  kind: NonNullable<ReturnType<typeof imageActivity>>['kind'];
+  path: string;
+  toolName: string;
+  status: ToolStatus;
+  workspaceId: string;
+  sessionId: string | undefined;
+}) {
+  const { t } = useTranslation('common');
+  const [loadError, setLoadError] = useState(false);
+
+  const imageUrl = activityUrl(workspaceId, sessionId, path);
+  return (
+    <div className="flex flex-col gap-2">
+      <ChatToolSummary
+        summary={t(`conversation.viewImage.${kind}`, {
+          path: path.split(/[\\/]/).pop(),
+        })}
+        expanded
+        status={status}
+        toolName={toolName}
+        actionType={kind === 'read' ? 'file_read' : 'tool'}
+      />
+      {imageUrl && (
+        <div className="flex flex-col gap-1.5 pl-7">
+          {loadError ? (
+            <div className="text-xs text-destructive">
+              {t('conversation.viewImage.loadError')}
+              {' — '}
+              <a
+                href={imageUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="underline"
+              >
+                {t('conversation.viewImage.openImage')}
+              </a>
+            </div>
+          ) : (
+            <>
+              <a
+                href={imageUrl}
+                target="_blank"
+                rel="noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  openInWorkbench(workspaceId, {
+                    type: 'image',
+                    imageUrl,
+                    title: path.split('/').pop() || path,
+                    path,
+                  });
+                }}
+                className="group relative inline-block max-w-fit overflow-hidden rounded-md border border-border"
+              >
+                <img
+                  src={imageUrl}
+                  loading="lazy"
+                  decoding="async"
+                  alt={path}
+                  className="max-h-64 max-w-full object-contain"
+                  onError={() => setLoadError(true)}
+                />
+              </a>
+              <a
+                href={imageUrl}
+                target="_blank"
+                rel="noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  openInWorkbench(workspaceId, {
+                    type: 'image',
+                    imageUrl,
+                    title: path.split('/').pop() || path,
+                    path,
+                  });
+                }}
+                className="text-xs text-low hover:text-normal hover:underline"
+              >
+                {t('conversation.viewImage.openImage')}
+              </a>
+            </>
+          )}
+        </div>
+      )}
+      {!imageUrl && (
+        <div className="pl-7 text-xs text-destructive">
+          {t('conversation.viewImage.unsafePath')}
+        </div>
+      )}
+    </div>
+  );
+}

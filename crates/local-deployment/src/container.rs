@@ -4017,8 +4017,7 @@ impl ContainerService for LocalContainerService {
             };
             if let Some(prompt) = prompt {
                 let input = self.image_input(workspace.id, raw_prompt).await;
-                *prompt = input.text;
-                env.images = input.images;
+                *prompt = env.take_image_input(input);
             }
         }
         let has_any_mentions = !prompt_mentions.plugins.is_empty()
