@@ -8,6 +8,12 @@ import {
   qaActivity,
   reconcileActivity,
 } from './workspaceActivityModel';
+import {
+  collapsedActivitySummary,
+  remediationWaitingKey,
+  shouldAutoExpandActivity,
+} from './WorkspaceActivity';
+import type { RemediationStatus } from '@/features/workspace-chat/ui/contextActions';
 
 const qa = {
   id: 'a',
@@ -114,5 +120,109 @@ describe('workspace activity', () => {
       type: 'subagent',
       payload: { sessionId: 's', expansionKey: 'k' },
     });
+  });
+
+  it('auto-expands Activity only for new waiting decisions and keeps collapsed state otherwise', () => {
+    const baseFinding = {
+      code: 'exness-trailing-late-patch',
+      kind: 'DESIGN_DECISION',
+      baseline: '',
+      evidence: 'missing contract',
+      decision: '',
+      version: 1,
+      attempts: 1,
+      limit: 0,
+      waiting: true,
+      grant_once: false,
+      paused: false,
+    };
+    const waitingState: RemediationStatus = {
+      items: [baseFinding],
+      runs: 1,
+      input: null,
+      output: null,
+      cost: null,
+      measured: 0,
+      history: [],
+    };
+    const key1 = remediationWaitingKey(waitingState);
+    expect(key1).toBe('exness-trailing-late-patch:1');
+    const first = shouldAutoExpandActivity('', key1);
+    expect(first).toEqual({ expand: true, nextSeen: key1 });
+
+    // Polling with the same waiting key after manual collapse must NOT re-expand
+    expect(shouldAutoExpandActivity(first.nextSeen, key1)).toEqual({
+      expand: false,
+      nextSeen: key1,
+    });
+
+    // Granting a turn clears waiting -> must NOT force-expand
+    const grantedState: RemediationStatus = {
+      ...waitingState,
+      items: [
+        {
+          ...baseFinding,
+          waiting: false,
+          grant_once: true,
+          version: 2,
+          decision: 'resume: Fix path',
+        },
+      ],
+    };
+    const keyGranted = remediationWaitingKey(grantedState);
+    expect(keyGranted).toBe('');
+    expect(shouldAutoExpandActivity(first.nextSeen, keyGranted)).toEqual({
+      expand: false,
+      nextSeen: '',
+    });
+
+    // A new waiting version later triggers auto-expand once
+    const nextWaitingKey = remediationWaitingKey({
+      ...waitingState,
+      items: [{ ...baseFinding, version: 3 }],
+    });
+    expect(shouldAutoExpandActivity('', nextWaitingKey)).toEqual({
+      expand: true,
+      nextSeen: 'exness-trailing-late-patch:3',
+    });
+  });
+
+  it('summarizes collapsed Activity status cleanly', () => {
+    const item = {
+      code: 'c1',
+      kind: 'DESIGN_DECISION',
+      baseline: '',
+      evidence: 'e',
+      decision: '',
+      version: 1,
+      attempts: 1,
+      limit: 0,
+      waiting: false,
+      grant_once: false,
+      paused: false,
+    };
+    const wrap = (items: RemediationStatus['items']): RemediationStatus => ({
+      items,
+      runs: 1,
+      input: null,
+      output: null,
+      cost: null,
+      measured: 0,
+      history: [],
+    });
+
+    expect(
+      collapsedActivitySummary(wrap([{ ...item, waiting: true }]), [])?.label
+    ).toBe('Chờ duyệt');
+    expect(
+      collapsedActivitySummary(wrap([{ ...item, grant_once: true }]), [])?.label
+    ).toBe('Đang xử lý');
+    expect(
+      collapsedActivitySummary(
+        wrap([{ ...item, paused: true, decision: 'pause: Wait' }]),
+        []
+      )?.label
+    ).toBe('Tạm dừng');
+    expect(collapsedActivitySummary(wrap([]), [])).toBeNull();
   });
 });

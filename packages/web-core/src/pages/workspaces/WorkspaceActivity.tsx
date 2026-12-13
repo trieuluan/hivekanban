@@ -1,15 +1,17 @@
 import { useRemediationActivity } from './useRemediationActivity';
-import { RemediationActivity } from './RemediationActivity';
+import { ownerPaused, RemediationActivity } from './RemediationActivity';
 import { useQuery } from '@tanstack/react-query';
 import {
   contextStatus,
   historyEvent,
+  type RemediationStatus,
 } from '@/features/workspace-chat/ui/contextActions';
 import {
   createContext,
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -60,6 +62,70 @@ export function ActivityEntriesBridge() {
     sink?.(entries);
   }, [entries, sink]);
   useEffect(() => () => sink?.([]), [sink]);
+  return null;
+}
+
+export function remediationWaitingKey(
+  remediation?: RemediationStatus | null
+): string {
+  return (
+    remediation?.items
+      .filter((f) => !f.phase && !ownerPaused(f) && f.waiting)
+      .map((f) => `${f.code}:${f.version}`)
+      .join('|') ?? ''
+  );
+}
+
+export function shouldAutoExpandActivity(
+  prevSeenKey: string,
+  nextWaitingKey: string
+): { expand: boolean; nextSeen: string } {
+  if (!nextWaitingKey) {
+    return { expand: false, nextSeen: '' };
+  }
+  if (nextWaitingKey !== prevSeenKey) {
+    return { expand: true, nextSeen: nextWaitingKey };
+  }
+  return { expand: false, nextSeen: prevSeenKey };
+}
+
+export function collapsedActivitySummary(
+  remediation: RemediationStatus | null | undefined,
+  rows: Activity[]
+): { label: string; dotClass: string; textClass: string } | null {
+  if (
+    remediationWaitingKey(remediation) ||
+    rows.some((r) => r.state === 'attention')
+  ) {
+    return {
+      label: 'Chờ duyệt',
+      dotClass: 'bg-brand',
+      textClass: 'text-brand',
+    };
+  }
+  if (rows.some((r) => r.state === 'failed')) {
+    return { label: 'Lỗi', dotClass: 'bg-error', textClass: 'text-error' };
+  }
+  if (
+    remediation?.items.some((f) => Boolean(f.phase || f.grant_once)) ||
+    rows.some((r) => r.state === 'running')
+  ) {
+    return {
+      label: 'Đang xử lý',
+      dotClass: 'bg-success',
+      textClass: 'text-success',
+    };
+  }
+  if (
+    remediation?.items.some((f) => ownerPaused(f)) ||
+    rows.some((r) => r.state === 'paused')
+  ) {
+    return {
+      label: 'Tạm dừng',
+      dotClass: 'bg-warning',
+      textClass: 'text-warning',
+    };
+  }
   return null;
 }
 
@@ -161,6 +227,21 @@ function Tracker({
   const liveRemediation = useRemediationActivity(slot ? (sessionId ?? '') : '');
   const remediation =
     liveRemediation === undefined ? context?.remediation : liveRemediation;
+  const seenWaitingKeyRef = useRef('');
+  const waitingKey = remediationWaitingKey(remediation);
+  useEffect(() => {
+    const next = shouldAutoExpandActivity(
+      seenWaitingKeyRef.current,
+      waitingKey
+    );
+    seenWaitingKeyRef.current = next.nextSeen;
+    if (next.expand) {
+      setCollapsed(false);
+    }
+  }, [waitingKey]);
+  const collapsedSummary = collapsed
+    ? collapsedActivitySummary(remediation, rows)
+    : null;
   const latest = context?.checkpoints[0];
   const note = context?.restore_request
     ? 'Captain yêu cầu khôi phục'
@@ -182,28 +263,38 @@ function Tracker({
         type="button"
         className="flex w-full items-center gap-1.5 px-1.5 py-1 font-medium text-low hover:text-high"
         aria-expanded={!collapsed}
-        onClick={() => setCollapsed(!collapsed)}
+        onClick={() => setCollapsed((prev) => !prev)}
       >
         Activity{' '}
         <span className="mr-auto">
           {rows.length + (note ? 1 : 0) + (remediation ? 1 : 0)}
         </span>
+        {collapsed && collapsedSummary && (
+          <span
+            className={
+              'inline-flex shrink-0 items-center gap-1 text-2xs font-medium ' +
+              collapsedSummary.textClass
+            }
+          >
+            <span
+              className={
+                'size-1.5 shrink-0 rounded-full ' + collapsedSummary.dotClass
+              }
+            />
+            {collapsedSummary.label}
+          </span>
+        )}
         {collapsed ? <CaretRightIcon /> : <CaretDownIcon />}
       </button>
-      {remediation &&
-        sessionId &&
-        (!collapsed ||
-          remediation.items.some(
-            (f) => f.waiting || f.phase || f.grant_once
-          )) && (
-          <RemediationActivity
-            key={sessionId}
-            id={sessionId}
-            state={remediation}
-          />
-        )}
       {!collapsed && (
         <>
+          {remediation && sessionId && (
+            <RemediationActivity
+              key={sessionId}
+              id={sessionId}
+              state={remediation}
+            />
+          )}
           {note && (
             <button
               type="button"
