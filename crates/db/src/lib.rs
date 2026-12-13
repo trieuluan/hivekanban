@@ -152,3 +152,36 @@ impl DBService {
         Ok(pool)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use sqlx::{migrate::Migrator, sqlite::SqlitePoolOptions};
+
+    #[tokio::test]
+    async fn startup_applies_all_migrations_on_disk() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        super::run_migrations(&pool).await.unwrap();
+        // Resolve independently at runtime to catch a stale embedded migrator.
+        let disk = Migrator::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations"))
+            .await
+            .unwrap();
+        let applied: Vec<i64> = sqlx::query_scalar(
+            "SELECT version FROM _sqlx_migrations WHERE success ORDER BY version",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let expected: Vec<_> = disk
+            .iter()
+            .filter(|m| !m.migration_type.is_down_migration())
+            .map(|m| m.version)
+            .collect();
+        assert_eq!(applied, expected);
+    }
+}
