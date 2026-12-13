@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { EXTENSION_TO_FILE_FORMAT } from '@pierre/diffs';
 import { File as CodeFileViewer } from '@pierre/diffs/react';
 import { InteractiveImageViewer } from '@vibe/ui/components/InteractiveImageViewer';
 import {
@@ -96,6 +97,50 @@ export function outputs(description: string | null, files: { name: string }[]) {
   });
 }
 
+const NON_TEXT_PREVIEW_EXT_RE =
+  /\.(?:html?|md|markdown|mdown|svg|wasm|potx|dta|mat)$/i;
+const EXTRA_TEXT_ARTIFACT_EXT_RE =
+  /\.(?:txt|ndjson|mts|cts|srt|vtt|ass|lock|gitignore|gitattributes|dockerignore|editorconfig|npmrc|yarnrc|nvmrc)$/i;
+const EXTRA_TEXT_ARTIFACT_BASENAME_RE =
+  /^(?:Dockerfile|Makefile|Procfile|Justfile|Gemfile|Rakefile|Brewfile|CMakeLists\.txt|CODEOWNERS|COMMIT_EDITMSG|\.(?:gitignore|gitattributes|dockerignore|editorconfig|npmrc|yarnrc|nvmrc)|\.env(?:\..+)?)$/i;
+const EXTRA_TEXT_ARTIFACT_MIME_RE =
+  /^application\/(?:json|ld\+json|ndjson|x-ndjson|javascript|x-javascript|typescript|x-typescript|xml|atom\+xml|rss\+xml|x-subrip|subrip|yaml|x-yaml|toml|x-toml|x-sh|x-shellscript|sql|x-sql|graphql|x-patch|x-diff|patch|x-ruby|x-python|x-python-code|x-perl|x-httpd-php)$/i;
+
+function isSupportedTextArtifactName(fileName: string): boolean {
+  const base = fileName.split('/').pop() ?? fileName;
+  if (NON_TEXT_PREVIEW_EXT_RE.test(base)) return false;
+  if (EXTRA_TEXT_ARTIFACT_BASENAME_RE.test(base)) return true;
+  if (EXTRA_TEXT_ARTIFACT_EXT_RE.test(base)) return true;
+  if (Object.prototype.hasOwnProperty.call(EXTENSION_TO_FILE_FORMAT, base)) {
+    return true;
+  }
+  const ext = base.match(/\.([^.]+)$/)?.[1]?.toLowerCase();
+  if (!ext) return false;
+  return Object.prototype.hasOwnProperty.call(EXTENSION_TO_FILE_FORMAT, ext);
+}
+
+function isSupportedTextArtifactMime(mime: string): boolean {
+  if (mime === 'text/html') return false;
+  return (
+    mime.startsWith('text/') ||
+    mime === 'application/octet-stream' ||
+    EXTRA_TEXT_ARTIFACT_MIME_RE.test(mime)
+  );
+}
+
+function resolveTextArtifactLang(fileName: string): 'dotenv' | undefined {
+  const base = fileName.split('/').pop() ?? fileName;
+  if (
+    /^\.env(?:\.|$)/i.test(base) &&
+    !/\.(?:sh|bash|zsh|bat|cmd|ps1|py|js|mjs|cjs|ts|json|ya?ml|toml|md)$/i.test(
+      base
+    )
+  ) {
+    return 'dotenv';
+  }
+  return undefined;
+}
+
 export function previewKind(file: Pick<Artifact, 'name' | 'mime'>) {
   if (/^image\/(png|jpeg|gif|webp|avif)$/.test(file.mime)) return 'image';
   if (file.mime.startsWith('video/')) return 'video';
@@ -106,7 +151,7 @@ export function previewKind(file: Pick<Artifact, 'name' | 'mime'>) {
   )
     return 'audio';
   if (
-    /\.md(?:own)?$/i.test(file.name) &&
+    /\.(?:md|markdown|mdown)$/i.test(file.name) &&
     ['text/markdown', 'text/plain', 'application/octet-stream'].includes(
       file.mime
     )
@@ -114,24 +159,8 @@ export function previewKind(file: Pick<Artifact, 'name' | 'mime'>) {
     return 'markdown';
   if (/\.html?$/i.test(file.name) && file.mime === 'text/html') return 'html';
   if (
-    /\.(txt|log|jsonl?|ndjson|csv|tsv|xml|toml|ya?ml|tsx?|jsx?|rs|py|swift|kt|kts|dart|go|rb|php|java|c|cpp|h|hpp|cs|vue|svelte|astro|proto|graphql|gql|css|scss|less|sh|zsh|bash|sql|srt|vtt|ass|ini|conf|env)$/i.test(
-      file.name
-    ) &&
-    (file.mime.startsWith('text/') ||
-      file.mime === 'application/json' ||
-      file.mime === 'application/x-ndjson' ||
-      file.mime === 'application/ndjson' ||
-      file.mime === 'application/javascript' ||
-      file.mime === 'application/typescript' ||
-      file.mime === 'application/xml' ||
-      file.mime === 'application/x-subrip' ||
-      file.mime === 'application/subrip' ||
-      file.mime === 'application/x-yaml' ||
-      file.mime === 'application/yaml' ||
-      file.mime === 'application/toml' ||
-      file.mime === 'application/x-sh' ||
-      file.mime === 'application/sql' ||
-      file.mime === 'application/octet-stream')
+    isSupportedTextArtifactName(file.name) &&
+    isSupportedTextArtifactMime(file.mime)
   )
     return 'text';
   return 'unsupported';
@@ -573,6 +602,8 @@ export function IssueArtifacts({
                   const url = fileUrl(issueId, file.path);
                   const fileKind = previewKind(file);
                   const relTime = formatRelativeTime(file.created_at);
+                  const isDiffFile =
+                    fileKind === 'text' && /\.(?:patch|diff)$/i.test(file.name);
                   const typeLabel =
                     fileKind === 'image'
                       ? 'PNG'
@@ -584,13 +615,19 @@ export function IssueArtifacts({
                             ? 'VIDEO'
                             : fileKind === 'audio'
                               ? 'AUDIO'
-                              : 'FILE';
+                              : isDiffFile
+                                ? 'DIFF'
+                                : fileKind === 'text'
+                                  ? 'CODE'
+                                  : 'FILE';
                   const badgeClass =
                     fileKind === 'html'
                       ? 'border-brand/35 bg-brand/15 text-brand'
                       : fileKind === 'markdown'
                         ? 'border-sky-500/35 bg-sky-500/15 text-sky-400'
-                        : 'border-white/15 bg-zinc-900/80 text-zinc-200';
+                        : isDiffFile
+                          ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-400'
+                          : 'border-white/15 bg-zinc-900/80 text-zinc-200';
                   return (
                     <article
                       key={file.path}
@@ -1223,6 +1260,9 @@ export function ArtifactLightbox({
                                 )
                               : current.name,
                           contents: displayedText,
+                          ...(resolveTextArtifactLang(current.name)
+                            ? { lang: 'dotenv' as const }
+                            : {}),
                         }}
                         options={{
                           themeType: 'dark',
@@ -1311,6 +1351,11 @@ export function ArtifactLightbox({
                     </span>
                   ) : itemKind === 'video' ? (
                     <VideoCameraIcon className="size-4 text-zinc-200" />
+                  ) : itemKind === 'text' &&
+                    /\.(?:patch|diff)$/i.test(item.name) ? (
+                    <span className="font-mono text-[10px] font-bold text-emerald-400">
+                      DIFF
+                    </span>
                   ) : (
                     <span className="font-mono text-[10px] font-bold text-zinc-300">
                       {itemKind === 'text' ? 'CODE' : 'FILE'}

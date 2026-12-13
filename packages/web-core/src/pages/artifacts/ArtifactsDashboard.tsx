@@ -463,7 +463,13 @@ function IssueArtifactCard({
                           ? 'HTML'
                           : kind === 'video'
                             ? 'VIDEO'
-                            : 'FILE'}
+                            : kind === 'audio'
+                              ? 'AUDIO'
+                              : kind === 'text'
+                                ? /\.(?:patch|diff)$/i.test(file.name)
+                                  ? 'DIFF'
+                                  : 'CODE'
+                                : 'FILE'}
                     </span>
                   )}
                 </span>

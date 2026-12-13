@@ -62,6 +62,42 @@ describe('artifacts', () => {
       previewKind({ name: 'context-0320.srt', mime: 'application/x-subrip' })
     ).toBe('text');
     expect(previewKind({ name: 'clip.wav', mime: 'audio/wav' })).toBe('audio');
+    expect(
+      previewKind({ name: 'bott126.patch', mime: 'application/octet-stream' })
+    ).toBe('text');
+    expect(previewKind({ name: 'bott126.patch', mime: 'text/x-patch' })).toBe(
+      'text'
+    );
+    expect(previewKind({ name: 'bott126.patch', mime: 'text/x-diff' })).toBe(
+      'text'
+    );
+    expect(
+      previewKind({ name: 'bott126.patch', mime: 'application/x-patch' })
+    ).toBe('text');
+    expect(previewKind({ name: 'bott126.patch', mime: 'text/plain' })).toBe(
+      'text'
+    );
+    expect(previewKind({ name: 'changes.diff', mime: 'text/x-diff' })).toBe(
+      'text'
+    );
+    expect(
+      previewKind({ name: 'changes.diff', mime: 'application/octet-stream' })
+    ).toBe('text');
+    expect(previewKind({ name: 'bott126.patch', mime: 'text/html' })).toBe(
+      'unsupported'
+    );
+    expect(previewKind({ name: 'notes.markdown', mime: 'text/markdown' })).toBe(
+      'markdown'
+    );
+    expect(
+      previewKind({ name: '.env.example', mime: 'application/octet-stream' })
+    ).toBe('text');
+    expect(
+      previewKind({ name: 'Dockerfile', mime: 'application/octet-stream' })
+    ).toBe('text');
+    expect(
+      previewKind({ name: 'Cargo.lock', mime: 'application/octet-stream' })
+    ).toBe('text');
   });
 
   it('formats minified JSON and JSONL into readable multi-line blocks', () => {
