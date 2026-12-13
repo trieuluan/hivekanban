@@ -7,6 +7,7 @@ import {
   CaretRightIcon,
   CheckCircleIcon,
   CheckIcon,
+  PauseCircleIcon,
   StarIcon,
 } from '@phosphor-icons/react';
 import {
@@ -167,6 +168,160 @@ export function resolveActionBadge(
   };
 }
 
+export function parseSavedDecision(
+  raw: string,
+  vi: boolean
+): { mode: DecisionAction | null; modeLabel: string; note: string } {
+  const trimmed = raw.trim();
+  const match = /^(pause|design|resume):\s*([\s\S]*)$/.exec(trimmed);
+  if (!match) {
+    return { mode: null, modeLabel: '', note: trimmed };
+  }
+  const mode = match[1] as DecisionAction;
+  const note = match[2].trim();
+  const modeLabel =
+    mode === 'pause'
+      ? vi
+        ? 'Tạm dừng'
+        : 'Paused'
+      : mode === 'design'
+        ? vi
+          ? 'Chỉ đọc'
+          : 'Read-only'
+        : vi
+          ? 'Sửa 1 lượt'
+          : '1 bounded edit';
+  return { mode, modeLabel, note };
+}
+
+export function ownerPaused(
+  f: Pick<Finding, 'owner_paused' | 'paused' | 'decision'>
+) {
+  return f.owner_paused ?? (f.paused && f.decision.startsWith('pause:'));
+}
+
+function PausedFinding({
+  f,
+  simpleId,
+  change,
+}: {
+  f: Finding;
+  simpleId?: string | null;
+  change: () => void;
+}) {
+  const { vi, t } = useCopy();
+  const [evidenceOpen, setEvidenceOpen] = useState(false);
+  const parsed = parseSavedDecision(f.decision, vi);
+  const displayNote =
+    parsed.note ||
+    t(
+      'Tạm dừng đến khi có thông tin mới.',
+      'Paused until new evidence arrives.'
+    );
+  const kindLabel =
+    f.kind === 'DESIGN_DECISION'
+      ? t('Quyết định thiết kế', 'Design decision')
+      : resolveFindingKindLabel(f.kind, vi);
+  const brief = localizedBrief(f, vi);
+  const timeChip = f.decision_at
+    ? new Date(f.decision_at.replace(' ', 'T') + 'Z').toLocaleString(
+        vi ? 'vi-VN' : 'en-GB',
+        { dateStyle: 'short', timeStyle: 'short' }
+      )
+    : `${f.attempts} ${t('lượt', 'runs')}`;
+
+  return (
+    <div className="rounded-lg border border-warning/25 bg-panel/55 px-2.5 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-1.5 text-2xs font-semibold text-warning">
+          <PauseCircleIcon size={13} weight="fill" className="shrink-0" />
+          <span className="truncate">
+            {t('Tạm dừng theo Owner', 'Paused by owner')}
+          </span>
+        </span>
+        <span
+          className="shrink-0 whitespace-nowrap rounded bg-primary/70 px-1.5 py-0.5 font-ibm-plex-mono text-2xs tabular-nums text-low"
+          title={f.decision_at ?? undefined}
+        >
+          {timeChip}
+        </span>
+      </div>
+
+      {brief ? (
+        <>
+          <p className="mt-1.5 line-clamp-2 font-semibold leading-snug text-high">
+            {brief.title}
+          </p>
+          <p className="mt-0.5 truncate text-2xs text-low" title={f.code}>
+            {simpleId ? `${simpleId} · ` : ''}
+            {kindLabel} · <span className="font-ibm-plex-mono">{f.code}</span>
+          </p>
+        </>
+      ) : (
+        <>
+          <p className="mt-1.5 truncate font-semibold leading-snug text-high">
+            {simpleId ? `${simpleId} · ` : ''}
+            {kindLabel}
+          </p>
+          <p
+            className="mt-0.5 truncate font-ibm-plex-mono text-2xs text-low"
+            title={f.code}
+          >
+            {f.code}
+          </p>
+        </>
+      )}
+
+      <div className="mt-2 rounded-md border border-border/70 bg-primary/70 px-2 py-1.5">
+        <p
+          className={cn(
+            'break-words text-2xs leading-relaxed text-normal',
+            !evidenceOpen && 'line-clamp-3'
+          )}
+        >
+          {displayNote}
+        </p>
+      </div>
+
+      <div className="mt-2 flex items-center justify-between gap-2 border-t border-border/60 pt-1.5">
+        <button
+          type="button"
+          aria-expanded={evidenceOpen}
+          onClick={() => setEvidenceOpen((prev) => !prev)}
+          className="-ml-1 inline-flex items-center gap-1 rounded px-1 py-0.5 text-2xs font-medium text-low transition-colors hover:bg-primary/60 hover:text-high"
+        >
+          <CaretRightIcon
+            size={11}
+            className={cn(
+              'shrink-0 transition-transform duration-150',
+              evidenceOpen && 'rotate-90'
+            )}
+          />
+          <span>{t('Bằng chứng', 'Evidence')}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={change}
+          className="group -mr-1 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-semibold text-brand transition-colors hover:bg-brand/10 hover:text-brand-hover"
+        >
+          <span>{t('Thay đổi quyết định', 'Change decision')}</span>
+          <ArrowRightIcon
+            size={12}
+            className="shrink-0 transition-transform group-hover:translate-x-0.5"
+          />
+        </button>
+      </div>
+
+      {evidenceOpen && (
+        <pre className="mt-1.5 max-h-36 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/60 bg-primary p-2 font-ibm-plex-mono text-2xs leading-relaxed text-low">
+          {f.evidence}
+        </pre>
+      )}
+    </div>
+  );
+}
+
 export function activeTurnLabel(
   f: Pick<Finding, 'phase' | 'decision'>,
   vi: boolean
@@ -194,7 +349,13 @@ export function RemediationActivity({
   );
   const [historyOpen, setHistoryOpen] = useState(false);
 
-  const hasWaiting = state.items.some((f) => !f.phase && f.waiting);
+  const hasWaiting = state.items.some(
+    (f) => !f.phase && !ownerPaused(f) && f.waiting
+  );
+  const hasOwnerPaused = state.items.some((f) => !f.phase && ownerPaused(f));
+  const hasActivePhase = state.items.some((f) =>
+    Boolean(activeTurnLabel(f, vi))
+  );
   const metrics: {
     key: string;
     label: string;
@@ -227,10 +388,25 @@ export function RemediationActivity({
   return (
     <section className="my-2 space-y-2 px-1 text-xs text-normal">
       <div className="flex items-center gap-1.5">
-        <ArrowsClockwiseIcon
-          size={14}
-          className={cn('shrink-0', hasWaiting ? 'text-brand' : 'text-low')}
-        />
+        {hasOwnerPaused && !hasWaiting && !hasActivePhase ? (
+          <PauseCircleIcon
+            size={14}
+            weight="fill"
+            className="shrink-0 text-warning"
+          />
+        ) : (
+          <ArrowsClockwiseIcon
+            size={14}
+            className={cn(
+              'shrink-0',
+              hasWaiting
+                ? 'text-brand'
+                : hasActivePhase
+                  ? 'text-success'
+                  : 'text-low'
+            )}
+          />
+        )}
         <span className="mr-auto font-medium text-high">
           {t('Lượt sửa trên thẻ', 'Card remediation')}
         </span>
@@ -240,6 +416,16 @@ export function RemediationActivity({
           <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-brand/35 bg-brand/10 px-2 py-0.5 text-2xs font-medium text-brand">
             <span className="size-1.5 rounded-full bg-brand" />
             {t('Chờ duyệt', 'Owner needed')}
+          </span>
+        ) : hasActivePhase ? (
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-success/35 bg-success/10 px-2 py-0.5 text-2xs font-medium text-success">
+            <span className="size-1.5 rounded-full bg-success" />
+            {t('Đang xử lý', 'Active')}
+          </span>
+        ) : hasOwnerPaused ? (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/35 bg-warning/10 px-2 py-0.5 text-2xs font-medium text-warning">
+            <PauseCircleIcon size={11} weight="fill" />
+            {t('Tạm dừng', 'Paused')}
           </span>
         ) : (
           <span className="shrink-0 font-ibm-plex-mono text-2xs tabular-nums text-low">
@@ -253,30 +439,47 @@ export function RemediationActivity({
           {state.items.map((f) => {
             const active = activeTurnLabel(f, vi);
             if (active) {
+              const kindLabel = resolveFindingKindLabel(f.kind, vi);
               return (
                 <div
                   key={f.code}
                   role="status"
                   className="rounded-lg border border-border bg-panel/60 px-2.5 py-2"
                 >
-                  <span className="flex items-center gap-1.5 font-semibold text-high">
-                    <ArrowsClockwiseIcon
-                      size={14}
-                      className={cn(
-                        'shrink-0',
-                        f.phase === 'running'
-                          ? 'motion-safe:animate-spin text-success'
-                          : 'text-low'
-                      )}
-                    />
-                    {active}
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="flex min-w-0 items-center gap-1.5 font-semibold text-high">
+                      <ArrowsClockwiseIcon
+                        size={14}
+                        className={cn(
+                          'shrink-0',
+                          f.phase === 'running'
+                            ? 'motion-safe:animate-spin text-success'
+                            : 'text-low'
+                        )}
+                      />
+                      <span className="truncate">{active}</span>
+                    </span>
+                    <span className="shrink-0 whitespace-nowrap rounded bg-primary/70 px-1.5 py-0.5 font-ibm-plex-mono text-2xs tabular-nums text-low">
+                      {f.attempts} {t('lượt', 'runs')}
+                    </span>
                   </span>
-                  <span className="mt-1 block truncate font-ibm-plex-mono text-2xs text-low">
-                    {f.code}
+                  <span className="mt-1 block truncate text-2xs text-low">
+                    {state.simple_id ? `${state.simple_id} · ` : ''}
+                    {kindLabel} ·{' '}
+                    <span className="font-ibm-plex-mono">{f.code}</span>
                   </span>
                 </div>
               );
             }
+            if (ownerPaused(f))
+              return (
+                <PausedFinding
+                  key={f.code}
+                  f={f}
+                  simpleId={state.simple_id}
+                  change={() => select(f)}
+                />
+              );
             const kindLabel = resolveFindingKindLabel(f.kind, vi);
             const brief = localizedBrief(f, vi);
             const sev = brief ? resolveSeverityMeta(brief.severity, vi) : null;
@@ -585,7 +788,7 @@ function LocalizedDecision(props: DecisionProps) {
   const locale = vi ? 'vi' : 'en';
   const existing = localizedBrief(f, vi);
   const [skip, setSkip] = useState(false);
-  const needed = !existing && f.waiting && !skip;
+  const needed = !existing && !ownerPaused(f) && f.waiting && !skip;
   const query = useQuery({
     queryKey: ['decision-brief', id, f.code, f.version, locale],
     enabled: needed,
@@ -619,11 +822,17 @@ function LocalizedDecision(props: DecisionProps) {
         }}
         className="new-design max-w-lg p-5 text-normal"
       >
-        <DialogHeader>
-          <DialogTitle>
-            {t('Đang tổng hợp phương án…', 'Preparing decision options…')}
+        <DialogHeader className="text-left">
+          <DialogTitle className="flex items-center gap-2 text-base font-semibold text-high">
+            <ArrowsClockwiseIcon
+              size={16}
+              className="shrink-0 text-brand motion-safe:animate-spin"
+            />
+            <span>
+              {t('Đang tổng hợp phương án…', 'Preparing decision options…')}
+            </span>
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="text-xs text-low">
             {t(
               'Chưa cấp lượt sửa. Bạn có thể xem ngay bằng chứng gốc.',
               'No attempt granted. You can review the original evidence now.'
@@ -632,7 +841,7 @@ function LocalizedDecision(props: DecisionProps) {
         </DialogHeader>
         <button
           type="button"
-          className="mt-4 text-brand"
+          className="mt-2 self-start rounded-md border border-border bg-secondary px-3 py-1.5 text-xs font-medium text-normal transition-colors hover:bg-panel hover:text-high"
           onClick={() => setSkip(true)}
         >
           {t('Xem bằng chứng ngay', 'View evidence now')}
@@ -645,7 +854,7 @@ function LocalizedDecision(props: DecisionProps) {
   return (
     <Decision
       {...props}
-      brief={brief ?? (f.waiting ? localChoices(vi) : null)}
+      brief={brief ?? (!ownerPaused(f) && f.waiting ? localChoices(vi) : null)}
       source={existing ? 'captain' : brief && result ? result.source : 'local'}
     />
   );
@@ -990,11 +1199,21 @@ function Decision({
                   <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words font-ibm-plex-mono text-2xs leading-relaxed text-normal">
                     {f.evidence}
                   </pre>
-                  {f.decision && (
-                    <p className="break-words border-t border-border/60 pt-2 text-2xs text-low">
-                      {t('Quyết định trước', 'Last decision')} · {f.decision}
-                    </p>
-                  )}
+                  {f.decision &&
+                    (() => {
+                      const prev = parseSavedDecision(f.decision, vi);
+                      return (
+                        <p className="break-words border-t border-border/60 pt-2 text-2xs text-low">
+                          {t('Quyết định trước', 'Last decision')} ·{' '}
+                          {prev.modeLabel && (
+                            <span className="font-semibold text-normal">
+                              [{prev.modeLabel}]{' '}
+                            </span>
+                          )}
+                          {prev.note || f.decision}
+                        </p>
+                      );
+                    })()}
                 </div>
               )}
             </div>
@@ -1207,11 +1426,21 @@ function Decision({
         </pre>
       </div>
 
-      {f.decision && (
-        <p className="break-words text-2xs text-low">
-          {t('Quyết định trước', 'Last decision')} · {f.decision}
-        </p>
-      )}
+      {f.decision &&
+        (() => {
+          const prev = parseSavedDecision(f.decision, vi);
+          return (
+            <p className="break-words text-2xs text-low">
+              {t('Quyết định trước', 'Last decision')} ·{' '}
+              {prev.modeLabel && (
+                <span className="font-semibold text-normal">
+                  [{prev.modeLabel}]{' '}
+                </span>
+              )}
+              {prev.note || f.decision}
+            </p>
+          );
+        })()}
 
       <fieldset disabled={saving} className="space-y-2">
         <legend className="mb-1.5 text-2xs font-semibold text-normal">

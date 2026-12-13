@@ -7,6 +7,8 @@ import {
   formatCompactTokens,
   formatHistoryTimestamp,
   localizedBrief,
+  ownerPaused,
+  parseSavedDecision,
   resolveActionBadge,
   resolveFindingKindLabel,
   resolveSeverityMeta,
@@ -171,5 +173,44 @@ describe('activeTurnLabel', () => {
       'Awaiting Captain review'
     );
     expect(activeTurnLabel(design, true)).toBeNull();
+  });
+});
+
+it('distinguishes an owner pause from repeated evidence on older servers', () => {
+  expect(ownerPaused({ paused: true, decision: 'pause: Wait' })).toBe(true);
+  expect(ownerPaused({ paused: true, decision: 'design: Read only' })).toBe(
+    false
+  );
+  expect(ownerPaused({ paused: true, decision: '' })).toBe(false);
+  expect(ownerPaused({ paused: false, decision: 'resume: Implement' })).toBe(
+    false
+  );
+});
+
+it('parses saved decision mode prefixes and notes cleanly', () => {
+  expect(
+    parseSavedDecision(
+      'pause: Giữ nguyên phạm vi cũ; chờ bằng chứng terminal/fencing.',
+      true
+    )
+  ).toEqual({
+    mode: 'pause',
+    modeLabel: 'Tạm dừng',
+    note: 'Giữ nguyên phạm vi cũ; chờ bằng chứng terminal/fencing.',
+  });
+  expect(parseSavedDecision('design: Compare fencing options', false)).toEqual({
+    mode: 'design',
+    modeLabel: 'Read-only',
+    note: 'Compare fencing options',
+  });
+  expect(parseSavedDecision('resume: Fix affected path', true)).toEqual({
+    mode: 'resume',
+    modeLabel: 'Sửa 1 lượt',
+    note: 'Fix affected path',
+  });
+  expect(parseSavedDecision('plain note', true)).toEqual({
+    mode: null,
+    modeLabel: '',
+    note: 'plain note',
   });
 });

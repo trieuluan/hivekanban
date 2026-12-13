@@ -43,6 +43,8 @@ export type Finding = {
   waiting: boolean;
   grant_once: boolean;
   paused: boolean;
+  owner_paused?: boolean;
+  decision_at?: string | null;
   brief?: DecisionBrief | null;
 };
 export type RemediationStatus = {

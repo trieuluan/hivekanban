@@ -20,3 +20,7 @@ A report needs a linked card. The quality of classification and evidence depends
 ### Turn activity
 
 A reservation consumes its grant immediately. During startup and execution, the finding shows progress and rejects owner decisions and premature reports. After successful completion, Captain has up to five minutes to report against the reserved finding version. A new report advances that version and ends the wait immediately. Failed or stopped runs return to normal policy without a review delay. The timeout restores normal policy if Captain is offline and never renews a spent grant.
+
+### Owner pause
+
+An explicit owner pause suppresses further decision prompts while keeping execution, escalation and completion blocked. The owner can inspect the stored reason and change the decision using the current finding version. Automatic holds caused by repeated evidence still require attention.

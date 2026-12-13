@@ -231,8 +231,10 @@ pub fn escalation(
     }
     let items = status["remediation"]["items"].as_array();
     let first = items.and_then(|rows| rows.first());
-    if items.is_some_and(|rows| rows.iter().any(|i| i["waiting"] == true))
-        || first.is_some_and(|f| f["grant_once"] == true)
+    if items.is_some_and(|rows| {
+        rows.iter()
+            .any(|i| i["waiting"] == true || i["paused"] == true || i["phase"].is_string())
+    }) || first.is_some_and(|f| f["grant_once"] == true)
     {
         return None;
     }
@@ -390,6 +392,9 @@ mod tests {
         assert_eq!(suggest(&s).unwrap()["technical"]["executor"], "CODEX");
         s["phase_targets"] = serde_json::Value::Null;
         assert!(suggest(&s).unwrap()["technical"].is_null());
+        s["remediation"]["items"][0]["paused"] = json!(true);
+        assert!(suggest(&s).is_none());
+        s["remediation"]["items"][0]["paused"] = json!(false);
         s["remediation"]["items"][0]["waiting"] = json!(true);
         assert!(suggest(&s).is_none());
     }
