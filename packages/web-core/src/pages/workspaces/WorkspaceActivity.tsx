@@ -1,3 +1,8 @@
+import { useQuery } from '@tanstack/react-query';
+import {
+  contextStatus,
+  historyEvent,
+} from '@/features/workspace-chat/ui/contextActions';
 import {
   createContext,
   useContext,
@@ -150,7 +155,22 @@ function Tracker({
         openInWorkbench(workspaceId, target);
     }
   }
-  if (!slot || !rows.length) return null;
+  const { data: context } = useQuery(contextStatus(sessionId ?? ''));
+  const latest = context?.checkpoints[0];
+  const note = context?.restore_request
+    ? 'Captain yêu cầu khôi phục'
+    : context?.deferred
+      ? 'Chờ nén khi kết thúc lượt'
+      : latest &&
+          (latest.state === 'running' ||
+            latest.state === 'staged' ||
+            Date.now() - Date.parse(latest.created_at.replace(' ', 'T') + 'Z') <
+              60000)
+        ? [latest.kind, latest.executor, latest.engine, latest.state].join(
+            ' · '
+          )
+        : null;
+  if (!slot || (!rows.length && !note)) return null;
   return createPortal(
     <section aria-label="Activity">
       <button
@@ -159,11 +179,25 @@ function Tracker({
         aria-expanded={!collapsed}
         onClick={() => setCollapsed(!collapsed)}
       >
-        Activity <span className="mr-auto">{rows.length}</span>
+        Activity <span className="mr-auto">{rows.length + (note ? 1 : 0)}</span>
         {collapsed ? <CaretRightIcon /> : <CaretDownIcon />}
       </button>
       {!collapsed && (
         <>
+          {note && (
+            <button
+              type="button"
+              className="block w-full rounded-lg px-2 py-1.5 text-left text-xs text-normal hover:bg-panel"
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent(historyEvent, { detail: sessionId })
+                )
+              }
+            >
+              <span className="block text-brand">Context ↗</span>
+              {note}
+            </button>
+          )}
           {(all ? rows : rows.slice(0, 3)).map((row) => (
             <div className="flex items-center" key={row.id}>
               {row.target.type === 'server' ? (

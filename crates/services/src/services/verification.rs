@@ -189,7 +189,7 @@ pub async fn history(pool: &SqlitePool, workspace: Uuid) -> Result<Vec<serde_jso
         .collect()
 }
 
-async fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(super) async fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = timeout(
         Duration::from_secs(10),
         Command::new("git")
@@ -538,7 +538,7 @@ pub async fn guard(pool: &SqlitePool, project: Uuid, issue: Uuid, target: Uuid) 
          JOIN sessions s ON s.workspace_id=iw.workspace_id
          JOIN execution_processes e ON e.session_id=s.id
          LEFT JOIN verification_reports v ON v.execution_id=e.id
-         WHERE iw.issue_id=? AND e.run_reason='codingagent' AND e.dropped=0
+         WHERE iw.issue_id=? AND e.run_reason='codingagent' AND e.dropped=0 AND NOT EXISTS (SELECT 1 FROM context_checkpoints k WHERE k.native_execution=e.id)
          ORDER BY (e.status='running') DESC,e.rowid DESC LIMIT 1",
     )
     .bind(issue)
@@ -796,6 +796,11 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        guard(&pool, id, id, id).await.unwrap();
+        let compact = Uuid::new_v4();
+        sqlx::query("INSERT INTO execution_processes(id,session_id,run_reason,executor_action,status,started_at,created_at,updated_at) VALUES(?1,?2,'codingagent','{}','completed',datetime('now'),datetime('now'),datetime('now'))").bind(compact).bind(id).execute(&pool).await.unwrap();
+        assert!(guard(&pool, id, id, id).await.is_err());
+        sqlx::query("INSERT INTO context_checkpoints(id,source,executor,kind,summary,engine,native_execution) VALUES(?1,?2,'CODEX','compact','goal','native',?1)").bind(compact).bind(id).execute(&pool).await.unwrap();
         guard(&pool, id, id, id).await.unwrap();
         std::fs::write(dir.join("lib.rs"), "changed").unwrap();
         assert!(guard(&pool, id, id, id).await.is_err());

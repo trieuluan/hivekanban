@@ -1,3 +1,5 @@
+import { ContextDialog } from './ContextDialog';
+import { compactFocus, historyEvent, type ContextMode } from './contextActions';
 import {
   useCallback,
   useEffect,
@@ -427,7 +429,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       typ.type === 'CodingAgentInitialRequest' ||
       typ.type === 'CodingAgentFollowUpRequest'
     ) {
-      return typ.prompt.trimStart().startsWith('/compact');
+      return compactFocus(typ.prompt) !== null;
     }
     return false;
   }, [runningAgentProcess]);
@@ -662,7 +664,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     if (fromLastSession) return fromLastSession;
 
     // Fallback: just executor from session metadata
-    const lastSessionExecutor = sessions?.[0]?.executor;
+    const lastSessionExecutor = session?.executor ?? sessions?.[0]?.executor;
     if (lastSessionExecutor) {
       return {
         executor: lastSessionExecutor as BaseCodingAgent,
@@ -670,7 +672,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     }
 
     return null;
-  }, [processes, lastSessionProcesses, sessions]);
+  }, [processes, lastSessionProcesses, sessions, session?.executor]);
 
   const needsExecutorSelection =
     isNewSessionMode || (!session?.executor && !latestConfig?.executor);
@@ -1117,6 +1119,25 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     ]
   );
 
+  const [contextDialog, setContextDialog] = useState<{
+    id: string;
+    mode: ContextMode;
+    command?: string;
+  }>();
+  const [contextNotice, setContextNotice] = useState('');
+  useEffect(() => {
+    function history(event: Event) {
+      if (sessionId && (event as CustomEvent).detail === sessionId)
+        setContextDialog({ id: sessionId, mode: 'history' });
+    }
+    window.addEventListener(historyEvent, history);
+    return () => window.removeEventListener(historyEvent, history);
+  }, [sessionId]);
+  useEffect(() => {
+    if (!contextNotice) return;
+    const timer = window.setTimeout(() => setContextNotice(''), 7000);
+    return () => window.clearTimeout(timer);
+  }, [contextNotice]);
   const handleSend = useCallback(async () => {
     await sendMessage(localMessage);
   }, [sendMessage, localMessage]);
@@ -2521,8 +2542,64 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       </>
     ) : undefined;
 
+  function withCompact(send: () => void) {
+    return () => {
+      if (sessionId && compactFocus(localMessage) !== null) {
+        setContextDialog({
+          id: sessionId,
+          mode: 'compact',
+          command: localMessage,
+        });
+        return;
+      }
+      void send();
+    };
+  }
   return (
     <>
+      {contextDialog && sessionId === contextDialog.id && (
+        <ContextDialog
+          id={sessionId}
+          mode={contextDialog.mode}
+          branch={attemptBranch}
+          initialFocus={compactFocus(contextDialog.command ?? '') ?? ''}
+          close={() => setContextDialog(undefined)}
+          complete={(next, message) => {
+            setContextDialog(undefined);
+            if (
+              contextDialog.command &&
+              localMessageRef.current === contextDialog.command
+            )
+              handleEditorChange('');
+            setContextNotice(message);
+            if (next && next !== sessionId) {
+              cancelDebouncedSave();
+              const save =
+                localMessageRef.current && executorConfig
+                  ? saveToScratch(localMessageRef.current, executorConfig)
+                  : Promise.resolve();
+              void save
+                .then(() =>
+                  queryClient.invalidateQueries({
+                    queryKey: workspaceSessionKeys.byWorkspace(
+                      workspaceId,
+                      hostId
+                    ),
+                  })
+                )
+                .then(() => onSelectSession?.(next));
+            }
+          }}
+        />
+      )}
+      {contextNotice && (
+        <div
+          role="status"
+          className="rounded-md border border-border bg-panel px-3 py-2 text-xs text-normal"
+        >
+          {contextNotice}
+        </div>
+      )}
       <SessionChatBox<BaseCodingAgent>
         isCaptain={isCaptain}
         chatSettingsSummary={chatSettingsSummary}
@@ -2575,6 +2652,11 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         repoIds={repoIds}
         tokenUsageInfo={tokenUsageInfo}
         supportsContextUsage={supportsContextUsage}
+        onContextAction={
+          sessionId && !isNewSessionMode
+            ? (mode) => setContextDialog({ id: sessionId, mode })
+            : undefined
+        }
         fallbackModel={fallbackModel}
         workspaceMcpControl={
           !isCaptain && workspaceId ? (
@@ -2621,8 +2703,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         actions={{
           // Headed-live: Send types into the live tmux session (idle only); files
           // are not uploadable for live input, so onPasteFiles is a no-op.
-          onSend: headedLive ? handleSendLive : handleSend,
-          onQueue: handleQueueMessage,
+          onSend: withCompact(headedLive ? handleSendLive : handleSend),
+          onQueue: withCompact(handleQueueMessage),
           onCancelQueue: handleCancelQueue,
           onStop: stopExecution,
           onPasteFiles: headedLive ? () => {} : uploadFiles,

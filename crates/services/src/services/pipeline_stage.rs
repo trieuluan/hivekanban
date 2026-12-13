@@ -141,7 +141,7 @@ pub fn spawn_pipeline_stage_tracker(
     });
 }
 
-async fn resolve_workspace_artifacts_dir(
+pub(super) async fn resolve_workspace_artifacts_dir(
     pool: &sqlx::SqlitePool,
     workspace_id: Uuid,
     root_override: Option<&std::path::Path>,

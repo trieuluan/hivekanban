@@ -38,6 +38,7 @@ impl ToolError {
 
 mod approvals;
 mod context;
+mod handoff;
 mod issue_relationships;
 mod issue_tags;
 mod issues;
@@ -67,6 +68,7 @@ impl McpServer {
             + Self::issue_relationships_tools_router()
             + Self::task_attempts_tools_router()
             + Self::session_tools_router()
+            + Self::context_management_router()
             + Self::approvals_tools_router()
             + Self::captain_memories_tools_router()
             + Self::wakeup_tools_router()
@@ -84,6 +86,7 @@ impl McpServer {
         let mut router = Self::context_tools_router()
             + Self::workspaces_tools_router()
             + Self::session_tools_router()
+            + Self::context_management_router()
             // Orchestrators need to answer questions / approve plans (and stop
             // runaway executions) for the headed agents they drive.
             + Self::approvals_tools_router()
@@ -513,6 +516,13 @@ mod tests {
             "cancel_wakeup".to_string(),
             "create_session".to_string(),
             "delete_memory".to_string(),
+            "context_status".to_string(),
+            "context_policy".to_string(),
+            "context_checkpoints".to_string(),
+            "context_preview".to_string(),
+            "context_compact".to_string(),
+            "context_handoff".to_string(),
+            "context_restore".to_string(),
             "get_context".to_string(),
             "get_execution".to_string(),
             // ADR-016: per-tick orchestrator prompt lookup. Card-scoped
@@ -583,6 +593,13 @@ mod tests {
             "delete_issue_relationship".to_string(),
             "delete_memory".to_string(),
             "delete_workspace".to_string(),
+            "context_status".to_string(),
+            "context_policy".to_string(),
+            "context_checkpoints".to_string(),
+            "context_preview".to_string(),
+            "context_compact".to_string(),
+            "context_handoff".to_string(),
+            "context_restore".to_string(),
             "get_context".to_string(),
             "get_execution".to_string(),
             // ADR-016 reachability amendment: the per-tick prompt read is in

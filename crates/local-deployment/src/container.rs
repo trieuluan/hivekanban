@@ -1251,10 +1251,17 @@ impl LocalContainerService {
         use services::services::verification;
         let mut status = status;
         let mut exit_code = exit_code;
+        let maintenance = services::services::context_handoff::is_maintenance(&db.pool, exec_id)
+            .await
+            .unwrap_or_else(|err| {
+                tracing::error!(%err,"Context marker lookup failed");
+                true
+            });
         let mut verified_commit = None;
         let mut repair = None;
         // Keep the execution running (and stoppable) until verification ends.
-        if status == ExecutionProcessStatus::Completed
+        if !maintenance
+            && status == ExecutionProcessStatus::Completed
             && exit_code == Some(0)
             && let Ok(ctx) = ExecutionProcess::load_context(&db.pool, exec_id).await
             && ctx.execution_process.run_reason == ExecutionProcessRunReason::CodingAgent
@@ -1310,7 +1317,32 @@ impl LocalContainerService {
         }
 
         if let Ok(ctx) = ExecutionProcess::load_context(&db.pool, exec_id).await {
-            if ctx.execution_process.run_reason == ExecutionProcessRunReason::CodingAgent {
+            if !maintenance
+                && ctx.execution_process.run_reason == ExecutionProcessRunReason::CodingAgent
+            {
+                let usage = self.msg_stores.try_read().ok().and_then(|stores| {
+                    stores.get(&exec_id).and_then(|store| {
+                        store.get_history().iter().rev().find_map(|msg| {
+                            if let LogMsg::JsonPatch(patch) = msg
+                                && let Some((_, entry)) = extract_normalized_entry_from_patch(patch)
+                                && let NormalizedEntryType::TokenUsageInfo(usage) = entry.entry_type
+                            {
+                                Some(usage)
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                });
+                if let Some(usage) = usage {
+                    self.llm_inspector.record_cli_usage(ctx.session.id, usage);
+                    if let Some(b) = self.llm_inspector.get_session_telemetry(ctx.session.id)
+                        && let Ok(data) = serde_json::to_string(&b)
+                    {
+                        let _ = Session::upsert_context_breakdown(&db.pool, ctx.session.id, &data)
+                            .await;
+                    }
+                }
                 services::services::browser_cdp::session::finish_preview(ctx.workspace.id).await;
             }
             let mut prune_dirs: Vec<PathBuf> = Vec::new();
@@ -1381,7 +1413,17 @@ impl LocalContainerService {
             // task finalize, unseen marking, analytics, and remote sync.
             // Completion status was already persisted above, and MsgStore/stream
             // teardown still happens below regardless.
-            if !ctx.workspace.ephemeral {
+            if maintenance
+                && ctx.execution_process.status == ExecutionProcessStatus::Completed
+                && let Some(msg) = container.queued_message_service.pop_front(ctx.session.id)
+                && let Err(err) = container.start_queued_follow_up(&ctx, &msg.data).await
+            {
+                tracing::warn!(%err,"Queued turn could not start after compact");
+                container
+                    .queued_message_service
+                    .enqueue_message(ctx.session.id, msg.data);
+            }
+            if !maintenance && !ctx.workspace.ephemeral {
                 // Update executor session summary if available
                 if let Err(e) = container.update_executor_session_summary(&exec_id).await {
                     tracing::warn!("Failed to update executor session summary: {}", e);
@@ -1502,14 +1544,18 @@ impl LocalContainerService {
                             } else {
                                 started_queued_follow_up = true;
                             }
-                        } else if !has_chained_follow_up
-                            && container.maybe_start_auto_compact(&ctx).await
-                        {
-                            started_queued_follow_up = true;
                         } else {
                             container.finalize_task(&ctx).await;
+                            if !has_chained_follow_up {
+                                container.maybe_start_auto_compact(&ctx).await;
+                            }
                         }
                     } else {
+                        if !container.queued_message_service.has_queued(ctx.session.id)
+                            && ctx.execution_process.status == ExecutionProcessStatus::Failed
+                        {
+                            container.maybe_start_auto_compact(&ctx).await;
+                        }
                         if container.queued_message_service.has_queued(ctx.session.id) {
                             tracing::info!(
                                 "Preserving queued messages for session {} after execution status {:?}",
@@ -2102,59 +2148,43 @@ impl LocalContainerService {
     }
 
     /// Start a follow-up execution from a queued message
-    async fn maybe_start_auto_compact(&self, ctx: &ExecutionContext) -> bool {
+    async fn maybe_start_auto_compact(&self, ctx: &ExecutionContext) {
         if matches!(ctx.execution_process.status, ExecutionProcessStatus::Killed)
             || !matches!(
                 ctx.execution_process.run_reason,
                 ExecutionProcessRunReason::CodingAgent
             )
         {
-            return false;
+            return;
         }
-        let Some(executor_config) =
-            ctx.execution_process
-                .executor_action()
-                .ok()
-                .and_then(|action| {
-                    let is_compact_prompt = match action.typ() {
-                        ExecutorActionType::CodingAgentInitialRequest(r) => {
-                            r.prompt.trim_start().starts_with("/compact")
-                        }
-                        ExecutorActionType::CodingAgentFollowUpRequest(r) => {
-                            r.prompt.trim_start().starts_with("/compact")
-                        }
-                        _ => false,
-                    };
-                    if is_compact_prompt {
-                        return None;
-                    }
-                    action.executor_config().cloned()
-                })
-        else {
-            return false;
+        use services::services::context_handoff as handoff;
+        let id = ctx.session.id;
+        let deferred = handoff::take_deferred(&self.db.pool, id)
+            .await
+            .unwrap_or_default();
+        let op = if deferred.is_some() {
+            "compact"
+        } else {
+            if !handoff::automatic(&self.db.pool, id).await.unwrap_or(false) {
+                return;
+            }
+            let Some(reason) = self.llm_inspector.take_auto_compact_reason(id) else {
+                return;
+            };
+            if ctx.execution_process.status == ExecutionProcessStatus::Failed && reason != "400" {
+                return;
+            }
+            "auto"
         };
-        let Some(reason) = self.llm_inspector.take_auto_compact_reason(ctx.session.id) else {
-            return false;
+        let options = handoff::Options {
+            focus: deferred.unwrap_or_default(),
+            revision: Some(ctx.execution_process.id),
+            ..Default::default()
         };
-
-        tracing::info!(
-            "Auto-compacting session {} (reason: {})",
-            ctx.session.id,
-            reason
-        );
-        let compact_data = DraftFollowUpData {
-            message: "/compact".to_string(),
-            executor_config,
-        };
-        if let Err(e) = self.start_queued_follow_up(ctx, &compact_data).await {
-            tracing::error!(
-                "Failed to start auto-compact follow-up for session {}: {}",
-                ctx.session.id,
-                e
-            );
-            return false;
+        if let Err(err) = handoff::apply(self, &ctx.session, op, options).await {
+            tracing::warn!(%err,"Could not compact session {id}");
         }
-        true
+        // Maintenance does not replace normal completion of the original turn.
     }
 
     async fn start_queued_follow_up(

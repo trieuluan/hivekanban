@@ -712,6 +712,12 @@ impl<C: ContainerService + Send + Sync + 'static> OrchestratorCompactor<C> {
             }
         };
 
+        if !super::context_handoff::automatic(pool, proc.session_id)
+            .await
+            .unwrap_or(false)
+        {
+            return;
+        }
         // A new execution id starts a fresh entry; old sessions' state is
         // dropped.
         self.state.retain(|id, _| *id == proc.id);

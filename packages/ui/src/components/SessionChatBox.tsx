@@ -218,6 +218,7 @@ interface SessionChatBoxProps<TExecutor extends string = string> {
   getActiveTurnPatchKey?: () => string | null;
   tokenUsageInfo?: ContextUsageInfo | null;
   supportsContextUsage?: boolean;
+  onContextAction?: (mode: "compact" | "handoff" | "history") => void;
   fallbackModel?: string | null;
   workspaceMcpControl?: ReactNode;
   isCompacting?: boolean;
@@ -312,6 +313,7 @@ export function SessionChatBox<TExecutor extends string = string>({
   getActiveTurnPatchKey,
   tokenUsageInfo,
   supportsContextUsage,
+  onContextAction,
   fallbackModel,
   workspaceMcpControl,
   isCompacting = false,
@@ -1015,12 +1017,12 @@ export function SessionChatBox<TExecutor extends string = string>({
             onOpenChange={setTodoPopupOpen}
             onOpenWorkbench={onOpenTodosWorkbench}
           />
-          {supportsContextUsage && (
+          {(supportsContextUsage || onContextAction) && (
             <ContextUsageGauge
               tokenUsageInfo={tokenUsageInfo}
               sessionId={selectedSessionId}
               fallbackModel={fallbackModel}
-              onCompact={() => editor.onChange("/compact")}
+              onCompact={onContextAction}
             />
           )}
           {workspaceMcpControl}

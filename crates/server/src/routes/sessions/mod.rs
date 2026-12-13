@@ -1,3 +1,4 @@
+mod context;
 pub mod queue;
 pub mod review;
 
@@ -177,6 +178,22 @@ pub async fn follow_up(
 ) -> Result<ResponseJson<ApiResponse<FollowUpResponse>>, ApiError> {
     let pool = &deployment.db().pool;
 
+    if payload.retry_process_id.is_none()
+        && let Some(focus) = services::services::context_handoff::slash(&payload.prompt)
+    {
+        let response = context::compact(&deployment, &session, focus).await?;
+        let execution_process = ExecutionProcess::find_by_session_id(pool, session.id, false)
+            .await?
+            .into_iter()
+            .rev()
+            .find(|e| e.run_reason == ExecutionProcessRunReason::CodingAgent)
+            .ok_or_else(|| ApiError::BadRequest("No previous turn".into()))?;
+        return Ok(Json(ApiResponse::success(FollowUpResponse {
+            execution_process,
+            queued: response["deferred"] == true,
+            delivered_to_live_session: false,
+        })));
+    }
     // Headless race guard: if a turn (such as Captain auto-tick) started just before
     // this follow-up arrived, enqueue it FIFO instead of failing with 409 Conflict.
     if payload.retry_process_id.is_none()
@@ -510,6 +527,7 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
     let session_id_router = Router::new()
         .route("/", get(get_session).put(update_session))
         .route("/executions", get(get_session_executions))
+        .route("/context", post(context::action))
         .route("/context-breakdown", get(get_session_context_breakdown))
         .route("/follow-up", post(follow_up))
         .route("/steer", post(queue::steer_session_direct))

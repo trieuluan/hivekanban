@@ -229,7 +229,33 @@ impl LlmInspector {
         self.overflow_sessions.insert(session_id, true);
     }
 
-    /// Returns `Some(reason)` when a 9router-backed session has hit >=85% of its
+    pub fn record_cli_usage(&self, id: Uuid, usage: executors::logs::TokenUsageInfo) {
+        if usage.model_context_window == 0 || usage.total_tokens == 0 {
+            return;
+        }
+        if self.telemetry.get(&id).is_some_and(|v| {
+            v.upstream.as_deref() == Some("9router") && v.model_context_window.is_some()
+        }) {
+            return;
+        }
+        self.telemetry.insert(
+            id,
+            ContextBreakdown {
+                source: "cli".into(),
+                categories: vec![],
+                payload_tokens: usage.total_tokens,
+                model: usage.model,
+                upstream: None,
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                cache_read_tokens: usage.cache_read_tokens,
+                cache_creation_tokens: usage.cache_creation_tokens,
+                model_context_window: Some(usage.model_context_window),
+            },
+        );
+    }
+
+    /// Returns `Some(reason)` when a measured session has hit >=85% of its
     /// effective context window or returned a 400 context-overflow error, subject to
     /// a 60s cooldown so auto-compact cannot loop.
     pub fn take_auto_compact_reason(&self, session_id: Uuid) -> Option<String> {
@@ -238,14 +264,14 @@ impl LlmInspector {
         {
             return None;
         }
-        let telemetry = self.telemetry.get(&session_id)?;
-        if telemetry.upstream.as_deref() != Some("9router") {
-            return None;
-        }
         if self.overflow_sessions.remove(&session_id).is_some() {
             self.last_auto_compact
                 .insert(session_id, std::time::Instant::now());
             return Some("400".to_string());
+        }
+        let telemetry = self.telemetry.get(&session_id)?;
+        if telemetry.source != "cli" && telemetry.upstream.as_deref() != Some("9router") {
+            return None;
         }
         let window = telemetry.model_context_window?;
         if window == 0 || telemetry.payload_tokens == 0 {

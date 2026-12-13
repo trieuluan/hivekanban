@@ -3,6 +3,7 @@ pub mod browser_cdp;
 pub mod captain;
 pub mod config;
 pub mod container;
+pub mod context_handoff;
 pub mod diff_stream;
 pub mod events;
 pub mod execution_process;

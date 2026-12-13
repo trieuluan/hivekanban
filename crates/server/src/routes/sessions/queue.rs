@@ -89,6 +89,12 @@ async fn queue_message(
     State(deployment): State<DeploymentImpl>,
     Json(payload): Json<QueueMessageRequest>,
 ) -> Result<ResponseJson<ApiResponse<QueueStatus>>, ApiError> {
+    if let Some(focus) = services::services::context_handoff::slash(&payload.message) {
+        super::context::compact(&deployment, &session, focus).await?;
+        return Ok(Json(ApiResponse::success(
+            deployment.queued_message_service().get_status(session.id),
+        )));
+    }
     let is_busy = has_active_session_execution(&deployment, session.id).await?;
     let has_prior_queue = deployment.queued_message_service().has_queued(session.id);
 
@@ -327,6 +333,11 @@ pub(super) async fn steer_session_direct(
     State(deployment): State<DeploymentImpl>,
     Json(payload): Json<QueueMessageRequest>,
 ) -> Result<ResponseJson<ApiResponse<SteerQueueResponse>>, ApiError> {
+    if services::services::context_handoff::slash(&payload.message).is_some() {
+        return Err(ApiError::BadRequest(
+            "Use context_compact instead of steering".into(),
+        ));
+    }
     let data = DraftFollowUpData {
         message: payload.message,
         executor_config: payload.executor_config,

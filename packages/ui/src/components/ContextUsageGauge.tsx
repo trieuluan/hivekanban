@@ -69,7 +69,7 @@ export interface ContextUsageGaugeProps {
   sessionId?: string | null;
   fallbackModel?: string | null;
   className?: string;
-  onCompact?: () => void;
+  onCompact?: (mode: 'compact' | 'handoff' | 'history') => void;
 }
 
 export function ContextUsageGauge({
@@ -85,7 +85,7 @@ export function ContextUsageGauge({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const [coords, setCoords] = useState<{ left: number; top: number } | null>(
-    null
+    null,
   );
 
   useEffect(() => {
@@ -97,7 +97,7 @@ export function ContextUsageGauge({
     const fetchBreakdown = async () => {
       try {
         const res = await fetch(
-          `/api/sessions/${encodeURIComponent(sessionId)}/context-breakdown`
+          `/api/sessions/${encodeURIComponent(sessionId)}/context-breakdown`,
         );
         if (!res.ok) return;
         const json = (await res.json()) as {
@@ -245,7 +245,7 @@ export function ContextUsageGauge({
       const width = 340;
       const left = Math.max(
         12,
-        Math.min(window.innerWidth - width - 12, rect.right - width)
+        Math.min(window.innerWidth - width - 12, rect.right - width),
       );
       const top = Math.max(12, rect.top - 8);
       setCoords({ left, top });
@@ -315,7 +315,7 @@ export function ContextUsageGauge({
             'inline-flex items-center gap-1 rounded border border-border/60 bg-secondary/60 px-1.5 py-0.5',
             'hover:bg-panel transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand',
             open && 'border-brand/50 bg-panel',
-            className
+            className,
           )}
           aria-expanded={open}
           aria-label={
@@ -352,12 +352,12 @@ export function ContextUsageGauge({
               strokeDashoffset={dashOffset}
               className={cn(
                 progressColor,
-                'transition-all duration-500 ease-out'
+                'transition-all duration-500 ease-out',
               )}
             />
           </svg>
           <span className="text-[11px] font-medium tabular-nums text-low">
-            {roundedPct}%
+            {status === 'empty' ? '—' : roundedPct + '%'}
           </span>
         </button>
       </Tooltip>
@@ -374,7 +374,8 @@ export function ContextUsageGauge({
               left: coords.left,
               top: coords.top,
               transform: 'translateY(-100%)',
-              width: 340,
+              width: 'min(340px, 94vw)',
+              maxHeight: Math.max(120, coords.top - 12),
             }}
             className="z-[10000] max-h-[80vh] overflow-y-auto space-y-3 rounded-xl border border-border bg-panel p-3.5 text-xs shadow-xl"
           >
@@ -421,7 +422,7 @@ export function ContextUsageGauge({
                     pct:
                       sessionIn + sessionOut > 0
                         ? Math.round(
-                            (sessionOut / (sessionIn + sessionOut)) * 100
+                            (sessionOut / (sessionIn + sessionOut)) * 100,
                           )
                         : 0,
                     color: '#fbbf24',
@@ -432,7 +433,7 @@ export function ContextUsageGauge({
                 <div>
                   <div className="text-2xs text-low">Context</div>
                   <div className="mt-0.5 text-sm font-semibold tabular-nums text-brand">
-                    {roundedPct}%
+                    {status === 'empty' ? '—' : roundedPct + '%'}
                   </div>
                   <div className="truncate text-2xs text-normal">
                     {formattedUsed} / {formattedTotal}
@@ -463,7 +464,8 @@ export function ContextUsageGauge({
                     : 'Bóc tách context'}
                 </span>
                 <span className="tabular-nums text-normal">
-                  {formattedUsed} / {formattedTotal} ({roundedPct}%)
+                  {formattedUsed} / {formattedTotal} (
+                  {status === 'empty' ? '—' : roundedPct + '%'})
                 </span>
               </div>
 
@@ -476,7 +478,7 @@ export function ContextUsageGauge({
                         key={cat.key}
                         className={cn(
                           cat.color,
-                          'h-full transition-all duration-300'
+                          'h-full transition-all duration-300',
                         )}
                         style={{ width: `${clamp(cat.pct, 0.5, 100)}%` }}
                         title={`${cat.label}: ${formatTokens(cat.tokens)}`}
@@ -578,21 +580,30 @@ export function ContextUsageGauge({
             </div>
 
             {onCompact && (
-              <div className="flex items-center justify-end border-t border-border/60 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpen(false);
-                    onCompact();
-                  }}
-                  className="rounded-md border border-brand/60 bg-brand/10 px-2.5 py-1 text-2xs font-medium text-brand transition-colors hover:bg-brand/20"
-                >
-                  /compact
-                </button>
+              <div className="grid gap-1 border-t border-border/60 pt-2">
+                {(
+                  [
+                    ['compact', 'Nén ngữ cảnh · /compact'],
+                    ['handoff', 'Thu gọn và chuyển agent →'],
+                    ['history', 'Lịch sử điểm lưu'],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      onCompact(mode);
+                    }}
+                    className="rounded-md px-2.5 py-1.5 text-left text-xs text-normal hover:bg-secondary hover:text-brand"
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
             )}
           </div>,
-          document.body
+          document.body,
         )}
     </>
   );

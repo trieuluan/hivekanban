@@ -1620,6 +1620,55 @@ pub trait ContainerService {
         executor_action: &ExecutorAction,
         run_reason: &ExecutionProcessRunReason,
     ) -> Result<ExecutionProcess, ContainerError> {
+        use super::context_handoff;
+        let _lock = if *run_reason == ExecutionProcessRunReason::CodingAgent {
+            Some(context_handoff::lock(session.id)?)
+        } else {
+            None
+        };
+        let seed = context_handoff::seed(&self.db().pool, session.id, executor_action).await?;
+        // Keep the actual user message in the timeline. Inject the checkpoint only at spawn.
+        let mut stored;
+        let mut launch = None;
+        let action = if let Some((_, seeded)) = &seed {
+            stored = seeded.clone();
+            if let ExecutorActionType::CodingAgentInitialRequest(r) = &mut stored.typ {
+                r.prompt = match executor_action.typ() {
+                    ExecutorActionType::CodingAgentInitialRequest(old) => old.prompt.clone(),
+                    ExecutorActionType::CodingAgentFollowUpRequest(old) => old.prompt.clone(),
+                    _ => unreachable!("only coding actions accept checkpoints"),
+                };
+            }
+            launch = Some(seeded);
+            &stored
+        } else {
+            executor_action
+        };
+        let execution = self
+            .start_execution_with_id(
+                workspace,
+                session,
+                action,
+                run_reason,
+                Uuid::new_v4(),
+                launch,
+            )
+            .await?;
+        if let Some((checkpoint, _)) = seed {
+            sqlx::query("UPDATE context_checkpoints SET consumed_by=? WHERE target=? AND consumed_by IS NULL AND rowid<=(SELECT rowid FROM context_checkpoints WHERE id=?)").bind(execution.id).bind(session.id).bind(checkpoint).execute(&self.db().pool).await?;
+        }
+        Ok(execution)
+    }
+
+    async fn start_execution_with_id(
+        &self,
+        workspace: &Workspace,
+        session: &Session,
+        executor_action: &ExecutorAction,
+        run_reason: &ExecutionProcessRunReason,
+        execution_id: Uuid,
+        launch: Option<&ExecutorAction>,
+    ) -> Result<ExecutionProcess, ContainerError> {
         // Create new execution process record
         // Capture current HEAD per repository as the "before" commit for this execution
         let repositories =
@@ -1659,7 +1708,7 @@ pub trait ContainerService {
         let execution_process = ExecutionProcess::create(
             &self.db().pool,
             &create_execution_process,
-            Uuid::new_v4(),
+            execution_id,
             &repo_states,
         )
         .await?;
@@ -1683,6 +1732,7 @@ pub trait ContainerService {
         // spawned below will repopulate it as the fresh execution reports
         // markers.
         if *run_reason == ExecutionProcessRunReason::CodingAgent
+            && !super::context_handoff::is_maintenance(&self.db().pool, execution_id).await?
             && let Err(e) =
                 Workspace::set_current_pipeline_stage(&self.db().pool, workspace.id, None).await
         {
@@ -1728,7 +1778,11 @@ pub trait ContainerService {
         }
 
         if let Err(start_error) = self
-            .start_execution_inner(workspace, &execution_process, executor_action)
+            .start_execution_inner(
+                workspace,
+                &execution_process,
+                launch.unwrap_or(executor_action),
+            )
             .await
         {
             self.msg_stores()

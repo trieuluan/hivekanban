@@ -104,7 +104,7 @@ export function useSlashCommands(
     opts
   );
 
-  const discovered = options?.slash_commands ?? [];
+  const discovered = options?.slash_commands;
   const commands = useMemo(
     () => [
       {
@@ -114,9 +114,23 @@ export function useSlashCommands(
             'Synthesize & save a project memory rule from conversation context (guided by your optional note)',
         }),
       },
-      ...discovered.filter((cmd) => cmd.name.toLowerCase() !== 'learn'),
+      ...(opts?.sessionId
+        ? [
+            {
+              name: 'compact',
+              description: t('typeahead.compactDescription', {
+                defaultValue:
+                  'Compress session context, optionally focusing on a topic',
+              }),
+            },
+          ]
+        : []),
+      ...(discovered ?? []).filter((cmd) => {
+        const name = cmd.name.toLowerCase();
+        return name !== 'learn' && !(opts?.sessionId && name === 'compact');
+      }),
     ],
-    [discovered, t]
+    [discovered, opts?.sessionId, t]
   );
 
   return {
