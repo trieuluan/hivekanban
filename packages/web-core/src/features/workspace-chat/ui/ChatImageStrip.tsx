@@ -1,10 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
-import { Loader2, X } from 'lucide-react';
+import { ChevronDown, Loader2, X, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ImagePreviewDialog } from '@/shared/dialogs/wysiwyg/ImagePreviewDialog';
 import { openInWorkbench } from '@/shared/stores/useWorkbenchInspectorStore';
 import type { LocalAttachmentMetadata } from '@vibe/ui/components/WorkspaceContext';
 import { isImageAttachment } from '@vibe/ui/lib/is-image-attachment';
+
+import type { BaseCodingAgent } from 'shared/types';
+import { imageDelivery } from './imageDelivery';
 
 export interface ExtractedChatImage {
   raw: string;
@@ -13,7 +16,7 @@ export interface ExtractedChatImage {
 }
 
 const IMAGE_MARKDOWN_RE =
-  /!\[([^\]]*)\]\((\/api\/attachments\/[^)\s]+|\.vibe-attachments\/[^)\s]+)\)/g;
+  /!\[((?:\\.|[^\]\\\r\n])*)\]\((\/api\/attachments\/[^)\s]+|\.vibe-attachments\/[^)\s]+)\)/g;
 
 export function splitChatImageAttachments(markdown: string): {
   images: ExtractedChatImage[];
@@ -153,6 +156,8 @@ function ChatImageThumb({
 }
 
 export function ChatImageStrip({
+  executor,
+  markdown,
   images,
   localAttachments,
   workspaceId,
@@ -160,6 +165,8 @@ export function ChatImageStrip({
   disabled,
   onRemove,
 }: {
+  executor: BaseCodingAgent | null;
+  markdown: string;
   images: ExtractedChatImage[];
   localAttachments?: LocalAttachmentMetadata[];
   workspaceId?: string;
@@ -167,20 +174,61 @@ export function ChatImageStrip({
   disabled?: boolean;
   onRemove: (index: number) => void;
 }) {
+  const { t } = useTranslation('common');
   if (images.length === 0) return null;
+  const delivery = imageDelivery(executor, markdown, images, localAttachments);
+  const warnings = delivery.mode === 'native' ? delivery.warnings : [];
+  const label = {
+    native: t('kanban.imageNative'),
+    tool: t('kanban.imageTool'),
+    links: t('kanban.imageLinks'),
+    unknown: t('kanban.imageUnknown'),
+  }[delivery.mode];
   return (
-    <div className="mb-1.5 flex items-center gap-2 overflow-x-auto border-b border-border/50 pb-2">
-      {images.map((img, idx) => (
-        <ChatImageThumb
-          key={`${img.src}-${idx}`}
-          image={img}
-          localAttachments={localAttachments}
-          workspaceId={workspaceId}
-          sessionId={sessionId}
-          disabled={disabled}
-          onRemove={() => onRemove(idx)}
-        />
-      ))}
+    <div className="mb-1.5 min-w-0 border-b border-border/50 pb-2">
+      <div className="flex items-center gap-2 overflow-x-auto">
+        {images.map((img, idx) => (
+          <ChatImageThumb
+            key={`${img.src}-${idx}`}
+            image={img}
+            localAttachments={localAttachments}
+            workspaceId={workspaceId}
+            sessionId={sessionId}
+            disabled={disabled}
+            onRemove={() => onRemove(idx)}
+          />
+        ))}
+      </div>
+      <details className="group/delivery mt-1.5 text-base text-low">
+        <summary className="flex cursor-pointer list-none flex-wrap items-center gap-1 rounded focus-visible:ring-1 focus-visible:ring-brand hover:text-high [&::-webkit-details-marker]:hidden">
+          <span role="status">
+            {t('kanban.imageCount', { count: delivery.count })} · {label}
+          </span>
+          {warnings.length > 0 && (
+            <span className="inline-flex items-center gap-1 text-brand">
+              <TriangleAlert size={13} aria-hidden />
+              {t('kanban.imageWarning', { count: warnings.length })}
+            </span>
+          )}
+          <ChevronDown
+            size={13}
+            aria-hidden
+            className="group-open/delivery:rotate-180"
+          />
+        </summary>
+        <div className="mt-1 max-h-24 overflow-y-auto text-normal [overflow-wrap:anywhere]">
+          {delivery.mode === 'native'
+            ? t('kanban.imageNativeHelp')
+            : delivery.mode === 'tool'
+              ? t('kanban.imageToolHelp')
+              : t('kanban.imageLinksHelp')}
+          {warnings.length > 0 && (
+            <p className="text-brand">
+              {t('kanban.imageWarningHelp', { files: warnings.join(', ') })}
+            </p>
+          )}
+        </div>
+      </details>
     </div>
   );
 }

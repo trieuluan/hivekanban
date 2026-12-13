@@ -1975,6 +1975,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         <div className="flex flex-col">
           <ChatImageStrip
             images={images}
+            executor={executor}
+            markdown={value}
             localAttachments={localAttachments}
             workspaceId={workspaceId}
             sessionId={sessionId}
