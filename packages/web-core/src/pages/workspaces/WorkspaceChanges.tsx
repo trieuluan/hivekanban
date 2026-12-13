@@ -1,3 +1,4 @@
+import { VerificationActivity } from '@/shared/dialogs/Verification';
 import { WorkspaceActivityProvider } from './WorkspaceActivity';
 import { useQuery } from '@tanstack/react-query';
 import { useBranchStatus } from '@/shared/hooks/useBranchStatus';
@@ -269,6 +270,13 @@ function ChangesProvider({ workspace, repos, children }: Required<Props>) {
           : 'w-[304px] max-w-[calc(100vw-24px)] max-h-[min(640px,var(--radix-popover-content-available-height))]'
       )}
     >
+      {linkedIssue?.project_id && (
+        <VerificationActivity
+          key={workspace.id}
+          projectId={linkedIssue.project_id}
+          workspaceId={workspace.id}
+        />
+      )}
       {hasGit && (
         <>
           <div className="flex items-center justify-between gap-2 px-1.5 pb-1.5">

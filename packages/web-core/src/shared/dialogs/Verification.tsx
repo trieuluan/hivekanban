@@ -1,0 +1,304 @@
+import { useState } from 'react';
+import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
+import { ShieldCheckIcon, GearIcon } from '@phosphor-icons/react';
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogDescription,
+} from '@vibe/ui/components/KeyboardDialog';
+import { Button } from '@vibe/ui/components/Button';
+import { makeLocalApiRequest } from '@/shared/lib/localApiTransport';
+
+const commands = {
+  rust: 'Rust · cargo check',
+  web: 'Web · pnpm check',
+  python: 'Python · python3 -m pytest -q',
+};
+type Check = keyof typeof commands;
+type Config = {
+  enabled: boolean;
+  seconds: number;
+  retries: number;
+  checks: Check[];
+};
+const labels = {
+  running: 'Đang kiểm tra',
+  passed: 'Đạt',
+  failed: 'Thất bại',
+  blocked: 'Bị chặn',
+  skipped: 'Không có tệp phù hợp',
+};
+type State = keyof typeof labels;
+type Report = {
+  state: State;
+  attempt: number;
+  revision: string[];
+  note: string;
+  checks: { command: string; state: State; log: string }[];
+};
+
+async function request<T>(url: string, config?: Config): Promise<T> {
+  const response = await makeLocalApiRequest(
+    url,
+    config
+      ? {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(config),
+        }
+      : {}
+  );
+  if (!response.ok) throw new Error('Không thể cập nhật xác minh');
+  return response.json();
+}
+
+function useConfig(projectId: string) {
+  return useQuery({
+    queryKey: ['verification', projectId],
+    queryFn: () => request<Config>(`/v1/projects/${projectId}/verification`),
+    staleTime: 30000,
+  });
+}
+
+export function VerificationSettings({
+  projectId,
+  compact = false,
+}: {
+  projectId: string;
+  compact?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const { data, isError } = useConfig(projectId);
+  const [edited, setDraft] = useState<Config>();
+  const draft = edited ?? data;
+  const client = useQueryClient();
+  const save = useMutation({
+    mutationFn: (config: Config) =>
+      request<Config>(`/v1/projects/${projectId}/verification`, config),
+    onSuccess: (saved) => {
+      client.setQueryData(['verification', projectId], saved);
+      setOpen(false);
+    },
+  });
+  return (
+    <>
+      <button
+        type="button"
+        title="Hooks & Xác minh"
+        aria-label="Hooks & Xác minh"
+        className="inline-flex items-center gap-1.5 text-low hover:text-high"
+        onClick={() => {
+          setDraft(undefined);
+          save.reset();
+          setOpen(true);
+        }}
+      >
+        <GearIcon size={15} />
+        {!compact && `Hooks & Xác minh · ${data?.enabled ? 'Bật' : 'Tắt'}`}
+      </button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogTitle>Hooks & Xác minh</DialogTitle>
+          <DialogDescription>
+            Trước khi chuyển sang Review hoặc Done, Crew kiểm tra các tệp đã đổi
+            so với nhánh đích. Chỉ bật cho dự án tin cậy vì script và mã kiểm
+            thử chạy trên máy này.
+          </DialogDescription>
+          {!draft ? (
+            <p>{isError ? 'Không tải được cấu hình' : 'Đang tải…'}</p>
+          ) : (
+            <>
+              <label className="flex items-center gap-2 font-medium">
+                <input
+                  type="checkbox"
+                  checked={draft.enabled}
+                  onChange={(e) =>
+                    setDraft({ ...draft, enabled: e.target.checked })
+                  }
+                />
+                Bật xác minh cho dự án
+              </label>
+              <div className="rounded-lg border border-border p-3 space-y-2">
+                {(Object.keys(commands) as Check[]).map((k) => (
+                  <label
+                    key={k}
+                    className="flex items-center gap-2 font-mono text-sm"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={draft.checks.includes(k)}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          checks: e.target.checked
+                            ? [...draft.checks, k]
+                            : draft.checks.filter((x) => x !== k),
+                        })
+                      }
+                    />
+                    {commands[k]}
+                  </label>
+                ))}
+              </div>
+              <div className="flex items-center justify-between">
+                <label>
+                  Giây mỗi lệnh{' '}
+                  <input
+                    className="w-20 rounded border border-border bg-panel p-1"
+                    type="number"
+                    min="5"
+                    max="600"
+                    value={draft.seconds}
+                    onChange={(e) =>
+                      setDraft({ ...draft, seconds: Number(e.target.value) })
+                    }
+                  />
+                </label>
+                <label>
+                  Tự sửa{' '}
+                  <select
+                    className="rounded border border-border bg-panel p-1"
+                    value={draft.retries}
+                    onChange={(e) =>
+                      setDraft({ ...draft, retries: Number(e.target.value) })
+                    }
+                  >
+                    {[0, 1, 2].map((i) => (
+                      <option key={i} value={i}>
+                        {i ? i + ' lần' : 'Tắt'}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <p className="text-xs text-low">
+                Khi tự sửa, agent nhận tối đa 8 KB log lỗi đã lọc. Dừng nếu lỗi
+                lặp lại, code không đổi hoặc thiếu môi trường.
+              </p>
+              {save.isError && <p role="alert">Không lưu được cấu hình.</p>}
+              <Button
+                disabled={
+                  save.isPending ||
+                  !Number.isInteger(draft.seconds) ||
+                  draft.seconds < 5 ||
+                  draft.seconds > 600 ||
+                  (draft.enabled && !draft.checks.length)
+                }
+                onClick={() => save.mutate(draft)}
+              >
+                Lưu cấu hình
+              </Button>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+function Badge({ state }: { state: State }) {
+  return (
+    <span
+      className={
+        state === 'passed'
+          ? 'text-success'
+          : state === 'failed' || state === 'blocked'
+            ? 'text-error'
+            : 'text-brand'
+      }
+    >
+      {labels[state]}
+    </span>
+  );
+}
+export function VerificationActivity({
+  workspaceId,
+  projectId,
+}: {
+  workspaceId: string;
+  projectId: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const config = useConfig(projectId);
+  const reports = useQuery({
+    queryKey: ['verification-history', workspaceId],
+    queryFn: () =>
+      request<Report[]>(`/v1/workspaces/${workspaceId}/verification`),
+    enabled: !!config.data?.enabled,
+    refetchInterval: (q) =>
+      q.state.data?.[0]?.state === 'running' ? 1500 : 10000,
+  });
+  const latest = reports.data?.[0];
+  if (!config.data?.enabled || !latest) return null;
+  return (
+    <section className="mb-2.5 space-y-1.5 border-b border-border pb-2.5 px-1">
+      <div className="flex items-center gap-1.5">
+        <ShieldCheckIcon size={15} className="text-brand" />
+        <span className="font-medium mr-auto">Xác minh</span>
+        <button
+          type="button"
+          className="text-low hover:text-high"
+          onClick={() => setOpen(true)}
+        >
+          Báo cáo ↗
+        </button>
+        <VerificationSettings projectId={projectId} compact />
+      </div>
+      <div className="rounded-lg bg-panel p-2 space-y-1">
+        <div className="flex justify-between">
+          <Badge state={latest.state} />
+          <span className="text-low">Lần {latest.attempt + 1}</span>
+        </div>
+        {latest.checks.map((s) => (
+          <div key={s.command} className="flex items-center gap-2">
+            <span className="truncate font-mono mr-auto" title={s.command}>
+              {s.command}
+            </span>
+            <Badge state={s.state} />
+          </div>
+        ))}
+      </div>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogTitle>Báo cáo xác minh</DialogTitle>
+          <DialogDescription>
+            5 lượt gần nhất của workspace, từ mới đến cũ
+          </DialogDescription>
+          <div className="space-y-3 max-h-[60vh] overflow-auto">
+            {reports.data?.map((r, i) => (
+              <article
+                key={i}
+                className="rounded-lg border border-border p-3 space-y-2"
+              >
+                <div className="flex gap-2 items-center font-medium">
+                  <Badge state={r.state} /> ·{' '}
+                  {r.attempt ? 'Tự sửa lần ' + r.attempt : 'Lượt ban đầu'}{' '}
+                  <span className="ml-auto text-low font-mono text-xs">
+                    {r.revision
+                      .map((x) => x.split(' ')[1]?.slice(0, 8))
+                      .join(' · ')}
+                  </span>
+                </div>
+                {r.note && <p className="text-sm text-low">{r.note}</p>}
+                {r.checks.map((s) => (
+                  <details
+                    key={s.command}
+                    open={i === 0 && s.state === 'failed'}
+                  >
+                    <summary className="cursor-pointer font-mono text-sm">
+                      {s.command} · <Badge state={s.state} />
+                    </summary>
+                    <pre className="text-xs whitespace-pre-wrap break-all bg-panel rounded p-2 max-h-56 overflow-auto">
+                      {s.log || 'Không có log'}
+                    </pre>
+                  </details>
+                ))}
+              </article>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+    </section>
+  );
+}

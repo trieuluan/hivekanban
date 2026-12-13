@@ -25,3 +25,4 @@ pub mod queued_message;
 pub mod recurrent;
 pub mod repo;
 pub mod speckit;
+pub mod verification;

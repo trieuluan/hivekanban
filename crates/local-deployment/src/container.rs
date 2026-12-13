@@ -1248,6 +1248,60 @@ impl LocalContainerService {
         cleanup_crew_temp(exec_id).await;
         executors::plugins::cleanup_run_skills(&utils::assets::asset_dir(), &exec_id.to_string());
 
+        use services::services::verification;
+        let mut status = status;
+        let mut exit_code = exit_code;
+        let mut verified_commit = None;
+        let mut repair = None;
+        // Keep the execution running (and stoppable) until verification ends.
+        if status == ExecutionProcessStatus::Completed
+            && exit_code == Some(0)
+            && let Ok(ctx) = ExecutionProcess::load_context(&db.pool, exec_id).await
+            && ctx.execution_process.run_reason == ExecutionProcessRunReason::CodingAgent
+            && ctx.execution_process.status == ExecutionProcessStatus::Running
+            && !self
+                .queued_message_service
+                .is_interrupt_steering(ctx.session.id)
+            && !self.queued_message_service.has_queued(ctx.session.id)
+            && let Ok(Some(config)) = verification::active(&db.pool, &ctx).await
+        {
+            let action = ctx.execution_process.executor_action().ok();
+            // A CLI without a resumable session falls back to an initial request.
+            let is_retry = action.as_ref().is_some_and(|a| match a.typ() {
+                ExecutorActionType::CodingAgentFollowUpRequest(r) => {
+                    r.prompt.starts_with(verification::FIX_PREFIX)
+                }
+                ExecutorActionType::CodingAgentInitialRequest(r) => {
+                    r.prompt.starts_with(verification::FIX_PREFIX)
+                }
+                _ => false,
+            });
+            verified_commit = Some(self.try_commit_changes(&ctx).await.unwrap_or(false));
+            let (passed, fix) = verification::verify(&db.pool, &ctx, &config, is_retry)
+                .await
+                .unwrap_or_else(|err| {
+                    tracing::error!(%err,"Crew verification failed");
+                    (false, None)
+                });
+            if !passed && !self.queued_message_service.has_queued(ctx.session.id) {
+                status = ExecutionProcessStatus::Failed;
+                exit_code = Some(1);
+                if let Some(message) = fix
+                    && !matches!(
+                        action.as_ref().map(|a| a.typ()),
+                        Some(ExecutorActionType::ReviewRequest(_))
+                    )
+                    && let Some(executor_config) = action.and_then(|a| a.executor_config().cloned())
+                    && verification::active(&db.pool, &ctx).await.ok().flatten() == Some(config)
+                {
+                    repair = Some(DraftFollowUpData {
+                        message,
+                        executor_config,
+                    });
+                }
+            }
+        }
+
         if !ExecutionProcess::was_stopped(&db.pool, exec_id).await
             && let Err(e) =
                 ExecutionProcess::update_completion(&db.pool, exec_id, status, exit_code).await
@@ -1354,12 +1408,16 @@ impl LocalContainerService {
 
                 if !is_interrupt_steering && (success || cleanup_done) {
                     // Commit changes (if any) and get feedback about whether changes were made
-                    let changes_committed = match container.try_commit_changes(&ctx).await {
-                        Ok(committed) => committed,
-                        Err(e) => {
-                            tracing::error!("Failed to commit changes after execution: {}", e);
-                            // Treat commit failures as if changes were made to be safe
-                            true
+                    let changes_committed = if let Some(committed) = verified_commit {
+                        committed
+                    } else {
+                        match container.try_commit_changes(&ctx).await {
+                            Ok(committed) => committed,
+                            Err(e) => {
+                                tracing::error!("Failed to commit changes after execution: {}", e);
+                                // Treat commit failures as if changes were made to be safe
+                                true
+                            }
                         }
                     };
 
@@ -1412,7 +1470,18 @@ impl LocalContainerService {
                         ExecutionProcessStatus::Failed | ExecutionProcessStatus::Killed
                     );
 
-                    if should_execute_queued {
+                    if let Some(data) = repair
+                        && ctx.execution_process.status == ExecutionProcessStatus::Failed
+                        && !container.queued_message_service.has_queued(ctx.session.id)
+                    {
+                        match container.start_queued_follow_up(&ctx, &data).await {
+                            Ok(_) => started_queued_follow_up = true,
+                            Err(err) => {
+                                tracing::warn!(%err,"Could not start verification repair");
+                                container.finalize_task(&ctx).await;
+                            }
+                        }
+                    } else if should_execute_queued {
                         if let Some(queued_msg) =
                             container.queued_message_service.pop_front(ctx.session.id)
                         {

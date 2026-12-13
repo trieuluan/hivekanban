@@ -38,6 +38,7 @@ use deployment::Deployment;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use services::services::container::ContainerService;
+use services::services::verification;
 use sqlx::SqlitePool;
 use std::time::SystemTime;
 use uuid::Uuid;
@@ -1064,6 +1065,9 @@ pub(crate) async fn merge_and_update_issue(
     if let Some(target_status_id) = req.status_id {
         validate_status_belongs_to_project(pool, existing.project_id, target_status_id).await?;
         if target_status_id != existing.status_id {
+            verification::guard(pool, existing.project_id, id, target_status_id)
+                .await
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             validate_sub_issues_closed_for_terminal(pool, id, target_status_id).await?;
         }
     }
@@ -1408,8 +1412,45 @@ async fn delete_issue_tag(
     Ok(deleted())
 }
 
+async fn verification_settings(
+    State(d): State<DeploymentImpl>,
+    Path(id): Path<Uuid>,
+) -> Result<ResponseJson<verification::Config>, ApiError> {
+    verification::settings(&d.db().pool, id)
+        .await
+        .map(ResponseJson)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))
+}
+async fn configure_verification(
+    State(d): State<DeploymentImpl>,
+    Path(id): Path<Uuid>,
+    ResponseJson(c): ResponseJson<verification::Config>,
+) -> Result<ResponseJson<verification::Config>, ApiError> {
+    verification::save(&d.db().pool, id, &c)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(c))
+}
+async fn verification_history(
+    State(d): State<DeploymentImpl>,
+    Path(id): Path<Uuid>,
+) -> Result<ResponseJson<Vec<Value>>, ApiError> {
+    verification::history(&d.db().pool, id)
+        .await
+        .map(ResponseJson)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))
+}
+
 pub fn router() -> Router<DeploymentImpl> {
     Router::new()
+        .route(
+            "/v1/projects/{id}/verification",
+            get(verification_settings).put(configure_verification),
+        )
+        .route(
+            "/v1/workspaces/{id}/verification",
+            get(verification_history),
+        )
         .route("/v1/fallback/projects", get(fb_projects))
         .route(
             "/v1/projects/{id}/repos",

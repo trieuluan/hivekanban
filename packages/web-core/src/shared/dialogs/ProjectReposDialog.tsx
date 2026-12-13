@@ -1,8 +1,13 @@
+import { VerificationSettings } from './Verification';
 import { useCallback, useEffect, useState } from 'react';
 import { create, useModal } from '@ebay/nice-modal-react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
-import { FolderOpenIcon, FolderPlusIcon, GitBranchIcon } from '@phosphor-icons/react';
+import {
+  FolderOpenIcon,
+  FolderPlusIcon,
+  GitBranchIcon,
+} from '@phosphor-icons/react';
 import type { Repo } from 'shared/types';
 import { Button } from '@vibe/ui/components/Button';
 import {
@@ -87,14 +92,15 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
                 prevBranch &&
                 isDirectFolderBranch(prevBranch)
                   ? repo.default_target_branch || 'main'
-                  : prevBranch ?? repo.default_target_branch ?? 'main';
+                  : (prevBranch ?? repo.default_target_branch ?? 'main');
               return {
                 repo_id: id,
                 target_branch: targetBranch,
               };
             })
-            .filter((item): item is { repo_id: string; target_branch: string } =>
-              Boolean(item)
+            .filter(
+              (item): item is { repo_id: string; target_branch: string } =>
+                Boolean(item)
             );
           await saveProjectRepoDefaults(projectId, nextDefaults);
         } catch (err) {
@@ -169,7 +175,7 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
           path: inspected.path,
           mode: inspected.is_git_repo ? 'git' : 'direct',
           default_target_branch: inspected.is_git_repo
-            ? inspected.default_branch ?? 'main'
+            ? (inspected.default_branch ?? 'main')
             : DIRECT_FOLDER_BRANCH,
         });
         await linkNewlyAddedRepo(registered);
@@ -262,6 +268,7 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
               )}
             </DialogDescription>
           </DialogHeader>
+          <VerificationSettings projectId={projectId} />
 
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -335,12 +342,18 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
                           </span>
                           {direct ? (
                             <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-                              <FolderOpenIcon className="size-2.5" weight="bold" />
+                              <FolderOpenIcon
+                                className="size-2.5"
+                                weight="bold"
+                              />
                               <span>Trực tiếp</span>
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                              <GitBranchIcon className="size-2.5" weight="bold" />
+                              <GitBranchIcon
+                                className="size-2.5"
+                                weight="bold"
+                              />
                               <span>{repo.default_target_branch || 'Git'}</span>
                             </span>
                           )}
