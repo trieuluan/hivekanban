@@ -528,6 +528,8 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
         .route("/", get(get_session).put(update_session))
         .route("/executions", get(get_session_executions))
         .route("/context", post(context::action))
+        .route("/remediation/delta", post(context::delta))
+        .route("/remediation", post(context::report).put(context::decide))
         .route("/context-breakdown", get(get_session_context_breakdown))
         .route("/follow-up", post(follow_up))
         .route("/steer", post(queue::steer_session_direct))

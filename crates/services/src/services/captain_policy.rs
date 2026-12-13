@@ -8,6 +8,8 @@ use uuid::Uuid;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
+    #[serde(default)]
+    pub remediation: super::remediation::Settings,
     pub enabled: bool,
     pub design: Option<String>,
     pub implementation: Option<String>,
@@ -24,6 +26,7 @@ pub struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
+            remediation: Default::default(),
             enabled: true,
             design: Some("ANTIGRAVITY".into()),
             implementation: Some("CODEX".into()),
@@ -45,6 +48,7 @@ fn path() -> PathBuf {
 
 impl Policy {
     fn validate(&self) -> Result<()> {
+        self.remediation.validate()?;
         ensure!(
             (70..=95).contains(&self.threshold),
             "Threshold must be 70–95%"
@@ -90,6 +94,7 @@ impl Policy {
         let mut out = String::from(
             "\n\n## Adaptive orchestration (replaces previous adaptive instructions)\n",
         );
+        out.push_str(&self.remediation.instructions());
         if !self.enabled {
             out.push_str("Adaptive routing is off. Use ordinary board dispatch. Do not autonomously switch executors or pre-compact.");
             return out;

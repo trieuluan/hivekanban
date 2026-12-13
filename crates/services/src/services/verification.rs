@@ -500,6 +500,43 @@ pub async fn verify(
         }
     }
     let mut fix = retry(&r, previous.as_ref(), c.retries);
+    let settings = super::captain_policy::Policy::current().remediation;
+    if settings.enabled
+        && let Some((issue, _)) =
+            db::models::issue_workspace::IssueWorkspace::find_issue_and_project_by_workspace(
+                pool,
+                ctx.workspace.id,
+            )
+            .await?
+    {
+        if r.state == "passed" {
+            sqlx::query("UPDATE remediation_findings SET kind='PASS',version=version+1 WHERE issue=? AND code='verification-gate' AND kind='FIXABLE_BUG' AND paused=0").bind(issue).execute(pool).await?;
+        } else if fix.is_some() && sqlx::query_scalar::<_,bool>(
+            "SELECT EXISTS(SELECT 1 FROM remediation_findings WHERE issue=? AND code!='verification-gate' AND kind!='PASS')"
+        ).bind(issue).fetch_one(pool).await? {
+            // A gate retry must never consume another finding's budget or owner grant.
+            fix = None;
+        } else if let Some(msg) = &fix {
+            let report = super::remediation::Report {
+                code: "verification-gate".into(),
+                kind: "FIXABLE_BUG".into(),
+                evidence: msg.chars().take(650).collect(),
+                baseline: r
+                    .revision
+                    .first()
+                    .and_then(|s| s.split_whitespace().nth(1))
+                    .unwrap_or_default()
+                    .to_string(),
+            };
+            if super::remediation::report(pool, ctx.workspace.id, report)
+                .await
+                .is_err()
+                || settings.fixes == 0
+            {
+                fix = None
+            }
+        }
+    }
     if c.browser
         && let Some(prompt) = fix.as_mut()
     {
@@ -520,16 +557,17 @@ fn gated(name: &str, terminal: bool) -> bool {
             || name.to_lowercase().contains("duyệt"))
 }
 pub async fn guard(pool: &SqlitePool, project: Uuid, issue: Uuid, target: Uuid) -> Result<()> {
-    let c = hooks::effective(settings(pool, project).await?).await?;
-    if !c.enabled || (c.checks.is_empty() && !c.browser) {
-        return Ok(());
-    }
     let (name, terminal): (String, bool) =
         sqlx::query_as("SELECT name,is_terminal FROM project_statuses WHERE id=?")
             .bind(target)
             .fetch_one(pool)
             .await?;
     if !gated(&name, terminal) {
+        return Ok(());
+    }
+    super::remediation::guard(pool, issue).await?;
+    let c = hooks::effective(settings(pool, project).await?).await?;
+    if !c.enabled || (c.checks.is_empty() && !c.browser) {
         return Ok(());
     }
     type Latest = (Uuid, String, Option<String>, Option<String>);

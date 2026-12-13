@@ -1,3 +1,4 @@
+import { RemediationActivity } from './RemediationActivity';
 import { useQuery } from '@tanstack/react-query';
 import {
   contextStatus,
@@ -170,7 +171,7 @@ function Tracker({
             ' · '
           )
         : null;
-  if (!slot || (!rows.length && !note)) return null;
+  if (!slot || (!rows.length && !note && !context?.remediation)) return null;
   return createPortal(
     <section aria-label="Activity">
       <button
@@ -179,9 +180,21 @@ function Tracker({
         aria-expanded={!collapsed}
         onClick={() => setCollapsed(!collapsed)}
       >
-        Activity <span className="mr-auto">{rows.length + (note ? 1 : 0)}</span>
+        Activity{' '}
+        <span className="mr-auto">
+          {rows.length + (note ? 1 : 0) + (context?.remediation ? 1 : 0)}
+        </span>
         {collapsed ? <CaretRightIcon /> : <CaretDownIcon />}
       </button>
+      {context?.remediation &&
+        sessionId &&
+        (!collapsed || context.remediation.items.some((f) => f.waiting)) && (
+          <RemediationActivity
+            key={sessionId}
+            id={sessionId}
+            state={context.remediation}
+          />
+        )}
       {!collapsed && (
         <>
           {note && (

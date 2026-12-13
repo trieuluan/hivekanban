@@ -4939,6 +4939,14 @@ impl ContainerService for LocalContainerService {
         execution_process: &ExecutionProcess,
         text: &str,
     ) -> Result<(), ContainerError> {
+        if services::services::remediation::live_blocked(
+            &self.db.pool,
+            execution_process.session_id,
+        )
+        .await?
+        {
+            return Err(ContainerError::RemediationHold);
+        }
         // Confirm this is an interactive execution (ignore the config payload).
         Self::interactive_config_of(execution_process)?;
         let tmux_session = interactive::tmux_session_name(execution_process.id);
@@ -4958,6 +4966,14 @@ impl ContainerService for LocalContainerService {
         execution_process: &ExecutionProcess,
         text: &str,
     ) -> Result<(), ContainerError> {
+        if services::services::remediation::live_blocked(
+            &self.db.pool,
+            execution_process.session_id,
+        )
+        .await?
+        {
+            return Err(ContainerError::RemediationHold);
+        }
         // Confirm this is an interactive execution (ignore the config payload).
         Self::interactive_config_of(execution_process)?;
         let tmux_session = interactive::tmux_session_name(execution_process.id);
@@ -4986,6 +5002,14 @@ impl ContainerService for LocalContainerService {
         execution_process: &ExecutionProcess,
         prompt: &str,
     ) -> Result<LiveSteerAttempt, ContainerError> {
+        if services::services::remediation::live_blocked(
+            &self.db.pool,
+            execution_process.session_id,
+        )
+        .await?
+        {
+            return Err(ContainerError::RemediationHold);
+        }
         let handle = self
             .steer_handles
             .read()

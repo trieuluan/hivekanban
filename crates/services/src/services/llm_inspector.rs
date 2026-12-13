@@ -22,6 +22,7 @@ pub struct ResponseUsageSnapshot {
     pub cache_read_tokens: u32,
     pub cache_creation_tokens: u32,
     pub has_usage: bool,
+    pub cost_usd: Option<f64>,
 }
 
 /// Stateful incremental extractor for SSE / JSON responses across Anthropic,
@@ -66,6 +67,15 @@ impl SseUsageExtractor {
     }
 
     fn extract_from_json(&mut self, val: &Value) {
+        if let Some(cost) = val
+            .pointer("/usage/cost_usd")
+            .or_else(|| val.get("cost_usd"))
+            .or_else(|| val.pointer("/response/usage/cost_usd"))
+            .and_then(Value::as_f64)
+            .filter(|n| *n >= 0.0)
+        {
+            self.snapshot.cost_usd = Some(cost);
+        }
         // Model name (top-level, message.model, response.model, or modelVersion)
         if self.snapshot.model.is_none() {
             let model = val

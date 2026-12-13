@@ -138,6 +138,7 @@ impl From<ContainerError> for ApiError {
             ContainerError::ExecutionProcess(e) => ApiError::ExecutionProcess(e),
             ContainerError::ExecutorError(e) => ApiError::Executor(e),
             ContainerError::Worktree(e) => e.into(),
+            ContainerError::RemediationHold => ApiError::Conflict(err.to_string()),
             ContainerError::NotInteractive => ApiError::BadRequest(
                 "This execution is not an interactive (headed) session".to_string(),
             ),

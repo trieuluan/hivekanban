@@ -123,3 +123,41 @@ pub(super) async fn action(
     };
     Ok(ResponseJson(ApiResponse::success(result)))
 }
+
+use services::services::remediation;
+pub(super) async fn report(
+    State(deployment): State<DeploymentImpl>,
+    Extension(session): Extension<Session>,
+    Json(report): Json<remediation::Report>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let result = remediation::report(&deployment.db().pool, session.workspace_id, report)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(result)))
+}
+pub(super) async fn decide(
+    State(deployment): State<DeploymentImpl>,
+    Extension(session): Extension<Session>,
+    Json(decision): Json<remediation::Decision>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let result = remediation::decide(&deployment.db().pool, session.workspace_id, decision)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(result)))
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct Delta {
+    code: String,
+}
+
+pub(super) async fn delta(
+    State(deployment): State<DeploymentImpl>,
+    Extension(session): Extension<Session>,
+    Json(input): Json<Delta>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let result = remediation::delta(&deployment.db().pool, &session, &input.code)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(result)))
+}

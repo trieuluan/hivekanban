@@ -72,7 +72,7 @@ fn native(executor: &str, focus: &str) -> bool {
     executor == "CLAUDE_CODE" || (executor == "CODEX" && focus.trim().is_empty())
 }
 
-fn clean(input: &str) -> String {
+pub(super) fn clean(input: &str) -> String {
     static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)(authorization|bearer\s|cookie|password|passwd|secret|api[_-]?key|token\s*["']?\s*[:=]|\bsk-|gh[pousr]_|xox[baprs]-|private key|data:image|https?://\S+[@?]|[a-z0-9+/=_-]{80})"#).unwrap()
     });
@@ -304,7 +304,9 @@ pub async fn status(pool: &SqlitePool, s: &Session, history: bool) -> Result<Val
     let policy = Policy::current();
     let targets = allowed(pool, s).await?;
     let used = captain_policy::handoffs(&mut *pool.acquire().await?, s.workspace_id).await?;
+    let remediation = super::remediation::status(pool, s.workspace_id).await?;
     Ok(json!({
+        "remediation":remediation,
         "captain_policy":policy,"handoffs_used":used,"remaining_handoffs":(i64::from(policy.limit)-used).max(0),
         "session_id":s.id, "executor":s.executor,
         "native":native(s.executor.as_deref().unwrap_or(""),""),

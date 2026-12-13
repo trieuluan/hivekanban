@@ -10,7 +10,30 @@ export type Checkpoint = {
   created_at: string;
   executor: string;
 };
+export type Finding = {
+  code: string;
+  kind: string;
+  baseline: string;
+  evidence: string;
+  decision: string;
+  version: number;
+  attempts: number;
+  limit: number;
+  waiting: boolean;
+  grant_once: boolean;
+  paused: boolean;
+};
+export type RemediationStatus = {
+  items: Finding[];
+  runs: number;
+  input: number | null;
+  output: number | null;
+  cost: number | null;
+  measured: number;
+  history: [string, string, string, boolean][];
+};
 export type ContextState = {
+  remediation?: RemediationStatus | null;
   automatic: boolean;
   threshold?: number;
   targets: string[];

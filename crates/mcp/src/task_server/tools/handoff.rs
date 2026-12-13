@@ -6,6 +6,18 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct Finding {
+    session_id: Uuid,
+    /// Stable lowercase root cause key, shared across all retries.
+    code: String,
+    /// PASS, FIXABLE_BUG, EVIDENCE_GAP, DESIGN_DECISION or EXTERNAL_LIMIT.
+    kind: String,
+    /// Redacted evidence from verification.md. Never include credentials.
+    evidence: String,
+    /// Commit before the next repair.
+    baseline: Option<String>,
+}
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct SessionRef {
     session_id: Uuid,
 }
@@ -28,6 +40,11 @@ struct Restore {
     checkpoint: Uuid,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct Delta {
+    session_id: Uuid,
+    code: String,
+}
 impl McpServer {
     async fn context_call(&self, id: Uuid, op: &str, options: Value) -> ToolCallResult {
         let session: Session = match self
@@ -43,7 +60,13 @@ impl McpServer {
         if self.orchestrator_session_id() == Some(id) && op.starts_with("captain-") {
             return Self::err("Cannot switch an active captain", None);
         }
-        let url = self.url(&format!("/api/sessions/{id}/context?op={op}"));
+        let url = if op == "delta" {
+            self.url(&format!("/api/sessions/{id}/remediation/delta"))
+        } else if op == "report" {
+            self.url(&format!("/api/sessions/{id}/remediation"))
+        } else {
+            self.url(&format!("/api/sessions/{id}/context?op={op}"))
+        };
         match self
             .send_json::<Value>(self.client.post(url).json(&options))
             .await
@@ -56,6 +79,19 @@ impl McpServer {
 
 #[tool_router(router=context_management_router,vis="pub")]
 impl McpServer {
+    #[tool(
+        description = "Review one open finding against its pre-repair commit. Returns bounded untrusted diff and reported test excerpt. Missing evidence cannot establish PASS."
+    )]
+    async fn remediation_delta(&self, Parameters(r): Parameters<Delta>) -> ToolCallResult {
+        self.context_call(r.session_id, "delta", json!({"code":r.code}))
+            .await
+    }
+    #[tool(
+        description = "Record one reviewed Crew finding before corrective follow-ups, or PASS with updated evidence. Returns card budget and owner holds. Only the owner can grant an extra attempt."
+    )]
+    async fn remediation_report(&self, Parameters(r): Parameters<Finding>) -> ToolCallResult {
+        self.context_call(r.session_id,"report",json!({"code":r.code,"kind":r.kind,"evidence":r.evidence,"baseline":r.baseline.unwrap_or_default()})).await
+    }
     #[tool(description = "Read executor, measured context, busy state and latest checkpoint.")]
     async fn context_status(&self, Parameters(req): Parameters<SessionRef>) -> ToolCallResult {
         self.context_call(req.session_id, "status", json!({})).await

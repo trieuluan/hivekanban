@@ -8,8 +8,21 @@ import { useSettingsDirty } from './SettingsDirtyContext';
 
 const roles = ['design', 'implementation', 'review', 'qa'] as const;
 type Toggle = 'enabled' | 'proactive' | 'handoff' | 'quota' | 'mockup_approval';
+const bounds = {
+  fixes: [0, 2],
+  evidence: [0, 1],
+  blockers: [1, 10],
+  lines: [50, 5000],
+  files: [1, 100],
+} as const;
+type Remediation = Record<keyof typeof bounds | 'compact', number> &
+  Record<'enabled' | 'medium' | 'delta' | 'targeted', boolean>;
 type Policy = Record<(typeof roles)[number], BaseCodingAgent | null> &
-  Record<Toggle, boolean> & { threshold: number; limit: number };
+  Record<Toggle, boolean> & {
+    threshold: number;
+    limit: number;
+    remediation: Remediation;
+  };
 type Settings = {
   current: Policy;
   defaults: Policy;
@@ -119,6 +132,41 @@ export function CaptainSettingsSection() {
       />
     </label>
   );
+  const rem = form.remediation;
+  const updateRem = (patch: Partial<Remediation>) =>
+    change({ remediation: { ...rem, ...patch } });
+  const counter = (key: keyof typeof bounds) => {
+    const [min, max] = bounds[key];
+    return (
+      <label className="min-w-0 text-xs text-low">
+        {t(key)}
+        <input
+          className={field + ' mt-1 block w-full text-sm'}
+          type="number"
+          min={min}
+          max={max}
+          required
+          value={Number.isNaN(rem[key]) ? '' : rem[key]}
+          onChange={(e) => updateRem({ [key]: e.target.valueAsNumber })}
+        />
+      </label>
+    );
+  };
+  const remToggle = (key: 'enabled' | 'delta' | 'medium' | 'targeted') => (
+    <label className={row}>
+      {t(key === 'enabled' ? 'remediation' : key)}
+      <input
+        role="switch"
+        className="peer sr-only"
+        type="checkbox"
+        checked={rem[key]}
+        onChange={(e) => updateRem({ [key]: e.target.checked })}
+      />
+      <span className="flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full bg-low p-0.5 peer-checked:justify-end peer-checked:bg-brand peer-focus-visible:ring-2 peer-focus-visible:ring-brand">
+        <span className="size-4 rounded-full bg-white" />
+      </span>
+    </label>
+  );
   const single = !form.enabled || !form.handoff;
   return (
     <form
@@ -190,6 +238,46 @@ export function CaptainSettingsSection() {
             {t('final')}
             <span className="text-xs text-low">{t('required')}</span>
           </div>
+        </section>
+        <h3 className={heading}>{t('efficiency')}</h3>
+        <section className={card}>
+          {remToggle('enabled')}
+          <p className="py-2 text-xs text-low">{t('hold')}</p>
+          <fieldset
+            disabled={!rem.enabled}
+            className="min-w-0 divide-y divide-border disabled:opacity-60"
+          >
+            <div className="grid grid-cols-2 gap-3 py-3">
+              {counter('fixes')}
+              {counter('evidence')}
+            </div>
+            {remToggle('delta')}
+            <label className="block py-3">
+              {t('fresh')}{' '}
+              <span className="float-right font-mono text-brand">
+                {rem.compact}%
+              </span>
+              <input
+                className="mt-2 w-full accent-brand"
+                type="range"
+                min={20}
+                max={80}
+                step={5}
+                value={rem.compact}
+                onChange={(e) => updateRem({ compact: e.target.valueAsNumber })}
+              />
+            </label>
+            {remToggle('medium')}
+            {remToggle('targeted')}
+            <div className="py-3">
+              <span>{t('scope')}</span>
+              <div className="mt-2 grid grid-cols-3 gap-2">
+                {counter('blockers')}
+                {counter('lines')}
+                {counter('files')}
+              </div>
+            </div>
+          </fieldset>
         </section>
         <footer className={row}>
           <button

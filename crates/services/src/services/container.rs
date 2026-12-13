@@ -76,6 +76,8 @@ pub enum LiveSteerAttempt {
 
 #[derive(Debug, Error)]
 pub enum ContainerError {
+    #[error("Remediation is on hold. Check the finding in Workbench before continuing.")]
+    RemediationHold,
     #[error(transparent)]
     GitServiceError(#[from] GitServiceError),
     #[error(transparent)]
@@ -1644,16 +1646,37 @@ pub trait ContainerService {
         } else {
             executor_action
         };
-        let execution = self
+        let id = Uuid::new_v4();
+        let bounded = if *run_reason == ExecutionProcessRunReason::CodingAgent {
+            super::remediation::prepare(
+                &self.db().pool,
+                session,
+                id,
+                launch.unwrap_or(action),
+                workspace.kind == Some(db::models::workspace::WorkspaceKind::Orchestrator),
+            )
+            .await
+            .map_err(|err| {
+                tracing::warn!(%err,"Remediation admission failed");
+                ContainerError::RemediationHold
+            })?
+        } else {
+            None
+        };
+        let result = self
             .start_execution_with_id(
                 workspace,
                 session,
                 action,
                 run_reason,
-                Uuid::new_v4(),
-                launch,
+                id,
+                bounded.as_ref().or(launch),
             )
-            .await?;
+            .await;
+        if result.is_err() && bounded.is_some() {
+            let _=sqlx::query("DELETE FROM remediation_runs WHERE execution=? AND NOT EXISTS(SELECT 1 FROM execution_processes WHERE id=?)").bind(id).bind(id).execute(&self.db().pool).await;
+        }
+        let execution = result?;
         if let Some((checkpoint, _)) = seed {
             sqlx::query("UPDATE context_checkpoints SET consumed_by=? WHERE target=? AND consumed_by IS NULL AND rowid<=(SELECT rowid FROM context_checkpoints WHERE id=?)").bind(execution.id).bind(session.id).bind(checkpoint).execute(&self.db().pool).await?;
         }
