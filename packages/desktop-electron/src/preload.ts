@@ -33,6 +33,8 @@ const bridge: DesktopBridge = {
   restartAndInstallUpdate: () =>
     ipcRenderer.invoke('desktop:install-update-and-restart'),
   openExternal: (url) => ipcRenderer.invoke('desktop:open-external', url),
+  inspectPoint: (...args) => ipcRenderer.invoke('browser:inspect-point', ...args),
+  browserIssues: (...args) => ipcRenderer.invoke('browser:issues', ...args),
   qaLive: (workspaceId, domId) =>
     ipcRenderer.invoke('browser:qa-live', workspaceId, domId),
   qaViewport: (...args) => ipcRenderer.invoke('browser:qa-viewport', ...args),

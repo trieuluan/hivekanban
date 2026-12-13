@@ -105,6 +105,7 @@ interface PreviewBrowserProps {
   onNavigateForward: () => void;
   isPageLoading?: boolean;
   onQuickOpenUrl?: (url: string) => void;
+  inspectButton?: ReactNode;
   browserSlot: ReactNode;
   inspectorSlot?: ReactNode;
   isInspectorOpen?: boolean;
@@ -150,6 +151,7 @@ export function PreviewBrowser({
   onNavigateForward,
   isPageLoading = false,
   onQuickOpenUrl,
+  inspectButton,
   browserSlot,
   inspectorSlot,
   isInspectorOpen = false,
@@ -702,6 +704,7 @@ export function PreviewBrowser({
             )}
           </div>
 
+          {inspectButton}
           {onToggleInspector && (
             <button
               type="button"

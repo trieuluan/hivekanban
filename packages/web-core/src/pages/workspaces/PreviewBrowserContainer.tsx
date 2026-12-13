@@ -24,6 +24,10 @@ import {
   type ElectronBrowserViewHandle,
 } from '@vibe/ui/components/ElectronBrowserView';
 import { getDesktopBridge } from '@vibe/ui/lib/platform';
+import {
+  InspectButton,
+  Picker,
+} from '@/features/workspace-chat/ui/BrowserFeedback';
 import { useCdpBrowser } from './useCdpBrowser';
 import { usePreviewDevServer } from '@/features/workspace/model/hooks/usePreviewDevServer';
 import { usePreviewUrl } from '@/shared/hooks/usePreviewUrl';
@@ -583,7 +587,7 @@ export function PreviewBrowserContainer({
     } else {
       window.open(normalized, '_blank');
     }
-  }, [desktopBridge, displayedPreviewUrl]);
+  }, [desktopBridge, displayedPreviewUrl, targetWorkspaceId]);
 
   const handleScreenSizeChange = useCallback(
     (size: ScreenSize) => {
@@ -684,28 +688,55 @@ export function PreviewBrowserContainer({
 
   const totalErrors = cdp.consoleErrorCount + cdp.networkErrorCount;
 
+  const [picking, setPicking] = useState(false);
+  const stopPicking = useCallback(() => setPicking(false), []);
+  const canInspect =
+    desktopBridge?.inspectPoint &&
+    activeTab &&
+    !activeTab.awaitingSignIn &&
+    /^https?:/.test(activeTab.url);
+  useEffect(
+    () => setPicking(false),
+    [
+      targetWorkspaceId,
+      activeTab?.id,
+      activeTab?.url,
+      activeTab?.awaitingSignIn,
+      effectiveScreenSize,
+    ]
+  );
   const browserSlot = (
-    <ElectronBrowserView
-      ref={browserViewRef}
-      workspaceId={targetWorkspaceId}
-      projectKey={projectKey}
-      tabs={tabsList}
-      activeTabId={activeTab?.id ?? ''}
-      onTabUpdate={handleTabUpdate}
-      fallbackIframeRef={iframeRef}
-      fallbackIframeUrl={fallbackIframeUrl}
-      fallbackSandbox={PREVIEW_IFRAME_SANDBOX}
-      agentCursor={cdp.agentCursor}
-      agentActive={isElectron ? activeTab?.agentControlled : cdp.agentActive}
-      userTookOver={isElectron ? activeTab?.userTookOver : cdp.userTookOver}
-      awaitingSignIn={
-        isElectron ? activeTab?.awaitingSignIn : cdp.awaitingSignIn
-      }
-      onToggleTakeOver={(active) => cdp.setTakeOver(active, activeTab?.id)}
-      onQuickOpenUrl={navigateToUrl}
-      autoDetectedUrl={urlInfo?.url ?? undefined}
-      desktopViewport={desktopViewport}
-    />
+    <div className="relative h-full w-full">
+      <ElectronBrowserView
+        ref={browserViewRef}
+        workspaceId={targetWorkspaceId}
+        projectKey={projectKey}
+        tabs={tabsList}
+        activeTabId={activeTab?.id ?? ''}
+        onTabUpdate={handleTabUpdate}
+        fallbackIframeRef={iframeRef}
+        fallbackIframeUrl={fallbackIframeUrl}
+        fallbackSandbox={PREVIEW_IFRAME_SANDBOX}
+        agentCursor={cdp.agentCursor}
+        agentActive={isElectron ? activeTab?.agentControlled : cdp.agentActive}
+        userTookOver={isElectron ? activeTab?.userTookOver : cdp.userTookOver}
+        awaitingSignIn={
+          isElectron ? activeTab?.awaitingSignIn : cdp.awaitingSignIn
+        }
+        onToggleTakeOver={(active) => cdp.setTakeOver(active, activeTab?.id)}
+        onQuickOpenUrl={navigateToUrl}
+        autoDetectedUrl={urlInfo?.url ?? undefined}
+        desktopViewport={desktopViewport}
+      />
+      {canInspect && picking && (
+        <Picker
+          key={activeTab.id}
+          workspace={targetWorkspaceId}
+          tab={activeTab.id}
+          close={stopPicking}
+        />
+      )}
+    </div>
   );
 
   const inspectorSlot = (
@@ -887,6 +918,14 @@ export function PreviewBrowserContainer({
         onNavigateForward={handleNavigateForward}
         isPageLoading={Boolean(activeTab?.isLoading)}
         onQuickOpenUrl={navigateToUrl}
+        inspectButton={
+          canInspect ? (
+            <InspectButton
+              active={picking}
+              toggle={() => setPicking((v) => !v)}
+            />
+          ) : undefined
+        }
         browserSlot={browserSlot}
         inspectorSlot={inspectorSlot}
         isInspectorOpen={isInspectorOpen}

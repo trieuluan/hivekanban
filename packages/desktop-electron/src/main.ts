@@ -373,6 +373,19 @@ function registerIpcHandlers(): void {
     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return false;
     return cdpHost.qaViewport(id, width, height, mobile);
   });
+  ipcMain.handle(
+    "browser:inspect-point",
+    (event, workspace: string, tab: string, x: number, y: number, full: boolean) => {
+      if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame)
+        return null;
+      return cdpHost.inspectPoint(workspace, tab, x, y, full);
+    },
+  );
+  ipcMain.handle("browser:issues", (event, workspace: string, tab: string) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame)
+      return [];
+    return cdpHost.browserIssues(workspace, tab);
+  });
   ipcMain.handle("browser:qa-live", (event, workspaceId: string, domId?: string) => {
     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return [];
     return cdpHost.qaLive(workspaceId, domId);

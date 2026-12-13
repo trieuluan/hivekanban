@@ -1,3 +1,4 @@
+import { FeedbackLog, inspectPoint } from './browser-feedback';
 import { setNativeZoom, zoomStatus } from './native-zoom';
 import { QaSurface, scaleQaInput } from './qa-surface';
 import type { QaLive, QaDock } from './types';
@@ -70,6 +71,7 @@ interface BrowserStateSnapshot {
 }
 
 interface TabSession {
+  feedback?: FeedbackLog;
   workspaceId: string;
   tabId: string;
   projectKey: string;
@@ -312,6 +314,7 @@ export class CdpDebuggerHost {
       projectKey: payload.projectKey,
       webContentsId: payload.webContentsId,
       isHiddenFallback: false,
+      feedback: new FeedbackLog(),
       consoleLogs: existing?.consoleLogs ?? [],
       networkErrors: existing?.networkErrors ?? [],
       pendingRequestMeta: new Map(),
@@ -330,7 +333,17 @@ export class CdpDebuggerHost {
     if (!preferred?.previewStarted || payload.tabId.startsWith('agent-'))
       this.preferredTabByWorkspace.set(payload.workspaceId, key);
 
+    wc.on('did-start-navigation', (_e, _url, inPlace, mainFrame) => {
+      if (mainFrame && !inPlace) {
+        session.feedback?.clear();
+        session.consoleLogs = [];
+        session.networkErrors = [];
+        session.pendingRequestMeta.clear();
+        this.emitAgentState(session);
+      }
+    });
     await this.attachDebugger(session, wc);
+    this.emitAgentState(session);
 
     wc.once('destroyed', () => {
       const cur = this.tabs.get(key);
@@ -363,6 +376,21 @@ export class CdpDebuggerHost {
         }
       }
     }
+  }
+
+  browserIssues(workspace: string, tab: string) {
+    const session = this.tabs.get(this.tabKey(workspace, tab));
+    return session?.awaitingSignIn ? [] : (session?.feedback?.list() ?? []);
+  }
+
+  async inspectPoint(workspace: string, tab: string, x: number, y: number, full: boolean) {
+    const key = this.tabKey(workspace, tab);
+    const session = this.tabs.get(key);
+    if (!session?.feedback || session.awaitingSignIn) return null;
+    const wc = webContents.fromId(session.webContentsId);
+    if (!wc || wc.getType() !== 'webview' || wc.isDestroyed()) return null;
+    const point = await inspectPoint(wc, x, y, full);
+    return this.tabs.get(key) === session && !session.awaitingSignIn ? point : null;
   }
 
   openDevTools(webContentsId: number): void {
@@ -706,6 +734,11 @@ export class CdpDebuggerHost {
 
       const listener = (_event: Electron.Event, method: string, params: any) => {
         if (session.userTookOver) return;
+        if (!session.awaitingSignIn)
+          session.feedback?.event(wc, method, params, () => {
+            if (method === 'Runtime.exceptionThrown' || method === 'Network.loadingFinished')
+              this.emitAgentState(session);
+          });
         session.network.event(wc, method, params);
         if (method === 'Runtime.consoleAPICalled') {
           const args = Array.isArray(params?.args) ? params.args : [];
@@ -1719,6 +1752,7 @@ export class CdpDebuggerHost {
       case 'console': {
         const entries = [...session.consoleLogs];
         if (request.clear) {
+          session.feedback?.clear('console');
           session.consoleLogs = [];
           this.emitAgentState(session);
         }
@@ -1728,6 +1762,7 @@ export class CdpDebuggerHost {
       case 'network': {
         const errors = [...session.networkErrors];
         if (request.clear) {
+          session.feedback?.clear('network');
           session.networkErrors = [];
           this.emitAgentState(session);
         }

@@ -109,7 +109,14 @@ import {
   RIGHT_MAIN_PANEL_MODES,
   useAnimateRunningOutline,
 } from '@/shared/stores/useUiPreferencesStore';
-import { useInspectModeStore } from '../model/store/useInspectModeStore';
+import { splitBrowserContext, withContext } from './browserContext';
+import { BrowserIssues } from './BrowserFeedback';
+import { attachmentsApi } from '@/shared/lib/api';
+import { buildWorkspaceAttachmentMarkdown } from '@/shared/lib/workspaceAttachments';
+import {
+  bindFeedback,
+  useInspectModeStore,
+} from '../model/store/useInspectModeStore';
 import { Actions } from '@/shared/actions';
 import {
   isSpecialIcon,
@@ -694,29 +701,11 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       const newMessage = currentMessage.trim()
         ? `${currentMessage}\n\n${markdown}`
         : markdown;
+      localMessageRef.current = newMessage;
       setLocalMessage(newMessage);
     },
     [setLocalMessage]
   );
-
-  // Auto-paste component context from inspect mode
-  const pendingComponentMarkdown = useInspectModeStore(
-    (s) => s.pendingComponentMarkdown
-  );
-  const clearPendingComponentMarkdown = useInspectModeStore(
-    (s) => s.clearPendingComponentMarkdown
-  );
-
-  useEffect(() => {
-    if (pendingComponentMarkdown) {
-      handleInsertMarkdown(pendingComponentMarkdown);
-      clearPendingComponentMarkdown();
-    }
-  }, [
-    pendingComponentMarkdown,
-    handleInsertMarkdown,
-    clearPendingComponentMarkdown,
-  ]);
 
   const { uploadFiles, localAttachments, clearUploadedAttachments } =
     useSessionAttachments(workspaceId, sessionId, handleInsertMarkdown);
@@ -1060,68 +1049,77 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     }
   }, [lastLearnedMemory, isUpdatingLearned, queryClient]);
 
-  const handleSend = useCallback(async () => {
-    if (await tryHandleUniversalLearn(localMessage)) {
-      return;
-    }
-    const isUniversalPlanOn =
-      !isCaptain &&
-      Boolean(workspaceId) &&
-      (useUniversalPlanStore.getState().planModeByWorkspace[workspaceId!] ||
-        isIssuePlanFirstActive ||
-        (executorSupportsNativePlanPolicy(effectiveExecutor) &&
-          executorConfig?.permission_policy === PermissionPolicy.PLAN) ||
-        (!executorSupportsNativePlanPolicy(effectiveExecutor) &&
-          executorConfig?.variant === 'PLAN'));
-    const planContextBlock =
-      isUniversalPlanOn && !executorSupportsNativePlanPolicy(effectiveExecutor)
-        ? buildPlanModeInstructionBlock()
-        : null;
-
-    const { prompt, isSlashCommand } = buildAgentPrompt(localMessage, [
-      planContextBlock,
-      reviewMarkdown,
-    ]);
-
-    onScrollToBottom('auto');
-
-    const success = await send(prompt);
-    if (success) {
-      void refreshQueueStatus();
-      resetSentDraft();
-      if (isNewSessionMode) {
-        await clearDraft();
-      } else if (scratchData) {
-        void clearDraft().catch(() => {});
+  const sendMessage = useCallback(
+    async (message: string, standalone = false) => {
+      if (!standalone && (await tryHandleUniversalLearn(message))) {
+        return true;
       }
-      if (!isSlashCommand) {
-        reviewContext?.clearComments();
-      }
-      requestAnimationFrame(() => {
+      const isUniversalPlanOn =
+        !isCaptain &&
+        Boolean(workspaceId) &&
+        (useUniversalPlanStore.getState().planModeByWorkspace[workspaceId!] ||
+          isIssuePlanFirstActive ||
+          (executorSupportsNativePlanPolicy(effectiveExecutor) &&
+            executorConfig?.permission_policy === PermissionPolicy.PLAN) ||
+          (!executorSupportsNativePlanPolicy(effectiveExecutor) &&
+            executorConfig?.variant === 'PLAN'));
+      const planContextBlock =
+        isUniversalPlanOn &&
+        !executorSupportsNativePlanPolicy(effectiveExecutor)
+          ? buildPlanModeInstructionBlock()
+          : null;
+
+      const { prompt, isSlashCommand } = buildAgentPrompt(message, [
+        planContextBlock,
+        standalone ? null : reviewMarkdown,
+      ]);
+
+      onScrollToBottom('auto');
+
+      const success = await send(prompt);
+      if (standalone) return success;
+      if (success) {
+        void refreshQueueStatus();
+        resetSentDraft();
+        if (isNewSessionMode) {
+          await clearDraft();
+        } else if (scratchData) {
+          void clearDraft().catch(() => {});
+        }
+        if (!isSlashCommand) {
+          reviewContext?.clearComments();
+        }
         requestAnimationFrame(() => {
-          onScrollToBottom('auto');
+          requestAnimationFrame(() => {
+            onScrollToBottom('auto');
+          });
         });
-      });
-    }
-  }, [
-    isCaptain,
-    workspaceId,
-    isIssuePlanFirstActive,
-    effectiveExecutor,
-    executorConfig?.permission_policy,
-    executorConfig?.variant,
-    onScrollToBottom,
-    send,
-    refreshQueueStatus,
-    localMessage,
-    reviewMarkdown,
-    resetSentDraft,
-    isNewSessionMode,
-    scratchData,
-    clearDraft,
-    reviewContext,
-    tryHandleUniversalLearn,
-  ]);
+      }
+      return success;
+    },
+    [
+      isCaptain,
+      workspaceId,
+      isIssuePlanFirstActive,
+      effectiveExecutor,
+      executorConfig?.permission_policy,
+      executorConfig?.variant,
+      onScrollToBottom,
+      send,
+      refreshQueueStatus,
+      reviewMarkdown,
+      resetSentDraft,
+      isNewSessionMode,
+      scratchData,
+      clearDraft,
+      reviewContext,
+      tryHandleUniversalLearn,
+    ]
+  );
+
+  const handleSend = useCallback(async () => {
+    await sendMessage(localMessage);
+  }, [sendMessage, localMessage]);
 
   // --- Headed (interactive tmux) live input ---------------------------------
   // A headed session stays `running` across turns, so queueing never flushes.
@@ -1892,6 +1890,60 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         : 'headed-busy'
       : status;
 
+  const submittingFeedback = useRef(false);
+  useEffect(() => {
+    if (
+      !workspaceId ||
+      !sessionId ||
+      isNewSessionMode ||
+      isBaseLocked ||
+      isInEditMode ||
+      areAttachmentInputsDisabled
+    )
+      return;
+    const canSend = effectiveStatus === 'idle' && !!executorConfig;
+    return bindFeedback(workspaceId, {
+      session: sessionId,
+      canSend,
+      async submit(text, images, direct) {
+        if (submittingFeedback.current || (direct && !canSend)) return false;
+        submittingFeedback.current = true;
+        try {
+          const parts = [text];
+          for (const image of images) {
+            const uploaded = await attachmentsApi.uploadForAttempt(
+              workspaceId,
+              sessionId,
+              image
+            );
+            parts.push(buildWorkspaceAttachmentMarkdown(uploaded));
+          }
+          const target =
+            useInspectModeStore.getState().byWorkspace[workspaceId];
+          if (target?.session !== sessionId || (direct && !target.canSend))
+            return false;
+          const message = parts.join('\n\n');
+          if (direct) return await sendMessage(message, true);
+          handleInsertMarkdown(message);
+          return true;
+        } finally {
+          submittingFeedback.current = false;
+        }
+      },
+    });
+  }, [
+    workspaceId,
+    sessionId,
+    isNewSessionMode,
+    isBaseLocked,
+    isInEditMode,
+    areAttachmentInputsDisabled,
+    effectiveStatus,
+    executorConfig,
+    sendMessage,
+    handleInsertMarkdown,
+  ]);
+
   const { data: sessionWakeups } = useQuery({
     queryKey: ['session-wakeups', sessionId],
     queryFn: () => wakeupsApi.listForSession(sessionId!),
@@ -1970,8 +2022,43 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       localAttachments,
     }: SessionChatBoxEditorRenderProps<BaseCodingAgent>) => {
       const { images, text } = splitChatImageAttachments(value);
+      const { blocks, body } = splitBrowserContext(text);
       return (
         <div className="flex flex-col">
+          {blocks.map((block, index) => (
+            <div
+              key={index}
+              className="mb-1 flex min-w-0 items-start gap-1 text-base"
+            >
+              <details className="min-w-0 rounded-md border border-border bg-secondary px-2 py-1">
+                <summary className="cursor-pointer text-normal">
+                  Preview · {block.label}
+                </summary>
+                <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all text-sm text-low">
+                  {block.detail}
+                </pre>
+              </details>
+              <button
+                type="button"
+                aria-label="Bỏ ngữ cảnh"
+                disabled={disabled}
+                className="text-low hover:text-high"
+                onClick={() =>
+                  onChange(
+                    combineChatImageAttachments(
+                      images,
+                      withContext(
+                        body,
+                        blocks.filter((_, i) => i !== index)
+                      )
+                    )
+                  )
+                }
+              >
+                ×
+              </button>
+            </div>
+          ))}
           <ChatImageStrip
             images={images}
             executor={executor}
@@ -1992,12 +2079,25 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
           <WYSIWYGEditor
             key={focusKey}
             placeholder={placeholder}
-            value={text}
+            value={body}
             onChange={(nextText) => {
+              if (
+                blocks.length ||
+                localMessageRef.current.includes('Preview · ')
+              ) {
+                const current = splitBrowserContext(
+                  splitChatImageAttachments(localMessageRef.current).text
+                ).blocks;
+                if (
+                  current.length !== blocks.length ||
+                  current.some((b, i) => b.raw !== blocks[i].raw)
+                )
+                  return;
+              }
               const next = applyChatTextChange(
                 localMessageRef.current,
                 images,
-                nextText
+                withContext(nextText, blocks)
               );
               if (next !== null) onChange(next);
             }}
@@ -2455,6 +2555,11 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         animateRunningOutline={animateRunningOutline}
         disableContentInsert={!!headedLive}
         workspaceChanges={workspaceChanges}
+        browserIssues={
+          workspaceId && sessionId && !headedLive ? (
+            <BrowserIssues workspace={workspaceId} />
+          ) : undefined
+        }
         onViewCode={disableViewCode ? undefined : handleViewCode}
         viewFilesLabel={isDirectWorkspace ? '📁 Tệp thư mục' : undefined}
         onOpenWorkspace={

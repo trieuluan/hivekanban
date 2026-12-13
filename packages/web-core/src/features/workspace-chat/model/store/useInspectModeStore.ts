@@ -1,23 +1,23 @@
 import { create } from 'zustand';
 
-interface InspectModeState {
-  isInspectMode: boolean;
-  setInspectMode: (active: boolean) => void;
-  toggleInspectMode: () => void;
-  pendingComponentMarkdown: string | null;
-  setPendingComponentMarkdown: (markdown: string | null) => void;
-  clearPendingComponentMarkdown: () => void;
+// The preview and composer live in different panels. Bind the actual session
+// instead of broadcasting markdown to every mounted editor.
+export type FeedbackSink = {
+  session: string;
+  canSend: boolean;
+  submit: (text: string, images: File[], direct: boolean) => Promise<boolean>;
+};
+export const useInspectModeStore = create<{
+  byWorkspace: Record<string, FeedbackSink | undefined>;
+}>(() => ({ byWorkspace: {} }));
+export function bindFeedback(workspace: string, sink: FeedbackSink) {
+  const update = (value?: FeedbackSink) =>
+    useInspectModeStore.setState((s) => ({
+      byWorkspace: { ...s.byWorkspace, [workspace]: value },
+    }));
+  update(sink);
+  return () => {
+    if (useInspectModeStore.getState().byWorkspace[workspace] === sink)
+      update();
+  };
 }
-
-export const useInspectModeStore = create<InspectModeState>((set) => ({
-  isInspectMode: false,
-  setInspectMode: (active) => set({ isInspectMode: active }),
-  toggleInspectMode: () => set((s) => ({ isInspectMode: !s.isInspectMode })),
-  pendingComponentMarkdown: null,
-  setPendingComponentMarkdown: (markdown) =>
-    set({
-      pendingComponentMarkdown: markdown,
-      ...(markdown !== null ? { isInspectMode: false } : {}),
-    }),
-  clearPendingComponentMarkdown: () => set({ pendingComponentMarkdown: null }),
-}));

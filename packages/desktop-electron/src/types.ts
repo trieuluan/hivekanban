@@ -120,6 +120,14 @@ export interface DesktopBridge {
   onUpdateReady: (cb: (payload: { newVersion: string }) => void) => () => void;
   restartAndInstallUpdate: () => Promise<void>;
   openExternal: (url: string) => Promise<void>;
+  inspectPoint?: (
+    workspaceId: string,
+    tabId: string,
+    x: number,
+    y: number,
+    full: boolean,
+  ) => Promise<PointTarget | null>;
+  browserIssues?: (workspaceId: string, tabId: string) => Promise<BrowserIssue[]>;
   qaLive?: (workspaceId: string, domId?: string) => Promise<QaLive[]>;
   qaViewport?: (
     id: string,
@@ -145,4 +153,30 @@ export interface DesktopBridge {
   ) => Promise<string | null>;
   setBrowserTakeOver: (payload: SetTakeOverPayload) => Promise<void>;
   onBrowserCommand: (cb: (event: ElectronBrowserUiEvent) => void) => () => void;
+}
+
+export interface BrowserIssue {
+  kind: 'network' | 'console';
+  id: string;
+  title: string;
+  detail: string;
+  response?: string;
+  count: number;
+}
+export interface PointTarget {
+  dom?: { parent?: string; role?: string; type?: string; disabled: boolean; children: string[] };
+  tag: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  width: number;
+  height: number;
+  selector?: string;
+  url: string;
+  source?: string;
+  component?: string;
+  styles?: Record<string, string>;
+  viewport?: string;
+  png?: string;
 }

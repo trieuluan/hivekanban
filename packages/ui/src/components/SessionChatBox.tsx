@@ -208,6 +208,7 @@ interface SessionChatBoxProps<TExecutor extends string = string> {
   localAttachments?: LocalAttachmentMetadata[];
   onPrCommentClick?: () => void;
   workspaceChanges?: ReactNode;
+  browserIssues?: ReactNode;
   onViewCode?: () => void;
   viewFilesLabel?: string;
   onOpenWorkspace?: () => void;
@@ -301,6 +302,7 @@ export function SessionChatBox<TExecutor extends string = string>({
   localAttachments,
   onPrCommentClick,
   workspaceChanges,
+  browserIssues,
   onViewCode,
   viewFilesLabel,
   onOpenWorkspace,
@@ -878,6 +880,7 @@ export function SessionChatBox<TExecutor extends string = string>({
       dropzone={disableContentInsert ? undefined : dropzone}
       headerLeft={
         <>
+          {browserIssues}
           {workspaceChanges}
           {/* Existing session mode: show in-progress todo when running, otherwise file stats */}
           {!isNewSessionMode && (
