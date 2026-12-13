@@ -202,6 +202,21 @@ pnpm run dev
 
 This will start the backend and web app. A blank DB will be copied from the `dev_assets_seed` folder.
 
+### Running Electron during development
+
+Use `pnpm run electron:dev` for automatic Rust restarts. To keep agents running
+while editing Rust, use `pnpm run electron:dev:nowatch`. Cargo builds and starts
+the backend once. Vite still reloads frontend changes. Restart the dev session
+manually to pick up Rust changes.
+
+Both modes respect Cargo’s configured compiler wrapper, including `sccache`.
+Electron waits up to 20 minutes for a cold backend build and reports every
+15 seconds while waiting.
+
+The nowatch command refuses to reuse a running backend because it may be
+watched. Wait for active agents to finish before stopping the previous dev
+session and switching modes.
+
 ### Building the web app
 
 To build just the web app:

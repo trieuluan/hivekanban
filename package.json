@@ -48,6 +48,7 @@
     "check:npx-cli": "tsc --noEmit -p npx-cli/tsconfig.json",
     "prepack": "pnpm run build:npx && pnpm run build:npx-cli",
     "electron:dev": "if [ -f .env ]; then set -a && . ./.env && set +a; fi && bash scripts/dev-isolated.sh pnpm --filter @vibe/desktop-electron run dev",
+    "electron:dev:nowatch": "pnpm run electron:dev --nowatch",
     "electron:build": "cargo build --release --bin server && pnpm --filter @vibe/local-web run build && pnpm --filter @vibe/desktop-electron run dist",
     "dev:isolated": "HIVEKANBAN_ISOLATED=1 pnpm run dev",
     "test:dev-isolated": "node --test scripts/dev-isolated.test.mjs",

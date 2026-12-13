@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { backendDevScript } from "./dev-backend.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
@@ -36,6 +37,17 @@ function spawnGroup(cmd, args, cwd) {
     detached: process.platform !== "win32",
   });
   spawnedChildren.push(child);
+  child.once("error", (error) => {
+    console.error(`[electron:dev] Cannot start ${args.join(" ")}:`, error);
+    cleanupAndExit(1);
+  });
+  child.once("exit", (code, signal) => {
+    if (cleaningUp) return;
+    console.error(
+      `[electron:dev] ${args.join(" ")} exited (${signal ?? code}).`,
+    );
+    cleanupAndExit(code || 1);
+  });
   return child;
 }
 
@@ -79,9 +91,18 @@ async function isReachable(url, requireOk = false) {
 }
 
 async function waitForUrl(url, label, requireOk = false, timeoutMs = 180000) {
-  const deadline = Date.now() + timeoutMs;
+  const start = Date.now();
+  const deadline = start + timeoutMs;
+  let nextLog = start + 15000;
   while (Date.now() < deadline) {
     if (await isReachable(url, requireOk)) return;
+    if (Date.now() >= nextLog) {
+      const elapsed = Math.floor((Date.now() - start) / 1000);
+      console.log(
+        `[electron:dev] Waiting for ${label} at ${url} (${elapsed}s)...`,
+      );
+      nextLog = Date.now() + 15000;
+    }
     await new Promise((r) => setTimeout(r, 300));
   }
   throw new Error(`Timed out waiting for ${label} at ${url}`);
@@ -192,11 +213,19 @@ async function main() {
   // 2. Start Backend & Vite automatically if not already running
   const pnpmCmd = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
   const backendUrl = `http://127.0.0.1:${backendPort}/api/health`;
+  const noWatch = process.argv.includes("--nowatch");
+  const backendScript = backendDevScript(
+    noWatch,
+    await isReachable(backendUrl, true),
+    backendPort,
+  );
   const frontendUrl = `http://localhost:${frontendPort}/`;
 
-  if (!(await isReachable(backendUrl, true))) {
-    console.log(`[electron:dev] Starting Rust backend on :${backendPort}...`);
-    spawnGroup(pnpmCmd, ["run", "backend:dev:watch"], repoRoot);
+  if (backendScript) {
+    console.log(
+      `[electron:dev] Starting Rust backend on :${backendPort} (${backendScript})...`,
+    );
+    spawnGroup(pnpmCmd, ["run", backendScript], repoRoot);
   } else {
     console.log(
       `[electron:dev] Reusing running Rust backend on :${backendPort}`,
@@ -214,7 +243,8 @@ async function main() {
 
   // 3. Wait until both are ready
   await Promise.all([
-    waitForUrl(backendUrl, "Rust backend", true),
+    // A clean Rust build can take several minutes before the first health check.
+    waitForUrl(backendUrl, "Rust backend", true, 20 * 60 * 1000),
     waitForUrl(frontendUrl, "Vite frontend", false),
   ]);
 
