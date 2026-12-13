@@ -391,6 +391,7 @@ pub(crate) fn normalize_kickoff_executor_and_prompt(
 ) {
     let is_plan_approved = extension_metadata.is_some_and(is_plan_workflow_approved);
 
+    let explicit_default = executor_config.variant.as_deref() == Some("DEFAULT");
     let dropped_plan_variant = profiles.normalize_config_variant(executor_config);
     if dropped_plan_variant && !is_plan_approved {
         enable_plan_mode_for_kickoff(executor_config, workspace_prompt);
@@ -405,6 +406,9 @@ pub(crate) fn normalize_kickoff_executor_and_prompt(
         );
     }
 
+    if explicit_default {
+        return;
+    }
     let card_text = match issue_description {
         Some(desc) if !desc.is_empty() => format!("{desc}\n{workspace_prompt}"),
         _ => workspace_prompt.clone(),

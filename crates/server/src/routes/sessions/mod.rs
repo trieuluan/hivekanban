@@ -546,10 +546,13 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
         .nest("/{session_id}", session_id_router)
         .nest("/{session_id}/queue", queue::router(deployment));
 
-    Router::new().nest("/sessions", sessions_router).route(
-        "/captain-policy",
-        get(context::policy).put(context::save_policy),
-    )
+    Router::new()
+        .route("/captain-policy/dispatch", post(context::dispatch))
+        .nest("/sessions", sessions_router)
+        .route(
+            "/captain-policy",
+            get(context::policy).put(context::save_policy),
+        )
 }
 
 #[cfg(test)]

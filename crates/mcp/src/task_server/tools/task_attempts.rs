@@ -24,6 +24,19 @@ struct McpWorkspaceRepoInput {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct StartWorkspaceRequest {
+    #[schemars(
+        description = "Captain phase: design, implementation, review or qa. Omit for manual executor selection."
+    )]
+    phase: Option<String>,
+    #[schemars(description = "True for new UX, major redesign or broad design audit.")]
+    complex_design: Option<bool>,
+    #[schemars(
+        description = "True only for non-UI tasks with automated verification, no browser, complex MCP or long resume."
+    )]
+    simple_verified: Option<bool>,
+    docs_only: Option<bool>,
+    #[schemars(description = "Estimated number of changed files for economy routing.")]
+    file_count: Option<u16>,
     #[schemars(description = "Name for the workspace")]
     name: String,
     #[schemars(
@@ -61,6 +74,9 @@ struct StartWorkspaceRequest {
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 struct StartWorkspaceResponse {
+    executor: String,
+    variant: String,
+    routing_reason: String,
     workspace_id: String,
     #[schemars(
         description = "Session ID of the started session — pass to run_session_prompt / list_sessions."
@@ -88,6 +104,13 @@ struct LinkWorkspaceIssueResponse {
     workspace_id: String,
     #[schemars(description = "The issue ID it was linked to")]
     issue_id: String,
+}
+
+#[derive(Deserialize)]
+struct DispatchResult {
+    executor: executors::executors::BaseCodingAgent,
+    variant: Option<String>,
+    reason: String,
 }
 
 fn build_workspace_prompt_from_issue(issue: &api_types::Issue) -> Option<String> {
@@ -120,6 +143,11 @@ impl McpServer {
     async fn start_workspace(
         &self,
         Parameters(StartWorkspaceRequest {
+            phase,
+            complex_design,
+            simple_verified,
+            docs_only,
+            file_count,
             name,
             prompt,
             executor,
@@ -178,6 +206,7 @@ impl McpServer {
             })
             .collect();
 
+        let mut description = None;
         let (linked_issue, issue_prompt, issue_plan_first, existing_approved) =
             if let Some(issue_id) = issue_id {
                 let issue_url = self.url(&format!("/api/issues/{issue_id}"));
@@ -187,6 +216,7 @@ impl McpServer {
                         Err(e) => return Ok(Self::tool_error(e)),
                     };
 
+                description = issue.description.clone();
                 let existing_plan_workflow = issue.extension_metadata.get("plan_workflow");
                 let existing_enabled = existing_plan_workflow
                     .and_then(|v| v.get("enabled"))
@@ -255,23 +285,61 @@ impl McpServer {
             }
         };
 
+        let variant = variant.or(inline_variant);
+        let routed = phase.is_some() || self.orchestrator_session_id().is_some();
+        let DispatchResult {
+            executor: base_executor,
+            variant,
+            reason,
+        } = if routed {
+            let payload = serde_json::json!({"phase":phase,"description":description.unwrap_or_default(),
+                "plan_first":issue_plan_first,"approved":existing_approved,"complex_design":complex_design.unwrap_or_default(),
+                "simple_verified":simple_verified.unwrap_or_default(),"docs_only":docs_only.unwrap_or_default(),
+                "file_count":file_count,"executor":base_executor,"variant":variant});
+            match self
+                .send_json::<DispatchResult>(
+                    self.client
+                        .post(self.url("/api/captain-policy/dispatch"))
+                        .json(&payload),
+                )
+                .await
+            {
+                Ok(result) => result,
+                Err(e) => return Ok(Self::tool_error(e)),
+            }
+        } else {
+            DispatchResult {
+                executor: base_executor,
+                variant,
+                reason: "manual".into(),
+            }
+        };
         let profiles = executors::profile::ExecutorConfigs::get_cached();
         let (variant, permission_policy) = resolve_start_workspace_config(
             base_executor,
-            variant.or(inline_variant),
+            if routed {
+                Some(variant.unwrap_or_else(|| "DEFAULT".into()))
+            } else {
+                variant
+            },
             &mut workspace_prompt,
             issue_plan_first,
             existing_approved,
             &profiles,
         );
 
+        let selected_variant = variant.clone().unwrap_or_else(|| "DEFAULT".into());
         let create_and_start_payload = CreateAndStartWorkspaceRequest {
             name: Some(name.clone()),
             repos: workspace_repos,
             linked_issue,
             executor_config: ExecutorConfig {
                 executor: base_executor,
-                variant,
+                variant: if routed {
+                    Some(selected_variant.clone())
+                } else {
+                    variant
+                },
                 model_id: None,
                 agent_id: None,
                 reasoning_id: None,
@@ -307,6 +375,9 @@ impl McpServer {
         }
 
         let response = StartWorkspaceResponse {
+            executor: base_executor.to_string(),
+            variant: selected_variant,
+            routing_reason: reason,
             workspace_id: create_and_start_response.workspace.id.to_string(),
             session_id: create_and_start_response
                 .execution_process
@@ -351,6 +422,7 @@ fn resolve_start_workspace_config(
     Option<String>,
     Option<executors::model_selector::PermissionPolicy>,
 ) {
+    let explicit_default = requested_variant.as_deref() == Some("DEFAULT");
     let mut variant = requested_variant.and_then(|v| {
         let trimmed = v.trim();
         if trimmed.is_empty() {
@@ -376,7 +448,7 @@ fn resolve_start_workspace_config(
         variant = None;
     }
 
-    if variant.is_none() {
+    if variant.is_none() && !explicit_default {
         if issue_plan_first && profiles.has_variant(base_executor, "PLAN") {
             variant = Some("PLAN".to_string());
         } else if let Some(inferred) =

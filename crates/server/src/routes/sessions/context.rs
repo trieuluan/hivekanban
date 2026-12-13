@@ -4,10 +4,25 @@ use services::services::context_handoff::{self as handoff, Options};
 
 use services::services::captain_policy::Policy;
 
-pub(super) async fn policy() -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+use services::services::captain_routing::{self, Dispatch, Route};
+
+pub(super) async fn dispatch(
+    State(deployment): State<DeploymentImpl>,
+    Json(input): Json<Dispatch>,
+) -> Result<ResponseJson<ApiResponse<Route>>, ApiError> {
+    let default = deployment.config().read().await.executor_profile.executor;
+    let route = Policy::read()
+        .and_then(|p| p.dispatch(input, default, &captain_routing::profiles()))
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(route)))
+}
+
+pub(super) async fn policy(
+    State(deployment): State<DeploymentImpl>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
     let current = Policy::read().map_err(|e| ApiError::BadRequest(e.to_string()))?;
     Ok(ResponseJson(ApiResponse::success(
-        json!({"current":current,"defaults":Policy::default(),"targets":handoff::targets()}),
+        json!({"current":current,"profiles":captain_routing::profiles(),"system_default":deployment.config().read().await.executor_profile.executor,"defaults":Policy::default(),"targets":handoff::targets()}),
     )))
 }
 pub(super) async fn save_policy(
@@ -66,6 +81,21 @@ pub(super) async fn action(
                 .map_err(error)?;
             if let Some(usage) = deployment.llm_inspector().get_session_telemetry(id) {
                 status["usage"] = json!(usage);
+            }
+            if op == "policy" {
+                let available = captain_routing::profiles();
+                let default = deployment.config().read().await.executor_profile.executor;
+                status["system_default"] = json!(default);
+                if let Some(last) =
+                    ExecutionProcess::latest_executor_profile_for_session(pool, id).await?
+                {
+                    let failed:bool=sqlx::query_scalar("SELECT status='failed' FROM execution_processes WHERE session_id=? AND dropped=0 AND run_reason='codingagent' ORDER BY created_at DESC LIMIT 1").bind(id).fetch_optional(pool).await?.unwrap_or(false);
+                    status["escalation"] = json!(captain_routing::escalation(
+                        &status, &last, failed, default, &available
+                    ));
+                    status["last_profile"] = json!(last);
+                }
+                status["profiles"] = json!(available);
             }
             status["queued"] = json!(deployment.queued_message_service().list_messages(id).len());
             status["running"] =

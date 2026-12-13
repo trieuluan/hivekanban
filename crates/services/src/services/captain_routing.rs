@@ -1,0 +1,396 @@
+//! Captain launch preferences. Eligibility facts come from the Captain, never from matching prose.
+use std::collections::BTreeMap;
+
+use anyhow::{Result, ensure};
+use executors::{
+    executors::BaseCodingAgent as Agent,
+    profile::{ExecutorConfigs, canonical_variant_key, parse_executor_and_variant},
+};
+use serde::{Deserialize, Serialize};
+
+use super::captain_policy::Policy;
+
+pub const PHASES: [&str; 4] = ["design", "implementation", "review", "qa"];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Rules {
+    pub variants: BTreeMap<String, String>,
+    pub economy: bool,
+    pub max_files: u8,
+    pub escalate: bool,
+    pub followups: u8,
+    pub overrides: bool,
+    pub tag: bool,
+    pub run_log: bool,
+    pub notes: bool,
+}
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            variants: BTreeMap::new(),
+            economy: true,
+            max_files: 3,
+            escalate: true,
+            followups: 1,
+            overrides: true,
+            tag: true,
+            run_log: true,
+            notes: true,
+        }
+    }
+}
+
+pub fn profiles() -> BTreeMap<String, Vec<String>> {
+    ExecutorConfigs::get_cached()
+        .executors
+        .into_iter()
+        .map(|(agent, p)| {
+            let mut names: Vec<_> = p
+                .configurations
+                .into_keys()
+                .filter(|k| k != "DEFAULT")
+                .collect();
+            names.sort();
+            (agent.to_string(), names)
+        })
+        .collect()
+}
+
+impl Rules {
+    pub fn instructions(&self, handoff: bool) -> String {
+        let mut out = String::from(
+            "\n## Captain dispatch rules\nUse these structured rules over conflicting legacy global tier instructions. Preserve owner approvals and project restrictions. At start_workspace always pass phase (design, implementation, review, qa). Use the configured phase executor and variant. For direct owner selection omit phase and supply executor and variant explicitly. On run_session_prompt send the intended variant explicitly, including after handoff. For AGY auto use PLAN for new designs, broad audits or redesigns (complex_design=true), DEFAULT for approved small changes. Select relevant UX skills.\n",
+        );
+        if self.overrides {
+            out.push_str("Read standalone card lines Execution agent: X [variant] before Tier: fast/design/design-plan/strong. Respect these explicit directives over automatic choices.\n");
+        }
+        if self.economy {
+            out.push_str("For implementation estimate file count, mark docs_only if applicable. Set simple_verified=true only for non-UI work with an automated check and no long resume, browser or complex MCP. Use CLAUDE_CODE FAST only if eligible and configured.\n");
+        }
+        if self.escalate {
+            out.push_str(&format!("After {} unsuccessful follow-ups or execution failure on FAST, stop FAST and escalate to system default. After {} unsuccessful AGY DEFAULT follow-ups use AGY PLAN for layout or system default for technical integration. Check context_policy.escalation for eligible targets after confirming the defect. If the needed target is null ask the owner. Record evidence and remaining work first. Never exceed remediation budgets or owner holds. ",self.followups,self.followups));
+            out.push_str(if handoff {"Use context_preview then context_handoff for executor changes, or run_session_prompt with variant on the same idle executor. If blocked, ask owner. Never create another worktree to retry.\n"} else {"When a switch is needed ask the owner. Never open another worktree to retry.\n"});
+        }
+        if self.tag {
+            out.push_str("When creating cards use create_issue tags with exactly one existing tag: bug (fix), feature (new work), research (investigation), debug (diagnosis), or design for pure UX if available. If none fits, ask owner.\n");
+        }
+        if self.run_log {
+            out.push_str("Before In Review append or update one line in the issue description: Run log: <executor>/<variant>, pass|fail, follow-ups=N, escalated=yes|no. Preserve other text.\n");
+        }
+        if self.notes {
+            out.push_str("For design request mockup-notes.md for technical notes and policy. Keep mockup surfaces clean.\n");
+        }
+        out
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Dispatch {
+    pub executor: Agent,
+    pub variant: Option<String>,
+    pub phase: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub complex_design: bool,
+    #[serde(default)]
+    pub simple_verified: bool,
+    #[serde(default)]
+    pub docs_only: bool,
+    pub file_count: Option<u16>,
+    #[serde(default)]
+    pub plan_first: bool,
+    #[serde(default)]
+    pub approved: bool,
+}
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Route {
+    pub executor: Agent,
+    pub variant: Option<String>,
+    pub reason: &'static str,
+}
+fn directive(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let (k, v) = line.trim().split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case(key)
+            .then(|| v.trim().replace("\\_", "_"))
+    })
+}
+impl Policy {
+    pub fn phase_agent(&self, key: &str) -> Option<&str> {
+        match key {
+            "design" => &self.design,
+            "implementation" => &self.implementation,
+            "review" => &self.review,
+            "qa" => &self.qa,
+            _ => return None,
+        }
+        .as_deref()
+    }
+    pub fn dispatch(
+        &self,
+        d: Dispatch,
+        default: Agent,
+        available: &BTreeMap<String, Vec<String>>,
+    ) -> Result<Route> {
+        let rules = &self.rules;
+        let configured = |agent: Agent, v: &str| {
+            available
+                .get(&agent.to_string())
+                .is_some_and(|vs| vs.iter().any(|s| s == v))
+        };
+        let route = |agent: Agent, variant: Option<String>, reason| -> Result<Route> {
+            ensure!(agent.to_string() != "QA_MOCK", "Unsupported Captain target");
+            let variant = variant
+                .map(canonical_variant_key)
+                .filter(|v| v != "DEFAULT");
+            if let Some(v) = &variant {
+                ensure!(
+                    configured(agent, v) || (v == "PLAN" && !d.approved),
+                    "Missing variant {agent}/{v}"
+                );
+            }
+            Ok(Route {
+                executor: agent,
+                variant,
+                reason,
+            })
+        };
+        if !self.enabled {
+            return route(d.executor, d.variant, "manual");
+        }
+        if rules.overrides {
+            if let Some(value) = directive(&d.description, "Execution agent") {
+                let (agent, v) = parse_executor_and_variant(&value)
+                    .ok_or_else(|| anyhow::anyhow!("Unknown execution agent on card"))?;
+                return route(agent, v, "card");
+            }
+            match directive(&d.description, "Tier")
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "fast" => return route(Agent::ClaudeCode, Some("FAST".into()), "tier"),
+                "design" => return route(Agent::Antigravity, None, "tier"),
+                "design-plan" => return route(Agent::Antigravity, Some("PLAN".into()), "tier"),
+                "strong" => return route(default, None, "tier"),
+                _ => {}
+            }
+        }
+        let Some(phase) = d.phase.as_deref() else {
+            return route(d.executor, d.variant, "manual");
+        };
+        ensure!(PHASES.contains(&phase), "Unknown Captain phase");
+        let agent = match self.phase_agent(phase) {
+            Some(name) => {
+                parse_executor_and_variant(name)
+                    .ok_or_else(|| anyhow::anyhow!("Invalid phase executor"))?
+                    .0
+            }
+            None => d.executor,
+        };
+        if rules.economy
+            && phase == "implementation"
+            && !d.plan_first
+            && d.simple_verified
+            && !d.complex_design
+            && (d.docs_only
+                || d.file_count
+                    .is_some_and(|n| n > 0 && n <= u16::from(rules.max_files)))
+            && configured(Agent::ClaudeCode, "FAST")
+        {
+            return route(Agent::ClaudeCode, Some("FAST".into()), "economy");
+        }
+        let mut v = rules.variants.get(phase).cloned();
+        if v.is_none()
+            && phase == "design"
+            && agent == Agent::Antigravity
+            && !d.approved
+            && (d.complex_design || d.plan_first)
+        {
+            v = Some("PLAN".into());
+        }
+        route(agent, v, "phase")
+    }
+}
+
+/// Suggestions are consumed by the Captain only after confirming an unresolved defect.
+pub fn escalation(
+    status: &serde_json::Value,
+    last: &executors::profile::ExecutorProfileId,
+    failed: bool,
+    default: Agent,
+    profiles: &BTreeMap<String, Vec<String>>,
+) -> Option<serde_json::Value> {
+    let policy = &status["captain_policy"];
+    let rules = &policy["rules"];
+    if !policy["enabled"].as_bool()? || !rules["escalate"].as_bool()? {
+        return None;
+    }
+    let items = status["remediation"]["items"].as_array();
+    let first = items.and_then(|rows| rows.first());
+    if items.is_some_and(|rows| rows.iter().any(|i| i["waiting"] == true))
+        || first.is_some_and(|f| f["grant_once"] == true)
+    {
+        return None;
+    }
+    let fast = last.executor == Agent::ClaudeCode && last.variant.as_deref() == Some("FAST");
+    let design = last.executor == Agent::Antigravity && last.variant.is_none();
+    if !fast && !design {
+        return None;
+    }
+    let exhausted = first.is_some_and(|f| {
+        f["kind"] == "FIXABLE_BUG"
+            && f["attempts"]
+                .as_u64()
+                .zip(rules["followups"].as_u64())
+                .is_some_and(|(n, limit)| n >= limit)
+    });
+    if !(exhausted || fast && failed) {
+        return None;
+    }
+    let can_switch = status["phase_targets"].is_object()
+        && status["targets"]
+            .as_array()
+            .is_some_and(|targets| targets.iter().any(|t| t == &default.to_string()));
+    let technical = (last.executor == default || can_switch)
+        .then(|| serde_json::json!({"executor":default,"variant":"DEFAULT"}));
+    let layout = (design
+        && profiles
+            .get("ANTIGRAVITY")
+            .is_some_and(|names| names.iter().any(|v| v == "PLAN")))
+    .then(|| serde_json::json!({"executor":"ANTIGRAVITY","variant":"PLAN"}));
+    Some(serde_json::json!({"technical":technical,"layout":layout,"stop_fast":fast}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn available() -> BTreeMap<String, Vec<String>> {
+        BTreeMap::from([
+            ("CLAUDE_CODE".into(), vec!["FAST".into()]),
+            ("ANTIGRAVITY".into(), vec!["PLAN".into()]),
+        ])
+    }
+    fn input() -> Dispatch {
+        serde_json::from_value(json!({"executor":"CLAUDE_CODE","phase":"implementation","file_count":3,"simple_verified":true})).unwrap()
+    }
+    #[test]
+    fn old_settings_and_all_targets() {
+        let mut old = serde_json::to_value(Policy::default()).unwrap();
+        old.as_object_mut().unwrap().remove("rules");
+        let mut p: Policy = serde_json::from_value(old).unwrap();
+        assert_eq!(p, Policy::default());
+        for agent in super::super::context_handoff::targets() {
+            p.review = Some(agent.clone());
+            let d = Dispatch {
+                phase: Some("review".into()),
+                ..input()
+            };
+            assert_eq!(
+                p.dispatch(d, Agent::Codex, &available())
+                    .unwrap()
+                    .executor
+                    .to_string(),
+                agent
+            );
+        }
+    }
+    #[test]
+    fn economy_requires_known_safe_inputs() {
+        let p = Policy::default();
+        let choose = |d| p.dispatch(d, Agent::Codex, &available()).unwrap().reason;
+        assert_eq!(choose(input()), "economy");
+        assert_eq!(
+            choose(Dispatch {
+                file_count: Some(4),
+                ..input()
+            }),
+            "phase"
+        );
+        assert_eq!(
+            choose(Dispatch {
+                file_count: None,
+                ..input()
+            }),
+            "phase"
+        );
+        assert_eq!(
+            choose(Dispatch {
+                docs_only: true,
+                file_count: None,
+                ..input()
+            }),
+            "economy"
+        );
+        assert_eq!(
+            choose(Dispatch {
+                simple_verified: false,
+                ..input()
+            }),
+            "phase"
+        );
+        assert_eq!(
+            choose(Dispatch {
+                plan_first: true,
+                ..input()
+            }),
+            "phase"
+        );
+        assert_eq!(
+            p.dispatch(input(), Agent::Codex, &BTreeMap::new())
+                .unwrap()
+                .reason,
+            "phase"
+        );
+    }
+    #[test]
+    fn directives_precede_tiers_and_phases() {
+        let mut p = Policy::default();
+        let d = || Dispatch {
+            description: "Tier: fast\nExecution agent: ANTIGRAVITY PLAN".into(),
+            ..input()
+        };
+        let r = p.dispatch(d(), Agent::Codex, &available()).unwrap();
+        assert_eq!(r.executor, Agent::Antigravity);
+        assert_eq!(r.variant.as_deref(), Some("PLAN"));
+        p.rules.overrides = false;
+        assert_eq!(
+            p.dispatch(d(), Agent::Codex, &available()).unwrap().reason,
+            "economy"
+        );
+        p.rules.variants.insert("design".into(), "DEFAULT".into());
+        let design = Dispatch {
+            phase: Some("design".into()),
+            complex_design: true,
+            ..input()
+        };
+        assert!(
+            p.dispatch(design, Agent::Codex, &available())
+                .unwrap()
+                .variant
+                .is_none()
+        );
+        p.enabled = false;
+        assert_eq!(
+            p.dispatch(d(), Agent::Codex, &available()).unwrap().reason,
+            "manual"
+        );
+    }
+    #[test]
+    fn escalation_obeys_owner_hold_and_switch_budget() {
+        let mut s = json!({"captain_policy":Policy::default(),"targets":["CODEX"],"phase_targets":{},"remediation":{"items":[{"kind":"FIXABLE_BUG","attempts":1,"waiting":false}]}});
+        let fast =
+            executors::profile::ExecutorProfileId::with_variant(Agent::ClaudeCode, "FAST".into());
+        let suggest =
+            |s: &serde_json::Value| escalation(s, &fast, false, Agent::Codex, &available());
+        assert_eq!(suggest(&s).unwrap()["technical"]["executor"], "CODEX");
+        s["phase_targets"] = serde_json::Value::Null;
+        assert!(suggest(&s).unwrap()["technical"].is_null());
+        s["remediation"]["items"][0]["waiting"] = json!(true);
+        assert!(suggest(&s).is_none());
+    }
+}

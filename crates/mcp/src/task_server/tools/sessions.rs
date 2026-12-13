@@ -78,6 +78,10 @@ struct ListSessionsResponse {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct RunCodingAgentInSessionRequest {
+    #[schemars(
+        description = "Configured target executor profile (e.g. PLAN, FAST, DEFAULT). Use after handoff or escalation on an idle session."
+    )]
+    variant: Option<String>,
     #[schemars(description = "Session ID to run the coding agent in")]
     session_id: Uuid,
     #[schemars(description = "Prompt for the coding agent")]
@@ -508,9 +512,11 @@ impl McpServer {
     )]
     async fn run_session_prompt(
         &self,
-        Parameters(RunCodingAgentInSessionRequest { session_id, prompt }): Parameters<
-            RunCodingAgentInSessionRequest,
-        >,
+        Parameters(RunCodingAgentInSessionRequest {
+            session_id,
+            prompt,
+            variant,
+        }): Parameters<RunCodingAgentInSessionRequest>,
     ) -> Result<CallToolResult, ErrorData> {
         let prompt = prompt.trim();
         if prompt.is_empty() {
@@ -535,11 +541,26 @@ impl McpServer {
             );
         }
 
-        let executor_config = match Self::executor_config_payload_for_session(&session) {
+        let mut executor_config = match Self::executor_config_payload_for_session(&session) {
             Ok(config) => config,
             Err(error_result) => return Ok(Self::tool_error(error_result)),
         };
 
+        if let Some(raw) = variant {
+            let key = executors::profile::canonical_variant_key(raw.trim());
+            let Ok(agent) = Self::parse_executor_agent(&executor_config.executor) else {
+                return Self::err("Unknown session executor", None);
+            };
+            if key != "DEFAULT"
+                && !executors::profile::ExecutorConfigs::get_cached().has_variant(agent, &key)
+            {
+                return Self::err(
+                    "Missing executor variant. Check context_policy profiles.",
+                    None,
+                );
+            }
+            executor_config.variant = (key != "DEFAULT").then_some(key);
+        }
         let payload = FollowUpPayload {
             prompt: prompt.to_string(),
             executor_config,

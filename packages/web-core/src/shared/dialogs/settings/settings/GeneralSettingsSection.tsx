@@ -1,3 +1,4 @@
+import { CaptainPromptWarning } from './CaptainPromptWarning';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { cloneDeep, isEqual, merge } from 'lodash';
@@ -111,6 +112,7 @@ function GlobalOrchestratorPrompt() {
       title={t('orchestratorPromptEditor.globalTitle')}
       description={t('orchestratorPromptEditor.globalDescription')}
     >
+      <CaptainPromptWarning text={draft} />
       <SettingsTextarea
         value={draft}
         onChange={setDraft}

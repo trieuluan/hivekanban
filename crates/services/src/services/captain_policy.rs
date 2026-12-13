@@ -9,6 +9,8 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     #[serde(default)]
+    pub rules: super::captain_routing::Rules,
+    #[serde(default)]
     pub remediation: super::remediation::Settings,
     pub enabled: bool,
     pub design: Option<String>,
@@ -26,6 +28,7 @@ pub struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
+            rules: Default::default(),
             remediation: Default::default(),
             enabled: true,
             design: Some("ANTIGRAVITY".into()),
@@ -49,6 +52,19 @@ fn path() -> PathBuf {
 impl Policy {
     fn validate(&self) -> Result<()> {
         self.remediation.validate()?;
+        ensure!(
+            (1..=10).contains(&self.rules.max_files) && self.rules.followups <= 2,
+            "Invalid tier limits"
+        );
+        for (phase, v) in &self.rules.variants {
+            ensure!(
+                self.phase_agent(phase).is_some()
+                    && !v.is_empty()
+                    && v.len() <= 100
+                    && v == &executors::profile::canonical_variant_key(v),
+                "Invalid phase variant"
+            );
+        }
         ensure!(
             (70..=95).contains(&self.threshold),
             "Threshold must be 70–95%"
@@ -83,6 +99,14 @@ impl Policy {
     }
     pub fn save(&self) -> Result<()> {
         self.validate()?;
+        let available = super::captain_routing::profiles();
+        for (phase, v) in &self.rules.variants {
+            let name = self.phase_agent(phase).unwrap_or_default();
+            ensure!(
+                v == "DEFAULT" || available.get(name).is_some_and(|vs| vs.contains(v)),
+                "Missing variant {name}/{v}"
+            );
+        }
         let dest = path();
         let mut file = tempfile::NamedTempFile::new_in(dest.parent().unwrap())?;
         serde_json::to_writer_pretty(&mut file, self)?;
@@ -104,6 +128,7 @@ impl Policy {
             serde_json::to_string(self).unwrap()
         ));
         out.push_str("At dispatch and on Crew completion, decide the next necessary phase from the card and actual evidence. Keep small tasks on one CLI. For substantial work prefer the configured design, implementation, review and QA executors, in that order only where needed. Null means choose by capability. Respect explicit owner choices, project policy, installed executors, budget and allowed targets. Use start_workspace for the first phase. Record phase and acceptance evidence on the issue. Do not repeat completed phases. Check verification and QA evidence before Review. Wait for owner approval before Done. Never merge or push implicitly.\n");
+        out.push_str(&self.rules.instructions(self.handoff));
         if self.mockup_approval {
             out.push_str("For design work create the issue with plan_first=true. Require plan.md and mockup.html. For existing cards request the same artifacts. Wait for explicit owner approval before implementation, even on the same CLI.\n");
         }

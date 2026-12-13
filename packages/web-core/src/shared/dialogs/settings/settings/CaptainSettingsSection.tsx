@@ -1,3 +1,4 @@
+import { CaptainPromptWarning } from './CaptainPromptWarning';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
@@ -17,8 +18,18 @@ const bounds = {
 } as const;
 type Remediation = Record<keyof typeof bounds | 'compact', number> &
   Record<'enabled' | 'medium' | 'delta' | 'targeted', boolean>;
+const tabs = ['routing', 'cards', 'contextTab', 'repair'] as const;
+type Rules = {
+  variants: Partial<Record<(typeof roles)[number], string>>;
+  max_files: number;
+  followups: number;
+} & Record<
+  'economy' | 'escalate' | 'overrides' | 'tag' | 'run_log' | 'notes',
+  boolean
+>;
 type Policy = Record<(typeof roles)[number], BaseCodingAgent | null> &
   Record<Toggle, boolean> & {
+    rules: Rules;
     threshold: number;
     limit: number;
     remediation: Remediation;
@@ -27,6 +38,8 @@ type Settings = {
   current: Policy;
   defaults: Policy;
   targets: BaseCodingAgent[];
+  profiles: Record<string, string[]>;
+  system_default: BaseCodingAgent;
 };
 
 async function request<T>(options: RequestInit): Promise<T> {
@@ -51,11 +64,22 @@ export function CaptainSettingsSection() {
   const [error, setError] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [tab, setTab] = useState<(typeof tabs)[number]>('routing');
+  const [prompt, setPrompt] = useState<string>();
   const [attempt, retry] = useState(0);
   const dirty = !isEqual(form, settings?.current);
   useEffect(() => {
     const controller = new AbortController();
     setError(false);
+    fetch('/api/orchestrator-prompt/global', { signal: controller.signal })
+      .then((response) => response.json())
+      .then((result) => {
+        if (!controller.signal.aborted)
+          setPrompt(result.data?.orchestrator_prompt ?? '');
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setPrompt('');
+      });
     request<Settings>({ signal: controller.signal })
       .then((value) => {
         if (controller.signal.aborted) return;
@@ -167,10 +191,38 @@ export function CaptainSettingsSection() {
       </span>
     </label>
   );
+  const rules = form.rules;
+  const patchRules = (patch: Partial<Rules>) =>
+    change({ rules: { ...rules, ...patch } });
+  const ruleToggle = (
+    key: 'economy' | 'escalate' | 'overrides' | 'tag' | 'run_log' | 'notes'
+  ) => (
+    <label className={row}>
+      <span className="font-medium">{t(key)}</span>
+      <input
+        type="checkbox"
+        role="switch"
+        className="peer sr-only"
+        checked={rules[key]}
+        onChange={(e) => patchRules({ [key]: e.target.checked })}
+      />
+      <span className="flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full bg-low p-0.5 peer-checked:justify-end peer-checked:bg-brand peer-focus-visible:ring-2 peer-focus-visible:ring-brand">
+        <span className="size-4 rounded-full bg-white" />
+      </span>
+    </label>
+  );
+  const variants = settings.profiles;
   const single = !form.enabled || !form.handoff;
   return (
     <form
       className="mx-auto max-w-3xl space-y-4 text-sm text-normal"
+      onInvalidCapture={(e) => {
+        const panel = (e.target as HTMLElement).closest<HTMLElement>(
+          '[data-panel]'
+        );
+        const key = tabs.find((k) => k === panel?.dataset.panel);
+        if (key) setTab(key);
+      }}
       onSubmit={async (e) => {
         e.preventDefault();
         if (!dirty || saving) return;
@@ -198,87 +250,247 @@ export function CaptainSettingsSection() {
         <p className="mt-1 text-low">{t('intro')}</p>
       </header>
       <fieldset disabled={saving} className="min-w-0 space-y-4">
-        <section className={card}>
-          {toggle('enabled')}
-          <div className="grid grid-cols-1 gap-3 py-4 sm:grid-cols-2 xl:grid-cols-4">
-            {roles.map((role) => (
-              <label key={role} className="min-w-0 text-xs text-low">
-                {t(role)}
-                <select
-                  disabled={!form.enabled}
-                  className={
-                    field + ' mt-1 w-full truncate text-sm disabled:opacity-50'
-                  }
-                  value={form[role] ?? ''}
-                  onChange={(e) => change({ [role]: e.target.value || null })}
+        <section className={card}>{toggle('enabled')}</section>
+        <nav
+          aria-label="Captain"
+          className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-secondary p-1 sm:grid-cols-4"
+        >
+          {tabs.map((key) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={key === tab}
+              onClick={() => setTab(key)}
+              className={
+                'rounded-md px-2 py-2 text-xs font-medium ' +
+                (key === tab
+                  ? 'bg-brand text-on-brand'
+                  : 'text-low hover:text-high')
+              }
+            >
+              {t(key)}
+            </button>
+          ))}
+        </nav>
+        <fieldset
+          hidden={tab !== 'routing'}
+          data-panel="routing"
+          disabled={!form.enabled}
+          className="min-w-0 space-y-3 disabled:opacity-60"
+        >
+          <h3 className={heading}>{t('phases')}</h3>
+          <section className={card}>
+            <div className="hidden grid-cols-3 gap-2 py-2 text-xs text-low sm:grid">
+              <span>{t('phase')}</span>
+              <span>Executor</span>
+              <span>Variant</span>
+            </div>
+            {roles.map((role, i) => {
+              const agent = form[role];
+              const options = agent ? (variants[agent] ?? []) : [];
+              const selected = rules.variants[role] ?? '';
+              const missing =
+                !!selected &&
+                selected !== 'DEFAULT' &&
+                !options.includes(selected);
+              return (
+                <div
+                  key={role}
+                  className="grid grid-cols-2 items-center gap-2 py-3 sm:grid-cols-3"
                 >
-                  <option value="">{t('auto')}</option>
-                  {settings.targets.map((agent) => (
-                    <option value={agent} key={agent}>
-                      {getAgentName(agent)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ))}
+                  <span className="col-span-2 flex items-center gap-2 font-medium sm:col-span-1">
+                    <span className="rounded bg-brand/10 p-1 font-mono text-xs text-brand">
+                      0{i + 1}
+                    </span>
+                    {t(role)}
+                  </span>
+                  <select
+                    aria-label={t(role) + ' executor'}
+                    className={field + ' min-w-0 truncate'}
+                    value={agent ?? ''}
+                    onChange={(e) => {
+                      const next = { ...rules.variants };
+                      delete next[role];
+                      change({
+                        [role]: e.target.value || null,
+                        rules: { ...rules, variants: next },
+                      });
+                    }}
+                  >
+                    <option value="">{t('auto')}</option>
+                    {settings.targets.map((a) => (
+                      <option key={a} value={a}>
+                        {getAgentName(a)}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label={t(role) + ' variant'}
+                    disabled={!agent}
+                    className={field + ' min-w-0 truncate disabled:opacity-50'}
+                    value={selected}
+                    onChange={(e) => {
+                      const next = { ...rules.variants };
+                      if (e.target.value) next[role] = e.target.value;
+                      else delete next[role];
+                      patchRules({ variants: next });
+                    }}
+                  >
+                    <option value="">{t('auto')}</option>
+                    <option value="DEFAULT">DEFAULT</option>
+                    {missing && (
+                      <option disabled value={selected}>
+                        {selected} · {t('missing')}
+                      </option>
+                    )}
+                    {options.map((v) => (
+                      <option key={v} value={v}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              );
+            })}
+            <p className="py-2 text-xs text-low">{t('autoHint')}</p>
+          </section>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {(['economy', 'escalate'] as const).map((key) => {
+              const fast = key === 'economy';
+              const count = fast ? 'max_files' : 'followups';
+              return (
+                <section
+                  className="rounded-xl border border-border bg-secondary px-4 pb-3"
+                  key={key}
+                >
+                  {ruleToggle(key)}
+                  <label className="flex items-center gap-2 text-xs">
+                    {t(count)}
+                    <select
+                      className={field}
+                      disabled={!rules[key]}
+                      value={rules[count]}
+                      onChange={(e) =>
+                        patchRules({ [count]: Number(e.target.value) })
+                      }
+                    >
+                      {Array.from(
+                        { length: fast ? 10 : 3 },
+                        (_, i) => i + (fast ? 1 : 0)
+                      ).map((n) => (
+                        <option key={n}>{n}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <p className="mt-2 text-xs text-low">
+                    {fast
+                      ? t('economyHint')
+                      : t('escalateHint', {
+                          agent: getAgentName(settings.system_default),
+                        })}
+                  </p>
+                  {rules[key] &&
+                    !(fast
+                      ? variants.CLAUDE_CODE?.includes('FAST')
+                      : variants.ANTIGRAVITY?.includes('PLAN')) && (
+                      <p className="mt-2 text-xs text-brand">
+                        {fast ? t('noFast') : t('noPlan')}
+                      </p>
+                    )}
+                </section>
+              );
+            })}
           </div>
-        </section>
-        <h3 className={heading}>{t('context')}</h3>
-        <section className={card}>
-          {toggle('proactive', !form.enabled || form.threshold <= 70)}
-          {numeric('threshold', 70, 95)}
-          {toggle('handoff', !form.enabled)}
-          {toggle('quota', single)}
-        </section>
-        <h3 className={heading}>{t('guard')}</h3>
-        <section className={card}>
-          {numeric('limit', 1, 10, single)}
-          {toggle('mockup_approval', !form.enabled)}
-          <div className={row}>
-            {t('final')}
-            <span className="text-xs text-low">{t('required')}</span>
-          </div>
-        </section>
-        <h3 className={heading}>{t('efficiency')}</h3>
-        <section className={card}>
-          {remToggle('enabled')}
-          <p className="py-2 text-xs text-low">{t('hold')}</p>
-          <fieldset
-            disabled={!rem.enabled}
-            className="min-w-0 divide-y divide-border disabled:opacity-60"
-          >
-            <div className="grid grid-cols-2 gap-3 py-3">
-              {counter('fixes')}
-              {counter('evidence')}
-            </div>
-            {remToggle('delta')}
-            <label className="block py-3">
-              {t('fresh')}{' '}
-              <span className="float-right font-mono text-brand">
-                {rem.compact}%
-              </span>
-              <input
-                className="mt-2 w-full accent-brand"
-                type="range"
-                min={20}
-                max={80}
-                step={5}
-                value={rem.compact}
-                onChange={(e) => updateRem({ compact: e.target.valueAsNumber })}
-              />
-            </label>
-            {remToggle('medium')}
-            {remToggle('targeted')}
-            <div className="py-3">
-              <span>{t('scope')}</span>
-              <div className="mt-2 grid grid-cols-3 gap-2">
-                {counter('blockers')}
-                {counter('lines')}
-                {counter('files')}
+        </fieldset>
+        <fieldset
+          hidden={tab !== 'cards'}
+          data-panel="cards"
+          disabled={!form.enabled}
+          className="min-w-0 space-y-3 disabled:opacity-60"
+        >
+          <h3 className={heading}>{t('cards')}</h3>
+          <section className={card}>
+            {(['overrides', 'tag', 'run_log', 'notes'] as const).map((key) => (
+              <div key={key} className="pb-3">
+                {ruleToggle(key)}
+                <p className="text-xs text-low">{t(`${key}Hint`)}</p>
               </div>
+            ))}
+          </section>
+        </fieldset>
+        {form.enabled && prompt && (tab === 'routing' || tab === 'cards') && (
+          <CaptainPromptWarning text={prompt} />
+        )}
+        <div
+          hidden={tab !== 'contextTab'}
+          data-panel="contextTab"
+          className="space-y-3"
+        >
+          <h3 className={heading}>{t('context')}</h3>
+          <section className={card}>
+            {toggle('proactive', !form.enabled || form.threshold <= 70)}
+            {numeric('threshold', 70, 95)}
+            {toggle('handoff', !form.enabled)}
+            {toggle('quota', single)}
+          </section>
+          <h3 className={heading}>{t('guard')}</h3>
+          <section className={card}>
+            {numeric('limit', 1, 10, single)}
+            {toggle('mockup_approval', !form.enabled)}
+            <div className={row}>
+              {t('final')}
+              <span className="text-xs text-low">{t('required')}</span>
             </div>
-          </fieldset>
-        </section>
+          </section>
+        </div>
+        <div
+          hidden={tab !== 'repair'}
+          data-panel="repair"
+          className="space-y-3"
+        >
+          <h3 className={heading}>{t('efficiency')}</h3>
+          <section className={card}>
+            {remToggle('enabled')}
+            <p className="py-2 text-xs text-low">{t('hold')}</p>
+            <fieldset
+              disabled={!rem.enabled}
+              className="min-w-0 divide-y divide-border disabled:opacity-60"
+            >
+              <div className="grid grid-cols-2 gap-3 py-3">
+                {counter('fixes')}
+                {counter('evidence')}
+              </div>
+              {remToggle('delta')}
+              <label className="block py-3">
+                {t('fresh')}{' '}
+                <span className="float-right font-mono text-brand">
+                  {rem.compact}%
+                </span>
+                <input
+                  className="mt-2 w-full accent-brand"
+                  type="range"
+                  min={20}
+                  max={80}
+                  step={5}
+                  value={rem.compact}
+                  onChange={(e) =>
+                    updateRem({ compact: e.target.valueAsNumber })
+                  }
+                />
+              </label>
+              {remToggle('medium')}
+              {remToggle('targeted')}
+              <div className="py-3">
+                <span>{t('scope')}</span>
+                <div className="mt-2 grid grid-cols-3 gap-2">
+                  {counter('blockers')}
+                  {counter('lines')}
+                  {counter('files')}
+                </div>
+              </div>
+            </fieldset>
+          </section>
+        </div>
         <footer className={row}>
           <button
             type="button"
