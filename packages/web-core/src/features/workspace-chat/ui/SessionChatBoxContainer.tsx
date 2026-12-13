@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDropzone } from 'react-dropzone';
 import {
@@ -80,10 +87,11 @@ import {
 import { workspaceSummaryKeys } from '@/shared/hooks/workspaceSummaryKeys';
 import { buildAgentPrompt } from '@/shared/lib/promptMessage';
 import {
-  ChatImageStrip,
+  applyChatTextChange,
   combineChatImageAttachments,
   splitChatImageAttachments,
-} from './ChatImageStrip';
+} from './chatImageDraft';
+import { ChatImageStrip } from './ChatImageStrip';
 import { formatDateShortWithTime } from '@/shared/lib/date';
 import { toPrettyCase } from '@/shared/lib/string';
 import {
@@ -675,7 +683,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
 
   // Ref to access current message value for attachment handler
   const localMessageRef = useRef(localMessage);
-  useEffect(() => {
+  useLayoutEffect(() => {
     localMessageRef.current = localMessage;
   }, [localMessage]);
 
@@ -712,6 +720,14 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
 
   const { uploadFiles, localAttachments, clearUploadedAttachments } =
     useSessionAttachments(workspaceId, sessionId, handleInsertMarkdown);
+
+  const resetSentDraft = useCallback(() => {
+    // Invalidate the old attachment list before React commits the empty editor.
+    localMessageRef.current = '';
+    cancelDebouncedSave();
+    setLocalMessage('');
+    clearUploadedAttachments();
+  }, [cancelDebouncedSave, setLocalMessage, clearUploadedAttachments]);
 
   // Allow Browser pane's Screenshot button to attach captured viewport PNG straight to Chat
   useEffect(() => {
@@ -962,9 +978,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         });
         setLastLearnedMemory(res);
         setLearnedContentDraft(res.memory.content);
-        cancelDebouncedSave();
-        setLocalMessage('');
-        clearUploadedAttachments();
+        resetSentDraft();
         if (scratchData) {
           void clearDraft().catch(() => {});
         }
@@ -979,9 +993,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     [
       workspaceId,
       effectiveExecutor,
-      cancelDebouncedSave,
-      setLocalMessage,
-      clearUploadedAttachments,
+      resetSentDraft,
       scratchData,
       clearDraft,
       queryClient,
@@ -1076,9 +1088,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     const success = await send(prompt);
     if (success) {
       void refreshQueueStatus();
-      cancelDebouncedSave();
-      setLocalMessage('');
-      clearUploadedAttachments();
+      resetSentDraft();
       if (isNewSessionMode) {
         await clearDraft();
       } else if (scratchData) {
@@ -1105,9 +1115,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     refreshQueueStatus,
     localMessage,
     reviewMarkdown,
-    cancelDebouncedSave,
-    setLocalMessage,
-    clearUploadedAttachments,
+    resetSentDraft,
     isNewSessionMode,
     scratchData,
     clearDraft,
@@ -1177,9 +1185,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     setLiveSendError(null);
     try {
       await executionProcessesApi.sendInput(headedLiveProcess.id, text);
-      cancelDebouncedSave();
-      setLocalMessage('');
-      clearUploadedAttachments();
+      resetSentDraft();
       if (scratchData) {
         void clearDraft().catch(() => {});
       }
@@ -1192,9 +1198,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     localMessage,
     isSendingLiveInput,
     headedLiveProcess,
-    cancelDebouncedSave,
-    setLocalMessage,
-    clearUploadedAttachments,
+    resetSentDraft,
     scratchData,
     clearDraft,
     onScrollToBottom,
@@ -1250,9 +1254,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
 
     await queueMessage(prompt, executorConfig);
 
-    cancelDebouncedSave();
-    setLocalMessage('');
-    clearUploadedAttachments();
+    resetSentDraft();
     if (scratchData) {
       void clearDraft().catch(() => {});
     }
@@ -1269,9 +1271,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     isIssuePlanFirstActive,
     effectiveExecutor,
     queueMessage,
-    cancelDebouncedSave,
-    setLocalMessage,
-    clearUploadedAttachments,
+    resetSentDraft,
     scratchData,
     clearDraft,
     reviewContext,
@@ -1362,8 +1362,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
   const editRetryMutation = useMessageEditRetry(sessionId ?? '', () => {
     // On success, clear edit mode and reset editor
     editContext.cancelEdit();
-    cancelDebouncedSave();
-    setLocalMessage('');
+    resetSentDraft();
   });
 
   const areAttachmentInputsDisabled =
@@ -1994,9 +1993,14 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
             key={focusKey}
             placeholder={placeholder}
             value={text}
-            onChange={(nextText) =>
-              onChange(combineChatImageAttachments(images, nextText))
-            }
+            onChange={(nextText) => {
+              const next = applyChatTextChange(
+                localMessageRef.current,
+                images,
+                nextText
+              );
+              if (next !== null) onChange(next);
+            }}
             onCmdEnter={onCmdEnter}
             disabled={disabled}
             className="min-h-[64px] max-h-[50vh] overflow-y-auto text-[13px] leading-relaxed"
