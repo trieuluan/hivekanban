@@ -10,6 +10,25 @@ export type Checkpoint = {
   created_at: string;
   executor: string;
 };
+export type DecisionAction = 'pause' | 'design' | 'resume';
+export type DecisionSeverity = 'high' | 'medium' | 'low';
+export type DecisionOption = {
+  id: string;
+  label: string;
+  action: DecisionAction;
+  recommended: boolean;
+  summary: string;
+  pros: string;
+  cons: string;
+  risk: string;
+  scope: string;
+};
+export type DecisionBrief = {
+  title: string;
+  severity: DecisionSeverity;
+  summary: string;
+  options: DecisionOption[];
+};
 export type Finding = {
   code: string;
   kind: string;
@@ -22,8 +41,10 @@ export type Finding = {
   waiting: boolean;
   grant_once: boolean;
   paused: boolean;
+  brief?: DecisionBrief | null;
 };
 export type RemediationStatus = {
+  simple_id?: string | null;
   items: Finding[];
   runs: number;
   input: number | null;

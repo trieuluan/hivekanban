@@ -510,7 +510,7 @@ pub async fn verify(
             .await?
     {
         if r.state == "passed" {
-            sqlx::query("UPDATE remediation_findings SET kind='PASS',version=version+1 WHERE issue=? AND code='verification-gate' AND kind='FIXABLE_BUG' AND paused=0").bind(issue).execute(pool).await?;
+            sqlx::query("UPDATE remediation_findings SET kind='PASS',brief='',version=version+1 WHERE issue=? AND code='verification-gate' AND kind='FIXABLE_BUG' AND paused=0").bind(issue).execute(pool).await?;
         } else if fix.is_some() && sqlx::query_scalar::<_,bool>(
             "SELECT EXISTS(SELECT 1 FROM remediation_findings WHERE issue=? AND code!='verification-gate' AND kind!='PASS')"
         ).bind(issue).fetch_one(pool).await? {
@@ -527,6 +527,7 @@ pub async fn verify(
                     .and_then(|s| s.split_whitespace().nth(1))
                     .unwrap_or_default()
                     .to_string(),
+                brief: None,
             };
             if super::remediation::report(pool, ctx.workspace.id, report)
                 .await

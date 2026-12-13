@@ -1,9 +1,55 @@
 use super::{McpServer, ToolCallResult};
 use db::models::session::Session;
 use rmcp::{handler::server::wrapper::Parameters, schemars, tool, tool_router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+struct DecisionOptionInput {
+    /// Short stable option slug (e.g. "disable-trailing", "pause-broker", "research-fencing").
+    id: Option<String>,
+    /// Concise owner-facing option title in Vietnamese (or owner's language).
+    label: String,
+    /// Execution mode bound to this choice: "resume" (1 bounded edit turn), "design" (read-only Plan proposal), or "pause" (hold card).
+    action: String,
+    /// True on the single option Captain recommends.
+    #[serde(default)]
+    recommended: bool,
+    /// 1-line tradeoff summary shown when collapsed.
+    #[serde(default)]
+    summary: String,
+    /// Concrete advantages of picking this option.
+    #[serde(default)]
+    pros: String,
+    /// Concrete drawbacks or limitations.
+    #[serde(default)]
+    cons: String,
+    /// Operational or regression risk and mitigation.
+    #[serde(default)]
+    risk: String,
+    /// Exact instruction and edit scope injected into the next Crew turn (required when action="resume").
+    #[serde(default)]
+    scope: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+struct DecisionBriefInput {
+    /// Plain-language blocker headline for the Owner (no raw stack traces or slugs).
+    title: String,
+    /// Risk severity: "high", "medium", or "low".
+    #[serde(default = "default_brief_severity")]
+    severity: String,
+    /// 1-2 sentence plain-language explanation of what happened and why Owner decision is needed.
+    #[serde(default)]
+    summary: String,
+    /// 2-3 concrete decision options with pros, cons, risk, and scope.
+    options: Vec<DecisionOptionInput>,
+}
+
+fn default_brief_severity() -> String {
+    "medium".into()
+}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct Finding {
@@ -16,6 +62,8 @@ struct Finding {
     evidence: String,
     /// Commit before the next repair.
     baseline: Option<String>,
+    /// Structured plain-language decision brief (Vietnamese by default) with 2-3 options when Owner judgment is needed.
+    brief: Option<DecisionBriefInput>,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct SessionRef {
@@ -87,10 +135,21 @@ impl McpServer {
             .await
     }
     #[tool(
-        description = "Record one reviewed Crew finding before corrective follow-ups, or PASS with updated evidence. Returns card budget and owner holds. Only the owner can grant an extra attempt."
+        description = "Record one reviewed Crew finding before corrective follow-ups, or PASS with updated evidence. Populate `brief` (plain-language title, severity, summary, and 2-3 options with action/pros/cons/risk/scope) when Owner judgment is needed. Returns card budget and owner holds. Only the owner can grant an extra attempt."
     )]
     async fn remediation_report(&self, Parameters(r): Parameters<Finding>) -> ToolCallResult {
-        self.context_call(r.session_id,"report",json!({"code":r.code,"kind":r.kind,"evidence":r.evidence,"baseline":r.baseline.unwrap_or_default()})).await
+        self.context_call(
+            r.session_id,
+            "report",
+            json!({
+                "code": r.code,
+                "kind": r.kind,
+                "evidence": r.evidence,
+                "baseline": r.baseline.unwrap_or_default(),
+                "brief": r.brief
+            }),
+        )
+        .await
     }
     #[tool(description = "Read executor, measured context, busy state and latest checkpoint.")]
     async fn context_status(&self, Parameters(req): Parameters<SessionRef>) -> ToolCallResult {

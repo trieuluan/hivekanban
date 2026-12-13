@@ -1,10 +1,45 @@
 import { describe, expect, it } from 'vitest';
+import type { DecisionBrief } from '@/features/workspace-chat/ui/contextActions';
 import {
+  deriveDecisionSubmission,
   formatCompactCost,
   formatCompactTokens,
   formatHistoryTimestamp,
+  pickInitialBriefOption,
+  resolveActionBadge,
   resolveFindingKindLabel,
+  resolveSeverityMeta,
 } from './RemediationActivity';
+
+const sampleBrief: DecisionBrief = {
+  title: 'Yêu cầu SL cũ có thể ghi đè SL mới',
+  severity: 'high',
+  summary: 'Request PATCH đến trễ có thể kéo SL về 95.0.',
+  options: [
+    {
+      id: 'hold',
+      label: 'Giữ nguyên phạm vi, chờ bằng chứng broker',
+      action: 'pause',
+      recommended: false,
+      summary: 'Khóa lượt sửa cho tới khi có tài liệu.',
+      pros: '',
+      cons: '',
+      risk: '',
+      scope: '',
+    },
+    {
+      id: 'disable-trailing',
+      label: 'Tạm tắt trailing PATCH trên luồng Exness lỗi',
+      action: 'resume',
+      recommended: true,
+      summary: 'Chặn lùi SL nhưng giữ nguyên native SL.',
+      pros: 'Chặn ngay nguy cơ lùi SL.',
+      cons: 'Không tự kéo trailing SL.',
+      risk: 'Thấp nếu đối soát in-flight.',
+      scope: 'Chỉ tắt automated trailing PATCH trên luồng Exness bị ảnh hưởng.',
+    },
+  ],
+};
 
 describe('RemediationActivity formatters', () => {
   it('formats token counts compactly', () => {
@@ -40,5 +75,77 @@ describe('RemediationActivity formatters', () => {
       'Design decision'
     );
     expect(resolveFindingKindLabel('UNKNOWN_KIND', true)).toBe('UNKNOWN_KIND');
+  });
+
+  it('picks recommended option first and falls back to first option', () => {
+    expect(pickInitialBriefOption(sampleBrief)?.id).toBe('disable-trailing');
+    expect(
+      pickInitialBriefOption({
+        ...sampleBrief,
+        options: [{ ...sampleBrief.options[0] }],
+      })?.id
+    ).toBe('hold');
+    expect(pickInitialBriefOption(null)).toBeNull();
+  });
+
+  it('derives submission from selected option, custom override, or fallback', () => {
+    expect(
+      deriveDecisionSubmission({
+        brief: sampleBrief,
+        selectedOptionId: 'disable-trailing',
+        customAction: 'resume',
+        customNote: 'ignored when not custom edited',
+        isCustomEdited: false,
+      })
+    ).toEqual({
+      action: 'resume',
+      note: 'Chỉ tắt automated trailing PATCH trên luồng Exness bị ảnh hưởng.',
+    });
+
+    expect(
+      deriveDecisionSubmission({
+        brief: sampleBrief,
+        selectedOptionId: 'hold',
+        customAction: 'pause',
+        customNote: '',
+        isCustomEdited: false,
+      })
+    ).toEqual({
+      action: 'pause',
+      note: 'Giữ nguyên phạm vi, chờ bằng chứng broker',
+    });
+
+    expect(
+      deriveDecisionSubmission({
+        brief: sampleBrief,
+        selectedOptionId: 'disable-trailing',
+        customAction: 'design',
+        customNote: 'Chỉ khảo sát phương án fencing',
+        isCustomEdited: true,
+      })
+    ).toEqual({
+      action: 'design',
+      note: 'Chỉ khảo sát phương án fencing',
+    });
+
+    expect(
+      deriveDecisionSubmission({
+        brief: null,
+        selectedOptionId: '',
+        customAction: 'resume',
+        customNote: 'Only update tests',
+        isCustomEdited: false,
+      })
+    ).toEqual({
+      action: 'resume',
+      note: 'Only update tests',
+    });
+  });
+
+  it('maps severity and action badges in Vietnamese and English', () => {
+    expect(resolveSeverityMeta('high', true).label).toBe('Rủi ro cao');
+    expect(resolveSeverityMeta('low', false).label).toBe('Low risk');
+    expect(resolveActionBadge('resume', true).label).toBe('Sửa 1 lượt');
+    expect(resolveActionBadge('design', false).label).toBe('Read-only');
   });
 });

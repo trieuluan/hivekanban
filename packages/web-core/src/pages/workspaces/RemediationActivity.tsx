@@ -7,6 +7,7 @@ import {
   CaretRightIcon,
   CheckCircleIcon,
   CheckIcon,
+  StarIcon,
 } from '@phosphor-icons/react';
 import {
   Dialog,
@@ -16,6 +17,9 @@ import {
   DialogTitle,
 } from '@vibe/ui/components/KeyboardDialog';
 import type {
+  DecisionAction,
+  DecisionBrief,
+  DecisionOption,
   Finding,
   RemediationStatus,
 } from '@/features/workspace-chat/ui/contextActions';
@@ -76,6 +80,95 @@ export function formatHistoryTimestamp(raw: string): string {
   const dd = String(date.getUTCDate()).padStart(2, '0');
   const mo = String(date.getUTCMonth() + 1).padStart(2, '0');
   return `${hh}:${mm} · ${dd}/${mo}`;
+}
+
+export function pickInitialBriefOption(
+  brief?: DecisionBrief | null
+): DecisionOption | null {
+  if (!brief || brief.options.length === 0) return null;
+  return brief.options.find((opt) => opt.recommended) ?? brief.options[0];
+}
+
+export function deriveDecisionSubmission(args: {
+  brief?: DecisionBrief | null;
+  selectedOptionId: string;
+  customAction: string;
+  customNote: string;
+  isCustomEdited: boolean;
+}): { action: string; note: string } {
+  const { brief, selectedOptionId, customAction, customNote, isCustomEdited } =
+    args;
+  if (brief && brief.options.length > 0 && !isCustomEdited) {
+    const selected =
+      brief.options.find((opt) => opt.id === selectedOptionId) ??
+      pickInitialBriefOption(brief);
+    if (selected) {
+      return {
+        action: selected.action,
+        note: selected.scope.trim() || selected.label.trim(),
+      };
+    }
+  }
+  return {
+    action: customAction,
+    note: customNote,
+  };
+}
+
+export function resolveSeverityMeta(
+  severity: string | undefined,
+  vi: boolean
+): {
+  label: string;
+  dotClass: string;
+  pillClass: string;
+  inlineTextClass: string;
+} {
+  const normalized = (severity ?? 'medium').toLowerCase();
+  if (normalized === 'high') {
+    return {
+      label: vi ? 'Rủi ro cao' : 'High risk',
+      dotClass: 'bg-error',
+      pillClass: 'border-error/35 bg-error/10 text-error',
+      inlineTextClass: 'text-error',
+    };
+  }
+  if (normalized === 'low') {
+    return {
+      label: vi ? 'Rủi ro thấp' : 'Low risk',
+      dotClass: 'bg-success',
+      pillClass: 'border-success/35 bg-success/10 text-success',
+      inlineTextClass: 'text-success',
+    };
+  }
+  return {
+    label: vi ? 'Rủi ro trung bình' : 'Medium risk',
+    dotClass: 'bg-warning',
+    pillClass: 'border-warning/35 bg-warning/10 text-warning',
+    inlineTextClass: 'text-warning',
+  };
+}
+
+export function resolveActionBadge(
+  action: string,
+  vi: boolean
+): { label: string; className: string } {
+  if (action === 'resume') {
+    return {
+      label: vi ? 'Sửa 1 lượt' : '1 bounded edit',
+      className: 'border-brand/40 bg-primary text-brand',
+    };
+  }
+  if (action === 'design') {
+    return {
+      label: vi ? 'Chỉ đọc' : 'Read-only',
+      className: 'border-border bg-primary text-normal',
+    };
+  }
+  return {
+    label: vi ? 'Tạm dừng' : 'Pause',
+    className: 'border-border bg-primary text-low',
+  };
 }
 
 export function RemediationActivity({
@@ -145,6 +238,9 @@ export function RemediationActivity({
         <div className="space-y-1.5">
           {state.items.map((f) => {
             const kindLabel = resolveFindingKindLabel(f.kind, vi);
+            const brief =
+              f.brief && f.brief.options.length > 0 ? f.brief : null;
+            const sev = brief ? resolveSeverityMeta(brief.severity, vi) : null;
             return (
               <button
                 key={f.code}
@@ -157,68 +253,139 @@ export function RemediationActivity({
                     : 'border-border/80 bg-panel/60 hover:bg-panel'
                 )}
               >
-                <span className="flex items-center justify-between gap-2">
-                  <span className="flex min-w-0 items-center gap-1.5">
+                {brief && sev ? (
+                  <>
+                    <span className="flex items-center justify-between gap-2">
+                      <span
+                        className={cn(
+                          'flex min-w-0 items-center gap-1.5 text-2xs font-semibold',
+                          sev.inlineTextClass
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'size-1.5 shrink-0 rounded-full',
+                            sev.dotClass
+                          )}
+                        />
+                        <span className="truncate">
+                          {sev.label}
+                          {state.simple_id ? ` · ${state.simple_id}` : ''}
+                        </span>
+                      </span>
+                      <span
+                        className="shrink-0 whitespace-nowrap rounded bg-primary/70 px-1.5 py-0.5 font-ibm-plex-mono text-2xs tabular-nums text-low"
+                        title={`${f.attempts} ${t('lượt', 'runs')} · ${t('Tự động tối đa', 'Auto limit')} ${f.limit}`}
+                      >
+                        {f.attempts} {t('lượt', 'runs')} · max {f.limit}
+                      </span>
+                    </span>
+
+                    <span className="mt-1.5 block line-clamp-2 font-semibold leading-snug text-high">
+                      {brief.title}
+                    </span>
+
+                    <span className="mt-1 block truncate text-2xs text-low">
+                      {kindLabel} ·{' '}
+                      <span className="font-ibm-plex-mono">{f.code}</span>
+                    </span>
+
                     <span
                       className={cn(
-                        'size-1.5 shrink-0 rounded-full',
+                        'mt-1.5 flex items-center justify-between border-t pt-1.5 text-2xs font-semibold',
                         f.waiting
-                          ? 'bg-brand'
+                          ? 'border-brand/20 text-brand'
                           : f.grant_once
-                            ? 'bg-success'
-                            : 'bg-low'
-                      )}
-                    />
-                    <span
-                      className={cn(
-                        'truncate font-medium',
-                        f.waiting ? 'text-high' : 'text-normal'
+                            ? 'border-border/50 text-success'
+                            : 'border-border/50 text-low group-hover:text-high'
                       )}
                     >
-                      {kindLabel}
+                      <span>
+                        {f.grant_once
+                          ? t('Đã cấp 1 lượt', 'One turn granted')
+                          : f.waiting
+                            ? t(
+                                `Xem ${brief.options.length} phương án & quyết định`,
+                                `Review ${brief.options.length} options & decide`
+                              )
+                            : t('Xem chi tiết', 'View details')}
+                      </span>
+                      {f.grant_once ? (
+                        <CheckCircleIcon size={12} className="shrink-0" />
+                      ) : (
+                        <ArrowRightIcon
+                          size={12}
+                          className="shrink-0 transition-transform group-hover:translate-x-0.5"
+                        />
+                      )}
                     </span>
-                  </span>
-                  <span
-                    className="shrink-0 whitespace-nowrap rounded bg-primary/70 px-1.5 py-0.5 font-ibm-plex-mono text-2xs tabular-nums text-low"
-                    title={`${f.attempts} ${t('lượt', 'runs')} · ${t('Tự động tối đa', 'Auto limit')} ${f.limit}`}
-                  >
-                    {f.attempts} {t('lượt', 'runs')} · max {f.limit}
-                  </span>
-                </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={cn(
+                            'size-1.5 shrink-0 rounded-full',
+                            f.waiting
+                              ? 'bg-brand'
+                              : f.grant_once
+                                ? 'bg-success'
+                                : 'bg-low'
+                          )}
+                        />
+                        <span
+                          className={cn(
+                            'truncate font-medium',
+                            f.waiting ? 'text-high' : 'text-normal'
+                          )}
+                        >
+                          {kindLabel}
+                        </span>
+                      </span>
+                      <span
+                        className="shrink-0 whitespace-nowrap rounded bg-primary/70 px-1.5 py-0.5 font-ibm-plex-mono text-2xs tabular-nums text-low"
+                        title={`${f.attempts} ${t('lượt', 'runs')} · ${t('Tự động tối đa', 'Auto limit')} ${f.limit}`}
+                      >
+                        {f.attempts} {t('lượt', 'runs')} · max {f.limit}
+                      </span>
+                    </span>
 
-                <span
-                  className="mt-1 block truncate pl-3 font-ibm-plex-mono text-2xs text-low"
-                  title={f.code}
-                >
-                  {f.code}
-                </span>
+                    <span
+                      className="mt-1 block truncate pl-3 font-ibm-plex-mono text-2xs text-low"
+                      title={f.code}
+                    >
+                      {f.code}
+                    </span>
 
-                <span
-                  className={cn(
-                    'mt-1.5 flex items-center justify-between border-t pt-1.5 pl-3 text-2xs font-medium',
-                    f.waiting
-                      ? 'border-brand/20 text-brand'
-                      : f.grant_once
-                        ? 'border-border/50 text-success'
-                        : 'border-border/50 text-low group-hover:text-high'
-                  )}
-                >
-                  <span>
-                    {f.grant_once
-                      ? t('Đã cấp 1 lượt', 'One turn granted')
-                      : f.waiting
-                        ? t('Xem và quyết định', 'Review decision')
-                        : t('Xem bằng chứng', 'View evidence')}
-                  </span>
-                  {f.grant_once ? (
-                    <CheckCircleIcon size={12} className="shrink-0" />
-                  ) : (
-                    <ArrowRightIcon
-                      size={12}
-                      className="shrink-0 transition-transform group-hover:translate-x-0.5"
-                    />
-                  )}
-                </span>
+                    <span
+                      className={cn(
+                        'mt-1.5 flex items-center justify-between border-t pt-1.5 pl-3 text-2xs font-medium',
+                        f.waiting
+                          ? 'border-brand/20 text-brand'
+                          : f.grant_once
+                            ? 'border-border/50 text-success'
+                            : 'border-border/50 text-low group-hover:text-high'
+                      )}
+                    >
+                      <span>
+                        {f.grant_once
+                          ? t('Đã cấp 1 lượt', 'One turn granted')
+                          : f.waiting
+                            ? t('Xem và quyết định', 'Review decision')
+                            : t('Xem bằng chứng', 'View evidence')}
+                      </span>
+                      {f.grant_once ? (
+                        <CheckCircleIcon size={12} className="shrink-0" />
+                      ) : (
+                        <ArrowRightIcon
+                          size={12}
+                          className="shrink-0 transition-transform group-hover:translate-x-0.5"
+                        />
+                      )}
+                    </span>
+                  </>
+                )}
               </button>
             );
           })}
@@ -298,7 +465,12 @@ export function RemediationActivity({
       )}
 
       {current && (
-        <Decision id={id} f={current} close={() => select(undefined)} />
+        <Decision
+          id={id}
+          simpleId={state.simple_id}
+          f={current}
+          close={() => select(undefined)}
+        />
       )}
     </section>
   );
@@ -306,22 +478,39 @@ export function RemediationActivity({
 
 function Decision({
   id,
+  simpleId,
   f,
   close,
 }: {
   id: string;
+  simpleId?: string | null;
   f: Finding;
   close: () => void;
 }) {
   const { vi, t } = useCopy();
   const client = useQueryClient();
-  const [choice, choose] = useState('');
-  const [note, setNote] = useState('');
+
+  const brief = f.brief && f.brief.options.length > 0 ? f.brief : null;
+  const initialOption = pickInitialBriefOption(brief);
+
+  const [selectedOptionId, setSelectedOptionId] = useState<string>(
+    initialOption?.id ?? ''
+  );
+  const [customAction, setCustomAction] = useState<string>(
+    initialOption?.action ?? ''
+  );
+  const [customNote, setCustomNote] = useState<string>(
+    initialOption ? initialOption.scope || initialOption.label : ''
+  );
+  const [isCustomEdited, setIsCustomEdited] = useState(false);
+  const [evidenceOpen, setEvidenceOpen] = useState(false);
+  const [customOpen, setCustomOpen] = useState(false);
+
   const [remember, setRemember] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
-  const options = [
+  const fallbackOptions: [DecisionAction, string][] = [
     [
       'pause',
       t(
@@ -345,10 +534,44 @@ function Decision({
     ],
   ];
 
-  const noteRequired = remember || choice === 'resume';
+  const modePills: [DecisionAction, string][] = [
+    ['resume', t('Sửa 1 lượt', '1 bounded edit')],
+    ['design', t('Chỉ đọc', 'Read-only')],
+    ['pause', t('Tạm dừng', 'Pause')],
+  ];
+
+  const submission = deriveDecisionSubmission({
+    brief,
+    selectedOptionId,
+    customAction,
+    customNote,
+    isCustomEdited,
+  });
+  const noteRequired = remember || submission.action === 'resume';
+  const canConfirm =
+    !saving &&
+    Boolean(submission.action) &&
+    (!noteRequired || Boolean(submission.note.trim()));
+
+  function selectBriefOption(opt: DecisionOption) {
+    setSelectedOptionId(opt.id);
+    setCustomAction(opt.action);
+    setCustomNote(opt.scope || opt.label);
+    setIsCustomEdited(false);
+  }
+
+  function resetToSelectedOption() {
+    const opt =
+      brief?.options.find((o) => o.id === selectedOptionId) ??
+      pickInitialBriefOption(brief);
+    if (!opt) return;
+    setCustomAction(opt.action);
+    setCustomNote(opt.scope || opt.label);
+    setIsCustomEdited(false);
+  }
 
   async function save() {
-    if (!choice || saving) return;
+    if (!canConfirm) return;
     setSaving(true);
     setError('');
     try {
@@ -360,8 +583,8 @@ function Decision({
           body: JSON.stringify({
             code: f.code,
             version: f.version,
-            action: choice,
-            note,
+            action: submission.action,
+            note: submission.note,
             remember,
           }),
         }
@@ -377,6 +600,390 @@ function Decision({
     } finally {
       void client.invalidateQueries({ queryKey: ['session-context'] });
     }
+  }
+
+  if (brief) {
+    const sev = resolveSeverityMeta(brief.severity, vi);
+    const kindLabel = resolveFindingKindLabel(f.kind, vi);
+
+    return (
+      <Dialog
+        open
+        uncloseable={saving}
+        onOpenChange={(next) => {
+          if (!next && !saving) close();
+        }}
+        aria-label={brief.title}
+        className="new-design max-h-[90vh] max-w-2xl overflow-y-auto p-5 text-xs text-normal"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 pr-7">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-semibold',
+                sev.pillClass
+              )}
+            >
+              <span className={cn('size-1.5 rounded-full', sev.dotClass)} />
+              {sev.label}
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-panel px-2.5 py-0.5 text-2xs text-normal">
+              {simpleId && (
+                <strong className="font-semibold text-high">{simpleId}</strong>
+              )}
+              {simpleId ? '·' : ''}
+              <span>{kindLabel}</span>
+            </span>
+          </div>
+          <span className="shrink-0 whitespace-nowrap font-ibm-plex-mono text-2xs tabular-nums text-low">
+            {f.attempts} {t('lượt', 'runs')} ·{' '}
+            {t('Tự động tối đa', 'Auto limit')} {f.limit}
+          </span>
+        </div>
+
+        <DialogHeader className="text-left">
+          <DialogTitle className="text-base font-semibold leading-snug text-high">
+            {brief.title}
+          </DialogTitle>
+          {brief.summary && (
+            <DialogDescription className="text-xs leading-relaxed text-normal">
+              {brief.summary}
+            </DialogDescription>
+          )}
+        </DialogHeader>
+
+        <fieldset disabled={saving} className="space-y-2.5">
+          <legend className="text-xs font-semibold text-high">
+            {t('Bạn muốn xử lý thế nào?', 'How would you like to proceed?')}
+          </legend>
+
+          <div className="space-y-2">
+            {brief.options.map((opt) => {
+              const selected = opt.id === selectedOptionId;
+              const modeBadge = resolveActionBadge(opt.action, vi);
+              const hasDetails = Boolean(
+                opt.pros || opt.cons || opt.risk || opt.scope
+              );
+
+              return (
+                <label
+                  key={opt.id}
+                  className={cn(
+                    'block cursor-pointer rounded-lg border px-3 py-2.5 transition-colors',
+                    selected
+                      ? 'border-brand bg-brand/[0.07]'
+                      : 'border-border bg-secondary hover:bg-panel/70'
+                  )}
+                >
+                  <input
+                    type="radio"
+                    className="sr-only"
+                    name="decision-option"
+                    value={opt.id}
+                    checked={selected}
+                    onChange={() => selectBriefOption(opt)}
+                  />
+
+                  <div className="flex items-start gap-2.5">
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded-full border',
+                        selected ? 'border-brand' : 'border-low'
+                      )}
+                    >
+                      {selected && (
+                        <span className="size-1.5 rounded-full bg-brand" />
+                      )}
+                    </span>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <span className="font-semibold leading-snug text-high">
+                          {opt.label}
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          {opt.recommended && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-brand px-2 py-0.5 text-micro font-bold text-on-brand">
+                              <StarIcon size={10} weight="fill" />
+                              {t('Captain đề xuất', 'Recommended')}
+                            </span>
+                          )}
+                          <span
+                            className={cn(
+                              'rounded-full border px-2 py-0.5 text-micro font-medium',
+                              modeBadge.className
+                            )}
+                          >
+                            {modeBadge.label}
+                          </span>
+                        </span>
+                      </div>
+
+                      {!selected && opt.summary && (
+                        <p className="mt-1 text-2xs leading-relaxed text-low">
+                          {opt.summary}
+                        </p>
+                      )}
+
+                      {selected && (
+                        <div className="mt-2.5 border-t border-brand/20 pt-2.5">
+                          {hasDetails ? (
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              {opt.pros && (
+                                <div className="rounded-md border border-border/60 bg-primary/80 p-2">
+                                  <div className="mb-0.5 flex items-center gap-1.5 text-2xs font-semibold text-normal">
+                                    <span className="size-1.5 rounded-full bg-success" />
+                                    {t('Ưu điểm', 'Pros')}
+                                  </div>
+                                  <p className="text-2xs leading-relaxed text-normal">
+                                    {opt.pros}
+                                  </p>
+                                </div>
+                              )}
+                              {opt.cons && (
+                                <div className="rounded-md border border-border/60 bg-primary/80 p-2">
+                                  <div className="mb-0.5 flex items-center gap-1.5 text-2xs font-semibold text-normal">
+                                    <span className="size-1.5 rounded-full bg-warning" />
+                                    {t('Nhược điểm', 'Cons')}
+                                  </div>
+                                  <p className="text-2xs leading-relaxed text-normal">
+                                    {opt.cons}
+                                  </p>
+                                </div>
+                              )}
+                              {opt.risk && (
+                                <div className="rounded-md border border-border/60 bg-primary/80 p-2">
+                                  <div className="mb-0.5 flex items-center gap-1.5 text-2xs font-semibold text-normal">
+                                    <span className="size-1.5 rounded-full bg-error" />
+                                    {t('Rủi ro', 'Risk')}
+                                  </div>
+                                  <p className="text-2xs leading-relaxed text-normal">
+                                    {opt.risk}
+                                  </p>
+                                </div>
+                              )}
+                              {opt.scope && (
+                                <div className="rounded-md border border-border/60 bg-primary/80 p-2">
+                                  <div className="mb-0.5 flex items-center gap-1.5 text-2xs font-semibold text-normal">
+                                    <span className="size-1.5 rounded-full bg-brand" />
+                                    {t('Phạm vi thay đổi', 'Change scope')}
+                                  </div>
+                                  <p className="text-2xs leading-relaxed text-normal">
+                                    {opt.scope}
+                                  </p>
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            opt.summary && (
+                              <p className="text-2xs leading-relaxed text-normal">
+                                {opt.summary}
+                              </p>
+                            )
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+
+          <div className="space-y-1.5 pt-0.5">
+            <div className="overflow-hidden rounded-lg border border-border bg-primary">
+              <button
+                type="button"
+                aria-expanded={evidenceOpen}
+                onClick={() => setEvidenceOpen((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-2xs transition-colors hover:bg-panel/50"
+              >
+                <span className="flex items-center gap-1.5 font-medium text-normal">
+                  <CaretRightIcon
+                    size={12}
+                    className={cn(
+                      'shrink-0 transition-transform duration-150',
+                      evidenceOpen && 'rotate-90'
+                    )}
+                  />
+                  {t('Xem bằng chứng kỹ thuật', 'View technical evidence')}
+                </span>
+                <span className="truncate font-ibm-plex-mono text-2xs text-low">
+                  {f.code}
+                  {f.baseline ? ` · ${f.baseline.slice(0, 10)}` : ''}
+                </span>
+              </button>
+              {evidenceOpen && (
+                <div className="space-y-2 border-t border-border px-3 py-2.5">
+                  <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words font-ibm-plex-mono text-2xs leading-relaxed text-normal">
+                    {f.evidence}
+                  </pre>
+                  {f.decision && (
+                    <p className="break-words border-t border-border/60 pt-2 text-2xs text-low">
+                      {t('Quyết định trước', 'Last decision')} · {f.decision}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="overflow-hidden rounded-lg border border-border bg-primary">
+              <button
+                type="button"
+                aria-expanded={customOpen}
+                onClick={() => setCustomOpen((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-2xs transition-colors hover:bg-panel/50"
+              >
+                <span className="flex items-center gap-1.5 font-medium text-normal">
+                  <CaretRightIcon
+                    size={12}
+                    className={cn(
+                      'shrink-0 transition-transform duration-150',
+                      customOpen && 'rotate-90'
+                    )}
+                  />
+                  {t('Tùy chỉnh chỉ dẫn riêng', 'Customize instructions')}
+                </span>
+                <span
+                  className={cn(
+                    'truncate text-2xs',
+                    isCustomEdited ? 'font-medium text-brand' : 'text-low'
+                  )}
+                >
+                  {isCustomEdited
+                    ? t('Đã chỉnh sửa riêng', 'Custom override active')
+                    : t(
+                        'Đang dùng phạm vi của phương án đã chọn',
+                        'Using selected option scope'
+                      )}
+                </span>
+              </button>
+              {customOpen && (
+                <div className="space-y-2 border-t border-border px-3 py-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-1 gap-1.5">
+                      {modePills.map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => {
+                            setCustomAction(mode);
+                            setIsCustomEdited(true);
+                          }}
+                          className={cn(
+                            'flex-1 rounded-md border px-2 py-1 text-2xs font-medium transition-colors',
+                            customAction === mode
+                              ? 'border-brand bg-brand/10 text-brand'
+                              : 'border-border bg-secondary text-low hover:text-high'
+                          )}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    {isCustomEdited && (
+                      <button
+                        type="button"
+                        onClick={resetToSelectedOption}
+                        className="text-2xs font-medium text-brand hover:underline"
+                      >
+                        {t('Khôi phục theo phương án', 'Reset to option')}
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    value={customNote}
+                    maxLength={1800}
+                    onChange={(e) => {
+                      setCustomNote(e.target.value);
+                      setIsCustomEdited(true);
+                    }}
+                    className="w-full rounded-md border border-border bg-secondary p-2.5 text-xs text-high placeholder:text-low focus:outline-none focus:ring-1 focus:ring-brand"
+                    rows={3}
+                    placeholder={t(
+                      'Quyết định, phạm vi và điều kiện áp dụng…',
+                      'Decision, scope and conditions…'
+                    )}
+                  />
+                  {noteRequired && !submission.note.trim() && (
+                    <p className="text-2xs text-brand">
+                      {t(
+                        'Cần nhập ghi chú phạm vi trước khi xác nhận.',
+                        'Scope note is required before confirming.'
+                      )}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </fieldset>
+
+        {error && (
+          <p role="alert" className="text-xs text-error">
+            {error}
+          </p>
+        )}
+
+        <DialogFooter className="items-center justify-between gap-3 border-t border-border pt-3 sm:justify-between sm:space-x-0">
+          <div className="space-y-1">
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-normal">
+              <input
+                type="checkbox"
+                checked={remember}
+                className="sr-only"
+                onChange={(e) => setRemember(e.target.checked)}
+              />
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'flex size-3.5 shrink-0 items-center justify-center rounded border transition-colors',
+                  remember
+                    ? 'border-brand bg-brand text-on-brand'
+                    : 'border-low bg-primary'
+                )}
+              >
+                {remember && <CheckIcon size={10} weight="bold" />}
+              </span>
+              <span>
+                {t(
+                  'Lưu quyết định vào bộ nhớ dự án',
+                  'Save decision to project memory'
+                )}
+              </span>
+            </label>
+            <p className="text-2xs text-low">
+              {t(
+                'Áp dụng cho lượt kế tiếp · Không tự chạy, duyệt code hay triển khai.',
+                'Applies to the next turn. No automatic launch, code approval or deployment.'
+              )}
+            </p>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={close}
+              className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-normal transition-colors hover:bg-panel hover:text-high disabled:opacity-50"
+            >
+              {t('Để sau', 'Later')}
+            </button>
+            <button
+              type="button"
+              disabled={!canConfirm}
+              onClick={() => void save()}
+              className="rounded-md bg-brand px-3.5 py-1.5 text-xs font-semibold text-on-brand transition-colors hover:bg-brand-hover disabled:opacity-50"
+            >
+              {saving
+                ? t('Đang lưu…', 'Saving…')
+                : t('Xác nhận phương án', 'Confirm option')}
+            </button>
+          </div>
+        </DialogFooter>
+      </Dialog>
+    );
   }
 
   return (
@@ -412,6 +1019,7 @@ function Decision({
           </span>
         </div>
         <div className="mt-1 break-all font-ibm-plex-mono text-2xs text-low">
+          {simpleId ? `${simpleId} · ` : ''}
           {f.code}
           {f.baseline ? ` · ${f.baseline.slice(0, 10)}` : ''}
         </div>
@@ -438,8 +1046,8 @@ function Decision({
         </legend>
 
         <div className="space-y-1.5">
-          {options.map(([key, label]) => {
-            const selected = choice === key;
+          {fallbackOptions.map(([key, label]) => {
+            const selected = customAction === key;
             return (
               <label
                 key={key}
@@ -456,7 +1064,7 @@ function Decision({
                   name="decision"
                   value={key}
                   checked={selected}
-                  onChange={() => choose(key)}
+                  onChange={() => setCustomAction(key)}
                 />
                 <span
                   aria-hidden="true"
@@ -477,9 +1085,9 @@ function Decision({
 
         <div className="space-y-1 pt-1">
           <textarea
-            value={note}
+            value={customNote}
             maxLength={1800}
-            onChange={(e) => setNote(e.target.value)}
+            onChange={(e) => setCustomNote(e.target.value)}
             className="w-full rounded-lg border border-border bg-primary p-2.5 text-xs text-high placeholder:text-low focus:outline-none focus:ring-1 focus:ring-brand"
             rows={3}
             placeholder={
@@ -494,7 +1102,7 @@ function Decision({
                   )
             }
           />
-          {noteRequired && !note.trim() && (
+          {noteRequired && !customNote.trim() && (
             <p className="text-2xs text-brand">
               {t(
                 'Cần nhập ghi chú phạm vi trước khi xác nhận.',
@@ -552,7 +1160,7 @@ function Decision({
           </button>
           <button
             type="button"
-            disabled={saving || !choice || (noteRequired && !note.trim())}
+            disabled={!canConfirm}
             onClick={() => void save()}
             className="rounded-md bg-brand px-3.5 py-1.5 text-xs font-semibold text-on-brand transition-colors hover:bg-brand-hover disabled:opacity-50"
           >
