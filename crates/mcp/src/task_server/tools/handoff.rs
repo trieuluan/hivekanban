@@ -8,8 +8,9 @@ use uuid::Uuid;
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 struct DecisionOptionInput {
     /// Short stable option slug (e.g. "disable-trailing", "pause-broker", "research-fencing").
+    #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
-    /// Concise owner-facing option title in Vietnamese (or owner's language).
+    /// Concise owner-facing option title in context_status.brief_locale.
     label: String,
     /// Execution mode bound to this choice: "resume" (1 bounded edit turn), "design" (read-only Plan proposal), or "pause" (hold card).
     action: String,
@@ -35,6 +36,8 @@ struct DecisionOptionInput {
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 struct DecisionBriefInput {
+    /// Exact UI language returned by context_status.brief_locale (en or vi).
+    locale: String,
     /// Plain-language blocker headline for the Owner (no raw stack traces or slugs).
     title: String,
     /// Risk severity: "high", "medium", or "low".
@@ -62,7 +65,7 @@ struct Finding {
     evidence: String,
     /// Commit before the next repair.
     baseline: Option<String>,
-    /// Structured plain-language decision brief (Vietnamese by default) with 2-3 options when Owner judgment is needed.
+    /// Structured plain-language decision brief (use context_status.brief_locale) with 2-3 options when Owner judgment is needed.
     brief: Option<DecisionBriefInput>,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -135,7 +138,7 @@ impl McpServer {
             .await
     }
     #[tool(
-        description = "Record one reviewed Crew finding before corrective follow-ups, or PASS with updated evidence. Populate `brief` (plain-language title, severity, summary, and 2-3 options with action/pros/cons/risk/scope) when Owner judgment is needed. Returns card budget and owner holds. Only the owner can grant an extra attempt."
+        description = "Record one reviewed Crew finding before corrective follow-ups, or PASS with updated evidence. Read context_status.brief_locale and use it for brief.locale and all text. Populate `brief` (plain-language title, severity, summary, and 2-3 options with action/pros/cons/risk/scope) when Owner judgment is needed. Returns card budget and owner holds. Only the owner can grant an extra attempt."
     )]
     async fn remediation_report(&self, Parameters(r): Parameters<Finding>) -> ToolCallResult {
         self.context_call(

@@ -5,7 +5,7 @@ import {
   formatCompactCost,
   formatCompactTokens,
   formatHistoryTimestamp,
-  pickInitialBriefOption,
+  localizedBrief,
   resolveActionBadge,
   resolveFindingKindLabel,
   resolveSeverityMeta,
@@ -77,15 +77,22 @@ describe('RemediationActivity formatters', () => {
     expect(resolveFindingKindLabel('UNKNOWN_KIND', true)).toBe('UNKNOWN_KIND');
   });
 
-  it('picks recommended option first and falls back to first option', () => {
-    expect(pickInitialBriefOption(sampleBrief)?.id).toBe('disable-trailing');
-    expect(
-      pickInitialBriefOption({
-        ...sampleBrief,
-        options: [{ ...sampleBrief.options[0] }],
-      })?.id
-    ).toBe('hold');
-    expect(pickInitialBriefOption(null)).toBeNull();
+  it('requires a matching locale and explicit choice even with a recommendation', () => {
+    const brief = { ...sampleBrief, locale: 'vi' as const };
+    expect(localizedBrief({ brief }, true)).toBe(brief);
+    expect(localizedBrief({ brief }, false)).toBeNull();
+    expect(localizedBrief({ brief: sampleBrief }, true)).toBeNull();
+    for (const selectedOptionId of ['', 'gone']) {
+      expect(
+        deriveDecisionSubmission({
+          brief,
+          selectedOptionId,
+          customAction: 'resume',
+          customNote: 'ignored',
+          isCustomEdited: false,
+        })
+      ).toEqual({ action: '', note: '' });
+    }
   });
 
   it('derives submission from selected option, custom override, or fallback', () => {

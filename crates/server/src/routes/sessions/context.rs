@@ -79,6 +79,7 @@ pub(super) async fn action(
             let mut status = handoff::status(pool, &session, op == "checkpoints")
                 .await
                 .map_err(error)?;
+            status["brief_locale"] = json!(language(deployment.config().read().await.language));
             if let Some(usage) = deployment.llm_inspector().get_session_telemetry(id) {
                 status["usage"] = json!(usage);
             }
@@ -189,5 +190,62 @@ pub(super) async fn delta(
     let result = remediation::delta(&deployment.db().pool, &session, &input.code)
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(result)))
+}
+
+use services::services::config::UiLanguage;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+// Browser mode has no server-side locale until the UI reports its resolved language.
+static BROWSER_LANG: AtomicU8 = AtomicU8::new(0);
+pub(super) async fn ui_language(
+    Json(locale): Json<String>,
+) -> Result<ResponseJson<ApiResponse<()>>, ApiError> {
+    BROWSER_LANG.store(
+        match locale.as_str() {
+            "en" => 1,
+            "vi" => 2,
+            _ => return Err(ApiError::BadRequest("Unsupported locale".into())),
+        },
+        Ordering::Relaxed,
+    );
+    Ok(ResponseJson(ApiResponse::success(())))
+}
+fn language(config: UiLanguage) -> Option<&'static str> {
+    match config {
+        UiLanguage::Browser => match BROWSER_LANG.load(Ordering::Relaxed) {
+            1 => Some("en"),
+            2 => Some("vi"),
+            _ => None,
+        },
+        UiLanguage::Vi => Some("vi"),
+        _ => Some("en"),
+    }
+}
+
+pub(super) async fn brief(
+    State(deployment): State<DeploymentImpl>,
+    Extension(session): Extension<Session>,
+    Json(input): Json<remediation::localized::Request>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let router = {
+        let config = deployment.config().read().await;
+        if !matches!(config.language, UiLanguage::Browser)
+            && language(config.language) != Some(input.locale.as_str())
+        {
+            return Err(ApiError::BadRequest(
+                "Refresh the interface language".into(),
+            ));
+        }
+        config.nine_router.clone()
+    };
+    let result = remediation::localized::resolve(
+        &deployment.db().pool,
+        session.workspace_id,
+        input,
+        &router,
+    )
+    .await
+    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     Ok(ResponseJson(ApiResponse::success(result)))
 }

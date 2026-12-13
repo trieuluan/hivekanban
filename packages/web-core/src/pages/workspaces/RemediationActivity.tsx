@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowRightIcon,
@@ -34,7 +34,7 @@ const kinds: Record<string, [string, string]> = {
 
 function useCopy() {
   const { i18n } = useTranslation();
-  const vi = i18n.language?.startsWith('vi');
+  const vi = (i18n.resolvedLanguage ?? i18n.language).startsWith('vi');
   return {
     vi,
     t: (vn: string, en: string) => (vi ? vn : en),
@@ -82,11 +82,10 @@ export function formatHistoryTimestamp(raw: string): string {
   return `${hh}:${mm} · ${dd}/${mo}`;
 }
 
-export function pickInitialBriefOption(
-  brief?: DecisionBrief | null
-): DecisionOption | null {
-  if (!brief || brief.options.length === 0) return null;
-  return brief.options.find((opt) => opt.recommended) ?? brief.options[0];
+export function localizedBrief(f: Pick<Finding, 'brief'>, vi: boolean) {
+  return f.brief?.locale === (vi ? 'vi' : 'en') && f.brief.options.length
+    ? f.brief
+    : null;
 }
 
 export function deriveDecisionSubmission(args: {
@@ -99,15 +98,12 @@ export function deriveDecisionSubmission(args: {
   const { brief, selectedOptionId, customAction, customNote, isCustomEdited } =
     args;
   if (brief && brief.options.length > 0 && !isCustomEdited) {
-    const selected =
-      brief.options.find((opt) => opt.id === selectedOptionId) ??
-      pickInitialBriefOption(brief);
-    if (selected) {
-      return {
-        action: selected.action,
-        note: selected.scope.trim() || selected.label.trim(),
-      };
-    }
+    const selected = brief.options.find((opt) => opt.id === selectedOptionId);
+    if (!selected) return { action: '', note: '' };
+    return {
+      action: selected.action,
+      note: selected.scope.trim() || selected.label.trim(),
+    };
   }
   return {
     action: customAction,
@@ -238,8 +234,7 @@ export function RemediationActivity({
         <div className="space-y-1.5">
           {state.items.map((f) => {
             const kindLabel = resolveFindingKindLabel(f.kind, vi);
-            const brief =
-              f.brief && f.brief.options.length > 0 ? f.brief : null;
+            const brief = localizedBrief(f, vi);
             const sev = brief ? resolveSeverityMeta(brief.severity, vi) : null;
             return (
               <button
@@ -465,7 +460,8 @@ export function RemediationActivity({
       )}
 
       {current && (
-        <Decision
+        <LocalizedDecision
+          key={[id, current.code, current.version, vi].join(':')}
           id={id}
           simpleId={state.simple_id}
           f={current}
@@ -476,34 +472,156 @@ export function RemediationActivity({
   );
 }
 
+// Offline choices describe workflow only. Never infer an edit scope from raw evidence.
+function localChoices(vi: boolean): DecisionBrief {
+  const t = (vn: string, en: string) => (vi ? vn : en);
+  const make = (
+    action: DecisionAction,
+    label: string,
+    summary: string,
+    scope: string
+  ): DecisionOption => ({
+    action,
+    id: action,
+    label,
+    summary,
+    scope,
+    recommended: false,
+    pros: '',
+    cons: '',
+    risk: '',
+  });
+  return {
+    locale: vi ? 'vi' : 'en',
+    title: t('Thẻ đang chờ bạn quyết định', 'This card needs your decision'),
+    severity: 'unknown',
+    summary: t(
+      'Chưa có bản tóm tắt theo ngôn ngữ giao diện. Xem bằng chứng gốc bên dưới hoặc nhập chỉ dẫn riêng.',
+      'No summary in the interface language. Review the original evidence below or provide your own instructions.'
+    ),
+    options: [
+      make(
+        'pause',
+        t('Tạm dừng', 'Pause'),
+        t(
+          'Chờ thông tin mới, không cấp thêm lượt.',
+          'Wait for more information without granting another turn.'
+        ),
+        t('Chờ thông tin mới.', 'Wait for more information.')
+      ),
+      make(
+        'design',
+        t('Yêu cầu phân tích, chỉ đọc', 'Request read-only analysis'),
+        t(
+          'Cấp một lượt để so sánh phương án.',
+          'Allow one turn to compare options.'
+        ),
+        t(
+          'Phân tích bằng chứng và đề xuất phương án bằng tiếng Việt. Không sửa mã hoặc triển khai.',
+          'Analyze the evidence and propose options in English. Do not edit code or deploy.'
+        )
+      ),
+    ],
+  };
+}
+
+type DecisionProps = {
+  id: string;
+  simpleId?: string | null;
+  f: Finding;
+  close: () => void;
+};
+type BriefResult = {
+  brief: DecisionBrief | null;
+  source: 'router' | 'cli' | 'captain' | 'local';
+};
+function LocalizedDecision(props: DecisionProps) {
+  const { vi, t } = useCopy();
+  const { id, f, close } = props;
+  const locale = vi ? 'vi' : 'en';
+  const existing = localizedBrief(f, vi);
+  const [skip, setSkip] = useState(false);
+  const needed = !existing && f.waiting && !skip;
+  const query = useQuery({
+    queryKey: ['decision-brief', id, f.code, f.version, locale],
+    enabled: needed,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    gcTime: 0,
+    networkMode: 'always',
+    refetchOnMount: 'always',
+    queryFn: async ({ signal }): Promise<BriefResult> => {
+      const response = await fetch(
+        '/api/sessions/' + encodeURIComponent(id) + '/remediation/brief',
+        {
+          method: 'POST',
+          signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: f.code, version: f.version, locale }),
+        }
+      );
+      const body = await response.json();
+      if (!response.ok || !body.success) throw new Error('Brief unavailable');
+      return body.data;
+    },
+  });
+  if (needed && query.isFetching) {
+    return (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open) close();
+        }}
+        className="new-design max-w-lg p-5 text-normal"
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {t('Đang tổng hợp phương án…', 'Preparing decision options…')}
+          </DialogTitle>
+          <DialogDescription>
+            {t(
+              'Chưa cấp lượt sửa. Bạn có thể xem ngay bằng chứng gốc.',
+              'No attempt granted. You can review the original evidence now.'
+            )}
+          </DialogDescription>
+        </DialogHeader>
+        <button
+          type="button"
+          className="mt-4 text-brand"
+          onClick={() => setSkip(true)}
+        >
+          {t('Xem bằng chứng ngay', 'View evidence now')}
+        </button>
+      </Dialog>
+    );
+  }
+  const result = needed ? query.data : undefined;
+  const brief = existing ?? (result ? localizedBrief(result, vi) : null);
+  return (
+    <Decision
+      {...props}
+      brief={brief ?? (f.waiting ? localChoices(vi) : null)}
+      source={existing ? 'captain' : brief && result ? result.source : 'local'}
+    />
+  );
+}
+
 function Decision({
   id,
   simpleId,
   f,
   close,
-}: {
-  id: string;
-  simpleId?: string | null;
-  f: Finding;
-  close: () => void;
-}) {
+  brief,
+  source,
+}: DecisionProps & BriefResult) {
   const { vi, t } = useCopy();
   const client = useQueryClient();
-
-  const brief = f.brief && f.brief.options.length > 0 ? f.brief : null;
-  const initialOption = pickInitialBriefOption(brief);
-
-  const [selectedOptionId, setSelectedOptionId] = useState<string>(
-    initialOption?.id ?? ''
-  );
-  const [customAction, setCustomAction] = useState<string>(
-    initialOption?.action ?? ''
-  );
-  const [customNote, setCustomNote] = useState<string>(
-    initialOption ? initialOption.scope || initialOption.label : ''
-  );
+  const [selectedOptionId, setSelectedOptionId] = useState('');
+  const [customAction, setCustomAction] = useState('');
+  const [customNote, setCustomNote] = useState('');
   const [isCustomEdited, setIsCustomEdited] = useState(false);
-  const [evidenceOpen, setEvidenceOpen] = useState(false);
+  const [evidenceOpen, setEvidenceOpen] = useState(source === 'local');
   const [customOpen, setCustomOpen] = useState(false);
 
   const [remember, setRemember] = useState(false);
@@ -561,9 +679,7 @@ function Decision({
   }
 
   function resetToSelectedOption() {
-    const opt =
-      brief?.options.find((o) => o.id === selectedOptionId) ??
-      pickInitialBriefOption(brief);
+    const opt = brief?.options.find((o) => o.id === selectedOptionId);
     if (!opt) return;
     setCustomAction(opt.action);
     setCustomNote(opt.scope || opt.label);
@@ -625,7 +741,9 @@ function Decision({
               )}
             >
               <span className={cn('size-1.5 rounded-full', sev.dotClass)} />
-              {sev.label}
+              {source === 'local'
+                ? t('Bằng chứng gốc', 'Original evidence')
+                : sev.label}
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-panel px-2.5 py-0.5 text-2xs text-normal">
               {simpleId && (
@@ -645,6 +763,15 @@ function Decision({
           <DialogTitle className="text-base font-semibold leading-snug text-high">
             {brief.title}
           </DialogTitle>
+          {(source === 'cli' || source === 'router') && (
+            <p className="text-2xs text-low">
+              {source === 'cli' ? 'Captain CLI' : '9Router FAST'} ·{' '}
+              {t(
+                'AI tổng hợp. Kiểm tra phạm vi trước khi xác nhận.',
+                'AI summary. Check the scope before confirming.'
+              )}
+            </p>
+          )}
           {brief.summary && (
             <DialogDescription className="text-xs leading-relaxed text-normal">
               {brief.summary}
@@ -853,10 +980,12 @@ function Decision({
                 >
                   {isCustomEdited
                     ? t('Đã chỉnh sửa riêng', 'Custom override active')
-                    : t(
-                        'Đang dùng phạm vi của phương án đã chọn',
-                        'Using selected option scope'
-                      )}
+                    : !selectedOptionId
+                      ? t('Chưa chọn phương án', 'No option selected')
+                      : t(
+                          'Đang dùng phạm vi của phương án đã chọn',
+                          'Using selected option scope'
+                        )}
                 </span>
               </button>
               {customOpen && (
@@ -882,7 +1011,7 @@ function Decision({
                         </button>
                       ))}
                     </div>
-                    {isCustomEdited && (
+                    {isCustomEdited && selectedOptionId && (
                       <button
                         type="button"
                         onClick={resetToSelectedOption}

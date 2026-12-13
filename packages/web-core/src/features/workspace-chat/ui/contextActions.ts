@@ -11,7 +11,7 @@ export type Checkpoint = {
   executor: string;
 };
 export type DecisionAction = 'pause' | 'design' | 'resume';
-export type DecisionSeverity = 'high' | 'medium' | 'low';
+export type DecisionSeverity = 'high' | 'medium' | 'low' | 'unknown';
 export type DecisionOption = {
   id: string;
   label: string;
@@ -24,6 +24,7 @@ export type DecisionOption = {
   scope: string;
 };
 export type DecisionBrief = {
+  locale?: 'en' | 'vi' | null;
   title: string;
   severity: DecisionSeverity;
   summary: string;

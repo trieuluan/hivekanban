@@ -528,6 +528,7 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
         .route("/", get(get_session).put(update_session))
         .route("/executions", get(get_session_executions))
         .route("/context", post(context::action))
+        .route("/remediation/brief", post(context::brief))
         .route("/remediation/delta", post(context::delta))
         .route("/remediation", post(context::report).put(context::decide))
         .route("/context-breakdown", get(get_session_context_breakdown))
@@ -547,6 +548,10 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
         .nest("/{session_id}/queue", queue::router(deployment));
 
     Router::new()
+        .route(
+            "/captain-policy/ui-language",
+            axum::routing::put(context::ui_language),
+        )
         .route("/captain-policy/dispatch", post(context::dispatch))
         .nest("/sessions", sessions_router)
         .route(
