@@ -62,5 +62,4 @@ futures-util.workspace = true
 tokio-tungstenite.workspace = true
 which.workspace = true
 
-[dev-dependencies]
 tempfile.workspace = true

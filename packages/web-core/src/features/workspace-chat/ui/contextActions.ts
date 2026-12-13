@@ -12,6 +12,7 @@ export type Checkpoint = {
 };
 export type ContextState = {
   automatic: boolean;
+  threshold?: number;
   targets: string[];
   executor: string;
   checkpoints: Checkpoint[];

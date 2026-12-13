@@ -16,6 +16,8 @@ struct Focus {
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct Switch {
+    /// Use phase for stage changes (default) or quota for confirmed quota exhaustion.
+    reason: Option<String>,
     session_id: Uuid,
     target: String,
     focus: Option<String>,
@@ -38,7 +40,7 @@ impl McpServer {
         if let Err(e) = self.scope_allows_workspace(session.workspace_id) {
             return Ok(Self::tool_error(e));
         }
-        if self.orchestrator_session_id() == Some(id) && op == "handoff" {
+        if self.orchestrator_session_id() == Some(id) && op.starts_with("captain-") {
             return Self::err("Cannot switch an active captain", None);
         }
         let url = self.url(&format!("/api/sessions/{id}/context?op={op}"));
@@ -91,7 +93,11 @@ impl McpServer {
     async fn context_handoff(&self, Parameters(req): Parameters<Switch>) -> ToolCallResult {
         self.context_call(
             req.session_id,
-            "handoff",
+            match req.reason.as_deref().unwrap_or("phase") {
+                "phase" => "captain-handoff",
+                "quota" => "captain-quota",
+                _ => return Self::err("Expected phase or quota", None),
+            },
             json!({"focus":req.focus.unwrap_or_default(),"target":req.target}),
         )
         .await

@@ -1,5 +1,6 @@
 import {
   GearIcon,
+  AnchorIcon,
   GitBranchIcon,
   CpuIcon,
   TelegramLogoIcon,
@@ -9,6 +10,7 @@ import {
   PackageIcon,
 } from '@phosphor-icons/react';
 import type { Icon } from '@phosphor-icons/react';
+import { CaptainSettingsSection } from './CaptainSettingsSection';
 import { GeneralSettingsSection } from './GeneralSettingsSection';
 import { PipelineSettingsSection } from './PipelineSettingsSection';
 import { RecurrentSettingsSection } from './RecurrentSettingsSection';
@@ -22,6 +24,7 @@ import { TelegramSettingsSection } from './TelegramSettingsSection';
 // Only host-scoped sections remain; the `universal` group is empty.
 export type SettingsSectionType =
   | 'general'
+  | 'captain'
   | 'pipeline'
   | 'recurrent'
   | 'repos'
@@ -34,6 +37,7 @@ export type SettingsSectionGroup = 'host';
 
 export type SettingsSectionInitialState = {
   general: undefined;
+  captain: undefined;
   pipeline: undefined;
   recurrent: undefined;
   repos: { repoId?: string } | undefined;
@@ -51,6 +55,7 @@ export interface SettingsSectionDefinition {
 
 export const SETTINGS_SECTION_DEFINITIONS: SettingsSectionDefinition[] = [
   { id: 'general', icon: GearIcon, group: 'host' },
+  { id: 'captain', icon: AnchorIcon, group: 'host' },
   { id: 'pipeline', icon: FlowArrowIcon, group: 'host' },
   { id: 'recurrent', icon: ClockCountdownIcon, group: 'host' },
   { id: 'repos', icon: GitBranchIcon, group: 'host' },
@@ -77,6 +82,8 @@ export function renderSettingsSection(
   switch (type) {
     case 'general':
       return <GeneralSettingsSection />;
+    case 'captain':
+      return <CaptainSettingsSection />;
     case 'pipeline':
       return <PipelineSettingsSection />;
     case 'recurrent':

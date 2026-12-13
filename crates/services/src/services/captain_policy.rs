@@ -1,0 +1,226 @@
+//! Owner settings shared by Captain instructions and the session API.
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use sqlx::SqliteConnection;
+use std::{fs, io::ErrorKind, path::PathBuf};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    pub enabled: bool,
+    pub design: Option<String>,
+    pub implementation: Option<String>,
+    pub review: Option<String>,
+    pub qa: Option<String>,
+    pub proactive: bool,
+    pub threshold: u8,
+    pub handoff: bool,
+    pub quota: bool,
+    pub limit: u8,
+    pub mockup_approval: bool,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            design: Some("ANTIGRAVITY".into()),
+            implementation: Some("CODEX".into()),
+            review: Some("CLAUDE_CODE".into()),
+            qa: None,
+            proactive: true,
+            threshold: 85,
+            handoff: true,
+            quota: true,
+            limit: 3,
+            mockup_approval: true,
+        }
+    }
+}
+
+fn path() -> PathBuf {
+    utils::assets::asset_dir().join("captain-policy.json")
+}
+
+impl Policy {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            (70..=95).contains(&self.threshold),
+            "Threshold must be 70–95%"
+        );
+        ensure!((1..=10).contains(&self.limit), "Limit must be 1–10");
+        let targets = super::context_handoff::targets();
+        for name in [&self.design, &self.implementation, &self.review, &self.qa]
+            .into_iter()
+            .flatten()
+        {
+            ensure!(targets.contains(name), "Unknown executor");
+        }
+        Ok(())
+    }
+    pub fn read() -> Result<Self> {
+        let policy: Self = match fs::read(path()) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(e) if e.kind() == ErrorKind::NotFound => Self::default(),
+            Err(e) => return Err(e.into()),
+        };
+        policy.validate()?;
+        Ok(policy)
+    }
+    pub fn current() -> Self {
+        Self::read().unwrap_or_else(|e| {
+            tracing::warn!(%e,"Invalid Captain settings, suspending adaptive routing");
+            Self {
+                enabled: false,
+                ..Self::default()
+            }
+        })
+    }
+    pub fn save(&self) -> Result<()> {
+        self.validate()?;
+        let dest = path();
+        let mut file = tempfile::NamedTempFile::new_in(dest.parent().unwrap())?;
+        serde_json::to_writer_pretty(&mut file, self)?;
+        file.persist(dest)?;
+        Ok(())
+    }
+
+    pub fn instructions(&self) -> String {
+        let mut out = String::from(
+            "\n\n## Adaptive orchestration (replaces previous adaptive instructions)\n",
+        );
+        if !self.enabled {
+            out.push_str("Adaptive routing is off. Use ordinary board dispatch. Do not autonomously switch executors or pre-compact.");
+            return out;
+        }
+        out.push_str(&format!(
+            "Owner settings: {}\n",
+            serde_json::to_string(self).unwrap()
+        ));
+        out.push_str("At dispatch and on Crew completion, decide the next necessary phase from the card and actual evidence. Keep small tasks on one CLI. For substantial work prefer the configured design, implementation, review and QA executors, in that order only where needed. Null means choose by capability. Respect explicit owner choices, project policy, installed executors, budget and allowed targets. Use start_workspace for the first phase. Record phase and acceptance evidence on the issue. Do not repeat completed phases. Check verification and QA evidence before Review. Wait for owner approval before Done. Never merge or push implicitly.\n");
+        if self.mockup_approval {
+            out.push_str("For design work create the issue with plan_first=true. Require plan.md and mockup.html. For existing cards request the same artifacts. Wait for explicit owner approval before implementation, even on the same CLI.\n");
+        }
+        if self.proactive {
+            out.push_str("Before large follow-ups check context_status. If automatic is enabled and measured usage is at least 70% but below threshold, consider one focused context_compact. Respect cooldown, pending checkpoints and deferred work. Skip if switching.\n");
+        }
+        if self.handoff {
+            out.push_str("Before a phase change inspect context_policy, phase_targets, remaining_handoffs, running state, queue and checkpoints. A null phase_targets means stay on this CLI. If the next phase target is already active use run_session_prompt directly. Reuse staged sessions. When switching is beneficial and idle, use context_preview then context_handoff with reason=phase. Include the approved design path, goals and checks in focus. Use run_session_prompt on the returned session_id with the actual next task and artifact paths. If at limit, stay on the current executor or ask the owner.\n");
+            if self.quota {
+                out.push_str("Only on confirmed quota exhaustion, consider an available alternative using reason=quota. Avoid retry loops and re-check partial results first.");
+            } else {
+                out.push_str("Stop and report quota exhaustion. Do not switch because of quota.");
+            }
+        } else {
+            out.push_str("Stay on one executor. Do not use context_handoff.");
+        }
+        out
+    }
+
+    pub fn recommendations(&self, allowed: &[String], used: i64) -> serde_json::Value {
+        if !self.enabled || !self.handoff || used >= i64::from(self.limit) {
+            return serde_json::Value::Null;
+        }
+        let choose = |role: &Option<String>| role.clone().filter(|v| allowed.contains(v));
+        serde_json::json!({
+            "design": choose(&self.design),
+            "implementation":choose(&self.implementation),
+            "review":choose(&self.review),
+            "qa":choose(&self.qa)
+        })
+    }
+
+    pub fn check_switch(&self, quota: bool) -> Result<()> {
+        ensure!(self.enabled && self.handoff, "Captain handoff is disabled");
+        ensure!(
+            !quota || self.quota,
+            "Automatic quota switching is disabled"
+        );
+        Ok(())
+    }
+}
+
+// A card can have multiple workspaces. Count the full chain, not just this session.
+pub async fn handoffs(conn: &mut SqliteConnection, workspace: Uuid) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM context_checkpoints c
+        JOIN sessions s ON s.id=c.source WHERE c.kind='handoff' AND
+        (s.workspace_id=? OR s.workspace_id IN (SELECT workspace_id FROM issue_workspaces
+        WHERE issue_id=(SELECT issue_id FROM issue_workspaces WHERE workspace_id=?)))",
+    )
+    .bind(workspace)
+    .bind(workspace)
+    .fetch_one(conn)
+    .await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn recommendations_are_limited_to_allowed_destinations() {
+        let p = Policy::default();
+        let allowed = vec!["CODEX".to_string()];
+        let result = p.recommendations(&allowed, 2);
+        assert_eq!(result["implementation"], "CODEX");
+        assert!(result["design"].is_null());
+        assert!(p.recommendations(&allowed, 3).is_null());
+    }
+    #[tokio::test]
+    async fn handoff_count_follows_card_and_excludes_other_actions() {
+        let mut conn: SqliteConnection =
+            <SqliteConnection as sqlx::Connection>::connect("sqlite::memory:")
+                .await
+                .unwrap();
+        sqlx::raw_sql("CREATE TABLE issue_workspaces(workspace_id BLOB,issue_id INTEGER);
+        CREATE TABLE sessions(id INTEGER,workspace_id BLOB);
+        CREATE TABLE context_checkpoints(source INTEGER,kind TEXT);
+        INSERT INTO context_checkpoints VALUES(1,'handoff'),(2,'handoff'),(1,'compact'),(3,'handoff');")
+        .execute(&mut conn).await.unwrap();
+        let workspaces = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        for (i, w) in workspaces.iter().enumerate() {
+            sqlx::query("INSERT INTO sessions VALUES(?,?)")
+                .bind(i as i64 + 1)
+                .bind(w)
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            if i < 2 {
+                sqlx::query("INSERT INTO issue_workspaces VALUES(?,1)")
+                    .bind(w)
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+            }
+        }
+        assert_eq!(handoffs(&mut conn, workspaces[1]).await.unwrap(), 2);
+        assert_eq!(handoffs(&mut conn, workspaces[2]).await.unwrap(), 1);
+    }
+    #[test]
+    fn owner_controls() {
+        let mut p = Policy::default();
+        p.validate().unwrap();
+        assert!(p.instructions().contains("plan_first=true"));
+        for target in super::super::context_handoff::targets() {
+            p.qa = Some(target);
+            p.validate().unwrap();
+        }
+        p.quota = false;
+        assert!(p.check_switch(true).is_err());
+        assert!(p.check_switch(false).is_ok());
+        p.handoff = false;
+        assert!(p.check_switch(false).is_err());
+        assert!(!p.instructions().contains("reason=phase"));
+        p.enabled = false;
+        assert!(!p.instructions().contains("start_workspace"));
+        p.limit = 0;
+        assert!(p.validate().is_err());
+        p.limit = 1;
+        p.threshold = 99;
+        assert!(p.validate().is_err());
+        p.threshold = 85;
+        p.qa = Some("unknown".into());
+        assert!(p.validate().is_err());
+    }
+}

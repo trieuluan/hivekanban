@@ -318,7 +318,7 @@ export function ContextDialog({
               {!switching && (
                 <>
                   <label className="flex justify-between">
-                    Tự nén khi đo được mức sử dụng từ 85%
+                    Tự nén khi đo được mức sử dụng từ {data.threshold ?? 85}%
                     <input
                       className="accent-brand"
                       type="checkbox"

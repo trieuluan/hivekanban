@@ -1,6 +1,7 @@
 //! Session maintenance. Handoffs stage context for the next real prompt.
 //! No synthetic coding turn is needed to create or restore a checkpoint.
 use super::{
+    captain_policy::{self, Policy},
     container::ContainerService,
     nine_router::{self, ComboRole, NineRouterSettings},
 };
@@ -300,11 +301,15 @@ pub async fn status(pool: &SqlitePool, s: &Session, history: bool) -> Result<Val
     .bind(if history { 30 } else { 1 })
     .fetch_all(pool)
     .await?;
+    let policy = Policy::current();
+    let targets = allowed(pool, s).await?;
+    let used = captain_policy::handoffs(&mut *pool.acquire().await?, s.workspace_id).await?;
     Ok(json!({
+        "captain_policy":policy,"handoffs_used":used,"remaining_handoffs":(i64::from(policy.limit)-used).max(0),
         "session_id":s.id, "executor":s.executor,
         "native":native(s.executor.as_deref().unwrap_or(""),""),
-        "automatic":auto, "threshold":85, "cooldown_seconds":60,
-        "targets":allowed(pool,s).await?, "deferred":deferred,
+        "automatic":auto, "threshold":policy.threshold, "cooldown_seconds":60,
+        "phase_targets":policy.recommendations(&targets,used), "targets":targets, "deferred":deferred,
         "restore_request":restore, "usage":usage, "checkpoints":checkpoints,
         "revision":revision(pool,s.id).await?
     }))
@@ -382,13 +387,24 @@ pub async fn apply<C: ContainerService + Sync>(
         .await?
         .context("Missing workspace")?;
     let source = s.executor.as_deref().context("Select an executor first")?;
+    let captain = matches!(op, "captain-handoff" | "captain-quota");
+    if captain {
+        Policy::read()?.check_switch(op == "captain-quota")?;
+        ensure!(workspace.kind.is_none(), "Only switch Crew workspaces");
+        ensure!(
+            o.target.as_deref() != Some(source),
+            "Already using this executor"
+        );
+    }
     let dest = match op {
-        "handoff" => o.target.as_deref().context("Missing target")?,
+        "handoff" | "captain-handoff" | "captain-quota" => {
+            o.target.as_deref().context("Missing target")?
+        }
         "compact" | "auto" | "preview" | "restore" => source,
         _ => anyhow::bail!("Unknown context action"),
     };
     ensure!(targets().iter().any(|a| a == dest), "Unsupported executor");
-    if op == "handoff" {
+    if captain || op == "handoff" {
         ensure!(
             allowed(pool, s).await?.iter().any(|name| name == dest),
             "Executor not allowed by handoff policy"
@@ -405,6 +421,7 @@ pub async fn apply<C: ContainerService + Sync>(
     .bind(s.id)
     .fetch_one(pool)
     .await?;
+    ensure!(!captain || !pending, "Send the staged prompt first");
     let use_native = matches!(op, "compact" | "auto")
         && native(source, &o.focus)
         && resume.is_some()
@@ -505,6 +522,9 @@ async fn save_checkpoint(
     summary: &str,
     engine: &str,
 ) -> Result<(Uuid, Uuid, Option<Uuid>)> {
+    let captain = matches!(op, "captain-handoff" | "captain-quota");
+    let quota = op == "captain-quota";
+    let op = if captain { "handoff" } else { op };
     let new_session = matches!(op, "handoff" | "restore");
     let use_native = engine == "native";
     let id = Uuid::new_v4();
@@ -514,6 +534,33 @@ async fn save_checkpoint(
     if new_session {
         sqlx::query("INSERT INTO sessions(id,workspace_id,name,executor,agent_working_dir) VALUES(?,?,?,?,?)").bind(target).bind(s.workspace_id).bind(format!("{op} · {dest}")).bind(dest).bind(&s.agent_working_dir).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO context_policy(session_id,automatic) SELECT ?,automatic FROM context_policy WHERE session_id=?").bind(target).bind(s.id).execute(&mut *tx).await?;
+    }
+    if captain {
+        let policy = Policy::read()?;
+        policy.check_switch(quota)?;
+        let count = captain_policy::handoffs(&mut tx, s.workspace_id).await?;
+        ensure!(
+            count < i64::from(policy.limit),
+            "Card handoff limit reached"
+        );
+        let blocked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+          SELECT 1 FROM issues i JOIN issue_workspaces w ON i.id=w.issue_id
+          WHERE w.workspace_id=? AND json_extract(i.extension_metadata,'$.plan_workflow.enabled')=1
+          AND coalesce(json_extract(i.extension_metadata,'$.plan_workflow.status'),'')!='approved')",
+        )
+        .bind(s.workspace_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        ensure!(!blocked, "Wait for plan approval");
+        let staged: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM context_checkpoints
+            WHERE source=? AND kind='handoff' AND target IS NOT NULL AND consumed_by IS NULL)",
+        )
+        .bind(s.id)
+        .fetch_one(&mut *tx)
+        .await?;
+        ensure!(!staged, "Reuse the already staged session");
     }
     if op == "restore" {
         sqlx::query("UPDATE context_policy SET restore_id=NULL WHERE session_id=?")
@@ -587,13 +634,19 @@ mod tests {
             model: None,
         };
         inspector.record_cli_usage(id, usage(84));
-        assert_eq!(inspector.take_auto_compact_reason(id), None);
+        let custom = Uuid::new_v4();
+        inspector.record_cli_usage(custom, usage(80));
+        assert_eq!(
+            inspector.take_auto_compact_reason_at(custom, 80).as_deref(),
+            Some("80%")
+        );
+        assert_eq!(inspector.take_auto_compact_reason_at(id, 85), None);
         inspector.record_cli_usage(id, usage(85));
         assert_eq!(
-            inspector.take_auto_compact_reason(id).as_deref(),
+            inspector.take_auto_compact_reason_at(id, 85).as_deref(),
             Some("85%")
         );
-        assert_eq!(inspector.take_auto_compact_reason(id), None);
+        assert_eq!(inspector.take_auto_compact_reason_at(id, 85), None);
     }
 
     #[tokio::test]
@@ -644,6 +697,43 @@ mod tests {
             "goal\nend"
         );
     }
+    #[tokio::test]
+    async fn captain_switch_rejects_duplicate_staging_without_leaving_a_session() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let workspace = Uuid::new_v4();
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO workspaces(id,branch) VALUES(?,'test')")
+            .bind(workspace)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO sessions(id,workspace_id,executor) VALUES(?,?,'ANTIGRAVITY')")
+            .bind(id)
+            .bind(workspace)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let s = Session::find_by_id(&pool, id).await.unwrap().unwrap();
+        save_checkpoint(&pool, &s, "captain-handoff", "CODEX", "design", "local")
+            .await
+            .unwrap();
+        assert!(
+            save_checkpoint(&pool, &s, "captain-handoff", "CODEX", "design", "local")
+                .await
+                .is_err()
+        );
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 2);
+    }
+
     #[tokio::test]
     async fn every_executor_receives_staged_context_in_a_fresh_turn() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()

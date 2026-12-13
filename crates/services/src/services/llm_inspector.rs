@@ -255,10 +255,20 @@ impl LlmInspector {
         );
     }
 
-    /// Returns `Some(reason)` when a measured session has hit >=85% of its
+    /// Returns `Some(reason)` when a measured session has hit the configured threshold of its
     /// effective context window or returned a 400 context-overflow error, subject to
     /// a 60s cooldown so auto-compact cannot loop.
     pub fn take_auto_compact_reason(&self, session_id: Uuid) -> Option<String> {
+        self.take_auto_compact_reason_at(
+            session_id,
+            super::captain_policy::Policy::current().threshold,
+        )
+    }
+    pub(super) fn take_auto_compact_reason_at(
+        &self,
+        session_id: Uuid,
+        threshold: u8,
+    ) -> Option<String> {
         if let Some(last) = self.last_auto_compact.get(&session_id)
             && last.value().elapsed() < std::time::Duration::from_secs(60)
         {
@@ -278,7 +288,7 @@ impl LlmInspector {
             return None;
         }
         let pct = (telemetry.payload_tokens as u64 * 100) / (window as u64);
-        if pct >= 85 {
+        if pct >= u64::from(threshold) {
             self.last_auto_compact
                 .insert(session_id, std::time::Instant::now());
             return Some(format!("{pct}%"));
@@ -1074,23 +1084,23 @@ mod tests {
 
         // Direct upstream (not 9router) never triggers HiveKanban auto-compact.
         inspector.seed_session_telemetry(session_id, make_breakdown(180_000, 200_000, "anthropic"));
-        assert_eq!(inspector.take_auto_compact_reason(session_id), None);
+        assert_eq!(inspector.take_auto_compact_reason_at(session_id, 85), None);
 
         // Switch to 9router at 84% -> still below threshold.
         inspector
             .telemetry
             .insert(session_id, make_breakdown(168_000, 200_000, "9router"));
-        assert_eq!(inspector.take_auto_compact_reason(session_id), None);
+        assert_eq!(inspector.take_auto_compact_reason_at(session_id, 85), None);
 
         // Hit 85% -> triggers once, then cooldown suppresses immediate repeat.
         inspector
             .telemetry
             .insert(session_id, make_breakdown(170_000, 200_000, "9router"));
         assert_eq!(
-            inspector.take_auto_compact_reason(session_id),
+            inspector.take_auto_compact_reason_at(session_id, 85),
             Some("85%".to_string())
         );
-        assert_eq!(inspector.take_auto_compact_reason(session_id), None);
+        assert_eq!(inspector.take_auto_compact_reason_at(session_id, 85), None);
 
         // Fresh session with 400 overflow triggers immediately even below 85%.
         let overflow_session = Uuid::new_v4();
@@ -1100,9 +1110,12 @@ mod tests {
         );
         inspector.mark_context_overflow(overflow_session);
         assert_eq!(
-            inspector.take_auto_compact_reason(overflow_session),
+            inspector.take_auto_compact_reason_at(overflow_session, 85),
             Some("400".to_string())
         );
-        assert_eq!(inspector.take_auto_compact_reason(overflow_session), None);
+        assert_eq!(
+            inspector.take_auto_compact_reason_at(overflow_session, 85),
+            None
+        );
     }
 }

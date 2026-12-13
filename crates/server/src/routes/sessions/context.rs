@@ -2,6 +2,23 @@ use super::*;
 use serde_json::{Value, json};
 use services::services::context_handoff::{self as handoff, Options};
 
+use services::services::captain_policy::Policy;
+
+pub(super) async fn policy() -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let current = Policy::read().map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(
+        json!({"current":current,"defaults":Policy::default(),"targets":handoff::targets()}),
+    )))
+}
+pub(super) async fn save_policy(
+    Json(policy): Json<Policy>,
+) -> Result<ResponseJson<ApiResponse<Policy>>, ApiError> {
+    policy
+        .save()
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(policy)))
+}
+
 #[derive(Deserialize)]
 pub(super) struct Operation {
     pub op: String,
@@ -89,7 +106,15 @@ pub(super) async fn action(
             json!({"dismissed":true})
         }
         "compact" => compact(&deployment, &session, &options.focus).await?,
-        "preview" | "handoff" | "restore" => {
+        "preview" | "handoff" | "restore" | "captain-handoff" | "captain-quota" => {
+            if op.starts_with("captain-")
+                && !deployment
+                    .queued_message_service()
+                    .list_messages(id)
+                    .is_empty()
+            {
+                return Err(ApiError::BadRequest("Wait for queued messages".into()));
+            }
             handoff::apply(deployment.container(), &session, &op, options)
                 .await
                 .map_err(error)?
