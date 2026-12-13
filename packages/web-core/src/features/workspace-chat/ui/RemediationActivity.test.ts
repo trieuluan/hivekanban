@@ -3,6 +3,7 @@ import type { DecisionBrief } from './contextActions';
 import {
   activeTurnLabel,
   grantLabel,
+  localStatus,
   deriveDecisionSubmission,
   formatCompactCost,
   formatCompactTokens,
@@ -255,4 +256,40 @@ describe('decision preparation', () => {
     expect(needsBrief({ ...waiting, phase: 'reviewing' }, true)).toBe(false);
     expect(needsBrief({ ...waiting, waiting: false }, true)).toBe(false);
   });
+});
+
+it('keeps stalled local work passive and distinguishes it from budget exhaustion', () => {
+  const stopped = {
+    local_remaining: 1,
+    local_stopped: true,
+    decision: 'resume: offline',
+    paused: true,
+    owner_paused: false,
+  };
+  expect(ownerPaused(stopped)).toBe(true);
+  expect(localStatus(stopped, true)).toContain('Chưa có tiến triển');
+  expect(localStatus({ ...stopped, local_remaining: 0 }, false)).toContain(
+    'limit'
+  );
+  expect(localStatus({ local_remaining: 2 }, true)).toContain('2/3');
+  expect(localStatus({}, true)).toBe('');
+});
+
+it('uses the approved budget and localizes recovery without requesting another decision', () => {
+  const f = { local_remaining: 1, recovery_limit: 2, strategy: 'switch' };
+  expect(localStatus(f, true)).toContain('Chuyển agent');
+  expect(localStatus(f, false)).toContain('1/2');
+  expect(localStatus({ ...f, strategy: 'fresh' }, false)).toContain(
+    'Fresh context'
+  );
+  expect(
+    activeTurnLabel(
+      {
+        phase: 'reviewing',
+        decision: 'resume: offline',
+        retry_at: '2026-12-14 00:00:00',
+      },
+      true
+    )
+  ).toContain('Chờ điều kiện');
 });

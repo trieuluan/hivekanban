@@ -20,3 +20,11 @@ Captain receives separate review notices for pending questions and completed run
 ## Consequences
 
 Classification, the quality of evidence and Captain's read-only research instructions depend on the agent. The shared backend enforces the hold, version, session and Crew budget. No additional Crew attempt is issued by opening a question. If Captain is offline, restart it to continue review. Existing Owner decisions remain in force.
+
+## Local scope continuation (2026-12-14)
+
+An Owner may explicitly approve up to three offline turns for one edit scope, including its first turn. The default remains one turn. Existing grants and read-only decisions never inherit this budget. Only the original Crew session can consume it. The server constructs the local task from the saved decision and evidence on each launch.
+
+After each completed reservation, Captain supplies the current review version and concrete evidence. The ledger accepts strictly increasing milestones (environment ready, change ready, test advanced). A repeated stage, unchanged evidence, exhausted budget or blocked step parks the card without requesting another approval. A verified pass closes it. A new scope requires an explicit expansion report with a decision brief. Paused work still blocks Review and Done.
+
+The ledger enforces session, version, stage and turn count. Evidence quality and semantic scope are assessed by Captain. Offline instructions complement existing executor controls and do not provide OS-level isolation.

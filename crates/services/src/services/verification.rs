@@ -527,7 +527,7 @@ pub async fn verify(
                     .and_then(|s| s.split_whitespace().nth(1))
                     .unwrap_or_default()
                     .to_string(),
-                brief: None,
+                brief: None, proof:None,review_version:None, milestone:None,
             };
             if super::remediation::report(pool, ctx.workspace.id, report)
                 .await

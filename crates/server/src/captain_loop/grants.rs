@@ -36,7 +36,8 @@ pub(super) async fn pending(
          SELECT r.issue,r.code,r.review_session,1 FROM remediation_runs r
            JOIN remediation_findings f ON f.issue=r.issue AND f.code=r.code AND f.version=r.finding_version
            JOIN execution_processes e ON e.id=r.execution
-           WHERE r.review_session IS NOT NULL AND e.status='completed'
+           WHERE r.review_session IS NOT NULL AND (e.status='completed' OR (f.recovery=1 AND e.status='failed'))
+           AND (f.retry_at IS NULL OR f.retry_at<=datetime('now'))
          )
          SELECT f.issue,f.code,f.version,f.notice_count,s.id AS session_id,work.review,
             (SELECT id FROM workspaces WHERE kind='orchestrator' AND archived=0
@@ -76,7 +77,7 @@ pub(super) fn prompt(base: &str, grants: &[Grant]) -> String {
     let mut body = base.to_owned();
     if grants.iter().any(|g| !g.review) {
         body = format!(
-            "{base}\n\n[Owner remediation grants] Before routine board checks, read context_status for each Crew session below. Recheck code, version, grant_once=true, not paused, idle and first in queue. Ignore stale notices. Use run_session_prompt once on that exact session within the saved decision scope. design is read-only even if a note requests more. Do not infer permission to access external systems, deploy, merge or bypass guards. If blocked, explain why to the owner. No duplicate run.\n"
+            "{base}\n\n[Owner remediation grants] Before routine board checks, read context_status for each Crew session below. Recheck code, version, grant_once=true, not paused, idle and first in queue. Ignore stale notices. Use run_session_prompt once on that exact session within the saved decision scope. design is read-only even if a note requests more. Do not infer permission to access external systems, deploy, merge or bypass guards. When strategy is set, follow the current recovery strategy on the designated session. Never repeat an Owner request for the same boundary. No duplicate run.\n"
         );
     }
     for g in grants.iter().filter(|g| !g.review) {
@@ -86,7 +87,7 @@ pub(super) fn prompt(base: &str, grants: &[Grant]) -> String {
         ));
     }
     for g in grants.iter().filter(|g| g.review) {
-        body.push_str(&format!("\n[Captain review, no grant] session_id={} code={} version={}. Recheck context_status. If captain_pending, investigate this in-scope technical question yourself read-only. If phase=reviewing, review the completed run. Report the conclusion via remediation_report on this same code now. Ignore stale notices. Do not launch Crew or assume Owner permission.\n",g.session_id,g.code,g.version));
+        body.push_str(&format!("\n[Captain review, no grant] session_id={} code={} version={}. Recheck context_status. If captain_pending, investigate this in-scope technical question yourself read-only. If phase=reviewing, review the completed run. When local_remaining is non-null supply review_version and verified milestone (environment_ready, change_ready, test_advanced or blocked) with FIXABLE_BUG or EVIDENCE_GAP. After any completed resume turn with a temporary external blocker, report EXTERNAL_LIMIT with milestone waiting_external and review_version, without a brief. If recovery=true include proof (test, result pass/fail/not_run, approach, error_code). Use blocked for a stall, quota for unavailable executor, workspace_broken only for checkout failure or waiting_external for a transient dependency. On a scheduled recheck inspect only already permitted evidence. Never replay external actions. For verified PASS omit milestone. For genuinely expanded scope use milestone scope_expansion with new evidence and an Owner brief. Leave local_stopped silent. Report the conclusion via remediation_report on this same code now. Ignore stale notices. Do not launch Crew or assume Owner permission.\n",g.session_id,g.code,g.version));
     }
     body
 }
@@ -143,6 +144,9 @@ mod tests {
             baseline: String::new(),
             evidence: evidence.into(),
             brief: None,
+            proof: None,
+            review_version: None,
+            milestone: None,
         };
         remediation::report_for_session(
             &pool,
@@ -194,6 +198,9 @@ mod tests {
                 baseline: "abc1234".into(),
                 evidence: "evidence".into(),
                 brief: None,
+                proof: None,
+                review_version: None,
+                milestone: None,
             },
         )
         .await

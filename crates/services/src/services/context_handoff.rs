@@ -33,7 +33,7 @@ pub fn targets() -> Vec<String> {
         .filter(|a| a != "QA_MOCK")
         .collect()
 }
-async fn allowed(pool: &SqlitePool, s: &Session) -> Result<Vec<String>> {
+pub(super) async fn allowed(pool: &SqlitePool, s: &Session) -> Result<Vec<String>> {
     let workspace = Workspace::find_by_id(pool, s.workspace_id)
         .await?
         .context("Missing workspace")?;

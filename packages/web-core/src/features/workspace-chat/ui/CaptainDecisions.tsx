@@ -27,6 +27,7 @@ import {
   briefQuery,
   decisionView,
   grantLabel,
+  localStatus,
   needsBrief,
   ownerPaused,
   resolveFindingKindLabel,
@@ -492,9 +493,14 @@ export const CaptainDecisions = forwardRef<DecisionCommands, { id: string }>(
                   v.source === 'local'
                     ? resolveFindingKindLabel(f.kind, vi)
                     : v.brief.title;
-                const summaryLine = status
-                  ? `${status} · ${titleText}`
-                  : titleText;
+                const summaryLine =
+                  f.local_stopped || f.retry_at
+                    ? localStatus(f, vi)
+                    : f.local_remaining != null
+                      ? [localStatus(f, vi), status].filter(Boolean).join(' · ')
+                      : status
+                        ? `${status} · ${titleText}`
+                        : titleText;
 
                 if (f.phase) {
                   return (
@@ -521,9 +527,11 @@ export const CaptainDecisions = forwardRef<DecisionCommands, { id: string }>(
                         {summaryLine}
                       </span>
                       <span className="shrink-0 rounded-full border border-border bg-secondary px-2 py-0.5 text-micro font-medium text-normal">
-                        {f.phase === 'reviewing'
-                          ? t('Đang chấm', 'Reviewing')
-                          : t('Đang chạy', 'Running')}
+                        {f.retry_at
+                          ? t('Đã hẹn kiểm tra', 'Scheduled')
+                          : f.phase === 'reviewing'
+                            ? t('Đang chấm', 'Reviewing')
+                            : t('Đang chạy', 'Running')}
                       </span>
                     </div>
                   );

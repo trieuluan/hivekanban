@@ -50,6 +50,17 @@ export type Finding = {
   notified_at?: string | null;
   paused: boolean;
   owner_paused?: boolean;
+  local_remaining?: number | null;
+  local_stopped?: boolean;
+  recovery?: boolean;
+  recovery_limit?: number;
+  recovery_budget?: number;
+  goal?: string;
+  stalls?: number;
+  strategy?: string;
+  retry_at?: string | null;
+  fallback?: string[];
+  clean_workspace?: boolean;
   decision_at?: string | null;
   brief?: DecisionBrief | null;
 };
@@ -62,7 +73,15 @@ export type RemediationStatus = {
   output: number | null;
   cost: number | null;
   measured: number;
-  history: [string, string, string, boolean][];
+  history: [
+    string,
+    string,
+    string,
+    boolean,
+    (string | null)?,
+    string?,
+    (string | null)?,
+  ][];
 };
 export type ContextState = {
   remediation?: RemediationStatus | null;

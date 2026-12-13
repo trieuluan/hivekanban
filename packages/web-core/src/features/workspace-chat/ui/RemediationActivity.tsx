@@ -254,9 +254,66 @@ export function parseSavedDecision(
 }
 
 export function ownerPaused(
-  f: Pick<Finding, 'owner_paused' | 'paused' | 'decision'>
+  f: Pick<Finding, 'owner_paused' | 'paused' | 'decision' | 'local_stopped'>
 ) {
+  if (f.local_stopped) return true;
   return f.owner_paused ?? (f.paused && f.decision.startsWith('pause:'));
+}
+
+export function recoveryLabel(step: string | null | undefined, vi: boolean) {
+  const labels: Record<string, [string, string]> = {
+    fresh: ['Đổi cách làm · Ngữ cảnh mới', 'New approach · Fresh context'],
+    independent: ['Đánh giá độc lập', 'Independent assessment'],
+    switch: ['Chuyển agent', 'Switch agent'],
+    clean_workspace: ['Workspace sạch', 'Clean workspace'],
+    blocked: ['Chưa tiến triển', 'No progress'],
+    quota: ['Agent hết hạn mức', 'Agent quota exhausted'],
+    workspace_broken: ['Lỗi workspace', 'Checkout failure'],
+    waiting_external: [
+      'Chờ điều kiện bên ngoài',
+      'Waiting for external conditions',
+    ],
+    environment_ready: ['Môi trường sẵn sàng', 'Environment ready'],
+    change_ready: ['Đã có thay đổi', 'Change ready'],
+    test_advanced: ['Kiểm thử có tiến triển', 'Tests advanced'],
+    PASS: ['Đã xác minh', 'Verified'],
+  };
+  return labels[step ?? '']?.[vi ? 0 : 1] ?? '';
+}
+
+export function localStatus(
+  f: Pick<
+    Finding,
+    | 'local_remaining'
+    | 'local_stopped'
+    | 'recovery_limit'
+    | 'strategy'
+    | 'retry_at'
+  >,
+  vi: boolean
+) {
+  const n = f.local_remaining;
+  if (f.strategy === 'external_blocked')
+    return vi
+      ? 'Đã dừng · Điều kiện bên ngoài chưa đáp ứng'
+      : 'Stopped · External dependency unavailable';
+  if (f.retry_at) return recoveryLabel('waiting_external', vi);
+  if (n == null) return '';
+  const limit = f.recovery_limit ?? 3;
+  if (f.local_stopped)
+    return n === 0
+      ? vi
+        ? `Đã hết ${limit} lượt local`
+        : 'Local turn limit reached'
+      : vi
+        ? 'Đã dừng · Chưa có tiến triển mới'
+        : 'Stopped · No verified progress';
+  return [
+    recoveryLabel(f.strategy, vi),
+    vi ? `Local · còn ${n}/${limit} lượt` : `Local · ${n}/${limit} turns left`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 function PausedFinding({
@@ -295,7 +352,9 @@ function PausedFinding({
         <span className="flex min-w-0 items-center gap-1.5 text-2xs font-semibold text-warning">
           <PauseCircleIcon size={13} weight="fill" className="shrink-0" />
           <span className="truncate">
-            {t('Tạm dừng theo Owner', 'Paused by owner')}
+            {f.local_stopped
+              ? localStatus(f, vi)
+              : t('Tạm dừng theo Owner', 'Paused by owner')}
           </span>
         </span>
         <span
@@ -382,9 +441,10 @@ function PausedFinding({
 }
 
 export function activeTurnLabel(
-  f: Pick<Finding, 'phase' | 'decision' | 'captain_pending'>,
+  f: Pick<Finding, 'phase' | 'decision' | 'captain_pending' | 'retry_at'>,
   vi: boolean
 ) {
+  if (f.retry_at) return recoveryLabel('waiting_external', vi);
   if (f.captain_pending)
     return vi ? 'Chờ Thuyền trưởng phân tích' : 'Awaiting Captain analysis';
   if (f.phase === 'reviewing')
@@ -564,6 +624,26 @@ export function RemediationActivity({
                     {kindLabel} ·{' '}
                     <span className="font-ibm-plex-mono">{f.code}</span>
                   </span>
+                  {f.retry_at ? (
+                    <span className="mt-1 block text-2xs text-low">
+                      {t('Kiểm tra lại từ', 'Recheck from')}{' '}
+                      {formatHistoryTimestamp(f.retry_at)}
+                    </span>
+                  ) : (
+                    f.recovery && (
+                      <span className="mt-1 block text-2xs text-brand">
+                        {localStatus(f, vi)}
+                      </span>
+                    )
+                  )}
+                  {f.recovery && f.goal && (
+                    <span
+                      className="mt-1 block truncate text-2xs text-low"
+                      title={f.goal}
+                    >
+                      {f.goal.split('\n')[0]}
+                    </span>
+                  )}
                   {(f.captain_pending || f.phase === 'reviewing') &&
                     state.captain_loop === false && (
                       <p className="mt-1 text-2xs text-warning">
@@ -602,9 +682,11 @@ export function RemediationActivity({
                     {grantLabel(f.notice_count ?? 0, state.captain_loop, vi)}
                   </span>
                   <span className="mt-1 block truncate text-2xs text-low">
-                    {f.decision.startsWith('design:')
-                      ? t('Chỉ đọc', 'Read only')
-                      : t('Sửa một lượt', 'One scoped edit')}{' '}
+                    {f.local_remaining != null
+                      ? localStatus(f, vi)
+                      : f.decision.startsWith('design:')
+                        ? t('Chỉ đọc', 'Read only')
+                        : t('Sửa một lượt', 'One scoped edit')}{' '}
                     · {f.code}
                   </span>
                   <span className="mt-1 block text-2xs text-brand">
@@ -836,34 +918,47 @@ export function RemediationActivity({
 
           {historyOpen && (
             <div className="ml-1.5 mt-1 space-y-2 border-l border-border/70 pl-2.5 pt-0.5">
-              {state.history.map(([code, kind, date, fresh], i) => (
-                <div
-                  key={`${date}:${code}:${i}`}
-                  className="min-w-0 space-y-0.5"
-                >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="truncate text-2xs font-medium text-normal">
-                      {resolveFindingKindLabel(kind, vi)}
-                    </span>
-                    {fresh && (
-                      <span className="shrink-0 whitespace-nowrap rounded bg-panel px-1.5 py-0.5 text-micro text-low">
-                        {t('Ngữ cảnh mới', 'Fresh context')}
+              {state.history.map(
+                ([code, kind, date, fresh, worker, strategy, outcome], i) => (
+                  <div
+                    key={`${date}:${code}:${i}`}
+                    className="min-w-0 space-y-0.5"
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="truncate text-2xs font-medium text-normal">
+                        {resolveFindingKindLabel(kind, vi)}
                       </span>
+                      {fresh && strategy !== 'fresh' && (
+                        <span className="shrink-0 whitespace-nowrap rounded bg-panel px-1.5 py-0.5 text-micro text-low">
+                          {t('Ngữ cảnh mới', 'Fresh context')}
+                        </span>
+                      )}
+                    </div>
+                    {(worker || strategy || outcome) && (
+                      <div className="text-2xs text-normal">
+                        {[
+                          worker,
+                          recoveryLabel(strategy, vi),
+                          recoveryLabel(outcome, vi),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
                     )}
+                    <div className="flex items-center justify-between gap-2 text-2xs text-low">
+                      <span
+                        className="min-w-0 flex-1 truncate font-ibm-plex-mono"
+                        title={code}
+                      >
+                        {code}
+                      </span>
+                      <span className="shrink-0 whitespace-nowrap font-ibm-plex-mono tabular-nums">
+                        {formatHistoryTimestamp(date)}
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between gap-2 text-2xs text-low">
-                    <span
-                      className="min-w-0 flex-1 truncate font-ibm-plex-mono"
-                      title={code}
-                    >
-                      {code}
-                    </span>
-                    <span className="shrink-0 whitespace-nowrap font-ibm-plex-mono tabular-nums">
-                      {formatHistoryTimestamp(date)}
-                    </span>
-                  </div>
-                </div>
-              ))}
+                )
+              )}
             </div>
           )}
         </div>
@@ -1065,6 +1160,7 @@ export function Decision({
     !f.waiting && source === 'local'
   );
 
+  const [localScope, setLocalScope] = useState(false);
   const [remember, setRemember] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -1090,6 +1186,7 @@ export function Decision({
     (!noteRequired || Boolean(submission.note.trim()));
 
   function selectBriefOption(opt: DecisionOption) {
+    setLocalScope(false);
     pin();
     setSelectedOptionId(opt.id);
     setCustomAction(opt.action);
@@ -1129,6 +1226,16 @@ export function Decision({
                   selection: {
                     captain,
                     locale: vi ? 'vi' : 'en',
+                    local_scope: submission.action === 'resume' && localScope,
+                    recovery: submission.action === 'resume' && localScope,
+                    recovery_policy:
+                      submission.action === 'resume' && localScope
+                        ? {
+                            turns: f.recovery_budget,
+                            fallback: f.fallback,
+                            clean_workspace: f.clean_workspace,
+                          }
+                        : undefined,
                     option_id:
                       !isCustomEdited && source !== 'local'
                         ? selectedOptionId
@@ -1557,6 +1664,7 @@ export function Decision({
                         type="button"
                         onClick={() => {
                           pin();
+                          setLocalScope(false);
                           setCustomAction(mode);
                           setIsCustomEdited(true);
                         }}
@@ -1586,6 +1694,7 @@ export function Decision({
                   maxLength={1800}
                   onChange={(e) => {
                     pin();
+                    setLocalScope(false);
                     setCustomNote(e.target.value);
                     setIsCustomEdited(true);
                   }}
@@ -1618,6 +1727,36 @@ export function Decision({
 
       <DialogFooter className="items-center justify-between gap-3 border-t border-border pt-3 sm:justify-between sm:space-x-0">
         <div className="space-y-1">
+          {submission.action === 'resume' && (
+            <label className="flex cursor-pointer items-start gap-2 text-xs text-normal">
+              <input
+                type="checkbox"
+                checked={localScope}
+                onChange={(e) => setLocalScope(e.target.checked)}
+                className="mt-0.5 accent-brand"
+              />
+              <span>
+                {t(
+                  `Cho Captain tự đổi cách làm trong tối đa ${f.recovery_budget ?? 3} lượt offline. Không dùng mạng, tài khoản hoặc dữ liệu chung.`,
+                  `Allow Captain to change approach within ${f.recovery_budget ?? 3} offline turns. No network, accounts or shared data.`
+                )}
+                {!!f.fallback?.length && (
+                  <span className="block text-low">
+                    {t('Cho phép chuyển sang', 'Allow switching to')}{' '}
+                    {f.fallback.join(' → ')}
+                  </span>
+                )}
+                {f.clean_workspace && (
+                  <span className="block text-low">
+                    {t(
+                      'Cho phép tạo workspace sạch khi bị lỗi',
+                      'Allow a clean workspace for checkout failures'
+                    )}
+                  </span>
+                )}
+              </span>
+            </label>
+          )}
           <label className="flex cursor-pointer items-center gap-2 text-xs text-normal">
             <input
               type="checkbox"
@@ -1673,7 +1812,9 @@ export function Decision({
                 : submission.action === 'design'
                   ? t('Duyệt 1 lượt chỉ đọc', 'Approve one read-only turn')
                   : submission.action === 'resume'
-                    ? t('Duyệt 1 lượt thực thi', 'Approve one execution')
+                    ? localScope
+                      ? t('Duyệt phạm vi local', 'Approve local scope')
+                      : t('Duyệt 1 lượt thực thi', 'Approve one execution')
                     : t('Xác nhận phương án', 'Confirm option')}
           </button>
         </div>

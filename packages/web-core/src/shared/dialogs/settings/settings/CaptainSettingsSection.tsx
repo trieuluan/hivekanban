@@ -17,7 +17,11 @@ const bounds = {
   files: [1, 100],
 } as const;
 type Remediation = Record<keyof typeof bounds | 'compact', number> &
-  Record<'enabled' | 'medium' | 'delta' | 'targeted', boolean>;
+  Record<'enabled' | 'medium' | 'delta' | 'targeted', boolean> & {
+    recovery_turns: number;
+    fallback: BaseCodingAgent[];
+    clean_workspace: boolean;
+  };
 const tabs = ['routing', 'cards', 'contextTab', 'repair'] as const;
 type Rules = {
   variants: Partial<Record<(typeof roles)[number], string>>;
@@ -56,7 +60,10 @@ const field =
 const heading = 'text-xs font-semibold uppercase tracking-wide text-brand';
 
 export function CaptainSettingsSection() {
-  const { t } = useTranslation('settings', { keyPrefix: 'settings.captain' });
+  const { t, i18n } = useTranslation('settings', {
+    keyPrefix: 'settings.captain',
+  });
+  const vi = i18n.language.startsWith('vi');
   const { setDirty } = useSettingsDirty();
   const client = useQueryClient();
   const [settings, setSettings] = useState<Settings>();
@@ -480,6 +487,112 @@ export function CaptainSettingsSection() {
               </label>
               {remToggle('medium')}
               {remToggle('targeted')}
+              <div className="space-y-3 py-3">
+                <h4 className={heading}>
+                  {vi ? 'Khi Crew bế tắc' : 'Crew recovery'}
+                </h4>
+                <label className={row}>
+                  {vi
+                    ? 'Tổng lượt offline mỗi lần duyệt'
+                    : 'Offline turns per approval'}
+                  <select
+                    className={field}
+                    value={rem.recovery_turns}
+                    onChange={(e) =>
+                      updateRem({ recovery_turns: Number(e.target.value) })
+                    }
+                  >
+                    {[1, 2, 3].map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <fieldset
+                  disabled={!form.enabled || !form.handoff}
+                  className="space-y-2 disabled:opacity-60"
+                >
+                  <legend className="pb-1">
+                    {vi ? 'Thứ tự agent dự phòng' : 'Fallback order'}
+                  </legend>
+                  <p className="text-xs text-low">
+                    {vi
+                      ? 'Chỉ chuyển sang agent được chọn và có sẵn. Để trống để giữ agent hiện tại.'
+                      : 'Only selected, available agents can take over. Leave empty to keep the current agent.'}
+                  </p>
+                  {rem.fallback.map((agent, i) => (
+                    <div key={agent} className="flex items-center gap-2">
+                      <span className="font-mono text-brand">{i + 1}</span>
+                      <span className="flex-1">{getAgentName(agent)}</span>
+                      {i > 0 && (
+                        <button
+                          type="button"
+                          className={field}
+                          onClick={() => {
+                            const order = [...rem.fallback];
+                            order.splice(i, 1);
+                            order.splice(i - 1, 0, agent);
+                            updateRem({ fallback: order });
+                          }}
+                        >
+                          {vi ? 'Lên' : 'Move up'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateRem({
+                            fallback: rem.fallback.filter((a) => a !== agent),
+                          })
+                        }
+                        className={field}
+                      >
+                        {vi ? 'Bỏ' : 'Remove'}
+                      </button>
+                    </div>
+                  ))}
+                  <select
+                    aria-label={
+                      vi ? 'Thêm agent dự phòng' : 'Add fallback agent'
+                    }
+                    value=""
+                    className={field}
+                    onChange={(e) =>
+                      updateRem({
+                        fallback: [
+                          ...rem.fallback,
+                          e.target.value as BaseCodingAgent,
+                        ],
+                      })
+                    }
+                  >
+                    <option value="" disabled>
+                      {vi ? 'Thêm agent dự phòng' : 'Add fallback agent'}
+                    </option>
+                    {settings.targets
+                      .filter((a) => !rem.fallback.includes(a))
+                      .map((a) => (
+                        <option key={a} value={a}>
+                          {getAgentName(a)}
+                        </option>
+                      ))}
+                  </select>
+                  <label className={row}>
+                    {vi
+                      ? 'Cho phép workspace sạch khi checkout lỗi'
+                      : 'Allow clean workspace on checkout failure'}
+                    <input
+                      type="checkbox"
+                      className="accent-brand"
+                      checked={rem.clean_workspace}
+                      onChange={(e) =>
+                        updateRem({ clean_workspace: e.target.checked })
+                      }
+                    />
+                  </label>
+                </fieldset>
+              </div>
               <div className="py-3">
                 <span>{t('scope')}</span>
                 <div className="mt-2 grid grid-cols-3 gap-2">

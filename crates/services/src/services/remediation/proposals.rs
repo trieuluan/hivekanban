@@ -18,6 +18,11 @@ pub struct Selection {
     pub option_id: Option<String>,
     #[serde(default)]
     pub from_chat: bool,
+    #[serde(default)]
+    pub local_scope: bool,
+    #[serde(default)]
+    pub recovery: bool,
+    pub recovery_policy: Option<Value>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -64,6 +69,7 @@ pub async fn inbox(pool: &SqlitePool, captain: Uuid) -> Result<Value> {
         if f.waiting(&settings)
             || f.grant_once
             || f.owner_paused()
+            || f.local_stopped()
             || (f.phase.is_some() && !f.decision.is_empty())
         {
             result.push(json!({"id":row.target,"issue":row.issue,"simple_id":row.simple_id,"finding":present(f,Some(&row.simple_id),&settings)}));

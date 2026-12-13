@@ -55,7 +55,20 @@ fn default_brief_severity() -> String {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct RecoveryProof {
+    test: String,
+    result: String,
+    error_code: Option<String>,
+    approach: String,
+}
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct Finding {
+    /// For recovery=true. Redacted test name, result pass/fail/not_run, stable error code and approach tried.
+    proof: Option<RecoveryProof>,
+    /// Exact context_status version for local reviews and temporary external waits after a resume grant.
+    review_version: Option<i64>,
+    /// After any completed resume grant, waiting_external defers a temporary external blocker without replay. For local recovery use scope_expansion with a brief only for new permissions, omit for PASS. For FIXABLE_BUG or EVIDENCE_GAP: Verified environment_ready, change_ready, test_advanced, blocked, quota, workspace_broken or waiting_external. Never repeat or fabricate progress.
+    milestone: Option<String>,
     session_id: Uuid,
     /// Stable lowercase root cause key, shared across all retries.
     code: String,
@@ -158,7 +171,7 @@ impl McpServer {
             "report",
             json!({
                 "code": r.code,
-                "kind": r.kind,
+                "kind": r.kind,"proof":r.proof.map(|p| json!({"test":p.test,"result":p.result,"approach":p.approach,"error_code":p.error_code})),"review_version":r.review_version,"milestone":r.milestone,
                 "evidence": r.evidence,
                 "baseline": r.baseline.unwrap_or_default(),
                 "brief": r.brief
