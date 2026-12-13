@@ -1,5 +1,8 @@
-import { useRemediationActivity } from './useRemediationActivity';
-import { ownerPaused, RemediationActivity } from './RemediationActivity';
+import { useRemediationActivity } from '@/features/workspace-chat/ui/useRemediationActivity';
+import {
+  ownerPaused,
+  RemediationActivity,
+} from '@/features/workspace-chat/ui/RemediationActivity';
 import { useQuery } from '@tanstack/react-query';
 import {
   contextStatus,
@@ -107,7 +110,9 @@ export function collapsedActivitySummary(
     return { label: 'Lỗi', dotClass: 'bg-error', textClass: 'text-error' };
   }
   if (
-    remediation?.items.some((f) => Boolean(f.phase || f.grant_once)) ||
+    remediation?.items.some((f) =>
+      Boolean(f.phase || f.captain_pending || f.grant_once)
+    ) ||
     rows.some((r) => r.state === 'running')
   ) {
     return {

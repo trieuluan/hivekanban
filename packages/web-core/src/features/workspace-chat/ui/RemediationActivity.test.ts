@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { DecisionBrief } from '@/features/workspace-chat/ui/contextActions';
+import type { DecisionBrief } from './contextActions';
 import {
   activeTurnLabel,
   grantLabel,
@@ -175,6 +175,9 @@ describe('activeTurnLabel', () => {
       'Awaiting Captain review'
     );
     expect(activeTurnLabel(design, true)).toBeNull();
+    expect(activeTurnLabel({ ...design, captain_pending: true }, true)).toBe(
+      'Chờ Thuyền trưởng phân tích'
+    );
   });
 });
 
@@ -240,6 +243,7 @@ describe('decision preparation', () => {
   };
   it('prepares only waiting decisions missing the requested language', () => {
     expect(needsBrief(waiting, true)).toBe(true);
+    expect(needsBrief({ ...waiting, captain_pending: true }, true)).toBe(false);
     const localized = {
       ...waiting,
       brief: { ...sampleBrief, locale: 'vi' as const },

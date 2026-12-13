@@ -28,10 +28,11 @@ import type {
   DecisionOption,
   Finding,
   RemediationStatus,
-} from '@/features/workspace-chat/ui/contextActions';
+} from './contextActions';
 import { cn } from '@/shared/lib/utils';
 
 const kinds: Record<string, [string, string]> = {
+  CAPTAIN_REVIEW: ['Phân tích kỹ thuật', 'Technical review'],
   EXTERNAL_LIMIT: ['Giới hạn bên ngoài', 'External limit'],
   DESIGN_DECISION: ['Cần chốt thiết kế', 'Design decision'],
   FIXABLE_BUG: ['Lỗi có thể sửa', 'Fixable bug'],
@@ -86,6 +87,59 @@ export function formatHistoryTimestamp(raw: string): string {
   const dd = String(date.getUTCDate()).padStart(2, '0');
   const mo = String(date.getUTCMonth() + 1).padStart(2, '0');
   return `${hh}:${mm} · ${dd}/${mo}`;
+}
+
+export function optionLabels(brief: DecisionBrief) {
+  return brief.options.map((opt, i) => `${i + 1}. ${opt.label}`).join(' · ');
+}
+
+/** Compact single-line numbered options for narrow cards and inbox rows. */
+export function BriefOptionPreview({
+  options,
+  vi,
+  className,
+}: {
+  options: DecisionOption[];
+  vi: boolean;
+  className?: string;
+}) {
+  if (!options.length) return null;
+  return (
+    <div className={cn('space-y-1', className)}>
+      {options.map((opt, i) => {
+        const badge = resolveActionBadge(opt.action, vi);
+        return (
+          <div
+            key={opt.id}
+            className="flex items-center gap-1.5 rounded-md border border-border/70 bg-primary/70 px-2 py-1 text-2xs"
+          >
+            <span
+              className={cn(
+                'inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 font-ibm-plex-mono text-micro font-bold tabular-nums leading-none',
+                opt.recommended
+                  ? 'bg-brand text-on-brand'
+                  : 'border border-border bg-panel text-normal'
+              )}
+            >
+              <span>{i + 1}</span>
+              {opt.recommended && <StarIcon size={9} weight="fill" />}
+            </span>
+            <span className="min-w-0 flex-1 truncate text-normal">
+              {opt.label}
+            </span>
+            <span
+              className={cn(
+                'shrink-0 rounded-full border px-1.5 py-0.5 text-micro font-medium leading-none',
+                badge.className
+              )}
+            >
+              {badge.label}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 export function localizedBrief(f: Pick<Finding, 'brief'>, vi: boolean) {
@@ -328,9 +382,11 @@ function PausedFinding({
 }
 
 export function activeTurnLabel(
-  f: Pick<Finding, 'phase' | 'decision'>,
+  f: Pick<Finding, 'phase' | 'decision' | 'captain_pending'>,
   vi: boolean
 ) {
+  if (f.captain_pending)
+    return vi ? 'Chờ Thuyền trưởng phân tích' : 'Awaiting Captain analysis';
   if (f.phase === 'reviewing')
     return vi ? 'Chờ Thuyền trưởng đánh giá' : 'Awaiting Captain review';
   if (f.phase !== 'running') return null;
@@ -374,25 +430,19 @@ export function RemediationActivity({
     queries: pending.map((f) => briefQuery(id, f, vi)),
   });
   const prepared = new Map(pending.map((f, i) => [f.code, queries[i]]));
-  function presentation(f: Finding) {
-    const query = prepared.get(f.code);
-    const captain = localizedBrief(f, vi);
-    const generated = query?.data && localizedBrief(query.data, vi);
-    return {
-      brief: captain ?? generated ?? localChoices(vi),
-      source: captain
-        ? ('captain' as const)
-        : generated && query?.data
-          ? query.data.source
-          : ('local' as const),
-      preparing: Boolean(query?.isFetching && !query.data),
-    };
-  }
+  const presentation = (f: Finding) =>
+    decisionView(f, vi, prepared.get(f.code));
   const [selected, select] = useState<Finding>();
   const current = state.items.find(
     (f) =>
       !f.phase && f.code === selected?.code && f.version === selected.version
   );
+  const latestSameCode = selected
+    ? state.items.find(
+        (f) =>
+          !f.phase && f.code === selected.code && f.version !== selected.version
+      )
+    : undefined;
   const [historyOpen, setHistoryOpen] = useState(false);
 
   const hasWaiting = state.items.some(
@@ -514,6 +564,29 @@ export function RemediationActivity({
                     {kindLabel} ·{' '}
                     <span className="font-ibm-plex-mono">{f.code}</span>
                   </span>
+                  {(f.captain_pending || f.phase === 'reviewing') &&
+                    state.captain_loop === false && (
+                      <p className="mt-1 text-2xs text-warning">
+                        {t(
+                          'Bật Thuyền trưởng để tiếp tục đánh giá.',
+                          'Start Captain to continue the review.'
+                        )}
+                      </p>
+                    )}
+                  {f.captain_pending && (
+                    <>
+                      <p className="mt-1 line-clamp-3 text-2xs text-low">
+                        {f.evidence}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => select(f)}
+                        className="mt-1.5 text-2xs font-medium text-brand"
+                      >
+                        {t('Xem hoặc can thiệp', 'Review or intervene')}
+                      </button>
+                    </>
+                  )}
                 </div>
               );
             }
@@ -595,6 +668,13 @@ export function RemediationActivity({
                     <span className="mt-1.5 block line-clamp-2 font-semibold leading-snug text-high">
                       {brief.title}
                     </span>
+                    {f.waiting && (
+                      <BriefOptionPreview
+                        options={brief.options}
+                        vi={vi}
+                        className="mt-1.5"
+                      />
+                    )}
 
                     <span className="mt-1 block truncate text-2xs text-low">
                       {kindLabel} ·{' '}
@@ -668,6 +748,13 @@ export function RemediationActivity({
                     >
                       {f.code}
                     </span>
+                    {f.waiting && !view.preparing && (
+                      <BriefOptionPreview
+                        options={view.brief.options}
+                        vi={vi}
+                        className="mt-1.5"
+                      />
+                    )}
 
                     <span
                       className={cn(
@@ -686,7 +773,12 @@ export function RemediationActivity({
                             ? view.preparing
                               ? preparingLabel(vi)
                               : t('Xem và quyết định', 'Review decision')
-                            : t('Xem bằng chứng', 'View evidence')}
+                            : f.tier === 'crew'
+                              ? t(
+                                  'Crew · Xem bằng chứng',
+                                  'Crew · View evidence'
+                                )
+                              : t('Xem bằng chứng', 'View evidence')}
                       </span>
                       {f.grant_once ? (
                         <CheckCircleIcon size={12} className="shrink-0" />
@@ -777,13 +869,17 @@ export function RemediationActivity({
         </div>
       )}
 
-      {current && (
+      {selected && (
         <Decision
-          {...presentation(current)}
-          key={[id, current.code, current.version, vi].join(':')}
+          {...(current ? presentation(current) : decisionView(selected, vi))}
+          stale={!current}
+          key={[id, selected.code, selected.version, vi].join(':')}
           id={id}
           simpleId={state.simple_id}
-          f={current}
+          f={selected}
+          onReloadLatest={
+            latestSameCode ? () => select(latestSameCode) : undefined
+          }
           close={() => select(undefined)}
         />
       )}
@@ -792,7 +888,8 @@ export function RemediationActivity({
 }
 
 // Offline choices describe workflow only. Never infer an edit scope from raw evidence.
-function localChoices(vi: boolean): DecisionBrief {
+function localChoices(vi: boolean, f: Finding): DecisionBrief {
+  const captainPending = f.captain_pending;
   const t = (vn: string, en: string) => (vi ? vn : en);
   const make = (
     action: DecisionAction,
@@ -812,12 +909,21 @@ function localChoices(vi: boolean): DecisionBrief {
   });
   return {
     locale: vi ? 'vi' : 'en',
-    title: t('Thẻ đang chờ bạn quyết định', 'This card needs your decision'),
+    title: captainPending
+      ? t('Thuyền trưởng phụ trách phân tích', 'Captain handles this review')
+      : f.waiting
+        ? t('Thẻ đang chờ bạn quyết định', 'This card needs your decision')
+        : t('Chi tiết lượt sửa', 'Remediation details'),
     severity: 'unknown',
-    summary: t(
-      'Chưa có bản tóm tắt theo ngôn ngữ giao diện. Xem bằng chứng gốc bên dưới hoặc nhập chỉ dẫn riêng.',
-      'No summary in the interface language. Review the original evidence below or provide your own instructions.'
-    ),
+    summary: captainPending
+      ? t(
+          'Chưa cấp lượt cho Crew. Bạn có thể để Thuyền trưởng tiếp tục, tạm dừng hoặc chỉ định một lượt riêng.',
+          'No Crew turn has been granted. Leave the review with Captain, pause it or authorise one specific turn.'
+        )
+      : t(
+          'Chưa có bản tóm tắt theo ngôn ngữ giao diện. Xem bằng chứng gốc bên dưới hoặc nhập chỉ dẫn riêng.',
+          'No summary in the interface language. Review the original evidence below or provide your own instructions.'
+        ),
     options: [
       make(
         'pause',
@@ -849,6 +955,11 @@ type DecisionProps = {
   simpleId?: string | null;
   f: Finding;
   close: () => void;
+  stale?: boolean;
+  onReloadLatest?: () => void;
+  captain?: string;
+  chatChoice?: DecisionOption;
+  chatText?: string;
 };
 type BriefResult = {
   brief: DecisionBrief | null;
@@ -861,6 +972,7 @@ function preparingLabel(vi: boolean) {
 export function needsBrief(f: Finding, vi: boolean) {
   return (
     f.waiting &&
+    !f.captain_pending &&
     !f.phase &&
     !f.grant_once &&
     !ownerPaused(f) &&
@@ -868,7 +980,26 @@ export function needsBrief(f: Finding, vi: boolean) {
   );
 }
 
-function briefQuery(id: string, f: Finding, vi: boolean) {
+export function decisionView(
+  f: Finding,
+  vi: boolean,
+  query?: { data?: BriefResult; isFetching: boolean }
+) {
+  const captain = localizedBrief(f, vi);
+  const generated = query?.data && localizedBrief(query.data, vi);
+  const source: BriefResult['source'] = captain
+    ? 'captain'
+    : generated && query?.data
+      ? query.data.source
+      : 'local';
+  return {
+    brief: captain ?? generated ?? localChoices(vi, f),
+    source,
+    preparing: Boolean(query?.isFetching && !query.data),
+  };
+}
+
+export function briefQuery(id: string, f: Finding, vi: boolean) {
   const locale = vi ? 'vi' : 'en';
   return queryOptions({
     queryKey: ['decision-brief', id, f.code, f.version, locale],
@@ -896,25 +1027,38 @@ function briefQuery(id: string, f: Finding, vi: boolean) {
 
 type Presentation = { brief: DecisionBrief; source: BriefResult['source'] };
 
-function Decision({
+export function Decision({
   id,
   simpleId,
   f,
   close,
+  captain,
+  stale,
+  onReloadLatest,
+  chatChoice,
+  chatText,
   preparing,
   ...incoming
 }: DecisionProps & Presentation & { preparing: boolean }) {
   const { vi, t } = useCopy();
   // The option id and its scope must always come from the version the owner saw.
-  const [pinned, setPinned] = useState<Presentation>();
+  const [pinned, setPinned] = useState<Presentation | undefined>(
+    chatChoice ? incoming : undefined
+  );
   const { brief, source } = pinned ?? incoming;
   function pin() {
     setPinned((previous) => previous ?? incoming);
   }
   const client = useQueryClient();
-  const [selectedOptionId, setSelectedOptionId] = useState('');
-  const [customAction, setCustomAction] = useState('');
-  const [customNote, setCustomNote] = useState('');
+  const [selectedOptionId, setSelectedOptionId] = useState(
+    chatChoice?.id ?? ''
+  );
+  const [customAction, setCustomAction] = useState<string>(
+    chatChoice?.action ?? ''
+  );
+  const [customNote, setCustomNote] = useState(
+    chatChoice?.scope || chatChoice?.label || ''
+  );
   const [isCustomEdited, setIsCustomEdited] = useState(false);
   const [evidenceOpen, setEvidenceOpen] = useState(source === 'local');
   const [customOpen, setCustomOpen] = useState(
@@ -940,6 +1084,7 @@ function Decision({
   });
   const noteRequired = remember || submission.action === 'resume';
   const canConfirm =
+    !stale &&
     !saving &&
     Boolean(submission.action) &&
     (!noteRequired || Boolean(submission.note.trim()));
@@ -960,29 +1105,49 @@ function Decision({
     setIsCustomEdited(false);
   }
 
-  async function save() {
-    if (!canConfirm) return;
+  async function save(remind = false) {
+    if (saving || stale || (!remind && !canConfirm)) return;
     setSaving(true);
     setError('');
     try {
       const response = await fetch(
-        '/api/sessions/' + encodeURIComponent(id) + '/remediation',
+        '/api/sessions/' +
+          encodeURIComponent(id) +
+          '/remediation' +
+          (remind ? '/remind' : ''),
         {
-          method: 'PUT',
+          method: remind ? 'POST' : 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            code: f.code,
-            version: f.version,
-            action: submission.action,
-            note: submission.note,
-            remember,
-          }),
+          body: JSON.stringify(
+            remind
+              ? { code: f.code, version: f.version }
+              : {
+                  code: f.code,
+                  version: f.version,
+                  action: submission.action,
+                  note: submission.note,
+                  selection: {
+                    captain,
+                    locale: vi ? 'vi' : 'en',
+                    option_id:
+                      !isCustomEdited && source !== 'local'
+                        ? selectedOptionId
+                        : null,
+                    from_chat: Boolean(
+                      chatChoice &&
+                        chatChoice.id === selectedOptionId &&
+                        !isCustomEdited
+                    ),
+                  },
+                  remember,
+                }
+          ),
         }
       );
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(result.message);
       await client.cancelQueries({ queryKey: activityKey(id) });
-      client.setQueryData(activityKey(id), result.data);
+      if (!remind) client.setQueryData(activityKey(id), result.data);
       close();
     } catch (e) {
       setError(
@@ -991,6 +1156,7 @@ function Decision({
       setSaving(false);
     } finally {
       void client.invalidateQueries({ queryKey: ['remediation-activity'] });
+      void client.invalidateQueries({ queryKey: ['captain-decisions'] });
       void client.invalidateQueries({ queryKey: ['session-context'] });
     }
   }
@@ -1035,6 +1201,77 @@ function Decision({
         </span>
       </div>
 
+      {f.grant_once && (f.notice_count ?? 0) >= 2 && !stale && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-panel px-3 py-2 text-xs">
+          <div className="min-w-0 flex-1">
+            <div className="font-semibold text-high">
+              {t(
+                'Đã cấp 1 lượt nhưng Crew chưa chạy',
+                'Turn granted, but Crew has not started'
+              )}
+            </div>
+            <p className="mt-0.5 text-2xs text-low">
+              {t(
+                'Gửi lại tín hiệu đánh thức Thuyền trưởng với lượt đã cấp.',
+                'Re-notify Captain about the existing turn grant.'
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void save(true)}
+            className="shrink-0 rounded-md border border-brand/40 bg-brand/15 px-2.5 py-1 text-2xs font-semibold text-brand transition-colors hover:bg-brand/25 disabled:opacity-50"
+          >
+            {t('Nhắc lại ngay', 'Remind now')}
+          </button>
+        </div>
+      )}
+      {stale && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="font-semibold">
+              {t(
+                'Yêu cầu vừa được cập nhật phương án hoặc trạng thái mới',
+                'This request has new options or changed state'
+              )}
+            </div>
+            <p className="mt-0.5 text-2xs text-normal">
+              {t(
+                'Bản nháp hiện tại vẫn được giữ để bạn đối chiếu hoặc sao chép.',
+                'Your current draft is preserved for reference or copying.'
+              )}
+            </p>
+          </div>
+          {onReloadLatest && (
+            <button
+              type="button"
+              onClick={onReloadLatest}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-warning px-2.5 py-1 text-2xs font-semibold text-primary transition-opacity hover:opacity-90"
+            >
+              <span>{t('Xem bản mới', 'Load latest')}</span>
+              <ArrowRightIcon size={11} weight="bold" />
+            </button>
+          )}
+        </div>
+      )}
+      {chatText && (
+        <div className="rounded-lg border border-brand/35 bg-brand/[0.07] px-3 py-2 text-xs">
+          <div className="font-semibold text-brand">
+            {t('Từ lệnh chat', 'From chat command')} ·{' '}
+            <span className="font-ibm-plex-mono">&ldquo;{chatText}&rdquo;</span>
+          </div>
+          <p className="mt-0.5 text-2xs text-normal">
+            {t(
+              'Đã chọn sẵn phương án tương ứng. Kiểm tra phạm vi trước khi xác nhận.',
+              'Matching option pre-selected. Verify the scope before confirming.'
+            )}
+          </p>
+        </div>
+      )}
       <DialogHeader className="text-left">
         <DialogTitle className="text-base font-semibold leading-snug text-high">
           {brief.title}
@@ -1054,12 +1291,24 @@ function Decision({
           </p>
         )}
         {pinned && source !== incoming.source && (
-          <p role="status" className="text-xs text-brand">
-            {t(
-              'Đã giữ lựa chọn của bạn. Mở lại để xem phương án mới.',
-              'Your choice is preserved. Reopen to see the new options.'
-            )}
-          </p>
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-brand/30 bg-brand/[0.06] px-2.5 py-1.5 text-xs text-brand"
+          >
+            <span>
+              {t(
+                'Đã giữ lựa chọn của bạn trong khi có phương án mới.',
+                'Your choice is preserved while new options are available.'
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPinned(undefined)}
+              className="shrink-0 font-semibold underline-offset-2 hover:underline"
+            >
+              {t('Xem phương án mới', 'Show new options')}
+            </button>
+          </div>
         )}
         {brief.summary && (!preparing || source !== 'local') && (
           <DialogDescription className="text-xs leading-relaxed text-normal">
@@ -1074,7 +1323,7 @@ function Decision({
         </legend>
 
         <div className="space-y-2">
-          {brief.options.map((opt) => {
+          {brief.options.map((opt, index) => {
             const selected = opt.id === selectedOptionId;
             const modeBadge = resolveActionBadge(opt.action, vi);
             const hasDetails = Boolean(
@@ -1116,7 +1365,7 @@ function Decision({
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <span className="font-semibold leading-snug text-high">
-                        {opt.label}
+                        {index + 1}. {opt.label}
                       </span>
                       <span className="flex shrink-0 items-center gap-1.5">
                         {opt.recommended && (
@@ -1237,6 +1486,15 @@ function Decision({
                 <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words font-ibm-plex-mono text-2xs leading-relaxed text-normal">
                   {f.evidence}
                 </pre>
+                {f.captain_question && f.captain_question !== f.evidence && (
+                  <p className="whitespace-pre-wrap break-words text-2xs text-low">
+                    {t(
+                      'Câu hỏi ban đầu của Thuyền trưởng',
+                      'Initial Captain question'
+                    )}{' '}
+                    · {f.captain_question}
+                  </p>
+                )}
                 {f.decision &&
                   (() => {
                     const prev = parseSavedDecision(f.decision, vi);
@@ -1410,7 +1668,13 @@ function Decision({
           >
             {saving
               ? t('Đang lưu…', 'Saving…')
-              : t('Xác nhận phương án', 'Confirm option')}
+              : submission.action === 'pause'
+                ? t('Tạm dừng', 'Pause')
+                : submission.action === 'design'
+                  ? t('Duyệt 1 lượt chỉ đọc', 'Approve one read-only turn')
+                  : submission.action === 'resume'
+                    ? t('Duyệt 1 lượt thực thi', 'Approve one execution')
+                    : t('Xác nhận phương án', 'Confirm option')}
           </button>
         </div>
       </DialogFooter>

@@ -59,7 +59,7 @@ struct Finding {
     session_id: Uuid,
     /// Stable lowercase root cause key, shared across all retries.
     code: String,
-    /// PASS, FIXABLE_BUG, EVIDENCE_GAP, DESIGN_DECISION or EXTERNAL_LIMIT.
+    /// CAPTAIN_REVIEW (one new in-scope technical question, no Crew grant), PASS, FIXABLE_BUG, EVIDENCE_GAP, DESIGN_DECISION or EXTERNAL_LIMIT.
     kind: String,
     /// Redacted evidence from verification.md. Never include credentials.
     evidence: String,
@@ -67,6 +67,16 @@ struct Finding {
     baseline: Option<String>,
     /// Structured plain-language decision brief (use context_status.brief_locale) with 2-3 options when Owner judgment is needed.
     brief: Option<DecisionBriefInput>,
+}
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct UpdateBrief {
+    /// The Crew session for the waiting finding, never the Captain session.
+    session_id: Uuid,
+    code: String,
+    /// Exact finding version from context_status.
+    version: i64,
+    /// Use brief_locale. Include pause and any requested bounded alternative.
+    brief: DecisionBriefInput,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct SessionRef {
@@ -113,6 +123,8 @@ impl McpServer {
         }
         let url = if op == "delta" {
             self.url(&format!("/api/sessions/{id}/remediation/delta"))
+        } else if op == "proposal" {
+            self.url(&format!("/api/sessions/{id}/remediation/proposal"))
         } else if op == "report" {
             self.url(&format!("/api/sessions/{id}/remediation"))
         } else {
@@ -138,7 +150,7 @@ impl McpServer {
             .await
     }
     #[tool(
-        description = "Record one reviewed Crew finding before corrective follow-ups, or PASS with updated evidence. Read context_status.brief_locale and use it for brief.locale and all text. Populate `brief` (plain-language title, severity, summary, and 2-3 options with action/pros/cons/risk/scope) when Owner judgment is needed. Returns card budget and owner holds. Only the owner can grant an extra attempt."
+        description = "Report a finding or verified PASS. For a new in-scope technical uncertainty use CAPTAIN_REVIEW without brief, investigate read-only yourself and report a conclusion on the same code before dispatch. Never bypass owner holds or approved scope. Read context_status.brief_locale and use it for brief.locale and all text. Populate `brief` (plain-language title, severity, summary, and 2-3 options with action/pros/cons/risk/scope) when Owner judgment is needed. Returns card budget and owner holds. Only the owner can grant an extra attempt."
     )]
     async fn remediation_report(&self, Parameters(r): Parameters<Finding>) -> ToolCallResult {
         self.context_call(
@@ -151,6 +163,20 @@ impl McpServer {
                 "baseline": r.baseline.unwrap_or_default(),
                 "brief": r.brief
             }),
+        )
+        .await
+    }
+    #[tool(
+        description = "Replace options for an Owner decision only after a requested change in chat. Read context_status first. Supply 2-3 choices including pause, explicit limits and risks in brief_locale. This updates Captain and Crew without granting any permission. Do not retry stale versions or change holds."
+    )]
+    async fn remediation_update_brief(
+        &self,
+        Parameters(r): Parameters<UpdateBrief>,
+    ) -> ToolCallResult {
+        self.context_call(
+            r.session_id,
+            "proposal",
+            json!({"code":r.code,"version":r.version,"brief":r.brief}),
         )
         .await
     }

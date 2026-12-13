@@ -223,6 +223,9 @@ describe('workspace activity', () => {
         []
       )?.label
     ).toBe('Tạm dừng');
+    const captain = wrap([{ ...item, captain_pending: true, tier: 'captain' }]);
+    expect(remediationWaitingKey(captain)).toBe('');
+    expect(collapsedActivitySummary(captain, [])?.label).toBe('Đang xử lý');
     expect(collapsedActivitySummary(wrap([]), [])).toBeNull();
   });
 });

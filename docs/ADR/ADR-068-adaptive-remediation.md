@@ -19,7 +19,7 @@ A report needs a linked card. The quality of classification and evidence depends
 
 ### Turn activity
 
-A reservation consumes its grant immediately. During startup and execution, the finding shows progress and rejects owner decisions and premature reports. After successful completion, Captain has up to five minutes to report against the reserved finding version. A new report advances that version and ends the wait immediately. Failed or stopped runs return to normal policy without a review delay. The timeout restores normal policy if Captain is offline and never renews a spent grant.
+A reservation consumes its grant immediately. During startup and execution, the finding shows progress and rejects owner decisions and premature reports. For new reservations, Captain reviews a successful run until a report advances the finding version. The five-minute window only applies to legacy runs. Failed or stopped runs return to normal policy without a review delay. See [ADR-071](ADR-071-remediation-authority.md).
 
 ### Owner pause
 

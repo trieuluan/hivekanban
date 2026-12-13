@@ -39,7 +39,7 @@
       "overlapHint": "Review these sections in General settings. The saved prompt stays unchanged.",
       "efficiency": "Remediation and token usage",
       "remediation": "Adaptive remediation",
-      "hold": "External limits and design decisions wait for the owner. Existing holds remain until resolved.",
+      "hold": "Crew fixes defects within budget. Captain investigates new technical questions when evidence turns are enabled. You decide scope, permissions, risk and unresolved blockers. Disabling this keeps existing holds.",
       "fixes": "Max fixes",
       "evidence": "Evidence retries",
       "delta": "Single delta review after repair",

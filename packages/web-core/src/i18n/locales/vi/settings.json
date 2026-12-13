@@ -39,7 +39,7 @@
       "overlapHint": "Kiểm tra các mục trên trong Cài đặt chung. Prompt đã lưu vẫn được giữ nguyên.",
       "efficiency": "Lượt sửa và chi phí token",
       "remediation": "Tự điều phối lượt sửa",
-      "hold": "Giới hạn bên ngoài và quyết định thiết kế cần Owner xác nhận. Tắt tính năng vẫn giữ các yêu cầu đang chờ.",
+      "hold": "Crew sửa lỗi trong giới hạn. Thuyền trưởng tự phân tích câu hỏi kỹ thuật mới khi còn cho phép bổ sung bằng chứng. Bạn chốt thay đổi phạm vi, quyền, rủi ro và vấn đề chưa giải quyết được. Tắt tính năng vẫn giữ các yêu cầu đang chờ.",
       "fixes": "Tối đa lượt sửa",
       "evidence": "Lượt bổ sung bằng chứng",
       "delta": "Một lượt review phần vừa sửa",

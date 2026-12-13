@@ -173,6 +173,12 @@ pub(super) async fn activity_events(
     };
     use tokio::sync::broadcast::error::RecvError;
     let changes = remediation::subscribe();
+    let captain: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM workspaces WHERE id=? AND kind='orchestrator' AND archived=0)",
+    )
+    .bind(session.workspace_id)
+    .fetch_one(&deployment.db().pool)
+    .await?;
     let issue = db::models::issue_workspace::IssueWorkspace::find_issue_and_project_by_workspace(
         &deployment.db().pool,
         session.workspace_id,
@@ -182,7 +188,7 @@ pub(super) async fn activity_events(
     let stream = futures_util::stream::unfold(changes, move |mut changes| async move {
         loop {
             match changes.recv().await {
-                Ok(id) if Some(id) != issue => continue,
+                Ok(id) if !captain && Some(id) != issue => continue,
                 Err(RecvError::Closed) => return None,
                 Ok(_) | Err(RecvError::Lagged(_)) => {
                     return Some((Ok(Event::default().data("refresh")), changes));
@@ -201,10 +207,11 @@ pub(super) async fn activity(
     let mut result = remediation::status(pool, session.workspace_id)
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    if result["items"]
-        .as_array()
-        .is_some_and(|items| items.iter().any(|f| f["grant_once"] == true))
-    {
+    if result["items"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|f| f["grant_once"] == true || f["tier"] == "captain")
+    }) {
         let captains:Vec<Uuid>=sqlx::query_scalar("SELECT w.id FROM workspaces w WHERE w.kind='orchestrator' AND w.archived=0 AND
             (w.captain_project_id IS NULL OR w.captain_project_id=(SELECT i.project_id FROM issue_workspaces iw JOIN issues i ON i.id=iw.issue_id WHERE iw.workspace_id=?))")
             .bind(session.workspace_id).fetch_all(pool).await?;
@@ -223,7 +230,7 @@ pub(super) async fn report(
     Json(report): Json<remediation::Report>,
 ) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
     let code = report.code.clone();
-    let result = remediation::report(&deployment.db().pool, session.workspace_id, report)
+    let result = remediation::report_for_session(&deployment.db().pool, &session, report)
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     // Prepare for the owner even when the workspace is not mounted.
@@ -336,4 +343,48 @@ pub(super) async fn brief(
     .await
     .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     Ok(ResponseJson(ApiResponse::success(result)))
+}
+
+pub(super) async fn inbox(
+    State(deployment): State<DeploymentImpl>,
+    Extension(session): Extension<Session>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let mut rows = remediation::proposals::inbox(&deployment.db().pool, session.id)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    if let Some(rows) = rows.as_array_mut() {
+        for row in rows {
+            row["captain_loop"] =
+                json!(crate::captain_loop::active(session.workspace_id).is_some());
+        }
+    }
+    Ok(ResponseJson(ApiResponse::success(rows)))
+}
+
+pub(super) async fn proposal(
+    State(deployment): State<DeploymentImpl>,
+    Extension(session): Extension<Session>,
+    Json(input): Json<remediation::proposals::Proposal>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let locale = language(deployment.config().read().await.language);
+    if locale.is_none() || input.brief.locale.as_deref() != locale {
+        return Err(ApiError::BadRequest(
+            "Use context_status.brief_locale".into(),
+        ));
+    }
+    let result = remediation::proposals::replace(&deployment.db().pool, &session, input)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(result)))
+}
+
+pub(super) async fn remind(
+    State(deployment): State<DeploymentImpl>,
+    Extension(session): Extension<Session>,
+    Json(input): Json<remediation::proposals::Reminder>,
+) -> Result<ResponseJson<ApiResponse<()>>, ApiError> {
+    remediation::proposals::remind(&deployment.db().pool, &session, input)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(())))
 }

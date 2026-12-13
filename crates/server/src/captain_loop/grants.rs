@@ -1,4 +1,4 @@
-//! Collect committed, unconsumed owner grants. Only identifiers enter a tick.
+//! Collect unconsumed grants and pending Captain work. Only identifiers enter a tick.
 //! Free text stays in context_status and remains subject to the Crew gate.
 use services::services::remediation::changed_card;
 use sqlx::SqlitePool;
@@ -12,6 +12,7 @@ pub(super) struct Grant {
     session_id: Uuid,
     notice_count: i64,
     project_captain: Option<Uuid>,
+    review: bool,
 }
 
 pub(super) async fn pending(
@@ -21,28 +22,40 @@ pub(super) async fn pending(
     // Older decisions did not record a session. Use their most recent run only
     // if it is still attached to the same card. Never guess another checkout.
     let mut rows: Vec<Grant> = sqlx::query_as(
-        "SELECT f.issue,f.code,f.version,f.notice_count,s.id AS session_id,
+        "WITH work AS (
+         SELECT f.issue,f.code,f.grant_session AS target,0 AS review
+           FROM remediation_findings f WHERE f.grant_once=1
+           AND f.rowid=(SELECT other.rowid FROM remediation_findings other
+               WHERE other.issue=f.issue AND other.grant_once=1 AND other.kind!='PASS'
+               ORDER BY other.kind IN ('DESIGN_DECISION','EXTERNAL_LIMIT') DESC,other.rowid LIMIT 1)
+           AND NOT EXISTS(SELECT 1 FROM remediation_activity a WHERE a.issue=f.issue)
+           AND NOT EXISTS(SELECT 1 FROM remediation_findings q WHERE q.issue=f.issue AND q.captain_pending=1)
+         UNION ALL
+         SELECT issue,code,captain_session,1 FROM remediation_findings WHERE captain_pending=1
+         UNION ALL
+         SELECT r.issue,r.code,r.review_session,1 FROM remediation_runs r
+           JOIN remediation_findings f ON f.issue=r.issue AND f.code=r.code AND f.version=r.finding_version
+           JOIN execution_processes e ON e.id=r.execution
+           WHERE r.review_session IS NOT NULL AND e.status='completed'
+         )
+         SELECT f.issue,f.code,f.version,f.notice_count,s.id AS session_id,work.review,
             (SELECT id FROM workspaces WHERE kind='orchestrator' AND archived=0
              AND captain_project_id=i.project_id ORDER BY created_at DESC LIMIT 1) AS project_captain
-         FROM remediation_findings f JOIN issues i ON i.id=f.issue
+         FROM work JOIN remediation_findings f USING(issue,code) JOIN issues i ON i.id=f.issue
          JOIN project_statuses ps ON ps.id=i.status_id
-         JOIN sessions s ON s.id=COALESCE(f.grant_session,(
+         JOIN sessions s ON s.id=COALESCE(work.target,(
              SELECT e.session_id FROM remediation_runs r JOIN execution_processes e ON e.id=r.execution
              WHERE r.issue=f.issue AND r.code=f.code ORDER BY r.rowid DESC LIMIT 1))
          JOIN issue_workspaces iw ON iw.workspace_id=s.workspace_id AND iw.issue_id=f.issue
          JOIN workspaces w ON w.id=s.workspace_id
-         WHERE f.grant_once=1 AND f.paused=0 AND f.kind!='PASS'
+         WHERE f.paused=0 AND f.kind!='PASS'
            AND ps.is_terminal=0 AND ps.hidden=0 AND w.archived=0
            AND (?1 IS NULL OR i.project_id=?1)
-           AND f.rowid=(SELECT other.rowid FROM remediation_findings other
-               WHERE other.issue=f.issue AND other.grant_once=1 AND other.kind!='PASS'
-               ORDER BY other.kind IN ('DESIGN_DECISION','EXTERNAL_LIMIT') DESC,other.rowid LIMIT 1)
            AND (f.notice_count=0 OR (f.notice_count=1 AND julianday(f.notified_at)<=julianday('now','-2 minutes')))
-           AND NOT EXISTS(SELECT 1 FROM remediation_activity a WHERE a.issue=f.issue)
            AND NOT EXISTS(SELECT 1 FROM execution_processes e JOIN sessions t ON t.id=e.session_id
                JOIN issue_workspaces link ON link.workspace_id=t.workspace_id
                WHERE link.issue_id=f.issue AND e.status='running' AND e.run_reason='codingagent' AND e.dropped=0)
-         ORDER BY f.issue,f.rowid")
+         ORDER BY f.issue,work.review DESC,f.rowid")
         .bind(project).fetch_all(pool).await?;
     if project.is_none() {
         rows.retain(|g| {
@@ -60,14 +73,20 @@ pub(super) fn prompt(base: &str, grants: &[Grant]) -> String {
     if grants.is_empty() {
         return base.to_owned();
     }
-    let mut body = format!(
-        "{base}\n\n[Owner remediation grants] Before routine board checks, read context_status for each Crew session below. Recheck code, version, grant_once=true, not paused, idle and first in queue. Ignore stale notices. Use run_session_prompt once on that exact session within the saved decision scope. design is read-only even if a note requests more. Do not infer permission to access external systems, deploy, merge or bypass guards. If blocked, explain why to the owner. No duplicate run.\n"
-    );
-    for g in grants {
+    let mut body = base.to_owned();
+    if grants.iter().any(|g| !g.review) {
+        body = format!(
+            "{base}\n\n[Owner remediation grants] Before routine board checks, read context_status for each Crew session below. Recheck code, version, grant_once=true, not paused, idle and first in queue. Ignore stale notices. Use run_session_prompt once on that exact session within the saved decision scope. design is read-only even if a note requests more. Do not infer permission to access external systems, deploy, merge or bypass guards. If blocked, explain why to the owner. No duplicate run.\n"
+        );
+    }
+    for g in grants.iter().filter(|g| !g.review) {
         body.push_str(&format!(
             "session_id={} code={} version={}\n",
             g.session_id, g.code, g.version
         ));
+    }
+    for g in grants.iter().filter(|g| g.review) {
+        body.push_str(&format!("\n[Captain review, no grant] session_id={} code={} version={}. Recheck context_status. If captain_pending, investigate this in-scope technical question yourself read-only. If phase=reviewing, review the completed run. Report the conclusion via remediation_report on this same code now. Ignore stale notices. Do not launch Crew or assume Owner permission.\n",g.session_id,g.code,g.version));
     }
     body
 }
@@ -75,7 +94,7 @@ pub(super) fn prompt(base: &str, grants: &[Grant]) -> String {
 pub(super) async fn sent(pool: &SqlitePool, grants: &[Grant]) -> Result<(), sqlx::Error> {
     for g in grants {
         let result=sqlx::query("UPDATE remediation_findings SET notice_count=notice_count+1,notified_at=datetime('now')
-           WHERE issue=? AND code=? AND version=? AND grant_once=1 AND notice_count=?")
+           WHERE issue=? AND code=? AND version=? AND notice_count=?")
             .bind(g.issue).bind(&g.code).bind(g.version).bind(g.notice_count).execute(pool).await?;
         if result.rows_affected() == 1 {
             changed_card(g.issue);
@@ -114,6 +133,57 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        let crew = db::models::session::Session::find_by_id(&pool, session)
+            .await
+            .unwrap()
+            .unwrap();
+        let review = |kind: &str, evidence: &str| Report {
+            code: "triage".into(),
+            kind: kind.into(),
+            baseline: String::new(),
+            evidence: evidence.into(),
+            brief: None,
+        };
+        remediation::report_for_session(
+            &pool,
+            &crew,
+            review("CAPTAIN_REVIEW", "check local policy"),
+        )
+        .await
+        .unwrap();
+        let work = pending(&pool, Some(id)).await.unwrap();
+        assert_eq!(work.len(), 1);
+        let message = prompt("tick", &work);
+        assert!(
+            message.contains("Captain review, no grant") && !message.contains("run_session_prompt")
+        );
+        sent(&pool, &work).await.unwrap();
+        assert!(pending(&pool, Some(id)).await.unwrap().is_empty());
+        remediation::report_for_session(
+            &pool,
+            &crew,
+            review("PASS", "existing test verified policy"),
+        )
+        .await
+        .unwrap();
+        assert!(pending(&pool, Some(id)).await.unwrap().is_empty());
+        // A completed Crew run still needs a report after a long Captain outage.
+        remediation::report_for_session(&pool, &crew, review("FIXABLE_BUG", "reproduced defect"))
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO remediation_runs(execution,issue,code,kind,fresh,finding_version,review_session)
+          SELECT ?,issue,code,kind,0,version,? FROM remediation_findings WHERE code='triage'")
+            .bind(id).bind(session).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO execution_processes(id,session_id,status,completed_at) VALUES(?,?,'completed',datetime('now','-1 hour'))")
+            .bind(id).bind(session).execute(&pool).await.unwrap();
+        let finished = pending(&pool, Some(id)).await.unwrap();
+        assert_eq!(finished.len(), 1);
+        assert!(finished[0].review);
+        assert_eq!(finished[0].session_id, session);
+        remediation::report_for_session(&pool, &crew, review("PASS", "checks passed"))
+            .await
+            .unwrap();
+        assert!(pending(&pool, Some(id)).await.unwrap().is_empty());
         let mut events = remediation::subscribe();
         remediation::report(
             &pool,
@@ -134,6 +204,7 @@ mod tests {
             action: action.into(),
             code: "demo".into(),
             note: "private note".into(),
+            selection: None,
             remember: false,
             version,
         };

@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { RemediationStatus } from '@/features/workspace-chat/ui/contextActions';
+import type { RemediationStatus } from './contextActions';
 
 export const activityKey = (id: string) =>
   ['remediation-activity', id] as const;
@@ -8,7 +8,7 @@ export const activityKey = (id: string) =>
 // The first report can arrive while Activity has no rows. Subscribe even then.
 // Poll independently of context telemetry and repair missed events on reconnect.
 export function useRemediationActivity(id: string) {
-  const client = useQueryClient();
+  useDecisionEvents(id);
   const url = '/api/sessions/' + encodeURIComponent(id) + '/remediation';
   const query = useQuery({
     queryKey: activityKey(id),
@@ -25,12 +25,19 @@ export function useRemediationActivity(id: string) {
       return result.data;
     },
   });
+  return query.data;
+}
+
+export const inboxKey = (id: string) => ['captain-decisions', id] as const;
+export function useDecisionEvents(id: string, inbox = false) {
+  const client = useQueryClient();
+  const url = '/api/sessions/' + encodeURIComponent(id) + '/remediation';
   useEffect(() => {
     if (!id || typeof EventSource === 'undefined') return;
     const events = new EventSource(url + '/events');
     const refresh = () => {
       // Cancel even the very first in-flight read: it may predate the report.
-      const filter = { queryKey: activityKey(id) };
+      const filter = { queryKey: inbox ? inboxKey(id) : activityKey(id) };
       void client
         .cancelQueries(filter)
         .then(() => client.invalidateQueries(filter));
@@ -38,6 +45,5 @@ export function useRemediationActivity(id: string) {
     events.onmessage = refresh;
     events.onopen = refresh;
     return () => events.close();
-  }, [client, id, url]);
-  return query.data;
+  }, [client, id, url, inbox]);
 }

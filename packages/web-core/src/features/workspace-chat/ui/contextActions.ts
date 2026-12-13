@@ -31,6 +31,10 @@ export type DecisionBrief = {
   options: DecisionOption[];
 };
 export type Finding = {
+  tier?: 'crew' | 'captain' | 'owner';
+  captain_pending?: boolean;
+  captain_question?: string | null;
+  grant_session?: string | null;
   code: string;
   kind: string;
   baseline: string;
