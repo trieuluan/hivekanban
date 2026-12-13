@@ -39,6 +39,7 @@ export type Finding = {
   version: number;
   attempts: number;
   limit: number;
+  phase?: 'running' | 'reviewing' | null;
   waiting: boolean;
   grant_once: boolean;
   paused: boolean;

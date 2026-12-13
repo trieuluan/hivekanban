@@ -167,6 +167,18 @@ export function resolveActionBadge(
   };
 }
 
+export function activeTurnLabel(
+  f: Pick<Finding, 'phase' | 'decision'>,
+  vi: boolean
+) {
+  if (f.phase === 'reviewing')
+    return vi ? 'Chờ Thuyền trưởng đánh giá' : 'Awaiting Captain review';
+  if (f.phase !== 'running') return null;
+  if (f.decision.startsWith('design:'))
+    return vi ? 'Đang phân tích thiết kế' : 'Analyzing design';
+  return vi ? 'Đang thực hiện' : 'In progress';
+}
+
 export function RemediationActivity({
   id,
   state,
@@ -175,10 +187,14 @@ export function RemediationActivity({
   state: RemediationStatus;
 }) {
   const { vi, t } = useCopy();
-  const [current, select] = useState<Finding>();
+  const [selected, select] = useState<Finding>();
+  const current = state.items.find(
+    (f) =>
+      !f.phase && f.code === selected?.code && f.version === selected.version
+  );
   const [historyOpen, setHistoryOpen] = useState(false);
 
-  const hasWaiting = state.items.some((f) => f.waiting);
+  const hasWaiting = state.items.some((f) => !f.phase && f.waiting);
   const metrics: {
     key: string;
     label: string;
@@ -218,7 +234,9 @@ export function RemediationActivity({
         <span className="mr-auto font-medium text-high">
           {t('Lượt sửa trên thẻ', 'Card remediation')}
         </span>
-        {hasWaiting ? (
+        {state.items.length === 0 && state.runs > 0 ? (
+          <span className="text-success">{t('Đã giải quyết', 'Resolved')}</span>
+        ) : hasWaiting ? (
           <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-brand/35 bg-brand/10 px-2 py-0.5 text-2xs font-medium text-brand">
             <span className="size-1.5 rounded-full bg-brand" />
             {t('Chờ duyệt', 'Owner needed')}
@@ -233,6 +251,32 @@ export function RemediationActivity({
       {state.items.length > 0 && (
         <div className="space-y-1.5">
           {state.items.map((f) => {
+            const active = activeTurnLabel(f, vi);
+            if (active) {
+              return (
+                <div
+                  key={f.code}
+                  role="status"
+                  className="rounded-lg border border-border bg-panel/60 px-2.5 py-2"
+                >
+                  <span className="flex items-center gap-1.5 font-semibold text-high">
+                    <ArrowsClockwiseIcon
+                      size={14}
+                      className={cn(
+                        'shrink-0',
+                        f.phase === 'running'
+                          ? 'motion-safe:animate-spin text-success'
+                          : 'text-low'
+                      )}
+                    />
+                    {active}
+                  </span>
+                  <span className="mt-1 block truncate font-ibm-plex-mono text-2xs text-low">
+                    {f.code}
+                  </span>
+                </div>
+              );
+            }
             const kindLabel = resolveFindingKindLabel(f.kind, vi);
             const brief = localizedBrief(f, vi);
             const sev = brief ? resolveSeverityMeta(brief.severity, vi) : null;

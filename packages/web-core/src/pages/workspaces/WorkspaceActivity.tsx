@@ -188,7 +188,8 @@ function Tracker({
       </button>
       {context?.remediation &&
         sessionId &&
-        (!collapsed || context.remediation.items.some((f) => f.waiting)) && (
+        (!collapsed ||
+          context.remediation.items.some((f) => f.waiting || f.phase)) && (
           <RemediationActivity
             key={sessionId}
             id={sessionId}

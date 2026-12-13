@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DecisionBrief } from '@/features/workspace-chat/ui/contextActions';
 import {
+  activeTurnLabel,
   deriveDecisionSubmission,
   formatCompactCost,
   formatCompactTokens,
@@ -154,5 +155,21 @@ describe('RemediationActivity formatters', () => {
     expect(resolveSeverityMeta('low', false).label).toBe('Low risk');
     expect(resolveActionBadge('resume', true).label).toBe('Sửa 1 lượt');
     expect(resolveActionBadge('design', false).label).toBe('Read-only');
+  });
+});
+
+describe('activeTurnLabel', () => {
+  it('distinguishes design, ordinary work, review and idle findings', () => {
+    const design = { decision: 'design: Read only' };
+    expect(activeTurnLabel({ ...design, phase: 'running' }, true)).toBe(
+      'Đang phân tích thiết kế'
+    );
+    expect(
+      activeTurnLabel({ decision: 'resume: change', phase: 'running' }, false)
+    ).toBe('In progress');
+    expect(activeTurnLabel({ ...design, phase: 'reviewing' }, false)).toBe(
+      'Awaiting Captain review'
+    );
+    expect(activeTurnLabel(design, true)).toBeNull();
   });
 });
