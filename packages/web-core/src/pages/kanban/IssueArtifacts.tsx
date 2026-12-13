@@ -787,6 +787,21 @@ export function IssueArtifacts({
   );
 }
 
+export function lightboxViewportClassName(
+  kind: ReturnType<typeof previewKind> | null,
+  hasMultipleFiles: boolean
+) {
+  return cn(
+    'relative flex min-h-0 min-w-0 flex-1',
+    kind === 'image'
+      ? 'overflow-hidden'
+      : [
+          'items-center justify-center overflow-auto',
+          hasMultipleFiles ? 'p-4 sm:px-16 sm:py-6' : 'p-4 sm:p-6',
+        ]
+  );
+}
+
 export function ArtifactLightbox({
   issueId,
   selected,
@@ -1064,8 +1079,10 @@ export function ArtifactLightbox({
           </div>
         </header>
 
-        {/* Main image viewport */}
-        <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        {/* Main viewport */}
+        <div
+          className={lightboxViewportClassName(kind, navigableFiles.length > 1)}
+        >
           {navigableFiles.length > 1 && (
             <button
               type="button"
@@ -1093,6 +1110,11 @@ export function ArtifactLightbox({
               theme="dark"
               onDimensionsChange={setDimensions}
               onError={() => setPreviewError('Không thể tải bản xem trước.')}
+              errorFallback={
+                <p role="alert" className="text-sm text-red-300">
+                  Không thể tải bản xem trước. Dùng nút Tải xuống.
+                </p>
+              }
               rightControls={
                 <div className="flex items-center gap-1">
                   <a
@@ -1118,7 +1140,7 @@ export function ArtifactLightbox({
               }
             />
           )}
-          {kind === 'video' && (
+          {kind === 'video' && !previewError && (
             <video
               controls
               preload="metadata"
@@ -1128,7 +1150,7 @@ export function ArtifactLightbox({
               className="max-h-full max-w-full rounded-lg bg-black shadow-2xl"
             />
           )}
-          {kind === 'audio' && (
+          {kind === 'audio' && !previewError && (
             <div
               className="flex w-full max-w-lg flex-col items-center gap-3 rounded-xl border border-white/10 bg-zinc-900 p-6 shadow-2xl"
               onClick={(e) => e.stopPropagation()}
@@ -1145,75 +1167,77 @@ export function ArtifactLightbox({
               />
             </div>
           )}
-          {(kind === 'markdown' || kind === 'html' || kind === 'text') && (
-            <div
-              className="flex h-full w-full max-w-4xl flex-col select-text"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {content === null &&
-                !previewError &&
-                current.size <= previewLimit && (
-                  <p className="text-sm text-zinc-300">Loading preview…</p>
+          {(kind === 'markdown' || kind === 'html' || kind === 'text') &&
+            current.size <= previewLimit &&
+            !previewError && (
+              <div
+                className="mx-auto flex h-full w-full max-w-4xl flex-col select-text"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {content === null && (
+                  <p className="m-auto text-sm text-zinc-300">
+                    Loading preview…
+                  </p>
                 )}
-              {kind === 'markdown' && content !== null && (
-                <article
-                  tabIndex={0}
-                  className="min-h-0 max-w-none space-y-3 [&_h1]:text-2xl [&_h1]:font-semibold [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:text-lg [&_h3]:font-medium [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_code]:rounded [&_code]:bg-white/10 [&_code]:px-1 [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:bg-black/40 [&_pre]:p-3 [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-white/15 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_td]:border [&_td]:border-white/15 [&_td]:px-2 [&_td]:py-1 [&_blockquote]:border-l-2 [&_blockquote]:border-white/20 [&_blockquote]:pl-3 [&_blockquote]:text-zinc-300 flex-1 overflow-auto break-words rounded-lg border border-white/10 bg-zinc-900 p-4 text-zinc-100"
-                >
-                  <ReactMarkdown
-                    skipHtml
-                    remarkPlugins={[remarkGfm]}
-                    components={{
-                      a: ({ children }) => <span>{children}</span>,
-                      img: ({ alt }) => <span>{alt}</span>,
-                    }}
+                {kind === 'markdown' && content !== null && (
+                  <article
+                    tabIndex={0}
+                    className="min-h-0 max-w-none space-y-3 [&_h1]:text-2xl [&_h1]:font-semibold [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:text-lg [&_h3]:font-medium [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_code]:rounded [&_code]:bg-white/10 [&_code]:px-1 [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:bg-black/40 [&_pre]:p-3 [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-white/15 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_td]:border [&_td]:border-white/15 [&_td]:px-2 [&_td]:py-1 [&_blockquote]:border-l-2 [&_blockquote]:border-white/20 [&_blockquote]:pl-3 [&_blockquote]:text-zinc-300 flex-1 overflow-auto break-words rounded-lg border border-white/10 bg-zinc-900 p-4 text-zinc-100"
                   >
-                    {content}
-                  </ReactMarkdown>
-                </article>
-              )}
-              {kind === 'html' && sanitizedHtml !== null && (
-                <iframe
-                  title={current.name}
-                  sandbox=""
-                  referrerPolicy="no-referrer"
-                  srcDoc={sanitizedHtml}
-                  className="min-h-0 w-full flex-1 rounded-lg bg-white"
-                />
-              )}
-              {kind === 'text' &&
-                displayedText !== null &&
-                (isJsonLike && !prettyJson ? (
-                  <pre className="min-h-0 flex-1 overflow-auto rounded-lg border border-white/10 bg-zinc-900 p-5 font-mono text-xs leading-relaxed text-zinc-100 whitespace-pre-wrap select-text">
-                    {displayedText}
-                  </pre>
-                ) : (
-                  <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-white/10 bg-[#0d1117] select-text">
-                    <CodeFileViewer
-                      file={{
-                        name:
-                          isJsonLike && prettyJson
-                            ? current.name.replace(
-                                /\.(jsonl|ndjson)$/i,
-                                '.jsonc'
-                              )
-                            : current.name,
-                        contents: displayedText,
+                    <ReactMarkdown
+                      skipHtml
+                      remarkPlugins={[remarkGfm]}
+                      components={{
+                        a: ({ children }) => <span>{children}</span>,
+                        img: ({ alt }) => <span>{alt}</span>,
                       }}
-                      options={{
-                        themeType: 'dark',
-                        theme: {
-                          dark: 'github-dark',
-                          light: 'github-light',
-                        },
-                        overflow: 'wrap',
-                        disableFileHeader: true,
-                      }}
-                    />
-                  </div>
-                ))}
-            </div>
-          )}
+                    >
+                      {content}
+                    </ReactMarkdown>
+                  </article>
+                )}
+                {kind === 'html' && sanitizedHtml !== null && (
+                  <iframe
+                    title={current.name}
+                    sandbox=""
+                    referrerPolicy="no-referrer"
+                    srcDoc={sanitizedHtml}
+                    className="min-h-0 w-full flex-1 rounded-lg bg-white"
+                  />
+                )}
+                {kind === 'text' &&
+                  displayedText !== null &&
+                  (isJsonLike && !prettyJson ? (
+                    <pre className="min-h-0 flex-1 overflow-auto rounded-lg border border-white/10 bg-zinc-900 p-5 font-mono text-xs leading-relaxed text-zinc-100 whitespace-pre-wrap select-text">
+                      {displayedText}
+                    </pre>
+                  ) : (
+                    <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-white/10 bg-[#0d1117] select-text">
+                      <CodeFileViewer
+                        file={{
+                          name:
+                            isJsonLike && prettyJson
+                              ? current.name.replace(
+                                  /\.(jsonl|ndjson)$/i,
+                                  '.jsonc'
+                                )
+                              : current.name,
+                          contents: displayedText,
+                        }}
+                        options={{
+                          themeType: 'dark',
+                          theme: {
+                            dark: 'github-dark',
+                            light: 'github-light',
+                          },
+                          overflow: 'wrap',
+                          disableFileHeader: true,
+                        }}
+                      />
+                    </div>
+                  ))}
+              </div>
+            )}
           {(kind === 'markdown' || kind === 'html' || kind === 'text') &&
             current.size > previewLimit && (
               <p className="text-sm text-zinc-300">
@@ -1225,7 +1249,7 @@ export function ArtifactLightbox({
               Không hỗ trợ xem trước loại tệp này. Dùng nút Tải xuống.
             </p>
           )}
-          {previewError && (
+          {previewError && kind !== 'image' && (
             <p role="alert" className="text-sm text-red-300">
               {previewError} Dùng nút Tải xuống.
             </p>

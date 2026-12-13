@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   fileUrl,
   formatJsonContent,
+  lightboxViewportClassName,
   outputs,
   previewKind,
   size,
@@ -70,5 +71,40 @@ describe('artifacts', () => {
     expect(
       formatJsonContent('analysis.jsonl', '{"id":1}\n{"id":2,"ok":true}\n')
     ).toBe('// #1\n{\n  "id": 1\n}\n\n// #2\n{\n  "id": 2,\n  "ok": true\n}');
+  });
+
+  it('centers non-image previews and leaves image viewport full-bleed', () => {
+    const imageSingle = lightboxViewportClassName('image', false).split(' ');
+    expect(imageSingle).toContain('overflow-hidden');
+    expect(imageSingle).not.toContain('p-4');
+    expect(imageSingle).not.toContain('justify-center');
+
+    const imageMulti = lightboxViewportClassName('image', true).split(' ');
+    expect(imageMulti).toContain('overflow-hidden');
+    expect(imageMulti).not.toContain('p-4');
+
+    for (const kind of [
+      'markdown',
+      'text',
+      'html',
+      'video',
+      'audio',
+      'unsupported',
+    ] as const) {
+      const single = lightboxViewportClassName(kind, false).split(' ');
+      expect(single).toContain('items-center');
+      expect(single).toContain('justify-center');
+      expect(single).toContain('overflow-auto');
+      expect(single).toContain('p-4');
+      expect(single).toContain('sm:p-6');
+
+      const multi = lightboxViewportClassName(kind, true).split(' ');
+      expect(multi).toContain('items-center');
+      expect(multi).toContain('justify-center');
+      expect(multi).toContain('overflow-auto');
+      expect(multi).toContain('p-4');
+      expect(multi).toContain('sm:px-16');
+      expect(multi).toContain('sm:py-6');
+    }
   });
 });
