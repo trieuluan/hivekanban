@@ -1963,6 +1963,7 @@ impl ClaudeLogProcessor {
                     Self::build_tool_use_entry(tool_data, worktree_path, ToolStatus::Created);
                 Some(entry)
             }
+            ClaudeContentItem::Image => None,
             ClaudeContentItem::ToolResult { .. } => {
                 // TODO: Add proper ToolResult support to NormalizedEntry when the type system supports it
                 None
@@ -2576,7 +2577,7 @@ impl ClaudeLogProcessor {
                                 patches.push(patch);
                             }
                         }
-                        ClaudeContentItem::ToolResult { .. } => {}
+                        ClaudeContentItem::Image | ClaudeContentItem::ToolResult { .. } => {}
                     }
                 }
             }
@@ -3933,6 +3934,10 @@ impl ClaudeMessageContent {
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(tag = "type")]
 pub enum ClaudeContentItem {
+    // The original attachment is already rendered from the submitted message.
+    // Accept echoed blocks without retaining their source in normalized logs.
+    #[serde(rename = "image")]
+    Image,
     #[serde(rename = "text")]
     Text { text: String },
     #[serde(rename = "thinking")]
@@ -4400,6 +4405,48 @@ mod tests {
         let mut cc2: ClaudeCode = serde_json::from_value(serde_json::json!({})).unwrap();
         cc2.apply_overrides(&override_config(Some("opus")));
         assert_eq!(cc2.model.as_deref(), Some("opus"));
+    }
+
+    #[test]
+    fn image_replay_is_recognized_without_echoing_the_prompt_or_image() {
+        for replay in [true, false] {
+            let line = serde_json::json!({
+                "type": "user", "isReplay": replay, "parent_tool_use_id": null,
+                "message": {"role": "user", "content": [
+                    {"type":"text","text":"check the screenshot"},
+                    {"type":"image","source":{"type":"base64","media_type":"image/png","data":"YWJj"}}
+                ]}
+            }).to_string();
+            let redacted = crate::agent_input::redact_images(&line);
+            for input in [line.as_str(), redacted.as_ref()] {
+                let event: ClaudeJson = serde_json::from_str(input).unwrap();
+                assert!(matches!(event, ClaudeJson::User { is_replay, .. } if is_replay == replay));
+                assert!(!serde_json::to_string(&event).unwrap().contains("source"));
+                let mut processor = ClaudeLogProcessor::new();
+                let idx = EntryIndexProvider::test_new();
+                assert!(
+                    processor
+                        .normalize_entries(&event, "/repo", &idx)
+                        .is_empty()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn image_block_preserves_adjacent_assistant_text() {
+        let event: ClaudeJson = serde_json::from_value(serde_json::json!({
+            "type":"assistant","message":{"role":"assistant","content":[
+                {"type":"image","source":{"type":"base64","data":"YWJj"}},
+                {"type":"text","text":"done"}
+            ]}
+        }))
+        .unwrap();
+        let mut processor = ClaudeLogProcessor::new();
+        let idx = EntryIndexProvider::test_new();
+        let entries = patches_to_entries(&processor.normalize_entries(&event, "/repo", &idx));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].content, "done");
     }
 
     /// Interactive-mode transcript records (camelCase `sessionId`, extra fields)
