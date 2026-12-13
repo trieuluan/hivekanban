@@ -1,10 +1,25 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
+import {
+  ArrowRightIcon,
+  ArrowsClockwiseIcon,
+  CaretRightIcon,
+  CheckCircleIcon,
+  CheckIcon,
+} from '@phosphor-icons/react';
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@vibe/ui/components/KeyboardDialog';
 import type {
   Finding,
   RemediationStatus,
 } from '@/features/workspace-chat/ui/contextActions';
+import { cn } from '@/shared/lib/utils';
 
 const kinds: Record<string, [string, string]> = {
   EXTERNAL_LIMIT: ['Giới hạn bên ngoài', 'External limit'],
@@ -12,10 +27,55 @@ const kinds: Record<string, [string, string]> = {
   FIXABLE_BUG: ['Lỗi có thể sửa', 'Fixable bug'],
   EVIDENCE_GAP: ['Thiếu bằng chứng', 'Evidence gap'],
 };
+
 function useCopy() {
   const { i18n } = useTranslation();
   const vi = i18n.language?.startsWith('vi');
-  return (vn: string, en: string) => (vi ? vn : en);
+  return {
+    vi,
+    t: (vn: string, en: string) => (vi ? vn : en),
+  };
+}
+
+export function resolveFindingKindLabel(kind: string, vi: boolean): string {
+  const pair = kinds[kind];
+  if (pair) return vi ? pair[0] : pair[1];
+  return kind;
+}
+
+export function formatCompactTokens(tokens: number | null): string {
+  if (tokens == null || !Number.isFinite(tokens)) return '—';
+  if (tokens < 1000) return String(Math.round(tokens));
+  if (tokens < 1_000_000) {
+    return `${(tokens / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  }
+  return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+}
+
+export function formatCompactCost(cost: number | null): string {
+  if (cost == null || !Number.isFinite(cost)) return '—';
+  if (cost === 0) return '$0';
+  if (cost < 0.01) return '$' + cost.toFixed(4);
+  if (cost < 1) return '$' + cost.toFixed(3);
+  return '$' + cost.toFixed(2);
+}
+
+export function formatHistoryTimestamp(raw: string): string {
+  const trimmed = raw.trim();
+  const isoCandidate = trimmed.includes('T')
+    ? trimmed
+    : trimmed.replace(' ', 'T');
+  const normalized = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(isoCandidate)
+    ? isoCandidate
+    : `${isoCandidate}Z`;
+  const ms = Date.parse(normalized);
+  if (Number.isNaN(ms)) return trimmed.slice(0, 16);
+  const date = new Date(ms);
+  const hh = String(date.getUTCHours()).padStart(2, '0');
+  const mm = String(date.getUTCMinutes()).padStart(2, '0');
+  const dd = String(date.getUTCDate()).padStart(2, '0');
+  const mo = String(date.getUTCMonth() + 1).padStart(2, '0');
+  return `${hh}:${mm} · ${dd}/${mo}`;
 }
 
 export function RemediationActivity({
@@ -25,83 +85,218 @@ export function RemediationActivity({
   id: string;
   state: RemediationStatus;
 }) {
-  const t = useCopy();
+  const { vi, t } = useCopy();
   const [current, select] = useState<Finding>();
-  const metrics = [
-    [t('Lượt sửa', 'Attempts'), state.runs],
-    [t('Đã đo', 'Measured'), state.measured + '/' + state.runs],
-    [t('Token vào', 'Input tokens'), state.input?.toLocaleString() ?? '—'],
-    [
-      t('Chi phí', 'Cost'),
-      state.cost == null ? '—' : '$' + state.cost.toFixed(4),
-    ],
+  const [historyOpen, setHistoryOpen] = useState(false);
+
+  const hasWaiting = state.items.some((f) => f.waiting);
+  const metrics: {
+    key: string;
+    label: string;
+    value: string;
+    title?: string;
+    dim?: boolean;
+  }[] = [
+    { key: 'runs', label: t('Lượt', 'Runs'), value: String(state.runs) },
+    {
+      key: 'measured',
+      label: t('Đã đo', 'Measured'),
+      value: `${state.measured}/${state.runs}`,
+    },
+    {
+      key: 'tokens',
+      label: t('Token', 'Tokens'),
+      value: formatCompactTokens(state.input),
+      title: state.input?.toLocaleString(),
+      dim: state.input == null,
+    },
+    {
+      key: 'cost',
+      label: t('Chi phí', 'Cost'),
+      value: formatCompactCost(state.cost),
+      title: state.cost != null ? `$${state.cost.toFixed(4)}` : undefined,
+      dim: state.cost == null,
+    },
   ];
+
   return (
-    <section className="my-2 space-y-2 rounded-lg border border-border bg-secondary p-2 text-xs text-normal">
-      <div className="flex items-center justify-between gap-1 font-medium">
-        {t('Lượt sửa trên thẻ', 'Card remediation')}
-        {state.items.some((f) => f.waiting) && (
-          <span className="text-brand">{t('Chờ duyệt', 'Owner needed')}</span>
+    <section className="my-2 space-y-2 px-1 text-xs text-normal">
+      <div className="flex items-center gap-1.5">
+        <ArrowsClockwiseIcon
+          size={14}
+          className={cn('shrink-0', hasWaiting ? 'text-brand' : 'text-low')}
+        />
+        <span className="mr-auto font-medium text-high">
+          {t('Lượt sửa trên thẻ', 'Card remediation')}
+        </span>
+        {hasWaiting ? (
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-brand/35 bg-brand/10 px-2 py-0.5 text-2xs font-medium text-brand">
+            <span className="size-1.5 rounded-full bg-brand" />
+            {t('Chờ duyệt', 'Owner needed')}
+          </span>
+        ) : (
+          <span className="shrink-0 font-ibm-plex-mono text-2xs tabular-nums text-low">
+            {state.runs} {t('lượt', 'runs')}
+          </span>
         )}
       </div>
-      <div className="grid grid-cols-2 gap-1">
-        {metrics.map(([name, value]) => (
-          <div
-            key={name}
-            className="min-w-0 rounded-md bg-primary p-2 text-low"
-          >
-            {name}
-            <span className="block truncate font-mono text-sm text-high">
-              {value}
+
+      {state.items.length > 0 && (
+        <div className="space-y-1.5">
+          {state.items.map((f) => {
+            const kindLabel = resolveFindingKindLabel(f.kind, vi);
+            return (
+              <button
+                key={f.code}
+                type="button"
+                onClick={() => select(f)}
+                className={cn(
+                  'group block w-full rounded-lg border px-2.5 py-2 text-left transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-brand',
+                  f.waiting
+                    ? 'border-brand/35 bg-brand/[0.06] hover:border-brand/55 hover:bg-brand/[0.11]'
+                    : 'border-border/80 bg-panel/60 hover:bg-panel'
+                )}
+              >
+                <span className="flex items-center justify-between gap-2">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span
+                      className={cn(
+                        'size-1.5 shrink-0 rounded-full',
+                        f.waiting
+                          ? 'bg-brand'
+                          : f.grant_once
+                            ? 'bg-success'
+                            : 'bg-low'
+                      )}
+                    />
+                    <span
+                      className={cn(
+                        'truncate font-medium',
+                        f.waiting ? 'text-high' : 'text-normal'
+                      )}
+                    >
+                      {kindLabel}
+                    </span>
+                  </span>
+                  <span
+                    className="shrink-0 whitespace-nowrap rounded bg-primary/70 px-1.5 py-0.5 font-ibm-plex-mono text-2xs tabular-nums text-low"
+                    title={`${f.attempts} ${t('lượt', 'runs')} · ${t('Tự động tối đa', 'Auto limit')} ${f.limit}`}
+                  >
+                    {f.attempts} {t('lượt', 'runs')} · max {f.limit}
+                  </span>
+                </span>
+
+                <span
+                  className="mt-1 block truncate pl-3 font-ibm-plex-mono text-2xs text-low"
+                  title={f.code}
+                >
+                  {f.code}
+                </span>
+
+                <span
+                  className={cn(
+                    'mt-1.5 flex items-center justify-between border-t pt-1.5 pl-3 text-2xs font-medium',
+                    f.waiting
+                      ? 'border-brand/20 text-brand'
+                      : f.grant_once
+                        ? 'border-border/50 text-success'
+                        : 'border-border/50 text-low group-hover:text-high'
+                  )}
+                >
+                  <span>
+                    {f.grant_once
+                      ? t('Đã cấp 1 lượt', 'One turn granted')
+                      : f.waiting
+                        ? t('Xem và quyết định', 'Review decision')
+                        : t('Xem bằng chứng', 'View evidence')}
+                  </span>
+                  {f.grant_once ? (
+                    <CheckCircleIcon size={12} className="shrink-0" />
+                  ) : (
+                    <ArrowRightIcon
+                      size={12}
+                      className="shrink-0 transition-transform group-hover:translate-x-0.5"
+                    />
+                  )}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="grid grid-cols-4 divide-x divide-border/60 rounded-lg border border-border/70 bg-panel/45 py-1.5 text-center">
+        {metrics.map((m) => (
+          <div key={m.key} title={m.title} className="min-w-0 px-1">
+            <span className="block truncate text-2xs text-low">{m.label}</span>
+            <span
+              className={cn(
+                'block truncate font-ibm-plex-mono text-xs font-medium tabular-nums',
+                m.dim ? 'text-low/60' : 'text-high'
+              )}
+            >
+              {m.value}
             </span>
           </div>
         ))}
       </div>
-      {state.items.map((f) => (
-        <button
-          key={f.code}
-          type="button"
-          onClick={() => select(f)}
-          className="block w-full rounded-md border border-border p-2 text-left hover:bg-panel"
-        >
-          <span className="flex justify-between gap-1">
-            <span className={f.waiting ? 'text-brand' : 'text-normal'}>
-              {t(...kinds[f.kind])}
-            </span>
-            <span className="shrink-0 font-mono">
-              {f.attempts} {t('lượt', 'runs')} ·{' '}
-              {t('Tự động tối đa', 'Auto limit')} {f.limit}
-            </span>
-          </span>
-          <span className="block truncate text-low">{f.code}</span>
-          <span className="text-brand">
-            {f.grant_once
-              ? t('Đã cấp 1 lượt', 'One turn granted')
-              : f.waiting
-                ? t('Xem và quyết định →', 'Review decision →')
-                : t('Xem bằng chứng →', 'View evidence →')}
-          </span>
-        </button>
-      ))}
+
       {state.history.length > 0 && (
-        <details>
-          <summary className="cursor-pointer text-low">
-            {t('Lịch sử gần đây', 'Recent activity')}
-          </summary>
-          {state.history.map(([code, kind, date, fresh], i) => (
-            <div
-              key={date + code + i}
-              className="mt-2 break-words border-t border-border pt-1"
-            >
-              {code} · {t(...kinds[kind])}
-              <div className="text-low">
-                {date.slice(0, 16)} UTC{' '}
-                {fresh && t('· Ngữ cảnh mới', '· Fresh context')}
-              </div>
+        <div>
+          <button
+            type="button"
+            aria-expanded={historyOpen}
+            onClick={() => setHistoryOpen((prev) => !prev)}
+            className="flex w-full items-center gap-1.5 rounded-md px-1 py-1 text-2xs font-medium text-low transition-colors hover:bg-panel/60 hover:text-high"
+          >
+            <CaretRightIcon
+              size={12}
+              className={cn(
+                'shrink-0 transition-transform duration-150',
+                historyOpen && 'rotate-90'
+              )}
+            />
+            <span>{t('Lịch sử gần đây', 'Recent activity')}</span>
+            <span className="rounded-full bg-panel px-1.5 py-0 font-ibm-plex-mono text-2xs tabular-nums text-normal">
+              {state.history.length}
+            </span>
+          </button>
+
+          {historyOpen && (
+            <div className="ml-1.5 mt-1 space-y-2 border-l border-border/70 pl-2.5 pt-0.5">
+              {state.history.map(([code, kind, date, fresh], i) => (
+                <div
+                  key={`${date}:${code}:${i}`}
+                  className="min-w-0 space-y-0.5"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="truncate text-2xs font-medium text-normal">
+                      {resolveFindingKindLabel(kind, vi)}
+                    </span>
+                    {fresh && (
+                      <span className="shrink-0 whitespace-nowrap rounded bg-panel px-1.5 py-0.5 text-micro text-low">
+                        {t('Ngữ cảnh mới', 'Fresh context')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-2xs text-low">
+                    <span
+                      className="min-w-0 flex-1 truncate font-ibm-plex-mono"
+                      title={code}
+                    >
+                      {code}
+                    </span>
+                    <span className="shrink-0 whitespace-nowrap font-ibm-plex-mono tabular-nums">
+                      {formatHistoryTimestamp(date)}
+                    </span>
+                  </div>
+                </div>
+              ))}
             </div>
-          ))}
-        </details>
+          )}
+        </div>
       )}
+
       {current && (
         <Decision id={id} f={current} close={() => select(undefined)} />
       )}
@@ -118,19 +313,14 @@ function Decision({
   f: Finding;
   close: () => void;
 }) {
-  const t = useCopy();
+  const { vi, t } = useCopy();
   const client = useQueryClient();
-  const dialog = useRef<HTMLDialogElement>(null);
   const [choice, choose] = useState('');
   const [note, setNote] = useState('');
   const [remember, setRemember] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => {
-    const el = dialog.current;
-    el?.showModal();
-    return () => el?.close();
-  }, []);
+
   const options = [
     [
       'pause',
@@ -154,6 +344,9 @@ function Decision({
       ),
     ],
   ];
+
+  const noteRequired = remember || choice === 'resume';
+
   async function save() {
     if (!choice || saving) return;
     setSaving(true);
@@ -185,111 +378,190 @@ function Decision({
       void client.invalidateQueries({ queryKey: ['session-context'] });
     }
   }
+
   return (
-    <dialog
-      ref={dialog}
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!saving) close();
+    <Dialog
+      open
+      uncloseable={saving}
+      onOpenChange={(next) => {
+        if (!next && !saving) close();
       }}
       aria-label={t('Quyết định của Owner', 'Owner decision')}
-      className="m-auto max-h-[88vh] w-[min(550px,92vw)] overflow-auto rounded-xl border border-border bg-primary p-0 text-sm text-normal backdrop:bg-black/60"
+      className="new-design max-h-[88vh] max-w-lg overflow-y-auto p-5 text-xs text-normal"
     >
-      <div className="space-y-4 p-5">
-        <h2 className="text-lg font-semibold text-high">
+      <DialogHeader className="text-left">
+        <DialogTitle className="text-base font-semibold text-high">
           {t('Quyết định của Owner', 'Owner decision')}
-        </h2>
-        <div className="rounded-lg border border-brand/40 bg-brand/5 p-3">
-          <div className="font-semibold text-brand">
-            {t(...kinds[f.kind])} · {f.attempts} {t('lượt', 'runs')} ·{' '}
+        </DialogTitle>
+        <DialogDescription className="text-xs text-low">
+          {t(
+            'Chọn hướng xử lý cho lượt sửa tiếp theo trên thẻ này.',
+            'Choose how to proceed with the next turn on this card.'
+          )}
+        </DialogDescription>
+      </DialogHeader>
+
+      <div className="rounded-lg border border-brand/35 bg-brand/[0.06] px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold text-brand">
+            {resolveFindingKindLabel(f.kind, vi)}
+          </span>
+          <span className="shrink-0 whitespace-nowrap font-ibm-plex-mono text-2xs tabular-nums text-normal">
+            {f.attempts} {t('lượt', 'runs')} ·{' '}
             {t('Tự động tối đa', 'Auto limit')} {f.limit}
-          </div>
-          <div className="break-all text-xs">
-            {f.code} {f.baseline && ' · ' + f.baseline.slice(0, 10)}
-          </div>
+          </span>
         </div>
-        <h3 className="font-medium">{t('Bằng chứng', 'Evidence')}</h3>
-        <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-md bg-secondary p-3 text-xs">
+        <div className="mt-1 break-all font-ibm-plex-mono text-2xs text-low">
+          {f.code}
+          {f.baseline ? ` · ${f.baseline.slice(0, 10)}` : ''}
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <h3 className="text-2xs font-semibold text-normal">
+          {t('Bằng chứng', 'Evidence')}
+        </h3>
+        <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-primary p-3 font-ibm-plex-mono text-2xs leading-relaxed text-normal">
           {f.evidence}
         </pre>
-        {f.decision && (
-          <p className="break-words text-low">
-            {t('Quyết định trước', 'Last decision')} · {f.decision}
-          </p>
-        )}
-        <fieldset disabled={saving} className="space-y-2">
-          <legend className="mb-2 font-medium">
-            {t('Chọn hướng xử lý', 'Choose next step')}
-          </legend>
-          {options.map(([key, label]) => (
-            <label
-              key={key}
-              className={
-                'flex cursor-pointer gap-3 rounded-lg border p-3 ' +
-                (choice === key ? 'border-brand bg-brand/5' : 'border-border')
-              }
-            >
-              <input
-                type="radio"
-                className="accent-brand"
-                name="decision"
-                value={key}
-                checked={choice === key}
-                onChange={() => choose(key)}
-              />
-              {label}
-            </label>
-          ))}
+      </div>
+
+      {f.decision && (
+        <p className="break-words text-2xs text-low">
+          {t('Quyết định trước', 'Last decision')} · {f.decision}
+        </p>
+      )}
+
+      <fieldset disabled={saving} className="space-y-2">
+        <legend className="mb-1.5 text-2xs font-semibold text-normal">
+          {t('Chọn hướng xử lý', 'Choose next step')}
+        </legend>
+
+        <div className="space-y-1.5">
+          {options.map(([key, label]) => {
+            const selected = choice === key;
+            return (
+              <label
+                key={key}
+                className={cn(
+                  'flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 transition-colors',
+                  selected
+                    ? 'border-brand bg-brand/[0.08] text-high'
+                    : 'border-border bg-secondary hover:bg-panel/70'
+                )}
+              >
+                <input
+                  type="radio"
+                  className="sr-only"
+                  name="decision"
+                  value={key}
+                  checked={selected}
+                  onChange={() => choose(key)}
+                />
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded-full border',
+                    selected ? 'border-brand' : 'border-low'
+                  )}
+                >
+                  {selected && (
+                    <span className="size-1.5 rounded-full bg-brand" />
+                  )}
+                </span>
+                <span className="leading-snug">{label}</span>
+              </label>
+            );
+          })}
+        </div>
+
+        <div className="space-y-1 pt-1">
           <textarea
             value={note}
             maxLength={1800}
             onChange={(e) => setNote(e.target.value)}
-            className="w-full rounded-md border border-border bg-secondary p-3"
+            className="w-full rounded-lg border border-border bg-primary p-2.5 text-xs text-high placeholder:text-low focus:outline-none focus:ring-1 focus:ring-brand"
             rows={3}
-            placeholder={t(
-              'Quyết định, phạm vi và điều kiện áp dụng…',
-              'Decision, scope and conditions…'
-            )}
+            placeholder={
+              noteRequired
+                ? t(
+                    'Bắt buộc nhập phạm vi và điều kiện áp dụng…',
+                    'Required: decision, scope and conditions…'
+                  )
+                : t(
+                    'Quyết định, phạm vi và điều kiện áp dụng…',
+                    'Decision, scope and conditions…'
+                  )
+            }
           />
-          <label className="flex gap-2">
-            <input
-              type="checkbox"
-              checked={remember}
-              className="accent-brand"
-              onChange={(e) => setRemember(e.target.checked)}
-            />
+          {noteRequired && !note.trim() && (
+            <p className="text-2xs text-brand">
+              {t(
+                'Cần nhập ghi chú phạm vi trước khi xác nhận.',
+                'Scope note is required before confirming.'
+              )}
+            </p>
+          )}
+        </div>
+
+        <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-normal">
+          <input
+            type="checkbox"
+            checked={remember}
+            className="sr-only"
+            onChange={(e) => setRemember(e.target.checked)}
+          />
+          <span
+            aria-hidden="true"
+            className={cn(
+              'flex size-3.5 shrink-0 items-center justify-center rounded border transition-colors',
+              remember
+                ? 'border-brand bg-brand text-on-brand'
+                : 'border-low bg-primary'
+            )}
+          >
+            {remember && <CheckIcon size={10} weight="bold" />}
+          </span>
+          <span>
             {t('Lưu ghi chú vào bộ nhớ dự án', 'Save note to project memory')}
-          </label>
-        </fieldset>
-        <p className="text-xs text-low">
+          </span>
+        </label>
+      </fieldset>
+
+      {error && (
+        <p role="alert" className="text-xs text-error">
+          {error}
+        </p>
+      )}
+
+      <DialogFooter className="items-center justify-between gap-3 border-t border-border pt-3 sm:justify-between sm:space-x-0">
+        <p className="text-2xs text-low">
           {t(
             'Cấp lượt cho lần chạy tiếp theo. Không tự chạy, duyệt code hay triển khai.',
             'Applies to the next turn. No automatic launch, code approval or deployment.'
           )}
         </p>
-        {error && (
-          <p role="alert" className="text-error">
-            {error}
-          </p>
-        )}
-      </div>
-      <footer className="sticky bottom-0 flex justify-end gap-4 border-t border-border bg-primary p-4">
-        <button type="button" disabled={saving} onClick={close}>
-          {t('Để sau', 'Later')}
-        </button>
-        <button
-          type="button"
-          disabled={
-            saving ||
-            !choice ||
-            ((remember || choice === 'resume') && !note.trim())
-          }
-          onClick={() => void save()}
-          className="rounded-md bg-brand px-4 py-2 text-on-brand disabled:opacity-50"
-        >
-          {t('Xác nhận quyết định', 'Confirm decision')}
-        </button>
-      </footer>
-    </dialog>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={close}
+            className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-normal transition-colors hover:bg-panel hover:text-high disabled:opacity-50"
+          >
+            {t('Để sau', 'Later')}
+          </button>
+          <button
+            type="button"
+            disabled={saving || !choice || (noteRequired && !note.trim())}
+            onClick={() => void save()}
+            className="rounded-md bg-brand px-3.5 py-1.5 text-xs font-semibold text-on-brand transition-colors hover:bg-brand-hover disabled:opacity-50"
+          >
+            {saving
+              ? t('Đang lưu…', 'Saving…')
+              : t('Xác nhận quyết định', 'Confirm decision')}
+          </button>
+        </div>
+      </DialogFooter>
+    </Dialog>
   );
 }
