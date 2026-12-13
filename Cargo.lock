@@ -2981,6 +2981,7 @@ dependencies = [
  "futures",
  "futures-io",
  "git",
+ "image",
  "json-patch",
  "jsonc-parser",
  "lru 0.12.5",

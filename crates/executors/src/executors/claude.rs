@@ -1146,7 +1146,10 @@ impl ClaudeCode {
             .map(std::path::PathBuf::from);
 
         // Spawn task to handle the SDK client with control protocol
-        let prompt_clone = combined_prompt.clone();
+        let prompt_clone = crate::agent_input::AgentInput {
+            text: combined_prompt,
+            images: env.images.clone(),
+        };
         let approvals_clone = self.approvals_service.clone();
         let repo_context = env.repo_context.clone();
         let commit_reminder_prompt = env.commit_reminder_prompt.clone();

@@ -76,7 +76,7 @@ pub(crate) fn fork_params_from(thread_id: String, params: ThreadStartParams) -> 
 use async_trait::async_trait;
 use codex_app_server_protocol::{
     AskForApproval as V2AskForApproval, ReviewTarget, SandboxMode as V2SandboxMode,
-    ThreadForkParams, ThreadStartParams, UserInput,
+    ThreadForkParams, ThreadStartParams,
 };
 use derivative::Derivative;
 use schemars::JsonSchema;
@@ -827,6 +827,7 @@ impl Codex {
     ) -> Result<SpawnedChild, ExecutorError> {
         let (env, disabled_registry_names) = self.prepare_mcp_env(current_dir, &command_parts, env);
         let params = self.build_captain_aware_thread_start_params(current_dir, &env);
+        let images = env.images.clone();
         let resume_session = resume_session.map(|s| s.to_string());
 
         self.spawn_app_server(
@@ -837,7 +838,16 @@ impl Codex {
             move |client, _| async move {
                 match action {
                     CodexSessionAction::Chat { prompt } => {
-                        Self::launch_codex_agent(params, resume_session, prompt, client).await
+                        Self::launch_codex_agent(
+                            params,
+                            resume_session,
+                            crate::agent_input::AgentInput {
+                                text: prompt,
+                                images,
+                            },
+                            client,
+                        )
+                        .await
                     }
                     CodexSessionAction::Review { target } => {
                         review::launch_codex_review(params, resume_session, target, client).await
@@ -851,7 +861,7 @@ impl Codex {
     async fn launch_codex_agent(
         thread_start_params: ThreadStartParams,
         resume_session: Option<String>,
-        combined_prompt: String,
+        input: crate::agent_input::AgentInput,
         client: Arc<AppServerClient>,
     ) -> Result<(), ExecutorError> {
         let account = client.get_account().await?;
@@ -881,10 +891,7 @@ impl Codex {
         client
             .turn_start_with_mode(
                 thread_id,
-                vec![UserInput::Text {
-                    text: combined_prompt,
-                    text_elements: vec![],
-                }],
+                client.user_input(input).await.map_err(ExecutorError::Io)?,
                 Some(collaboration_mode),
             )
             .await?;
@@ -1053,7 +1060,7 @@ impl Codex {
                     _ = steer_ready_wait.notified() => {}
                 }
                 while let Some(cmd) = steer_rx.recv().await {
-                    let res = steer_client.steer_active_turn(cmd.prompt).await;
+                    let res = steer_client.steer_active_turn(cmd.prompt, cmd.input).await;
                     let _ = cmd.reply_tx.send(res);
                 }
             });

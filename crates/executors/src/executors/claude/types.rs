@@ -174,11 +174,12 @@ pub enum Message {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaudeUserMessage {
     role: String,
-    content: String,
+    content: Value,
 }
 
 impl Message {
-    pub fn new_user(content: String) -> Self {
+    pub fn new_user(input: crate::agent_input::AgentInput) -> Self {
+        let content = input.claude_content();
         Self::User {
             message: ClaudeUserMessage {
                 role: "user".to_string(),

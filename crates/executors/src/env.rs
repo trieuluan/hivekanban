@@ -77,6 +77,8 @@ impl RepoContext {
 /// Environment variables to inject into executor processes
 #[derive(Clone)]
 pub struct ExecutionEnv {
+    /// Transient turn input only. Never exported to child environment variables.
+    pub images: Vec<crate::agent_input::NativeImage>,
     pub vars: HashMap<String, String>,
     pub mcp_servers: Vec<crate::mcp_registry::InjectedMcpServer>,
     pub skill_dirs: Vec<PathBuf>,
@@ -108,6 +110,7 @@ impl ExecutionEnv {
         commit_reminder_prompt: String,
     ) -> Self {
         Self {
+            images: Vec::new(),
             vars: HashMap::new(),
             mcp_servers: Vec::new(),
             skill_dirs: Vec::new(),

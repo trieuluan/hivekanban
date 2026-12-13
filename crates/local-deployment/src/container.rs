@@ -303,6 +303,49 @@ async fn cleanup_crew_temp(id: Uuid) {
 }
 
 impl LocalContainerService {
+    async fn image_input(
+        &self,
+        workspace_id: Uuid,
+        prompt: &str,
+    ) -> executors::agent_input::AgentInput {
+        use executors::agent_input::AgentInput;
+        let fallback = || AgentInput {
+            text: prompt.to_owned(),
+            ..Default::default()
+        };
+        if !AgentInput::has_images(prompt) {
+            return fallback();
+        }
+        let Ok(files) =
+            db::models::file::File::find_by_workspace_id(&self.db.pool, workspace_id).await
+        else {
+            tracing::warn!("Unable to look up workspace images, retaining text references");
+            return fallback();
+        };
+        let mut allowed = HashMap::new();
+        for file in files {
+            let name = &file.file_path;
+            if name.contains(['/', '\\'])
+                || name == "."
+                || name == ".."
+                || !file
+                    .mime_type
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with("image/"))
+            {
+                continue;
+            }
+            let local = format!(".vibe-attachments/{name}");
+            let api = format!("/api/attachments/{}/file", file.id);
+            if prompt.contains(&local) || prompt.contains(&api) {
+                let path = self.file_service.get_absolute_path(&file);
+                allowed.insert(local, path.clone());
+                allowed.insert(api, path);
+            }
+        }
+        AgentInput::prepare(prompt.to_owned(), allowed).await
+    }
+
     /// ADR-028: when routing is on and 9router answers, point a Claude Code
     /// or Codex run at it through its environment and, unless a model was
     /// chosen, run it on its role's combo. Returns the action with the model
@@ -3959,6 +4002,25 @@ impl ContainerService for LocalContainerService {
             )
             .await;
         let mut artifact_action = routed_action.as_ref().unwrap_or(executor_action).clone();
+        // Resolve before injecting tags, memories or MCP instructions. Persisted chat stays Markdown.
+        if artifact_action.interactive_config().is_none()
+            && matches!(
+                artifact_action.base_executor(),
+                Some(BaseCodingAgent::ClaudeCode | BaseCodingAgent::Codex)
+            )
+            && executors::agent_input::AgentInput::has_images(raw_prompt)
+        {
+            let prompt = match &mut artifact_action.typ {
+                ExecutorActionType::CodingAgentInitialRequest(r) => Some(&mut r.prompt),
+                ExecutorActionType::CodingAgentFollowUpRequest(r) => Some(&mut r.prompt),
+                _ => None,
+            };
+            if let Some(prompt) = prompt {
+                let input = self.image_input(workspace.id, raw_prompt).await;
+                *prompt = input.text;
+                env.images = input.images;
+            }
+        }
         let has_any_mentions = !prompt_mentions.plugins.is_empty()
             || !prompt_mentions.skills.is_empty()
             || !prompt_mentions.files.is_empty()
@@ -4806,14 +4868,27 @@ impl ContainerService for LocalContainerService {
         execution_process: &ExecutionProcess,
         prompt: &str,
     ) -> Result<LiveSteerAttempt, ContainerError> {
-        if let Some(handle) = self
+        let handle = self
             .steer_handles
             .read()
             .await
             .get(&execution_process.id)
-            .cloned()
-        {
-            return match handle.steer(prompt.to_string()).await {
+            .cloned();
+        if let Some(handle) = handle {
+            let result = if executors::agent_input::AgentInput::has_images(prompt)
+                && matches!(
+                    execution_process.executor_action()?.base_executor(),
+                    Some(BaseCodingAgent::ClaudeCode | BaseCodingAgent::Codex)
+                )
+                && let Some(session) =
+                    Session::find_by_id(&self.db.pool, execution_process.session_id).await?
+            {
+                let input = self.image_input(session.workspace_id, prompt).await;
+                handle.steer_input(prompt.to_owned(), input).await
+            } else {
+                handle.steer(prompt.to_owned()).await
+            };
+            return match result {
                 Ok(()) => Ok(LiveSteerAttempt::DeliveredInPlace),
                 Err(SteerError::TurnAlreadyFinishing | SteerError::ChannelClosed) => {
                     Ok(LiveSteerAttempt::NotRunningOrFinishing)

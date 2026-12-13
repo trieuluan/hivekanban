@@ -438,7 +438,7 @@ impl ProtocolPeer {
                             {
                                 Err(SteerError::TurnAlreadyFinishing)
                             } else {
-                                match self.send_user_message_checked(cmd.prompt.clone()).await {
+                                match self.send_user_message_checked(cmd.input).await {
                                     Ok(()) => {
                                         main_turn_finished = false;
                                         main_turn_succeeded = false;
@@ -849,13 +849,19 @@ impl ProtocolPeer {
         Ok(())
     }
 
-    pub async fn send_user_message(&self, content: String) -> Result<(), ExecutorError> {
+    pub async fn send_user_message(
+        &self,
+        content: crate::agent_input::AgentInput,
+    ) -> Result<(), ExecutorError> {
         let message = Message::new_user(content);
         self.send_json(&message).await
     }
 
     /// Sends a user message while checking that stdin has not already been closed.
-    pub async fn send_user_message_checked(&self, content: String) -> Result<(), SteerError> {
+    pub async fn send_user_message_checked(
+        &self,
+        content: crate::agent_input::AgentInput,
+    ) -> Result<(), SteerError> {
         let message = Message::new_user(content);
         let json =
             serde_json::to_string(&message).map_err(|e| SteerError::Protocol(e.to_string()))?;

@@ -55,6 +55,7 @@ struct PendingPlan {
 }
 
 pub struct AppServerClient {
+    image_files: Mutex<Vec<tempfile::TempPath>>,
     rpc: OnceLock<JsonRpcPeer>,
     log_writer: LogWriter,
     approvals: Option<Arc<dyn ExecutorApprovalService>>,
@@ -92,6 +93,7 @@ impl AppServerClient {
         cancel: CancellationToken,
     ) -> Arc<Self> {
         Arc::new(Self {
+            image_files: Mutex::new(Vec::new()),
             rpc: OnceLock::new(),
             log_writer,
             approvals,
@@ -193,7 +195,38 @@ impl AppServerClient {
         Ok(resp)
     }
 
-    pub async fn steer_active_turn(&self, prompt: String) -> Result<(), SteerError> {
+    pub(super) async fn user_input(
+        &self,
+        input: crate::agent_input::AgentInput,
+    ) -> io::Result<Vec<UserInput>> {
+        let mut blocks = vec![UserInput::Text {
+            text: input.text,
+            text_elements: vec![],
+        }];
+        if !input.images.is_empty() {
+            let files = tokio::task::spawn_blocking(move || {
+                input
+                    .images
+                    .iter()
+                    .map(|img| img.stage())
+                    .collect::<io::Result<Vec<_>>>()
+            })
+            .await??;
+            blocks.extend(files.iter().map(|file| UserInput::LocalImage {
+                path: file.to_path_buf(),
+                detail: None,
+            }));
+            // Keep local files alive while app-server is reading the turn.
+            self.image_files.lock().await.extend(files);
+        }
+        Ok(blocks)
+    }
+
+    pub async fn steer_active_turn(
+        &self,
+        prompt: String,
+        input: crate::agent_input::AgentInput,
+    ) -> Result<(), SteerError> {
         let Some(thread_id) = self.thread_id.lock().await.clone() else {
             return Err(SteerError::TurnAlreadyFinishing);
         };
@@ -205,10 +238,10 @@ impl AppServerClient {
             params: TurnSteerParams {
                 thread_id,
                 client_user_message_id: Some(uuid::Uuid::new_v4().to_string()),
-                input: vec![UserInput::Text {
-                    text: prompt.clone(),
-                    text_elements: vec![],
-                }],
+                input: self
+                    .user_input(input)
+                    .await
+                    .map_err(|e| SteerError::Protocol(e.to_string()))?,
                 responsesapi_client_metadata: None,
                 additional_context: None,
                 expected_turn_id,
@@ -862,7 +895,7 @@ impl AppServerClient {
     where
         R: DeserializeOwned + std::fmt::Debug,
     {
-        let request_id = request_id(&request);
+        let request_id = request.id().clone();
         self.rpc()
             .request(request_id, &request, label, self.cancel.clone())
             .await
@@ -1008,7 +1041,7 @@ impl AppServerClient {
         tokio::spawn(async move {
             match peer
                 .request::<TurnStartResponse, _>(
-                    request_id(&request),
+                    request.id().clone(),
                     &request,
                     "turn/start",
                     cancel,
@@ -1195,24 +1228,6 @@ fn answers_to_codex_format(
     }
 }
 
-fn request_id(request: &ClientRequest) -> RequestId {
-    match request {
-        ClientRequest::Initialize { request_id, .. }
-        | ClientRequest::ThreadStart { request_id, .. }
-        | ClientRequest::ThreadFork { request_id, .. }
-        | ClientRequest::TurnStart { request_id, .. }
-        | ClientRequest::GetAccount { request_id, .. }
-        | ClientRequest::ReviewStart { request_id, .. }
-        | ClientRequest::McpServerStatusList { request_id, .. }
-        | ClientRequest::ThreadCompactStart { request_id, .. }
-        | ClientRequest::ThreadRead { request_id, .. }
-        | ClientRequest::ConfigRead { request_id, .. }
-        | ClientRequest::ConfigBatchWrite { request_id, .. }
-        | ClientRequest::GetAccountRateLimits { request_id, .. } => request_id.clone(),
-        _ => unreachable!("request_id called for unsupported request variant"),
-    }
-}
-
 #[derive(Clone)]
 pub struct LogWriter {
     writer: Arc<Mutex<BufWriter<Box<dyn AsyncWrite + Send + Unpin>>>>,
@@ -1226,6 +1241,7 @@ impl LogWriter {
     }
 
     pub async fn log_raw(&self, raw: &str) -> Result<(), ExecutorError> {
+        let raw = crate::agent_input::redact_images(raw);
         let mut guard = self.writer.lock().await;
         guard
             .write_all(raw.as_bytes())

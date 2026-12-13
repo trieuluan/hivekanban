@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod agent_input;
 pub mod approvals;
 pub mod command;
 pub mod command_guard;

@@ -480,6 +480,7 @@ pub enum SteerError {
 
 #[derive(Debug)]
 pub struct SteerCommand {
+    pub input: crate::agent_input::AgentInput,
     pub prompt: String,
     pub reply_tx: tokio::sync::oneshot::Sender<Result<(), SteerError>>,
 }
@@ -496,9 +497,25 @@ impl ExecutorSteerHandle {
     }
 
     pub async fn steer(&self, prompt: String) -> Result<(), SteerError> {
+        let input = crate::agent_input::AgentInput {
+            text: prompt.clone(),
+            ..Default::default()
+        };
+        self.steer_input(prompt, input).await
+    }
+
+    pub async fn steer_input(
+        &self,
+        prompt: String,
+        input: crate::agent_input::AgentInput,
+    ) -> Result<(), SteerError> {
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
         self.tx
-            .send(SteerCommand { prompt, reply_tx })
+            .send(SteerCommand {
+                prompt,
+                input,
+                reply_tx,
+            })
             .await
             .map_err(|_| SteerError::ChannelClosed)?;
         reply_rx.await.map_err(|_| SteerError::ChannelClosed)?

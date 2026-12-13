@@ -87,8 +87,15 @@ impl Antigravity {
         let mcp_instructions = crate::mcp_registry::format_mcp_instructions(&env.mcp_servers)
             .map(|s| format!("{s}\n\n"))
             .unwrap_or_default();
+        // AGY 1.5.30 rejects image blocks on stdin. Workspace uploads are staged
+        // under .vibe-attachments by FileService for both initial and resumed turns.
+        let image_hint = if crate::agent_input::AgentInput::has_images(prompt) {
+            "Open the attached workspace images with your image viewer before answering. If unavailable, report that explicitly.\n"
+        } else {
+            ""
+        };
         let combined_prompt = format!(
-            "{}{}{}",
+            "{}{}{image_hint}{}",
             crate::plugins::skills_catalog(&env.skill_dirs).unwrap_or_default(),
             mcp_instructions,
             self.append_prompt.combine_prompt(prompt)

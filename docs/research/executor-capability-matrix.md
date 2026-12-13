@@ -8,8 +8,8 @@ Snapshot: 19 November 2026. Scope is HiveKanban's **headless adapter**, not ever
 
 | Executor | Stream | Resume | Approval | Question | Image | MCP | Per-run Skills | Auth: subscription OAuth / API key | Adapter sources |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| CLAUDE_CODE | Yes, stream-json | Yes | Yes, when enabled | Yes, when enabled; disabled in bypass mode | No structured attachment | Yes | Yes, `--add-dir` (`.claude/skills`) | Both: subscription or API key; adapter also supports router token | `crates/executors/src/executors/claude.rs:186`, `:200`, `:217`, `:325`, `:491`, `:507`, `:744`, `:1079`, `:1368` |
-| CODEX | Yes, app-server events | Yes | Yes | Yes | No structured attachment | Yes | No per-run CLI path flag | Subscription / API-key login handled by CLI; router provider separately configured | `crates/executors/src/executors/codex.rs:248`, `:262`, `:282`, `:749`, `:775`; `crates/executors/src/executors/codex/client.rs:310`, `:380`, `:791` |
+| CLAUDE_CODE | Yes, stream-json | Yes | Yes, when enabled | Yes, when enabled; disabled in bypass mode | Native image blocks (initial, resume, steer) | Yes | Yes, `--add-dir` (`.claude/skills`) | Both: subscription or API key; adapter also supports router token | `crates/executors/src/executors/claude.rs:186`, `:200`, `:217`, `:325`, `:491`, `:507`, `:744`, `:1079`, `:1368` |
+| CODEX | Yes, app-server events | Yes | Yes | Yes | Native LocalImage (initial, fork, steer) | Yes | No per-run CLI path flag | Subscription / API-key login handled by CLI; router provider separately configured | `crates/executors/src/executors/codex.rs:248`, `:262`, `:282`, `:749`, `:775`; `crates/executors/src/executors/codex/client.rs:310`, `:380`, `:791` |
 | OPENCODE | Yes, server events | Yes, session ID | Yes | Yes | No structured attachment | Yes | Yes, `OPENCODE_CONFIG_CONTENT` `skills.paths` | Unknown / unknown: provider login is outside adapter | `crates/executors/src/executors/opencode.rs:168`, `:397`, `:416`, `:431`, `:453`; `crates/executors/src/executors/opencode/normalize_logs.rs:116` |
 | AMP | Yes, stream-json | Yes, thread ID | No interactive bridge | No interactive bridge | No structured attachment | Yes | No | Unknown / unknown: login handled outside adapter | `crates/executors/src/executors/amp.rs:35`, `:47`, `:75`, `:84`, `:127`, `:149`; default no-op approval hook `crates/executors/src/executors/mod.rs:238` |
 | GEMINI | Yes, ACP | Session ID; fallback replays text history, not native resume | Yes, ACP permission | No separate question bridge | No: ACP prompt is text | Yes | No | Unknown / unknown: login handled outside adapter | `crates/executors/src/executors/gemini.rs:60`, `:67`, `:80`, `:110`, `:151`; shared ACP sources below |
@@ -17,6 +17,16 @@ Snapshot: 19 November 2026. Scope is HiveKanban's **headless adapter**, not ever
 | QWEN_CODE | Yes, ACP | Session ID; fallback replays text history, not native resume | Yes, ACP permission | No separate question bridge | No: ACP prompt is text | Yes | No | Unknown / unknown: login handled outside adapter | `crates/executors/src/executors/qwen.rs:54`, `:60`, `:77`, `:113`, `:157`; shared ACP sources below |
 | COPILOT | Yes, ACP | Session ID; fallback replays text history, not native resume | Yes, ACP permission | No separate question bridge | No: ACP prompt is text | Yes | No | Unknown / unknown: login handled outside adapter | `crates/executors/src/executors/copilot.rs:82`, `:89`, `:90`, `:128`, `:160`; shared ACP sources below |
 | DROID | Yes, stream-json | Yes, session ID | No interactive bridge | No interactive bridge | No structured attachment | Yes | No | Unknown / unknown: login handled outside adapter | `crates/executors/src/executors/droid.rs:91`, `:135`, `:144`, `:170`, `:198`; `crates/executors/src/executors/mod.rs:238` |
+
+### Image checks on 13 December 2026
+
+[ADR-063](../ADR/ADR-063-native-image-inputs.md) updates the image column of the November snapshot. The headless Claude Code 2.1.326 and Codex 0.177.1 adapters passed initial, follow-up and live steering tests via the loopback HiveRouter route `cx/gpt-6-luna`. The tests removed each synthetic source file before spawning the CLI. Both models identified the shapes and the changed colours without a file-reading tool. Antigravity 1.5.30 rejected an image content block and passed the staged-path test with its image viewer. This is a tool fallback.
+
+You can repeat the live tests with an installed CLI and a vision route. The command uses the local router on port 20128 and the installed AGY account. It consumes provider quota. The reported input counts cover the whole request including instructions and cached context.
+
+```sh
+HIVE_VISION_MODEL=cx/gpt-6-luna cargo test -p executors --test native_vision -- --ignored --nocapture --test-threads=1
+```
 
 Per-run Skills injection (`crates/executors/src/plugins.rs`, ADR-045): `CLAUDE_CODE` receives `--add-dir=<run_dir>` containing `.claude/skills/<name>/SKILL.md`; `OPENCODE` receives `OPENCODE_CONFIG_CONTENT` `skills.paths`. `CODEX` (`codex-rs` v0.152.1) has no per-run CLI skill path flag (`--add-dir` sets writable roots only; skills load solely from `$CODEX_HOME`, `~/.agents/skills`, `<repo>/.agents/skills`, `<cwd>/.codex/skills`), so HiveKanban skips passing a CLI skill path flag to keep worktrees and `~/.codex` untouched.
 
