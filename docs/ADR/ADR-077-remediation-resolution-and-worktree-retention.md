@@ -22,6 +22,12 @@ An expanded permission request after exhaustion needs changed evidence and a con
 
 Before removing a worktree, inspect local Docker bind sources including stopped containers. On Unix also check open files and working directories via lsof. Preserve the tree when a configured probe fails. Propagate cleanup errors and avoid deleting a parent after a child fails. Never stop a service to make cleanup succeed.
 
+### Scope proposals after a local stop
+
+When you request a different permission boundary after a local review closes, Captain checks `can_propose_scope` on the original session. A completed, reviewed local turn can support one versioned `scope_expansion` with changed evidence, a distinct scope and a pause option. Explicit pauses, active work, dropped runs and scheduled waits remain closed to this transition.
+
+HiveDeck archives the prior evidence and offline receipt, preserves the completed run and presents a new Owner decision. A proposal grants no turn. Approving the external scope starts fresh preflight. Historical offline checks remain visible for comparison and cannot authorize work under the new scope.
+
 ## Consequences
 
 These probes observe the selected local Docker endpoint and processes visible to the caller. They do not lock out new users of the directory. A missing CLI, offline daemon, unavailable lsof or slow scan can defer cleanup. Windows has Docker checks only. Some manual removals still use background cleanup after a database deletion, so a late failure can leave an orphaned directory. A retained tree is preferable to losing a runtime dependency.

@@ -422,3 +422,21 @@ it('only offers renewal for a resolved investigation in the bound session', () =
     expect(canRenewOffline({ ...f, ...patch }, 'crew')).toBe(false);
   }
 });
+
+it('distinguishes a closed local turn from a new scope awaiting approval', () => {
+  const closed = {
+    local_stopped: true,
+    local_remaining: 0,
+    can_propose_scope: true,
+  };
+  expect(localStatus(closed, true)).toContain('Có thể đề xuất phạm vi mới');
+  expect(localStatus({ ...closed, can_propose_scope: false }, false)).toBe(
+    'Local turn limit reached'
+  );
+  expect(
+    localStatus(
+      { ...closed, local_stopped: false, local_remaining: null },
+      false
+    )
+  ).toBe('');
+});

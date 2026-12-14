@@ -44,6 +44,106 @@ async fn expansion(
     })
 }
 
+pub(super) async fn archive(
+    conn: &mut sqlx::SqliteConnection,
+    issue: Uuid,
+    code: &str,
+    version: i64,
+    include_evidence: bool,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO remediation_scope_history(issue,code,version,evidence,offline_setup)
+         SELECT issue,code,version,evidence,offline_setup FROM remediation_findings
+         WHERE issue=? AND code=? AND version=? AND (? OR offline_setup!='')",
+    )
+    .bind(issue)
+    .bind(code)
+    .bind(version)
+    .bind(include_evidence)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+// A reviewed run is immutable. This transition can only create an Owner hold.
+pub(super) async fn propose_after_stop(
+    pool: &SqlitePool,
+    session: &Session,
+    issue: Uuid,
+    f: &Finding,
+    r: &Report,
+) -> Result<Value> {
+    ensure!(
+        f.proposable
+            && f.grant_session == Some(session.id)
+            && r.review_version == Some(f.version)
+            && r.milestone.as_deref() == Some("scope_expansion")
+            && matches!(r.kind.as_str(), "EXTERNAL_LIMIT" | "DESIGN_DECISION"),
+        "Local turn closed. Read context_status. Only can_propose_scope allows a new scope_expansion on the original session and current version."
+    );
+    let evidence = validate_report(r)?;
+    ensure!(
+        normalize(&evidence) != normalize(&f.evidence),
+        "Explain the new evidence for a different permission boundary"
+    );
+    let brief = expansion(pool, issue, f, r, true).await?;
+    ensure!(!brief.is_empty(), "Do not repeat a previous scope");
+    let options: DecisionBrief = serde_json::from_str(&brief)?;
+    let choice = options
+        .options
+        .iter()
+        .find(|o| o.action == "resume")
+        .context("Specify the new scope")?;
+    ensure!(
+        options.locale.is_some()
+            && options.options.len() == 2
+            && options.options.iter().any(|o| o.action == "pause")
+            && choice.scope.len() <= 1800,
+        "Supply a localized brief with one new resume scope (up to 1800 bytes) and pause"
+    );
+    let plan = resolution::expansion(f, r, &brief).await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    // Renewal wraps an earlier grant. Compare with its original text too.
+    let prior: Vec<String> = sqlx::query_scalar(
+        "SELECT decision FROM remediation_decisions WHERE issue=? AND code=? AND decision LIKE 'resume: %'",
+    ).bind(issue).bind(&f.code).fetch_all(&mut *tx).await?;
+    let proposed = normalize(&choice.scope);
+    ensure!(
+        !prior
+            .iter()
+            .any(|d| normalize(d.trim_start_matches("resume:")) == proposed),
+        "Do not repeat an earlier approved scope"
+    );
+    archive(&mut tx, issue, &f.code, f.version, true).await?;
+    // Recheck every admission condition under the write lock. Treat any
+    // expansion as external so even a design report cannot skip preflight.
+    let changed = sqlx::query(
+        "UPDATE remediation_findings SET kind='EXTERNAL_LIMIT', version=version+1,
+         evidence=?, brief=?, resolution=?, decision='', paused=0, local_remaining=NULL,
+         recovery=0, local_stage=0, stalls=0, permitted_targets='[]', notice_count=0,
+         notified_at=NULL, preparation='', offline_setup='', checks=0
+         WHERE issue=? AND code=? AND version=? AND grant_session=?
+         AND EXISTS (SELECT 1 FROM remediation_proposable p WHERE p.issue=remediation_findings.issue
+             AND p.code=remediation_findings.code AND p.version=remediation_findings.version)",
+    )
+    .bind(evidence)
+    .bind(brief)
+    .bind(plan)
+    .bind(issue)
+    .bind(&f.code)
+    .bind(f.version)
+    .bind(session.id)
+    .execute(&mut *tx)
+    .await?;
+    ensure!(
+        changed.rows_affected() == 1,
+        "Local stop changed. Refresh the decision."
+    );
+    tx.commit().await?;
+    changed_card(issue);
+    status(pool, session.workspace_id).await
+}
+
 // Bind the observations to the linked checkout. Direct-folder sessions have no
 // linked tree and remain bound to their original session and expiry.
 pub(super) async fn checkout(pool: &SqlitePool, s: &Session) -> Result<Value> {
@@ -811,6 +911,158 @@ mod tests {
         let mut pass = finding("PASS");
         pass.review_version = Some(current.version);
         assert!(report_for_session(pool, s, pass).await.is_err());
+        check_closed_renewal(pool, s, current.version, exec, other, captain).await;
+    }
+
+    fn request(v: i64, scope: &str) -> Report {
+        let mut r = finding("DESIGN_DECISION");
+        r.review_version = Some(v);
+        r.milestone = Some("scope_expansion".into());
+        r.evidence = "The fixture has no current shared runtime observations".into();
+        r.brief = Some(serde_json::from_value(json!({"locale":"en","title":"Runtime evidence","options":[{"label":"Pause","action":"pause"},{"label":"Inspect","action":"resume","scope":scope}]})).unwrap());
+        r
+    }
+
+    #[tokio::test]
+    async fn stopped_scope_requires_a_reviewed_run_and_respects_owner_pause() {
+        let (pool, s) = start().await;
+        let v = run(&pool, &s).await;
+        report_for_session(&pool, &s, progress(v, "blocked"))
+            .await
+            .unwrap();
+        let scope = "Inspect a new runtime";
+        for (disable, restore) in [
+            (
+                "UPDATE execution_processes SET dropped=1",
+                "UPDATE execution_processes SET dropped=0",
+            ),
+            (
+                "UPDATE workspaces SET archived=1",
+                "UPDATE workspaces SET archived=0",
+            ),
+            (
+                "UPDATE project_statuses SET is_terminal=1",
+                "UPDATE project_statuses SET is_terminal=0",
+            ),
+            (
+                "UPDATE remediation_runs SET local_outcome=NULL",
+                "UPDATE remediation_runs SET local_outcome='blocked'",
+            ),
+        ] {
+            sqlx::query(disable).execute(&pool).await.unwrap();
+            assert!(!open(&pool, s.id).await.unwrap()[0].proposable);
+            assert!(
+                report_for_session(&pool, &s, request(v + 1, scope))
+                    .await
+                    .is_err()
+            );
+            sqlx::query(restore).execute(&pool).await.unwrap();
+        }
+        let mut proposal = request(v + 1, scope);
+        proposal.kind = "EXTERNAL_LIMIT".into();
+        report_for_session(&pool, &s, proposal).await.unwrap();
+        let pause = serde_json::from_value(json!({"action":"pause","code":"missing-quote","version":v+2,"note":"Keep paused","remember":false})).unwrap();
+        let paused = decide(&pool, s.id, pause).await.unwrap();
+        assert_eq!(paused["items"][0]["owner_paused"], true);
+        assert_eq!(paused["items"][0]["can_propose_scope"], false);
+        assert!(
+            report_for_session(&pool, &s, request(v + 3, "Another runtime"))
+                .await
+                .is_err()
+        );
+        assert!(
+            prepare(&pool, &s, Uuid::new_v4(), &action("CODEX"), false)
+                .await
+                .is_err()
+        );
+    }
+
+    async fn check_closed_renewal(
+        pool: &SqlitePool,
+        s: &Session,
+        review: i64,
+        exec: Uuid,
+        other: Uuid,
+        captain: Uuid,
+    ) {
+        let id = s.id;
+        // Reproduce a verified setup followed by a spent offline renewal.
+        sqlx::query(r#"UPDATE remediation_findings SET offline_setup='{"state":"verified","revision":"abc1234","expires":4102444800}'"#).execute(pool).await.unwrap();
+        let state = report_for_session(pool, s, progress(review, "blocked"))
+            .await
+            .unwrap();
+        let stopped = &state["items"][0];
+        assert_eq!(stopped["can_propose_scope"], true);
+        assert_eq!(stopped["local_stopped"], true);
+        let version = stopped["version"].as_i64().unwrap();
+        let scope = "Chỉ đọc số liệu tổng hợp. Không đọc secrets, env, log thô. Không gọi broker.";
+        let other_session = Session::find_by_id(pool, other).await.unwrap().unwrap();
+        assert!(
+            report_for_session(pool, &other_session, request(version, scope))
+                .await
+                .is_err()
+        );
+        let mut unchanged = request(version, scope);
+        unchanged.evidence = stopped["evidence"].as_str().unwrap().into();
+        let mut no_pause = request(version, scope);
+        no_pause.brief.as_mut().unwrap().options.remove(0);
+        for bad in [
+            unchanged,
+            no_pause,
+            request(version - 1, scope),
+            request(version, " ONE   CHECK "),
+            request(version, "restart runner"),
+            progress(version, "blocked"),
+            finding("PASS"),
+        ] {
+            assert!(report_for_session(pool, s, bad).await.is_err());
+        }
+        let (a, b) = tokio::join!(
+            report_for_session(pool, s, request(version, scope)),
+            report_for_session(pool, s, request(version, scope))
+        );
+        assert_ne!(a.is_ok(), b.is_ok(), "{a:?} {b:?}");
+        let held = &a.or(b).unwrap()["items"][0];
+        assert_eq!(held["waiting"], true);
+        assert_eq!(held["kind"], "EXTERNAL_LIMIT");
+        assert_eq!(held["grant_once"], false);
+        assert_eq!(held["version"], version + 1);
+        assert_eq!(held["attempts"], stopped["attempts"]);
+        assert_eq!(held["previous_offline_setup"]["revision"], "abc1234");
+        assert!(held["offline_setup"].is_null() && held["local_remaining"].is_null());
+        assert!(
+            prepare(pool, s, Uuid::new_v4(), &action("CODEX"), false)
+                .await
+                .is_err()
+        );
+        let rows = proposals::inbox(pool, captain).await.unwrap();
+        assert_eq!(rows[0]["finding"]["waiting"], true);
+        assert_eq!(
+            rows[0]["finding"]["brief"]["options"][1]["scope"],
+            scope_wording(scope).as_ref()
+        );
+        let approval = |v| {
+            serde_json::from_value(json!({"action":"resume","code":"missing-quote","version":v,"note":scope,"remember":false,"selection":{"captain":captain,"locale":"en","option_id":"opt-2"}})).unwrap()
+        };
+        assert!(decide(pool, id, approval(version)).await.is_err());
+        let approved = decide(pool, id, approval(version + 1)).await.unwrap();
+        let item = &approved["items"][0];
+        assert_eq!(item["strategy"], "preflight");
+        assert_eq!(item["previous_offline_setup"]["historical_only"], true);
+        assert!(item["offline_setup"].is_null());
+        assert!(
+            prepare(pool, s, Uuid::new_v4(), &action("CODEX"), false)
+                .await
+                .is_err()
+        );
+        assert!(decide(pool, id, approval(version + 1)).await.is_err());
+        let outcome: String =
+            sqlx::query_scalar("SELECT local_outcome FROM remediation_runs WHERE execution=?")
+                .bind(exec)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(outcome, "blocked");
     }
 
     #[tokio::test]

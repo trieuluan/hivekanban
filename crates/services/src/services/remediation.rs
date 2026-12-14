@@ -136,7 +136,7 @@ When strategy=preflight_blocked or investigation_blocked stop polling. Follow ne
 On new Owner input, reassess setup immediately without executing external actions. retry_at limits automatic checks, not new evidence. A spent grant cannot be renewed by chat. Submit changed acceptance proof or a genuinely new permission request immediately, never repeat a delay report before it is due.
 After a completed resume turn (including one-time grants), unresolved setup or a transient dependency stays with Captain. Always include review_version on EXTERNAL_LIMIT or DESIGN_DECISION after resume. Use setup_incomplete for unfinished checks. Use waiting_external only for confirmed dependencies with proof.result=not_run and error_code=EXTERNAL_DEPENDENCY. On scheduled reassessment never replay external actions. Report waiting_external if unchanged, PASS with proof if verified or scope_expansion only for new permissions.
 For recovery=true follow the server's strategy, exact grant_session and remaining turns. Never reissue a completed approach. On review include proof with test identifier, result (pass/fail/not_run), stable error_code and approach. A passing reproduction is not a fix. For no progress report blocked, for a verified temporary external dependency waiting_external, for broken checkout workspace_broken, for unavailable CLI quota. Never ask for the same permission again. Read retry_at and wait for the server to request reassessment. Do not use an account or replay side effects. Only request scope_expansion when the actual boundary changes.
-Local approval (local_remaining non-null) overrides ordinary retries. For local_stopped leave paused, summarize the blocker once, never ask to repeat a grant. For reviewing pass review_version=current version to remediation_report. Verify concrete progress on the SAME approved offline task. Use FIXABLE_BUG or EVIDENCE_GAP and milestone environment_ready, change_ready, test_advanced (strictly increasing, only with proof), or blocked if stuck. Resolve routine local setup within scope. No brief for local progress. Report PASS only if verified, omit milestone. Only escalate DESIGN_DECISION or EXTERNAL_LIMIT with milestone scope_expansion and a brief identifying specific new permissions or scope needed. Never repeat a request or assume permission for network, accounts or external operations. For new local proposals describe the task boundaries without hardcoding a turn count.
+Local approval (local_remaining non-null) overrides ordinary retries. For local_stopped leave paused and never retry. Only on a new Owner request when can_propose_scope=true, follow next_action to propose a genuinely different boundary without running anything. For reviewing pass review_version=current version to remediation_report. Verify concrete progress on the SAME approved offline task. Use FIXABLE_BUG or EVIDENCE_GAP and milestone environment_ready, change_ready, test_advanced (strictly increasing, only with proof), or blocked if stuck. Resolve routine local setup within scope. No brief for local progress. Report PASS only if verified, omit milestone. Only escalate DESIGN_DECISION or EXTERNAL_LIMIT with milestone scope_expansion and a brief identifying specific new permissions or scope needed. Never repeat a request or assume permission for network, accounts or external operations. For new local proposals describe the task boundaries without hardcoding a turn count.
 Handle the first active finding. If running wait, if reviewing report now. If owner_paused leave it alone. If waiting stop dispatch. When the Owner changes the requested approach in direct chat, identify the exact waiting card and code, read context_status again and use remediation_update_brief with the current version and brief_locale. Replace the options with the requested bounded alternative, tradeoffs and pause. Preserve restrictions and describe any external actions explicitly. Never infer authority from chat, modify a pause or submit a decision. Point the Owner to Execution requests in Captain chat. Do not ask them to navigate to Crew or copy instructions. For explanation-only questions do not change options. If ambiguous ask which card. Only after preflight has cleared, for grant_once use run_session_prompt once on the granted session within the saved decision. Do not initiate a separate handoff, new code, workspace or queue to retry. Only use the current server-bound grant_session after recovery. Report results with the same code and fresh evidence. Never treat known failure as PASS or waive verification, approval gates or final checks.
 "#,
             self.blockers, self.lines, self.files, self.fixes, self.evidence
@@ -189,6 +189,10 @@ pub struct Finding {
     attempts: i64,
     #[serde(skip_serializing)]
     renewable: bool,
+    #[serde(skip_serializing)]
+    proposable: bool,
+    #[serde(skip_serializing)]
+    prior_setup: Option<String>,
     phase: Option<String>,
     decision_at: Option<String>,
     notified_at: Option<String>,
@@ -245,6 +249,8 @@ async fn card(pool: &SqlitePool, ws: Uuid) -> Result<(Uuid, Uuid)> {
         .context("A linked card is required")
 }
 const FINDING_COLUMNS:&str="f.*,
+        EXISTS(SELECT 1 FROM remediation_proposable v WHERE v.issue=f.issue AND v.code=f.code AND v.version=f.version) AS proposable,
+        (SELECT h.offline_setup FROM remediation_scope_history h WHERE h.issue=f.issue AND h.code=f.code AND h.offline_setup!='' ORDER BY h.version DESC LIMIT 1) AS prior_setup,
         EXISTS(SELECT 1 FROM remediation_renewable v WHERE v.issue=f.issue AND v.code=f.code AND v.version=f.version) AS renewable,
         (SELECT json_group_array(x.approach) FROM remediation_investigations x
           WHERE x.decision_id=(SELECT d.id FROM remediation_decisions d
@@ -402,6 +408,24 @@ fn sanitize_text(input: &str, max_chars: usize) -> Result<String> {
     Ok(cleaned)
 }
 
+// Normalize only a standalone prohibition before applying the unchanged
+// credential filter. Never strip a line or an assignment from a permission.
+fn scope_wording(input: &str) -> std::borrow::Cow<'_, str> {
+    static DENIAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)(^|[.;]\s+)(không đọc|do not read|never read) secrets(, (?:env|\.env)\b|[.;](?:\s|$)|$)",
+        ).unwrap()
+    });
+    DENIAL.replace_all(input, |m: &regex::Captures<'_>| {
+        let noun = if m[2].to_lowercase() == "không đọc" {
+            "thông tin bí mật"
+        } else {
+            "confidential data"
+        };
+        format!("{}{} {noun}{}", &m[1], &m[2], &m[3])
+    })
+}
+
 fn sanitize_brief(raw: DecisionBrief) -> Result<DecisionBrief> {
     let title = sanitize_text(&raw.title, 200)?;
     ensure!(!title.is_empty(), "Brief title is required");
@@ -446,7 +470,8 @@ fn sanitize_brief(raw: DecisionBrief) -> Result<DecisionBrief> {
         let pros = sanitize_text(&opt.pros, 400)?;
         let cons = sanitize_text(&opt.cons, 400)?;
         let risk = sanitize_text(&opt.risk, 400)?;
-        let scope = sanitize_text(&opt.scope, 1200)?;
+        let scope = sanitize_text(&scope_wording(opt.scope.trim()), 1200)
+            .map_err(|e| anyhow::anyhow!("brief.options[{idx}].scope: {e}"))?;
         if action == "resume" {
             ensure!(
                 !scope.is_empty(),
@@ -520,6 +545,9 @@ pub async fn report_for_session(
             r.kind != "CAPTAIN_REVIEW",
             "Report the result of local work"
         );
+        if f.local_remaining.is_some() && f.local_stopped() {
+            return scope::propose_after_stop(pool, session, issue, &f, &r).await;
+        }
         // A decision about an external boundary must still require preflight
         // after approval, even when the tool describes it as a design choice.
         if f.kind == "EXTERNAL_LIMIT"
@@ -811,6 +839,26 @@ fn present(f: &Finding, simple_id: &str, parent: Option<&str>, settings: &Settin
             "Wait for fresh acceptance evidence, a genuinely changed scope or an explicit Owner offline renewal. Only the Owner can choose Renew offline in Execution requests. No automatic retry or chat approval."
         );
     }
+    let proposable = settings.enabled && f.proposable;
+    item["can_propose_scope"] = json!(proposable);
+    if proposable {
+        item["next_action"] = json!(
+            "Stopped. No retry or execution. Only on an explicit Owner request for a different boundary, use remediation_report once on grant_session with this code, review_version=current version, EXTERNAL_LIMIT, milestone scope_expansion, changed evidence and a localized brief with one distinct resume scope and pause. This only requests approval."
+        );
+    }
+    let history = if !f.preflight() && !f.offline_setup.is_empty() {
+        Some(f.offline_setup.as_str())
+    } else {
+        f.prior_setup.as_deref()
+    };
+    if let Some(raw) = history
+        && let Ok(receipt) = serde_json::from_str::<Value>(raw)
+        && receipt["state"] == "verified"
+    {
+        item["previous_offline_setup"] = json!({
+            "revision": receipt["revision"], "image": receipt["image"], "historical_only": true
+        });
+    }
     item["local_stopped"] = json!(f.local_stopped());
     item["owner_paused"] = json!(f.owner_paused());
     item["waiting"] = json!(f.waiting(settings));
@@ -948,12 +996,15 @@ async fn renew_offline(
     status(pool, ws).await
 }
 
-pub async fn decide(pool: &SqlitePool, session_id: Uuid, d: Decision) -> Result<Value> {
+pub async fn decide(pool: &SqlitePool, session_id: Uuid, mut d: Decision) -> Result<Value> {
     let ws: Uuid = sqlx::query_scalar("SELECT workspace_id FROM sessions WHERE id=?")
         .bind(session_id)
         .fetch_one(pool)
         .await?;
     let (issue, project) = card(pool, ws).await?;
+    if d.action == "resume" {
+        d.note = scope_wording(d.note.trim()).into_owned();
+    }
     if d.action == "renew_offline" {
         return renew_offline(pool, session_id, ws, issue, project, &d).await;
     }
@@ -1013,6 +1064,7 @@ pub async fn decide(pool: &SqlitePool, session_id: Uuid, d: Decision) -> Result<
     let mut tx = pool.begin().await?;
     let (origin, option) =
         proposals::validate_selection(&mut tx, issue, project, session_id, &d).await?;
+    scope::archive(&mut tx, issue, &d.code, d.version, false).await?;
     let changed=sqlx::query("UPDATE remediation_findings SET offline_setup='',preparation='',resolution='',restore_plan=CASE WHEN ? AND json_extract(NULLIF(resolution,''),'$.cause')='service_change' THEN resolution ELSE '' END,local_stage=0,local_remaining=?,recovery=?,recovery_limit=?,permitted_targets=?,stalls=0,strategy=CASE WHEN kind='EXTERNAL_LIMIT' AND ? THEN 'preflight' ELSE '' END,retry_at=NULL,checks=0,
     goal=CASE WHEN goal='' THEN (SELECT substr(title||char(10)||coalesce(description,''),1,3000) FROM issues WHERE id=issue) ELSE goal END,captain_pending=0,decision=?,grant_once=?,paused=?,grant_session=?,notified_at=NULL,notice_count=0,version=version+1 WHERE issue=? AND code=? AND version=? AND kind!='PASS'
  AND NOT EXISTS(SELECT 1 FROM remediation_activity a WHERE a.issue=remediation_findings.issue AND a.code=remediation_findings.code)")
@@ -1344,6 +1396,42 @@ mod tests {
     use executors::{
         actions::coding_agent_follow_up::CodingAgentFollowUpRequest, profile::ExecutorConfig,
     };
+    #[test]
+    fn scope_denials_preserve_constraints_and_reject_sensitive_content() {
+        let prefix = "Chỉ đọc. Không đọc secrets, env, log thô. Không gọi broker.";
+        let check =
+            |scope: &str| {
+                sanitize_brief(serde_json::from_value(json!({
+                "title":"Scope", "options":[{"label":"Review","action":"resume","scope":scope}]
+            })).unwrap())
+            };
+        let safe = check(prefix).unwrap();
+        assert_eq!(
+            safe.options[0].scope,
+            "Chỉ đọc. Không đọc thông tin bí mật, env, log thô. Không gọi broker."
+        );
+        assert_eq!(
+            check(&safe.options[0].scope).unwrap().options[0].scope,
+            safe.options[0].scope
+        );
+        assert!(check("Do not read secrets. Stop on error.").is_ok());
+        for forbidden in [
+            "Không đọc secrets=value",
+            "Do not read secrets: value",
+            "Đọc secrets, env",
+            "secret=value",
+            "api_key=example",
+            "Bearer example",
+            ".vibe-attachments/file",
+            "data:image/png;base64,example",
+        ] {
+            let err = check(&format!("{prefix} {forbidden}"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("brief.options[0].scope") && !err.contains(forbidden));
+        }
+    }
+
     #[test]
     fn delta_rejects_incomplete_or_sensitive_evidence() {
         assert!(safe_delta(b"+ok\n".to_vec()).is_ok());

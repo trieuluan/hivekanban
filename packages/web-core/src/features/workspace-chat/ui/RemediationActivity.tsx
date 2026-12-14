@@ -297,6 +297,7 @@ export function localStatus(
   f: Pick<
     Finding,
     | 'local_remaining'
+    | 'can_propose_scope'
     | 'local_stopped'
     | 'recovery_limit'
     | 'resolution'
@@ -305,6 +306,10 @@ export function localStatus(
   >,
   vi: boolean
 ) {
+  if (f.local_stopped && f.can_propose_scope)
+    return vi
+      ? 'Lượt đã đóng · Có thể đề xuất phạm vi mới'
+      : 'Turn closed · New scope can be proposed';
   if (f.resolution && f.local_stopped)
     return [
       f.resolution.next_step,
@@ -1757,6 +1762,33 @@ export function Decision({
 
       {/* Zone 2: Scrollable Body */}
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-3.5">
+        {f.local_stopped && f.can_propose_scope && (
+          <p className="rounded-md border border-border bg-secondary p-3 text-xs">
+            {t(
+              'Bạn có thể yêu cầu Thuyền trưởng đề xuất phạm vi mới trong chat. Crew chỉ được chạy sau khi bạn duyệt và các bước kiểm tra bắt buộc đã đạt.',
+              'Ask Captain in chat to propose a new scope. Crew can run only after your approval and the required checks.'
+            )}
+          </p>
+        )}
+        {f.previous_offline_setup?.historical_only && (
+          <div className="rounded-md border border-border px-3 py-2 text-xs text-normal">
+            <p className="font-medium text-high">
+              {t(
+                'Offline Setup đã đạt ở phạm vi trước',
+                'Offline Setup passed for the previous scope'
+              )}
+              {f.previous_offline_setup.revision && (
+                <code className="ml-2">
+                  {f.previous_offline_setup.revision.slice(0, 12)}
+                </code>
+              )}
+            </p>
+            {t(
+              'Kết quả này chỉ để đối chiếu. Phạm vi mới cần được kiểm tra riêng.',
+              'Historical evidence only. The new scope requires separate checks.'
+            )}
+          </div>
+        )}
         {f.offline_setup && offlineMeta && (
           <div
             role="status"

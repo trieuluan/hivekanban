@@ -53,6 +53,12 @@ export type Finding = {
   local_remaining?: number | null;
   local_stopped?: boolean;
   can_renew_offline?: boolean;
+  can_propose_scope?: boolean;
+  previous_offline_setup?: {
+    historical_only: true;
+    revision?: string;
+    image?: string;
+  };
   recovery?: boolean;
   recovery_limit?: number;
   recovery_budget?: number;
