@@ -54,6 +54,10 @@ struct RuntimeInspection {
     proposal: Option<InspectionTarget>,
     /// Read local metadata only. No proposal or inspection when true.
     discover: Option<bool>,
+    /// For standalone delegated work only. Use task_goal.id, code=task_goal.goal, version=0. No proposal or discovery.
+    task_goal: Option<Uuid>,
+    /// Only for a standalone schema goal. One to eight public tables.
+    tables: Option<Vec<String>>,
     session_id: Uuid,
     code: String,
     version: i64,
@@ -270,7 +274,7 @@ impl McpServer {
         self.context_call(
             r.session_id,
             "inspect",
-            json!({"code":r.code,"version":r.version,"proposal":r.proposal,"discover":r.discover.unwrap_or(false)}),
+            json!({"code":r.code,"version":r.version,"proposal":r.proposal,"task_goal":r.task_goal,"tables":r.tables,"discover":r.discover.unwrap_or(false)}),
         )
         .await
     }

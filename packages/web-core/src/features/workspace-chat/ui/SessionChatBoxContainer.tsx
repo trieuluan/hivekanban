@@ -1,3 +1,4 @@
+import { taskMessage, delegateTask } from './taskDelegation';
 import { CaptainDecisions, type DecisionCommands } from './CaptainDecisions';
 import { ContextDialog } from './ContextDialog';
 import { compactFocus, historyEvent, type ContextMode } from './contextActions';
@@ -316,6 +317,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
   const isCaptain =
     allWorkspaces.find((ws) => ws.id === workspaceId)?.kind === 'orchestrator';
 
+  const submittingGoal = useRef(false);
   const decisionCommands = useRef<DecisionCommands>(null);
   const [baseGuardUnlocked, setBaseGuardUnlocked] = useState(false);
   useEffect(() => {
@@ -2555,6 +2557,29 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         const review = decisionCommands.current?.review(localMessage);
         if (review === 'open') handleEditorChange('');
         if (review) return;
+        if (sessionId && !isNewSessionMode && taskMessage(localMessage)) {
+          if (submittingGoal.current) return;
+          submittingGoal.current = true;
+          void delegateTask(sessionId, localMessage)
+            .then((scope) => {
+              if (scope)
+                setContextNotice(
+                  scope.goal === 'revoke'
+                    ? i18n.language.startsWith('vi')
+                      ? 'Đã thu hồi ủy quyền'
+                      : 'Task delegation revoked'
+                    : i18n.language.startsWith('vi')
+                      ? 'Đã ghi nhận phạm vi cho thẻ'
+                      : 'Task scope recorded'
+                );
+              if (localMessageRef.current === localMessage) send();
+            })
+            .catch((error: Error) => setContextNotice(error.message))
+            .finally(() => {
+              submittingGoal.current = false;
+            });
+          return;
+        }
       }
       if (sessionId && compactFocus(localMessage) !== null) {
         setContextDialog({

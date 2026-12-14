@@ -1,4 +1,4 @@
-//! Exact rediscovery of local metadata needs no additional grant. Other probes require approval.
+//! All inspections share the same resource policy and atomic claim.
 use super::*;
 use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
@@ -38,6 +38,8 @@ struct Target {
     project: Uuid,
     decision: String,
     decision_id: Uuid,
+    #[sqlx(skip)]
+    goal_id: Option<Uuid>,
 }
 impl Target {
     fn key(&self, scope: DurationScope) -> Option<(&'static str, Uuid)> {
@@ -179,7 +181,7 @@ fn source_ip(worker: &Metadata, db: &Metadata) -> Result<Ipv4Addr> {
     Ok(ip)
 }
 
-async fn observe(recipe: &Recipe) -> Result<Value> {
+pub(super) async fn observe(recipe: &Recipe) -> Result<Value> {
     recipe.validate()?;
     let docker = offline::Docker(tempfile::tempdir()?);
     match recipe {
@@ -259,6 +261,8 @@ pub struct Request {
     pub proposal: Option<Recipe>,
     #[serde(default)]
     pub discover: bool,
+    pub task_goal: Option<Uuid>,
+    pub tables: Option<Vec<String>>,
 }
 
 // Revalidate identity only. Never replay a SQL check or bind a port on a status read.
@@ -367,7 +371,7 @@ fn local_metadata(recipe: &Recipe, profile: &Value) -> bool {
 
 // Recover pending requests from earlier versions. Never turn a saved rule,
 // a failed inspection, a stale plan or a different session into a new claim.
-pub(super) async fn resume_metadata(pool: &SqlitePool, project: Option<Uuid>) -> Result<()> {
+pub(super) async fn resume_delegated(pool: &SqlitePool, project: Option<Uuid>) -> Result<()> {
     type Pending = (Uuid, String, i64, String, String, Uuid);
     let candidates: Vec<Pending> = sqlx::query_as(
         "SELECT v.session,v.code,v.version,json_extract(f.inspection_plan,'$.recipe'),r.snapshot,v.decision_id
@@ -375,10 +379,9 @@ pub(super) async fn resume_metadata(pool: &SqlitePool, project: Option<Uuid>) ->
          JOIN captain_runtime r ON r.decision_id=v.decision_id AND r.session=v.session
          WHERE (? IS NULL OR v.project=?) AND r.snapshot IS NOT NULL AND r.version<v.version
            AND json_extract(f.inspection_plan,'$.version')=v.version
-           AND json_extract(f.inspection_plan,'$.recipe.type')='container'
-           AND NOT EXISTS(SELECT 1 FROM captain_inspections j WHERE j.decision_id=v.decision_id
-             AND j.session=v.session AND json_extract(j.recipe,'$.type')='container'
-             AND json_extract(j.recipe,'$.container')=json_extract(f.inspection_plan,'$.recipe.container'))")
+           AND (json_extract(f.inspection_plan,'$.recipe.type')='container'
+                OR (json_extract(f.inspection_plan,'$.recipe.type')='catalog'
+                    AND EXISTS(SELECT 1 FROM active_task_goals d WHERE d.issue=v.issue AND d.goal='schema')))")
         .bind(project).bind(project).fetch_all(pool).await?;
     for (session, code, version, raw, snapshot, decision) in candidates {
         let (Ok(recipe), Ok(profile)) = (
@@ -387,7 +390,7 @@ pub(super) async fn resume_metadata(pool: &SqlitePool, project: Option<Uuid>) ->
         ) else {
             continue;
         };
-        if !local_metadata(&recipe, &profile) {
+        if recipe.validate().is_err() {
             continue;
         }
         let Some(s) = Session::find_by_id(pool, session).await? else {
@@ -397,7 +400,24 @@ pub(super) async fn resume_metadata(pool: &SqlitePool, project: Option<Uuid>) ->
         let Ok(t) = target(&mut tx, session, &code, version).await else {
             continue;
         };
-        if t.decision_id != decision || !Policy::current().remediation.enabled {
+        // Compare the canonical recipe under the claim lock. JSON object key
+        // order in a saved proposal can differ from the serialized receipt.
+        let key = serde_json::to_string(&recipe.clone().canonical())?;
+        let eligible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM remediation_findings f
+            WHERE f.issue=? AND f.code=? AND json_extract(f.inspection_plan,'$.version')=?
+              AND json_extract(f.inspection_plan,'$.recipe')=?
+              AND NOT EXISTS(SELECT 1 FROM captain_inspections j WHERE j.decision_id=? AND j.session=? AND j.recipe=?)
+              AND (? OR EXISTS(SELECT 1 FROM active_task_goals d WHERE d.issue=f.issue AND d.goal='schema')))")
+            .bind(t.issue).bind(&code).bind(version).bind(&raw).bind(decision).bind(session).bind(key)
+            .bind(matches!(recipe,Recipe::Container{..})).fetch_one(&mut *tx).await?;
+        if !eligible
+            || t.decision_id != decision
+            || !Policy::current().remediation.enabled
+            || !matches!(
+                grants::evaluate(&mut tx, &t, &recipe, &profile).await,
+                Ok(authority::Authority::Automatic)
+            )
+        {
             continue;
         }
         let claimed = reserve(tx, t, recipe).await?;
@@ -584,8 +604,25 @@ async fn reserve(
     recipe.validate()?;
     let id = Uuid::new_v4();
     t.version += 1;
-    sqlx::query("INSERT INTO captain_inspections(id,issue,code,version,session,decision_id,state,recipe) VALUES(?,?,?,?,?,?,'running',?)")
- .bind(id).bind(t.issue).bind(&t.code).bind(t.version).bind(t.session).bind(t.decision_id).bind(serde_json::to_string(&recipe.clone().canonical())?).execute(&mut *tx).await?;
+    if let Recipe::Catalog {
+        container,
+        database_container,
+        ..
+    } = &recipe
+    {
+        t.goal_id = sqlx::query_scalar(
+            "SELECT id FROM active_task_goals WHERE issue=? AND project=? AND goal='schema'
+          AND json_extract(binding,'$[0]')=? AND json_extract(binding,'$[1]')=?",
+        )
+        .bind(t.issue)
+        .bind(t.project)
+        .bind(container)
+        .bind(database_container)
+        .fetch_optional(&mut *tx)
+        .await?;
+    }
+    sqlx::query("INSERT INTO captain_inspections(id,issue,code,version,session,decision_id,state,recipe,task_goal) VALUES(?,?,?,?,?,?,'running',?,?)")
+ .bind(id).bind(t.issue).bind(&t.code).bind(t.version).bind(t.session).bind(t.decision_id).bind(serde_json::to_string(&recipe.clone().canonical())?).bind(t.goal_id).execute(&mut *tx).await?;
     // The scheduler excludes live probes. An expired lease permits one synthesis,
     // never a second probe. Only a successful receipt reopens preflight.
     let n=sqlx::query("UPDATE remediation_findings SET inspection_plan=NULL,version=version+1,strategy='preflight_blocked',notice_count=0,notified_at=NULL WHERE issue=? AND code=? AND version=?")
@@ -596,6 +633,13 @@ async fn reserve(
     Ok((t, id, recipe))
 }
 
+async fn still_authorized(conn: &mut SqliteConnection, t: &Target) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM captain_inspectable v
+        WHERE issue=?1 AND code=?2 AND session=?3 AND version=?4 AND decision_id=?5
+        AND (?6 IS NULL OR EXISTS(SELECT 1 FROM active_task_goals d WHERE d.id=?6 AND d.issue=v.issue AND d.project=v.project)))")
+        .bind(t.issue).bind(&t.code).bind(t.session).bind(t.version).bind(t.decision_id).bind(t.goal_id).fetch_one(conn).await?)
+}
+
 async fn finish(
     pool: &SqlitePool,
     t: &Target,
@@ -603,8 +647,7 @@ async fn finish(
     observations: Result<Value>,
 ) -> Result<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let current:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM captain_inspectable WHERE issue=? AND code=? AND session=? AND version=? AND decision_id=?)")
- .bind(t.issue).bind(&t.code).bind(t.session).bind(t.version).bind(t.decision_id).fetch_one(&mut *tx).await?;
+    let current = still_authorized(&mut tx, t).await?;
     let state = if !current {
         "stale"
     } else if observations.is_ok() {
@@ -684,8 +727,7 @@ async fn execute(
                 }
             };
             let binding=discovery::recheck(&profile,&recipe,&tree,automatic).await?;
-            let current:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM captain_inspectable WHERE issue=? AND code=? AND session=? AND version=? AND decision_id=?)")
-                .bind(t.issue).bind(&t.code).bind(t.session).bind(t.version).bind(t.decision_id).fetch_one(&pool).await?;
+            let current=still_authorized(&mut *pool.acquire().await?,&t).await?;
             ensure!(current && Policy::current().remediation.enabled,"Reservation changed");
             let facts=observe(&recipe).await?;
             ensure!(binding==discovery::recheck(&profile,&recipe,&tree,automatic).await?,"runtime_changed");
@@ -1007,19 +1049,19 @@ mod tests {
         let plan = json!({"version":3,"recipe":r});
         sqlx::query("UPDATE remediation_findings SET version=3,inspection_plan=?,strategy='preflight_blocked',notice_count=2")
             .bind(plan.to_string()).execute(&p).await.unwrap();
-        resume_metadata(&p, Some(Uuid::new_v4())).await.unwrap();
+        resume_delegated(&p, Some(Uuid::new_v4())).await.unwrap();
         assert_eq!(
             status(&p, s.id).await.unwrap()["items"][0]["inspection_plan"],
             json!(r)
         );
         // Mismatched checkout stops before contacting Docker.
-        resume_metadata(&p, None).await.unwrap();
+        resume_delegated(&p, None).await.unwrap();
         let result = status(&p, s.id).await.unwrap();
         let item = &result["items"][0];
         assert!(item["inspection_plan"].is_null());
         assert_eq!(item["inspection"]["state"], "failed");
         assert_eq!(item["grant_once"], true);
-        resume_metadata(&p, None).await.unwrap();
+        resume_delegated(&p, None).await.unwrap();
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM captain_inspections")
                 .fetch_one(&p)
@@ -1032,7 +1074,7 @@ mod tests {
     async fn pending_port_check_is_never_an_automatic_metadata_read() {
         let (p, s) = reserved().await;
         propose(&p, &s, CODE.into(), 2, recipe()).await.unwrap();
-        resume_metadata(&p, None).await.unwrap();
+        resume_delegated(&p, None).await.unwrap();
         let item = &status(&p, s.id).await.unwrap()["items"][0];
         assert_eq!(item["inspection_plan"], json!(recipe()));
         assert_eq!(item["coordination"], "awaiting_owner");

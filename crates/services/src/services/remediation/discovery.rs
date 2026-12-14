@@ -360,6 +360,20 @@ async fn project_runtime(w: &Work, repo: &Path, checkout: &Path, hint: Option<&s
     found.unwrap_or(unresolved)
 }
 
+pub(super) async fn task_profile(pool: &SqlitePool, session: Uuid, id: Uuid) -> Result<Value> {
+    let work = sqlx::query_as::<_, Work>(
+        "SELECT d.issue,d.project,d.crew AS session,d.goal AS code,
+        d.id AS decision_id,'' AS decision,'' AS goal,p.name AS project_name,0 AS version
+        FROM runnable_task_goals d JOIN projects p ON p.id=d.project
+        WHERE d.crew=? AND d.id=? AND d.goal='schema' AND d.result IS NULL",
+    )
+    .bind(session)
+    .bind(id)
+    .fetch_one(pool)
+    .await?;
+    scan(pool, &work).await
+}
+
 async fn scan(pool: &SqlitePool, w: &Work) -> Result<Value> {
     let session = Session::find_by_id(pool, w.session)
         .await?
@@ -639,7 +653,7 @@ async fn publish(pool: &SqlitePool, w: &Work, lease: Uuid, profile: Value) -> Re
 
 pub async fn refresh(pool: &SqlitePool, project: Option<Uuid>) -> Result<()> {
     if Policy::current().remediation.enabled {
-        inspection::resume_metadata(pool, project).await?;
+        inspection::resume_delegated(pool, project).await?;
     }
     refresh_one(pool, project, None).await
 }
@@ -1017,6 +1031,68 @@ mod tests {
                     .await
                     .unwrap()
             );
+            if std::env::var_os("HD_PENDING_GOAL").is_some() {
+                assert_eq!(card, "BOTT-132");
+                let raw:String=sqlx::query_scalar("SELECT f.inspection_plan FROM issues i JOIN remediation_findings f ON i.id=f.issue WHERE i.simple_id=? AND f.version=? AND f.paused=0 AND f.grant_once=1")
+                    .bind(&card).bind(version).fetch_one(&src).await.unwrap();
+                let plan: Value = serde_json::from_str(&raw).unwrap();
+                assert_eq!(plan["recipe"]["type"], "catalog");
+                assert_eq!(
+                    plan["recipe"]["tables"],
+                    json!(["daily_loss_baselines", "equity_snapshots"])
+                );
+                assert_eq!(plan["recipe"]["container"], v["container"]);
+                assert_eq!(
+                    plan["recipe"]["database_container"],
+                    v["database"]["database_container"]
+                );
+                sqlx::query("UPDATE captain_runtime SET version=version-1")
+                    .execute(&p)
+                    .await
+                    .unwrap();
+                sqlx::query("UPDATE remediation_findings SET inspection_plan=?,strategy='preflight_blocked',notice_count=2").bind(raw).execute(&p).await.unwrap();
+                inspection::resume_delegated(&p, None).await.unwrap();
+                assert_eq!(
+                    status(&p, id).await.unwrap()["items"][0]["inspection_plan"]["type"],
+                    "catalog"
+                );
+                let owner = delegation::tests::captain(&p, id).await;
+                sqlx::query("UPDATE issues SET simple_id=?")
+                    .bind(card)
+                    .execute(&p)
+                    .await
+                    .unwrap();
+                delegation::assign(&p, owner, "BOTT-132 kiểm tra schema local")
+                    .await
+                    .unwrap();
+                inspection::resume_delegated(&p, Some(id)).await.unwrap();
+                inspection::resume_delegated(&p, Some(id)).await.unwrap();
+                let after = status(&p, id).await.unwrap();
+                let item = &after["items"][0];
+                let facts = &item["inspection"]["data"]["facts"];
+                eprintln!(
+                    "task goal={} state={} revision={} rollback={} error={}",
+                    after["task_goal"]["goal"],
+                    item["inspection"]["state"],
+                    facts["catalog"]["revision"],
+                    facts["rolled_back"],
+                    item["inspection"]["data"]["error"]
+                );
+                assert!(item["inspection_plan"].is_null());
+                assert_eq!(item["grant_once"], true);
+                assert_eq!(facts["read_only"], true);
+                assert_eq!(facts["rolled_back"], true);
+                assert_eq!(facts["catalog"]["revision"], "0038");
+                assert!(facts["catalog"]["tables"]["daily_loss_baselines"]["columns"].is_array());
+                assert_eq!(
+                    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM captain_inspections")
+                        .fetch_one(&p)
+                        .await
+                        .unwrap(),
+                    1
+                );
+                continue;
+            }
             if let Some(db) = v["database"]["database_container"].as_str() {
                 let session = Session::find_by_id(&p, id).await.unwrap().unwrap();
                 let recipe = |id: &str| inspection::Recipe::Container {

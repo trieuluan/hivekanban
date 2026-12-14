@@ -57,6 +57,9 @@ pub(super) async fn evaluate(
             && discovery::metadata_target(p, database_container).is_some(),
         "TARGET_UNRESOLVED: wait for a unique verified local pair"
     );
+    if delegation::catalog(conn, t.issue, t.project, p).await? {
+        return Ok(Automatic);
+    }
     let grants:Vec<(Uuid,String,String)>=sqlx::query_as("SELECT id,scope,resource FROM captain_resource_grants WHERE project=? AND effect='catalog' AND expires>unixepoch()
         AND target=CASE scope WHEN 'session' THEN ? WHEN 'issue' THEN ? WHEN 'decision' THEN ? ELSE project END ORDER BY scope='decision' DESC")
         .bind(t.project).bind(t.session).bind(t.issue).bind(t.decision_id).fetch_all(&mut *conn).await?;

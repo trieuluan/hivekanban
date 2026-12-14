@@ -242,12 +242,38 @@ pub(super) async fn revoke_inspection(
     Ok(ResponseJson(ApiResponse::success(v)))
 }
 
+pub(super) async fn delegate(
+    State(deployment): State<DeploymentImpl>,
+    Extension(session): Extension<Session>,
+    Json(message): Json<String>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let result = remediation::delegation::assign(&deployment.db().pool, session.id, &message)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(result)))
+}
+
 pub(super) async fn inspect(
     State(deployment): State<DeploymentImpl>,
     Extension(session): Extension<Session>,
     Json(request): Json<remediation::inspection::Request>,
 ) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    let result = if request.discover {
+    if request.tables.is_some() && request.task_goal.is_none() {
+        return Err(ApiError::BadRequest("Tables require a schema task".into()));
+    }
+    let result = if let Some(id) = request.task_goal {
+        if request.discover || request.proposal.is_some() || request.version != 0 {
+            return Err(ApiError::BadRequest("Use a task goal alone".into()));
+        }
+        remediation::delegation::execute(
+            &deployment.db().pool,
+            &session,
+            id,
+            &request.code,
+            request.tables,
+        )
+        .await
+    } else if request.discover {
         if request.proposal.is_some() {
             return Err(ApiError::BadRequest(
                 "Discovery cannot propose or run checks".into(),

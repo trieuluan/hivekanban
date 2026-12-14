@@ -528,6 +528,7 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
         .route("/", get(get_session).put(update_session))
         .route("/executions", get(get_session_executions))
         .route("/context", post(context::action))
+        .route("/remediation/delegate", post(context::delegate))
         .route("/remediation/inspect", post(context::inspect))
         .route(
             "/remediation/owner-inspection",

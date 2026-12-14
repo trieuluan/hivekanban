@@ -1,5 +1,6 @@
 //! Card-level remediation ledger. A session, worktree or executor is not a budget boundary.
 mod authority;
+pub mod delegation;
 pub mod discovery;
 pub mod environment;
 pub mod inspection;
@@ -1200,7 +1201,8 @@ pub async fn status(pool: &SqlitePool, ws: Uuid) -> Result<Value> {
         .bind(issue)
         .fetch_one(pool)
         .await?;
-    if runs == 0 && items.is_empty() {
+    let task_goal = delegation::current(pool, issue).await?;
+    if runs == 0 && items.is_empty() && task_goal.is_none() {
         return Ok(Value::Null);
     }
     let crew = usage::card_meter(pool, issue, false).await?;
@@ -1216,7 +1218,7 @@ pub async fn status(pool: &SqlitePool, ws: Uuid) -> Result<Value> {
     let budget = json!({"card":[daily,settings.card_tokens],"crew":[crew_daily,settings.crew_tokens],"captain":[captain_daily,settings.captain_tokens]});
     let history:Vec<(String,String,String,bool,Option<String>,String,Option<String>)>=sqlx::query_as("SELECT code,kind,created_at,fresh,worker,strategy,local_outcome FROM remediation_runs WHERE issue=? ORDER BY rowid DESC LIMIT 5").bind(issue).fetch_all(pool).await?;
     Ok(
-        json!({"simple_id":simple_id,"items":items,"runs":runs,"input":crew.input,"output":crew.output,"cost":crew.cost,"measured":crew.measured,"crew_usage":crew,"captain_usage":captain,"budget":budget,"history":history}),
+        json!({"task_goal":task_goal,"simple_id":simple_id,"items":items,"runs":runs,"input":crew.input,"output":crew.output,"cost":crew.cost,"measured":crew.measured,"crew_usage":crew,"captain_usage":captain,"budget":budget,"history":history}),
     )
 }
 
@@ -1428,9 +1430,26 @@ pub async fn prepare(
     else {
         return Ok(None);
     };
+    let goal = delegation::current(pool, issue).await?;
+    if let Some(goal) = &goal {
+        let prompt = match &mut launch.typ {
+            ExecutorActionType::CodingAgentInitialRequest(r) => Some(&mut r.prompt),
+            ExecutorActionType::CodingAgentFollowUpRequest(r) => Some(&mut r.prompt),
+            _ => None,
+        };
+        if let Some(prompt) = prompt
+            && !prompt.trim_start().starts_with('/')
+        {
+            prompt.push_str(&format!(
+                "\n[Task goal] {} {}\n",
+                goal["goal"],
+                delegation::GUIDANCE
+            ));
+        }
+    }
     let items = open(pool, issue).await?;
     let Some(f) = items.first() else {
-        return Ok(None);
+        return Ok(goal.is_some().then_some(launch));
     };
     ensure!(
         authority::may_dispatch(f, items.iter(), &settings),

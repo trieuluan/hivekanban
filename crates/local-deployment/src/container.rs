@@ -5388,6 +5388,8 @@ fn build_captain_on_demand_section() -> String {
         section.push_str("\n\n## Preserving Owner `@[plugin:...]` / `@[skill:...]` Mentions for Crew\nWhen the owner tags a plugin or skill in chat (e.g. `@[plugin:playwright]` or `@[skill:impeccable]`), keep those exact `@[plugin:<name>]` / `@[skill:<name>]` tokens verbatim in the Kanban card's `description` and optionally pass matching `mcp_servers` / `skills` to `start_workspace` — HiveKanban auto-attaches them to the Crew workspace from the card description.\n");
     }
     section.push_str(&services::services::captain_policy::Policy::current().instructions());
+    section.push_str("\n");
+    section.push_str(services::services::remediation::delegation::GUIDANCE);
     section
 }
 
