@@ -25,12 +25,28 @@ pub async fn link_workspace(
     Json(payload): Json<LinkWorkspaceRequest>,
 ) -> Result<ResponseJson<ApiResponse<()>>, ApiError> {
     let issue = Issue::find_by_id(&deployment.db().pool, payload.issue_id).await?;
-    if issue.map(|i| i.project_id) != Some(payload.project_id) {
+    if issue.as_ref().map(|i| i.project_id) != Some(payload.project_id) {
         return Err(ApiError::BadRequest(
             "issue does not belong to the claimed project".to_string(),
         ));
     }
 
+    if let Some(issue) = issue
+        && super::origin::parse(&issue.extension_metadata)?.is_some()
+    {
+        let linked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM issue_workspaces WHERE issue_id=? AND workspace_id=?)",
+        )
+        .bind(issue.id)
+        .bind(workspace.id)
+        .fetch_one(&deployment.db().pool)
+        .await?;
+        if !linked {
+            return Err(ApiError::BadRequest(
+                "Start a fresh workspace from the split issue to resolve its base".into(),
+            ));
+        }
+    }
     // Persist the link locally. This is what makes the kanban board show the
     // workspace under its card in local-only mode.
     IssueWorkspace::link(&deployment.db().pool, payload.issue_id, workspace.id).await?;

@@ -15,8 +15,27 @@ use uuid::Uuid;
 
 use super::{McpServer, ToolError};
 
+#[derive(Debug, Deserialize, schemars::JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SplitOrigin {
+    source_issue_id: Uuid,
+    source_workspace_id: Uuid,
+    repo_id: Uuid,
+    revision: String,
+    mode: SplitMode,
+}
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum SplitMode {
+    Verification,
+    FollowUp,
+}
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct McpCreateIssueRequest {
+    #[schemars(
+        description = "Independent split only. Full source commit SHA. verification pins an isolated non-shipping branch. follow_up waits for that commit on the project default. For required code use parent_issue_id instead."
+    )]
+    task_origin: Option<SplitOrigin>,
     #[schemars(
         description = "The ID of the project to create the issue in. Optional if running inside a workspace linked to a remote project."
     )]
@@ -259,6 +278,8 @@ struct IssueDetails {
     )]
     #[serde(skip_serializing_if = "Option::is_none")]
     plan_workflow: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_origin: Option<serde_json::Value>,
     #[schemars(
         description = "Pending persistent zero-timeout git confirmation awaiting owner approval in chat (`id`, `action_kind`, `expected_head_sha`, `status`, `created_at`), omitted when none"
     )]
@@ -642,6 +663,7 @@ impl McpServer {
     async fn create_issue(
         &self,
         Parameters(McpCreateIssueRequest {
+            task_origin,
             project_id,
             title,
             description,
@@ -703,7 +725,7 @@ impl McpServer {
             None => Some(IssuePriority::Medium),
         };
 
-        let extension_metadata = if plan_first == Some(true) {
+        let mut extension_metadata = if plan_first == Some(true) {
             serde_json::json!({
                 "plan_workflow": {
                     "enabled": true,
@@ -714,6 +736,9 @@ impl McpServer {
             serde_json::json!({})
         };
 
+        if let Some(origin) = task_origin {
+            extension_metadata["task_origin"] = serde_json::json!(origin);
+        }
         let payload = CreateIssueRequest {
             id: None,
             project_id,
@@ -1559,6 +1584,7 @@ impl McpServer {
             approval_revision: issue.approval_revision.clone(),
             approval_scope: issue.approval_scope.clone(),
             approval_at: issue.approval_at.map(|date| date.to_rfc3339()),
+            task_origin: issue.extension_metadata.get("task_origin").cloned(),
             plan_workflow: issue.extension_metadata.get("plan_workflow").cloned(),
             pending_git_confirmation,
             created_at: issue.created_at.to_rfc3339(),
@@ -2465,6 +2491,7 @@ mod tests {
             approval_scope: None,
             approval_at: None,
             plan_workflow: None,
+            task_origin: None,
             pending_git_confirmation: None,
             created_at: issue.created_at.to_rfc3339(),
             updated_at: issue.updated_at.to_rfc3339(),

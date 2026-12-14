@@ -144,11 +144,7 @@ impl ManagedWorkspace {
         {
             db::models::repo::DIRECT_FOLDER_TARGET_BRANCH.to_string()
         } else {
-            // Resolve an existing base branch. If the requested branch doesn't
-            // exist, fall back to the repo's configured default, then to the
-            // conventional `main`/`master`. Without this, an MCP/orchestrator
-            // start with a typo'd or stale branch hard-fails with a 400 that the
-            // driving agent may not recover from.
+            // Never redirect a missing source branch to an unrelated checkout.
             resolve_existing_branch(
                 git,
                 &repo.path,
@@ -833,20 +829,17 @@ fn resolve_existing_branch(
     })
 }
 
-/// Build the ordered, de-duplicated list of branch candidates for fallback
-/// resolution: the requested branch, the repo's configured default, then the
-/// conventional `main`/`master`.
+/// Only infer a branch when neither caller nor configuration specifies one.
 fn fallback_branch_candidates(requested: &str, repo_default: Option<&str>) -> Vec<String> {
-    let mut candidates: Vec<String> = Vec::new();
-    for candidate in [Some(requested), repo_default, Some("main"), Some("master")]
+    match [Some(requested), repo_default]
         .into_iter()
         .flatten()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
     {
-        if !candidates.iter().any(|c| c == candidate) {
-            candidates.push(candidate.to_string());
-        }
+        Some(branch) => vec![branch.into()],
+        None => vec!["main".into(), "master".into()],
     }
-    candidates
 }
 
 fn is_direct_repo_input(input: &RepoWorkspaceInput) -> bool {
@@ -888,33 +881,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn candidates_start_with_requested() {
-        let c = fallback_branch_candidates("feature/x", Some("develop"));
-        assert_eq!(c.first().unwrap(), "feature/x");
-    }
-
-    #[test]
-    fn candidates_include_default_then_main_master() {
-        let c = fallback_branch_candidates("feature/x", Some("develop"));
-        assert_eq!(c, vec!["feature/x", "develop", "main", "master"]);
-    }
-
-    #[test]
-    fn candidates_without_repo_default() {
-        let c = fallback_branch_candidates("feature/x", None);
-        assert_eq!(c, vec!["feature/x", "main", "master"]);
-    }
-
-    #[test]
-    fn candidates_dedup_when_requested_equals_default() {
-        let c = fallback_branch_candidates("main", Some("main"));
-        assert_eq!(c, vec!["main", "master"]);
-    }
-
-    #[test]
-    fn candidates_dedup_when_default_is_master() {
-        let c = fallback_branch_candidates("feature", Some("master"));
-        assert_eq!(c, vec!["feature", "master", "main"]);
+    fn explicit_or_configured_branch_never_falls_back() {
+        assert_eq!(
+            fallback_branch_candidates("feature/x", Some("develop")),
+            vec!["feature/x"]
+        );
+        assert_eq!(
+            fallback_branch_candidates("", Some("develop")),
+            vec!["develop"]
+        );
+        assert_eq!(fallback_branch_candidates("", None), vec!["main", "master"]);
     }
 
     #[cfg(unix)]

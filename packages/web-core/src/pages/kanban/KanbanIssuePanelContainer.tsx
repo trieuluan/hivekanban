@@ -1,3 +1,4 @@
+import { readTaskOrigin } from '@/shared/lib/taskOrigin';
 import {
   useState,
   useCallback,
@@ -309,6 +310,7 @@ export function KanbanIssuePanelContainer({
     return issues.find((i) => i.id === selectedKanbanIssueId) ?? null;
   }, [issues, selectedKanbanIssueId, kanbanCreateMode]);
 
+  const origin = readTaskOrigin(selectedIssue?.extension_metadata);
   const { data: issueLineage = [] } = useProjectWorkspaceLineage(projectId);
 
   // Find parent issue if current issue has one
@@ -816,6 +818,7 @@ export function KanbanIssuePanelContainer({
   }, [
     mode,
     createFormData,
+    clearAttachments,
     selectedKanbanIssueId,
     cancelDebouncedTitle,
     flushDebouncedDescription,
@@ -949,7 +952,6 @@ export function KanbanIssuePanelContainer({
       selectedKanbanIssueId,
       projectId,
       createFormFallback,
-      createFormData,
       debouncedSaveTitle,
       queueDescriptionSave,
       openStatusSelection,
@@ -1097,7 +1099,9 @@ export function KanbanIssuePanelContainer({
             workspaces,
             localWorkspaceIds,
             projectId,
-            syncedIssue.parent_issue_id
+            syncedIssue.parent_issue_id,
+            syncedIssue.extension_metadata,
+            syncedIssue.id
           );
 
           const createState = buildWorkspaceCreateInitialState({
@@ -1146,6 +1150,7 @@ export function KanbanIssuePanelContainer({
     projectId,
     issues,
     insertIssue,
+    insertIssueTag,
     openIssue,
     kanbanCreateDefaultParentIssueId,
     openWorkspaceCreateFromState,
@@ -1363,6 +1368,7 @@ export function KanbanIssuePanelContainer({
         reviewLocalWorkspaceId ? handleOpenPlanReview : undefined
       }
       issueId={selectedKanbanIssueId}
+      origin={origin && { ...origin, open: () => openIssue(origin.id) }}
       parentIssue={parentIssue}
       onParentIssueClick={handleParentIssueClick}
       onRemoveParentIssue={handleRemoveParentIssue}

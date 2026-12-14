@@ -97,6 +97,13 @@ export interface KanbanIssuePanelProps {
 
   // Edit mode data
   issueId?: string | null;
+  origin?: {
+    key: string;
+    branch: string;
+    revision: string;
+    verification: boolean;
+    open: () => void;
+  } | null;
   parentIssue?: {
     id: string;
     simpleId: string;
@@ -187,6 +194,7 @@ export function KanbanIssuePanel({
   statuses,
   tags,
   issueId,
+  origin,
   parentIssue,
   onParentIssueClick,
   onRemoveParentIssue,
@@ -368,6 +376,24 @@ export function KanbanIssuePanel({
             onPriorityClick={() => onFormChange('priority', formData.priority)}
             disabled={isSubmitting}
           />
+          {!isCreateMode && origin && (
+            <button
+              type="button"
+              onClick={origin.open}
+              className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-xs font-medium hover:bg-secondary"
+              title={[
+                origin.branch,
+                origin.revision,
+                origin.verification
+                  ? 'Ghim bản nghiệm thu. Tạo thẻ riêng nếu cần sửa code.'
+                  : 'Chờ bản nguồn vào nhánh mặc định rồi merge độc lập.',
+              ].join(' · ')}
+            >
+              ← {origin.key} ·{' '}
+              {origin.verification ? 'Nghiệm thu' : 'Việc tiếp nối'} ·{' '}
+              {origin.revision.slice(0, 7)}
+            </button>
+          )}
           {!isCreateMode && planWorkflowStatus === 'awaiting_approval' && (
             <button
               type="button"

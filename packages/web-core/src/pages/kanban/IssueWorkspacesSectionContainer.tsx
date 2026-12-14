@@ -150,7 +150,9 @@ export function IssueWorkspacesSectionContainer({
       workspaces,
       localWorkspaceIds,
       projectId,
-      issue?.parent_issue_id
+      issue?.parent_issue_id,
+      issue?.extension_metadata,
+      issue?.id
     );
     const createState = buildWorkspaceCreateInitialState({
       prompt: initialPrompt,
@@ -228,7 +230,7 @@ export function IssueWorkspacesSectionContainer({
         });
       }
     },
-    [issueId, queryClient, t, refreshWorkspaceLinks]
+    [issueId, queryClient, t]
   );
 
   // Handle clicking a workspace card to open it

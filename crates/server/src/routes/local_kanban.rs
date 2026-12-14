@@ -1057,7 +1057,17 @@ pub(crate) async fn create_issue_record(
     }
     let key = derive_key_chain(pool, req.project_id).await?;
     let priority = req.priority.as_ref().map(|p| priority_str(p).to_string());
-    let ext = serde_json::to_string(&req.extension_metadata).unwrap_or_else(|_| "{}".to_string());
+    let mut metadata = req.extension_metadata;
+    super::workspaces::origin::normalize(
+        pool,
+        id,
+        req.project_id,
+        req.parent_issue_id,
+        &serde_json::Value::Null,
+        &mut metadata,
+    )
+    .await?;
+    let ext = metadata.to_string();
 
     let issue = DbIssue::create(
         pool,
@@ -1127,6 +1137,9 @@ async fn validate_sub_issues_closed_for_status(
 
     let target_is_done =
         services::services::project_config::is_finished_status(&target_name, target_is_terminal);
+    if target_is_done {
+        super::workspaces::origin::check_child_landed(pool, issue_id).await?;
+    }
     let target_is_review = !target_is_terminal && is_review_status_name(&target_name);
     if !target_is_done && !target_is_review {
         return Ok(());
@@ -1238,31 +1251,30 @@ pub(crate) async fn merge_and_update_issue(
     // from the orchestrator carrying an empty or partial metadata object) must
     // never drop sibling keys like `pipeline` provenance or intake metadata.
     // Semantics: null value removes that key; object/array/scalar replaces it.
-    let ext = match req.extension_metadata {
-        Some(v) => {
-            let mut base = existing.extension_metadata.clone();
-            if let Some(incoming) = v.as_object() {
-                if let Some(base_obj) = base.as_object_mut() {
-                    for (key, val) in incoming {
-                        if val.is_null() {
-                            base_obj.remove(key);
-                        } else {
-                            base_obj.insert(key.clone(), val.clone());
-                        }
-                    }
-                    serde_json::to_string(&base).unwrap_or_else(|_| "{}".to_string())
+    let mut metadata = existing.extension_metadata.clone();
+    if let Some(incoming) = req.extension_metadata {
+        if let (Some(base), Some(fields)) = (metadata.as_object_mut(), incoming.as_object()) {
+            for (key, val) in fields {
+                if val.is_null() {
+                    base.remove(key);
                 } else {
-                    serde_json::to_string(&v).unwrap_or_else(|_| "{}".to_string())
+                    base.insert(key.clone(), val.clone());
                 }
-            } else {
-                serde_json::to_string(&v).unwrap_or_else(|_| "{}".to_string())
             }
+        } else {
+            metadata = incoming;
         }
-        None => {
-            serde_json::to_string(&existing.extension_metadata).unwrap_or_else(|_| "{}".to_string())
-        }
-    };
-
+    }
+    super::workspaces::origin::normalize(
+        pool,
+        id,
+        existing.project_id,
+        parent_issue_id,
+        &existing.extension_metadata,
+        &mut metadata,
+    )
+    .await?;
+    let ext = metadata.to_string();
     let expected_status_id = if status_id == existing.status_id {
         None
     } else {

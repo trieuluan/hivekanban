@@ -1,9 +1,10 @@
+import { getProjectRepoDefaults } from '@/shared/hooks/useProjectRepoDefaults';
 import { useMemo, useCallback, useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { useDropzone } from 'react-dropzone';
 import { GitBranchIcon } from '@phosphor-icons/react';
-import { useCreateMode } from '@/features/create-mode/model/useCreateMode';
+import { useCreateMode } from '@/shared/hooks/useCreateMode';
 import { kanbanApi } from '@/shared/lib/api';
 import { AgentIcon } from '@/shared/components/AgentIcon';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
@@ -12,7 +13,6 @@ import WYSIWYGEditor from '@/shared/components/WYSIWYGEditor';
 import { useCreateWorkspace } from '@/shared/hooks/useCreateWorkspace';
 import { useCreateAttachments } from '@/shared/hooks/useCreateAttachments';
 import { useExecutorConfig } from '@/shared/hooks/useExecutorConfig';
-import { saveProjectRepoDefaults } from '@/shared/hooks/useProjectRepoDefaults';
 import { getSortedExecutorVariantKeys } from '@/shared/lib/executor';
 import {
   formatTargetBranchLabel,
@@ -98,6 +98,15 @@ export function CreateChatBoxContainer({
   const showRepoPickerStep = !hasSelectedRepos || isSelectingRepos;
   const showChatStep = hasSelectedRepos && !isSelectingRepos;
 
+  const { data: projectBases } = useQuery({
+    queryKey: ['create-mode-project-bases', linkedIssue?.remoteProjectId],
+    enabled: Boolean(linkedIssue?.remoteProjectId),
+    queryFn: () => getProjectRepoDefaults(linkedIssue!.remoteProjectId),
+  });
+  const projectBase = (repo: (typeof repos)[number]) =>
+    projectBases?.find((r) => r.repo_id === repo.id)?.target_branch ||
+    repo.default_target_branch ||
+    'main';
   const { data: parentBranchHint } = useQuery<{
     parentSimpleId: string;
     parentBranch: string;
@@ -114,8 +123,8 @@ export function CreateChatBoxContainer({
           kanbanApi.getIssue(issue.parent_issue_id),
           kanbanApi.getIssueWorkspaceLineage(issue.parent_issue_id),
         ]);
-        const tip =
-          parentLineage.find((n) => n.isLeafTip) ?? parentLineage[0] ?? null;
+        const tips = parentLineage.filter((n) => n.isLeafTip);
+        const tip = tips.length === 1 ? tips[0] : null;
         if (!tip || isDirectFolderBranch(tip.branch)) return null;
         return {
           parentSimpleId: parentIssue.simple_id,
@@ -345,18 +354,7 @@ export function CreateChatBoxContainer({
       onWorkspaceCreated(result.workspace.id);
     }
 
-    const hasInternalBranchTarget = data.repos.some(
-      (r) =>
-        (parentBranchHint &&
-          r.target_branch === parentBranchHint.parentBranch) ||
-        r.target_branch.startsWith('vk/')
-    );
-    if (linkedIssue?.remoteProjectId && !hasInternalBranchTarget) {
-      saveProjectRepoDefaults(linkedIssue.remoteProjectId, data.repos).catch(
-        (err) => console.warn('Failed to save project repo defaults:', err)
-      );
-    }
-
+    // Starting a task never changes project defaults. Those belong to project settings.
     clearAttachments();
     await clearDraft();
   }, [
@@ -460,10 +458,7 @@ export function CreateChatBoxContainer({
                     onClick={() => {
                       if (isTargetingParentBranch) {
                         for (const r of repos) {
-                          setTargetBranch(
-                            r.id,
-                            r.default_target_branch || 'main'
-                          );
+                          setTargetBranch(r.id, projectBase(r));
                         }
                       } else {
                         for (const r of repos) {
@@ -474,7 +469,7 @@ export function CreateChatBoxContainer({
                     className="shrink-0 rounded border border-border bg-panel px-2 py-1 text-[11px] font-medium text-high hover:bg-secondary transition-colors"
                   >
                     {isTargetingParentBranch
-                      ? `Đổi sang ${repos[0]?.default_target_branch || 'main'} (Độc lập)`
+                      ? `Đổi sang ${repos[0] ? projectBase(repos[0]) : 'main'} (Độc lập)`
                       : `↳ Dùng nhánh của ${parentBranchHint.parentSimpleId}`}
                   </button>
                 </div>

@@ -164,7 +164,10 @@ function WorkspaceSelectionContent({
       const defaults = await getWorkspaceDefaults(
         workspaces,
         localWorkspaceIds,
-        projectId
+        projectId,
+        issue?.parent_issue_id,
+        issue?.extension_metadata,
+        issue?.id
       );
 
       const createState = buildWorkspaceCreateInitialState({

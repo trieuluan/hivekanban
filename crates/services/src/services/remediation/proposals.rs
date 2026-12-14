@@ -37,13 +37,16 @@ struct Row {
 
 // Never redirect a grant to a guessed session. For legacy data without a
 // reporter or execution only a unique active Crew session is unambiguous.
-const TARGET:&str="COALESCE(CASE WHEN f.grant_once=1 THEN f.grant_session END,
+const TARGET:&str="CASE WHEN f.grant_once=1 THEN f.grant_session ELSE COALESCE(
     f.report_session,f.captain_session,
     (SELECT e.session_id FROM remediation_runs r JOIN execution_processes e ON e.id=r.execution
+      JOIN sessions prior ON prior.id=e.session_id
+      JOIN issue_workspaces current_link ON current_link.workspace_id=prior.workspace_id AND current_link.issue_id=f.issue
+      JOIN workspaces active ON active.id=prior.workspace_id AND active.archived=0
       WHERE r.issue=f.issue AND r.code=f.code ORDER BY r.rowid DESC LIMIT 1),
     f.grant_session,
     (SELECT MIN(s.id) FROM issue_workspaces iw JOIN workspaces w ON w.id=iw.workspace_id
-     JOIN sessions s ON s.workspace_id=w.id WHERE iw.issue_id=f.issue AND w.archived=0 HAVING COUNT(*)=1))";
+     JOIN sessions s ON s.workspace_id=w.id WHERE iw.issue_id=f.issue AND w.archived=0 AND w.kind IS NULL HAVING COUNT(*)=1)) END";
 
 pub async fn inbox(pool: &SqlitePool, captain: Uuid) -> Result<Value> {
     let sql = format!(
@@ -230,4 +233,45 @@ pub async fn remind(pool: &SqlitePool, session: &Session, input: Reminder) -> Re
     );
     changed_card(issue);
     Ok(())
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+    #[tokio::test]
+    async fn split_skips_foreign_history_but_never_redirects_a_grant() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE workspaces(id,archived,kind);
+        CREATE TABLE sessions(id,workspace_id);
+        CREATE TABLE issue_workspaces(issue_id,workspace_id);
+        CREATE TABLE execution_processes(id,session_id);
+        CREATE TABLE remediation_runs(issue,code,execution);
+        CREATE TABLE findings(issue,code,report_session,captain_session,grant_session,grant_once);
+        INSERT INTO workspaces VALUES(1,0,NULL),(2,0,NULL);
+        INSERT INTO sessions VALUES(11,1),(22,2);
+        INSERT INTO issue_workspaces VALUES(128,1),(132,2);
+        INSERT INTO execution_processes VALUES(10,11);
+        INSERT INTO remediation_runs VALUES(132,'test',10);
+        INSERT INTO findings VALUES(132,'test',NULL,NULL,NULL,0);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let sql = format!("SELECT {TARGET} FROM findings f");
+        let target = || {
+            sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(sql.clone())).fetch_one(&pool)
+        };
+        assert_eq!(target().await.unwrap(), Some(22));
+        sqlx::query("UPDATE findings SET grant_once=1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(target().await.unwrap(), None);
+        sqlx::raw_sql("UPDATE findings SET grant_once=0; INSERT INTO sessions VALUES(23,2);")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(target().await.unwrap(), None);
+    }
 }

@@ -190,6 +190,27 @@ fn apply_sub_issue_base_resolution(
                 }
             }
             SubIssueBaseMode::Auto => {
+                if let Some(super::lineage::ParentRepoTipResolution::Ambiguous(branches)) = tip
+                    && branches.contains(&repo_input.target_branch)
+                {
+                    matched_parent_branch.get_or_insert_with(|| repo_input.target_branch.clone());
+                    continue;
+                }
+                if let Some(super::lineage::ParentRepoTipResolution::Ambiguous(branches)) = tip
+                    && is_default_root_branch_name(
+                        &repo_input.target_branch,
+                        repo_defaults
+                            .get(&repo_input.repo_id)
+                            .and_then(|d| d.as_deref()),
+                        scratch_defaults
+                            .get(&repo_input.repo_id)
+                            .map(String::as_str),
+                    )
+                {
+                    return Err(ApiError::BadRequest(format!(
+                        "Multiple branches for {parent_key}: {branches:?}. Select one or explicitly choose root."
+                    )));
+                }
                 if let Some(super::lineage::ParentRepoTipResolution::Unique { branch, .. }) = tip {
                     if repo_input.target_branch.trim() == branch.trim() {
                         matched_parent_branch.get_or_insert_with(|| branch.clone());
@@ -247,13 +268,11 @@ pub async fn create_and_start_workspace(
     // Resolve the linked issue once (read-only). Feeds link, repo union, and sub-issue base resolution.
     let linked_local_issue = match &linked_issue {
         Some(li) => match Issue::find_by_id(pool, li.issue_id).await? {
-            Some(issue) => Some(issue),
-            None => {
-                tracing::warn!(
-                    "linked issue {} not found locally; skipping issue<->workspace link and project-repo expansion",
-                    li.issue_id
-                );
-                None
+            Some(issue) if issue.project_id == li.remote_project_id => Some(issue),
+            _ => {
+                return Err(ApiError::BadRequest(
+                    "Linked issue not found in this project".into(),
+                ));
             }
         },
         None => None,
@@ -303,6 +322,60 @@ pub async fn create_and_start_workspace(
         None => Vec::new(),
     };
 
+    let ids: Vec<_> = repos
+        .iter()
+        .chain(&sibling_repos)
+        .map(|r| r.repo_id)
+        .collect();
+    let configs: HashMap<_, _> = Repo::find_by_ids(pool, &ids)
+        .await?
+        .into_iter()
+        .map(|r| (r.id, r))
+        .collect();
+    let root = |id: &Uuid| {
+        project_scratch_defaults
+            .get(id)
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+            .or_else(|| {
+                configs
+                    .get(id)
+                    .and_then(|r| r.default_target_branch.clone())
+                    .filter(|s| !s.trim().is_empty())
+            })
+    };
+    for input in repos.iter_mut().chain(&mut sibling_repos) {
+        if input.target_branch.trim().is_empty() {
+            input.target_branch = root(&input.repo_id).unwrap_or_default();
+        }
+    }
+    if let Some(issue) = &linked_local_issue
+        && let Some(origin) = super::origin::parse(&issue.extension_metadata)?
+    {
+        if kind.is_some()
+            || repos.len() != 1
+            || repos[0].repo_id != origin.repo_id
+            || issue.parent_issue_id.is_some()
+        {
+            return Err(ApiError::BadRequest(
+                "A split requires only its source repository and a separate Crew workspace".into(),
+            ));
+        }
+        sibling_repos.clear();
+        let config = configs
+            .get(&origin.repo_id)
+            .ok_or_else(|| ApiError::BadRequest("Source repository missing".into()))?;
+        let default = root(&origin.repo_id).unwrap_or_else(|| "main".into());
+        if db::models::repo::is_direct_branch(&default) || !config.path.join(".git").exists() {
+            return Err(ApiError::BadRequest(
+                "Split tasks require an isolated worktree".into(),
+            ));
+        }
+        repos[0].target_branch = origin
+            .resolve(pool, &config.path.to_string_lossy(), issue.id, &default)
+            .await?;
+        workspace_prompt = format!("{}\n\n{}", origin.context(), workspace_prompt);
+    }
     // Auto-base sub-issue workspaces onto their parent issue's active branch when appropriate.
     if kind != Some(WorkspaceKind::Orchestrator)
         && let Some(issue) = &linked_local_issue
@@ -310,15 +383,9 @@ pub async fn create_and_start_workspace(
         && let Some(parent_issue) = Issue::find_by_id(pool, parent_id).await?
     {
         let base_mode = base_from.unwrap_or_default();
-        let all_ids: Vec<Uuid> = repos
+        let repo_defaults = configs
             .iter()
-            .chain(sibling_repos.iter())
-            .map(|r| r.repo_id)
-            .collect();
-        let repo_defaults: HashMap<Uuid, Option<String>> = Repo::find_by_ids(pool, &all_ids)
-            .await?
-            .into_iter()
-            .map(|r| (r.id, r.default_target_branch))
+            .map(|(id, r)| (*id, r.default_target_branch.clone()))
             .collect();
         let parent_tips = super::lineage::resolve_parent_issue_repo_tips(pool, parent_id).await?;
         if let Some(parent_branch) = apply_sub_issue_base_resolution(
@@ -343,15 +410,11 @@ pub async fn create_and_start_workspace(
         .load_managed_workspace(create_workspace_record(&deployment, name, kind).await?)
         .await?;
 
-    let mut resolved_repos: Vec<WorkspaceRepoInput> =
-        Vec::with_capacity(repos.len() + sibling_repos.len());
-
     for repo in &repos {
         managed_workspace
             .add_repository(repo, deployment.git())
             .await
             .map_err(ApiError::from)?;
-        resolved_repos.push(repo.clone());
     }
 
     for repo in &sibling_repos {
@@ -359,9 +422,7 @@ pub async fn create_and_start_workspace(
             .add_repository(repo, deployment.git())
             .await
         {
-            Ok(()) => {
-                resolved_repos.push(repo.clone());
-            }
+            Ok(()) => {}
             Err(WorkspaceError::BranchNotFound { repo_name, branch }) => {
                 tracing::warn!(
                     "skipping project sibling repo {} (branch '{}' not found): expanding project scope best-effort",
@@ -377,6 +438,20 @@ pub async fn create_and_start_workspace(
         managed_workspace.associate_attachments(ids).await?;
     }
 
+    let resolved_repos: Vec<_> = repos
+        .iter()
+        .chain(&sibling_repos)
+        .filter_map(|input| {
+            managed_workspace
+                .repos
+                .iter()
+                .find(|row| row.repo.id == input.repo_id)
+                .map(|row| WorkspaceRepoInput {
+                    repo_id: row.repo.id,
+                    target_branch: row.target_branch.clone(),
+                })
+        })
+        .collect();
     let workspace = managed_workspace.workspace.clone();
     tracing::info!("Created workspace {}", workspace.id);
 
@@ -460,12 +535,7 @@ pub async fn create_and_start_workspace(
     if let Some(issue) = &linked_local_issue
         && let Err(e) = IssueWorkspace::link(pool, issue.id, workspace.id).await
     {
-        tracing::warn!(
-            "failed to link workspace {} to issue {} before start (tab title falls back to branch): {}",
-            workspace.id,
-            issue.id,
-            e
-        );
+        return Err(e.into());
     }
 
     if kind != Some(WorkspaceKind::Orchestrator) {
@@ -1773,6 +1843,25 @@ mod captain_executor_tests {
             .is_err()
         );
 
+        tips.insert(
+            repo_id,
+            super::super::lineage::ParentRepoTipResolution::Ambiguous(vec![
+                "vk/a".into(),
+                "vk/b".into(),
+            ]),
+        );
+        assert!(
+            apply_sub_issue_base_resolution(
+                &mut repos_root,
+                &mut siblings_root,
+                SubIssueBaseMode::Auto,
+                "A-1",
+                &tips,
+                &repo_defaults,
+                &scratch_defaults
+            )
+            .is_err()
+        );
         let mut prompt = "Fix Gate 2".to_string();
         prepend_parent_branch_context(&mut prompt, "BOTT-128", "vk/parent-128");
         assert!(prompt.contains(PARENT_BRANCH_CONTEXT_MARKER));

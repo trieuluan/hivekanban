@@ -1,3 +1,4 @@
+import { readTaskOrigin } from './taskOrigin';
 import { workspacesApi, repoApi } from '@/shared/lib/api';
 import type { Workspace } from 'shared/remote-types';
 import { getValidProjectRepoDefaults } from '@/shared/hooks/useProjectRepoDefaults';
@@ -11,33 +12,32 @@ export interface WorkspaceDefaults {
  * Fetches workspace creation defaults using a project-aware priority chain:
  * 1. Scratch project-repo defaults (if projectId provided and valid repos exist)
  * 2. Most recent workspace for the same project (if projectId provided)
- * 3. Globally most recent workspace
+ * 3. Globally most recent workspace only outside a project
  * 4. null (no defaults)
  */
 export async function getWorkspaceDefaults(
   remoteWorkspaces: Workspace[],
   localWorkspaceIds: Set<string>,
   projectId?: string | null,
-  parentIssueId?: string | null
+  parentIssueId?: string | null,
+  metadata?: unknown,
+  issueId?: string
 ): Promise<WorkspaceDefaults | null> {
+  const origin = readTaskOrigin(metadata);
   let parentPreferredRepos: Array<{
     repo_id: string;
     target_branch: string;
   }> | null = null;
 
   if (parentIssueId) {
-    const parentActiveWs = remoteWorkspaces
-      .filter(
-        (w) =>
-          w.issue_id === parentIssueId &&
-          !w.archived &&
-          w.local_workspace_id !== null &&
-          localWorkspaceIds.has(w.local_workspace_id)
-      )
-      .sort(
-        (a, b) =>
-          new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
-      )[0];
+    const candidates = remoteWorkspaces.filter(
+      (w) =>
+        w.issue_id === parentIssueId &&
+        !w.archived &&
+        w.local_workspace_id !== null &&
+        localWorkspaceIds.has(w.local_workspace_id)
+    );
+    const parentActiveWs = candidates.length === 1 ? candidates[0] : undefined;
 
     if (parentActiveWs?.local_workspace_id) {
       try {
@@ -71,6 +71,24 @@ export async function getWorkspaceDefaults(
         projectId,
         availableRepoIds
       );
+      if (origin) {
+        const base =
+          scratchDefaults.find((r) => r.repo_id === origin.repoId)
+            ?.target_branch ??
+          allRepos.find((r) => r.id === origin.repoId)?.default_target_branch ??
+          null;
+        return {
+          preferredRepos: [
+            {
+              repo_id: origin.repoId,
+              target_branch:
+                origin.verification && issueId
+                  ? ['hivedeck', 'verify', issueId, origin.revision].join('/')
+                  : base,
+            },
+          ],
+        };
+      }
       if (scratchDefaults.length > 0) {
         const parentBranchByRepo = new Map(
           (parentPreferredRepos ?? []).map((r) => [r.repo_id, r.target_branch])
@@ -114,7 +132,7 @@ export async function getWorkspaceDefaults(
         return {
           preferredRepos: repos.map((r) => ({
             repo_id: r.id,
-            target_branch: r.target_branch,
+            target_branch: r.default_target_branch,
           })),
         };
       } catch (err) {
@@ -123,6 +141,7 @@ export async function getWorkspaceDefaults(
     }
   }
 
+  if (projectId) return null;
   // Priority 3: Globally most recent workspace
   const mostRecent = remoteWorkspaces
     .filter(
@@ -148,7 +167,7 @@ export async function getWorkspaceDefaults(
     return {
       preferredRepos: repos.map((r) => ({
         repo_id: r.id,
-        target_branch: r.target_branch,
+        target_branch: r.default_target_branch,
       })),
     };
   } catch (err) {

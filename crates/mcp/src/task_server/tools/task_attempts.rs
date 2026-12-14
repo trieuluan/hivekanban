@@ -17,7 +17,7 @@ struct McpWorkspaceRepoInput {
     #[schemars(description = "The repository ID")]
     repo_id: Uuid,
     #[schemars(
-        description = "Base branch for the worktree (defaults to 'main'; for sub-issues with base_from='auto', the server automatically upgrades default root branch to the parent issue's active workspace branch when available)."
+        description = "Base branch for the worktree (omit or leave blank for project then repository default; for sub-issues with base_from='auto', the server automatically upgrades default root branch to the parent issue's active workspace branch when available)."
     )]
     #[serde(default)]
     branch: String,
@@ -234,11 +234,7 @@ impl McpServer {
             .into_iter()
             .map(|r| WorkspaceRepoInput {
                 repo_id: r.repo_id,
-                target_branch: if r.branch.trim().is_empty() {
-                    "main".to_string()
-                } else {
-                    r.branch
-                },
+                target_branch: r.branch,
             })
             .collect();
 

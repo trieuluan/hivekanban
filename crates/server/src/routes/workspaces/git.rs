@@ -499,6 +499,7 @@ pub(crate) async fn preflight_merge_workspace(
     repo_id: Uuid,
 ) -> Result<MergeWorkspacePreflight, ApiError> {
     let pool = &deployment.db().pool;
+    super::origin::guard(pool, workspace.id).await?;
 
     validate_no_open_sub_issues_for_workspace(pool, workspace.id).await?;
 
@@ -779,6 +780,9 @@ pub(crate) async fn preflight_ship_issue(
     let git = deployment.git();
     validate_no_open_sub_issues_for_issue(pool, issue_id).await?;
     let lineage = super::lineage::load_issue_lineage(pool, issue_id).await?;
+    for node in &lineage {
+        super::origin::guard(pool, node.workspace_id).await?;
+    }
     if lineage.is_empty() {
         return Err(ApiError::BadRequest(
             "Issue has no active linked workspaces".into(),
@@ -1260,6 +1264,7 @@ pub async fn ship_workspace(
     Json(request): Json<ShipWorkspaceRequest>,
 ) -> Result<ResponseJson<ApiResponse<ShipWorkspaceResponse, GitOperationError>>, ApiError> {
     let pool = &deployment.db().pool;
+    super::origin::guard(pool, workspace.id).await?;
     let git = deployment.git();
     validate_no_open_sub_issues_for_workspace(pool, workspace.id).await?;
     let container_ref = deployment
@@ -1482,6 +1487,7 @@ pub(crate) async fn preflight_push_workspace(
     force: bool,
 ) -> Result<PushWorkspacePreflight, ApiError> {
     let pool = &deployment.db().pool;
+    super::origin::guard(pool, workspace.id).await?;
 
     let workspace_repo =
         WorkspaceRepo::find_by_workspace_and_repo_id(pool, workspace.id, request.repo_id)
@@ -1517,6 +1523,9 @@ pub(crate) async fn preflight_push_workspace(
             IssueWorkspace::find_issue_and_project_by_workspace(pool, workspace.id).await?
         {
             let lineage = super::lineage::load_issue_lineage(pool, issue_id).await?;
+            for node in &lineage {
+                super::origin::guard(pool, node.workspace_id).await?;
+            }
             lineage
                 .iter()
                 .find(|n| n.workspace_id == workspace.id)
@@ -1792,7 +1801,9 @@ pub async fn change_target_branch(
     let repo_id = payload.repo_id;
     let new_target_branch = payload.new_target_branch;
     let pool = &deployment.db().pool;
+    super::origin::guard(pool, workspace.id).await?;
 
+    super::origin::guard_retarget(pool, workspace.id, repo_id, &new_target_branch).await?;
     let repo = Repo::find_by_id(pool, repo_id)
         .await?
         .ok_or(RepoError::NotFound)?;
@@ -1851,6 +1862,7 @@ pub async fn rename_branch(
     }
 
     let pool = &deployment.db().pool;
+    super::origin::guard(pool, workspace.id).await?;
 
     let merges = Merge::find_by_workspace_id(pool, workspace.id).await?;
     let has_open_pr = merges.into_iter().any(|merge| {
@@ -1961,6 +1973,7 @@ pub async fn rebase_workspace(
     Json(payload): Json<RebaseWorkspaceRequest>,
 ) -> Result<ResponseJson<ApiResponse<(), GitOperationError>>, ApiError> {
     let pool = &deployment.db().pool;
+    super::origin::guard(pool, workspace.id).await?;
 
     let workspace_repo =
         WorkspaceRepo::find_by_workspace_and_repo_id(pool, workspace.id, payload.repo_id)
@@ -1978,6 +1991,7 @@ pub async fn rebase_workspace(
         .new_base_branch
         .unwrap_or_else(|| workspace_repo.target_branch.clone());
 
+    super::origin::guard_retarget(pool, workspace.id, payload.repo_id, &new_base_branch).await?;
     match deployment
         .git()
         .check_branch_exists(&repo.path, &new_base_branch)?

@@ -393,11 +393,13 @@ export function IssueWorkspaceCard({
               (parentLabel || workspace.targetBranch) && (
                 <Tooltip
                   content={
-                    (workspace.depth ?? 0) > 0
-                      ? `Kế thừa từ ${parentLabel ?? 'nhánh cha'} (${workspace.targetBranch ?? ''}). Khi Merge chuỗi sẽ gộp vào nhánh cha rồi về ${workspace.rootBranch ?? 'main'}.`
-                      : (workspace.childWorkspaceIds?.length ?? 0) > 0
-                        ? `Tách từ ${workspace.targetBranch ?? 'main'} — đang làm nền cho ${workspace.childWorkspaceIds?.length} workspace con.`
-                        : `Nhánh độc lập tách từ ${workspace.targetBranch ?? 'main'}.`
+                    workspace.targetBranch?.startsWith('hivedeck/verify/')
+                      ? 'Bản nghiệm thu đã ghim. Không merge hoặc push.'
+                      : (workspace.depth ?? 0) > 0
+                        ? `Kế thừa từ ${parentLabel ?? 'nhánh cha'} (${workspace.targetBranch ?? ''}). Khi Merge chuỗi sẽ gộp vào nhánh cha rồi về ${workspace.rootBranch ?? 'main'}.`
+                        : (workspace.childWorkspaceIds?.length ?? 0) > 0
+                          ? `Tách từ ${workspace.targetBranch ?? 'main'} — đang làm nền cho ${workspace.childWorkspaceIds?.length} workspace con.`
+                          : `Nhánh độc lập tách từ ${workspace.targetBranch ?? 'main'}.`
                   }
                   className="max-w-xs whitespace-pre-line border border-border"
                 >
@@ -409,7 +411,11 @@ export function IssueWorkspaceCard({
                         : 'border-border/70 bg-secondary/60 text-low'
                     )}
                   >
-                    ← {parentLabel ?? workspace.targetBranch}
+                    ←{' '}
+                    {workspace.targetBranch?.startsWith('hivedeck/verify/')
+                      ? 'Nghiệm thu · ' +
+                        workspace.targetBranch.split('/').pop()?.slice(0, 7)
+                      : (parentLabel ?? workspace.targetBranch)}
                   </span>
                 </Tooltip>
               )
