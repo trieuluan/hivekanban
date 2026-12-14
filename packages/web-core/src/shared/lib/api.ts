@@ -2084,6 +2084,16 @@ export interface WorkspaceLineageNode {
   relationKind: WorkspaceRelationKind;
   isLeafTip: boolean;
   childWorkspaceIds: string[];
+  parentIssueId?: string | null;
+  targetWorkspaceId?: string | null;
+  targetWorkspaceIssueId?: string | null;
+  targetWorkspaceIssueKey?: string | null;
+}
+
+export interface MergeReadySubIssuesResponse {
+  mergedIssueIds: string[];
+  mergedWorkspaceIds: string[];
+  failedAt: ShipFailure | null;
 }
 
 export interface ShipIssueWorkspacesRequest {
@@ -2143,6 +2153,19 @@ export const kanbanApi = {
       body: JSON.stringify(data),
     });
     return handleApiResponse<ShipIssueWorkspacesResponse>(response);
+  },
+  mergeReadySubIssues: async (
+    issueId: string,
+    data?: { approveOwner?: string }
+  ): Promise<MergeReadySubIssuesResponse> => {
+    const response = await makeRequest(
+      `/api/issues/${issueId}/merge-ready-sub-issues`,
+      {
+        method: 'POST',
+        body: JSON.stringify(data ?? {}),
+      }
+    );
+    return handleApiResponse<MergeReadySubIssuesResponse>(response);
   },
   getIssue: async (issueId: string): Promise<RemoteIssue> => {
     const response = await makeRequest(`/api/issues/${issueId}`);

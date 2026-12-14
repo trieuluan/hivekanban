@@ -141,4 +141,36 @@ describe('revision approval gating', () => {
     expect(revisionApprovalMatchesHead(approved, 'def456')).toBe(false);
     expect(revisionApprovalMatchesHead(approved, null)).toBe(false);
   });
+
+  it('calls batch merge-ready-sub-issues endpoint on parent issue', async () => {
+    const request = vi
+      .spyOn(transport, 'makeLocalApiRequest')
+      .mockImplementation(
+        async () =>
+          new Response(
+            JSON.stringify({
+              success: true,
+              data: {
+                mergedIssueIds: ['child-1'],
+                mergedWorkspaceIds: ['ws-child-1'],
+                failedAt: null,
+              },
+            }),
+            { status: 200 }
+          )
+      );
+    try {
+      const res = await kanbanApi.mergeReadySubIssues('issue-1');
+      expect(res.mergedIssueIds).toEqual(['child-1']);
+      expect(res.mergedWorkspaceIds).toEqual(['ws-child-1']);
+      expect(res.failedAt).toBeNull();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls[0]?.[0]).toBe(
+        '/api/issues/issue-1/merge-ready-sub-issues'
+      );
+      expect(request.mock.calls[0]?.[1]?.method).toBe('POST');
+    } finally {
+      request.mockRestore();
+    }
+  });
 });

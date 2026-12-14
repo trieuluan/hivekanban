@@ -14,7 +14,16 @@ pub struct ContainerQuery {
     pub container_ref: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SubIssueBaseMode {
+    #[default]
+    Auto,
+    Parent,
+    Root,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WorkspaceRepoInput {
     pub repo_id: Uuid,
     pub target_branch: String,
@@ -53,12 +62,20 @@ pub struct CreateAndStartWorkspaceRequest {
     #[serde(default)]
     #[ts(optional)]
     pub skills: Option<Vec<String>>,
+    /// Base-branch strategy when `linked_issue` is a sub-issue (`parent_issue_id` set).
+    /// Defaults to `auto` (branch off the parent issue's active workspace branch if unique).
+    #[serde(default)]
+    #[ts(optional)]
+    pub base_from: Option<SubIssueBaseMode>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS)]
 pub struct CreateAndStartWorkspaceResponse {
     pub workspace: Workspace,
     pub execution_process: ExecutionProcess,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resolved_repos: Option<Vec<WorkspaceRepoInput>>,
 }
 
 /// Spawn (or reuse) the singleton orchestrator: a repo-independent, headed

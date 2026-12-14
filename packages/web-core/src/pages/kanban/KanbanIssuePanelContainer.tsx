@@ -43,6 +43,7 @@ import {
 import { useActions } from '@/shared/hooks/useActions';
 import { useWorkspacesContext } from '@/shared/hooks/useWorkspacesContext';
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
+import { useProjectWorkspaceLineage } from '@/shared/hooks/useWorkspaceLineage';
 import { CommandBarDialog } from '@/shared/dialogs/command-bar/CommandBarDialog';
 import { getWorkspaceDefaults } from '@/shared/lib/workspaceDefaults';
 import {
@@ -308,13 +309,30 @@ export function KanbanIssuePanelContainer({
     return issues.find((i) => i.id === selectedKanbanIssueId) ?? null;
   }, [issues, selectedKanbanIssueId, kanbanCreateMode]);
 
+  const { data: issueLineage = [] } = useProjectWorkspaceLineage(projectId);
+
   // Find parent issue if current issue has one
   const parentIssue = useMemo(() => {
     if (!selectedIssue?.parent_issue_id) return null;
     const parent = issues.find((i) => i.id === selectedIssue.parent_issue_id);
     if (!parent) return null;
-    return { id: parent.id, simpleId: parent.simple_id };
-  }, [issues, selectedIssue]);
+    const activeChildNode = issueLineage.find(
+      (n) => n.issueId === selectedIssue.id
+    );
+    const targetsParentBranch = Boolean(
+      activeChildNode?.targetWorkspaceIssueId &&
+        activeChildNode.targetWorkspaceIssueId === parent.id
+    );
+    const baseBranchLabel = targetsParentBranch
+      ? parent.simple_id
+      : (activeChildNode?.targetBranch ?? null);
+    return {
+      id: parent.id,
+      simpleId: parent.simple_id,
+      baseBranchLabel,
+      targetsParentBranch,
+    };
+  }, [issues, selectedIssue, issueLineage]);
 
   // Handler for clicking on parent issue - navigate to that issue
   const handleParentIssueClick = useCallback(() => {
@@ -1074,11 +1092,12 @@ export function KanbanIssuePanelContainer({
             finalDescription
           );
 
-          // Get defaults from most recent workspace
+          // Get defaults from parent issue or most recent workspace
           const defaults = await getWorkspaceDefaults(
             workspaces,
             localWorkspaceIds,
-            projectId
+            projectId,
+            syncedIssue.parent_issue_id
           );
 
           const createState = buildWorkspaceCreateInitialState({

@@ -1,6 +1,6 @@
 use db::models::requests::{
     CreateAndStartWorkspaceRequest, CreateAndStartWorkspaceResponse, LinkedIssueInfo,
-    WorkspaceRepoInput,
+    SubIssueBaseMode, WorkspaceRepoInput,
 };
 use executors::profile::ExecutorConfig;
 use rmcp::{
@@ -17,8 +17,9 @@ struct McpWorkspaceRepoInput {
     #[schemars(description = "The repository ID")]
     repo_id: Uuid,
     #[schemars(
-        description = "Base branch for the worktree — MUST be an existing branch in the repo (e.g. 'main'). If it does not exist, the server falls back to the repo's default branch, then 'main'/'master'. Prefer 'main' unless you have confirmed another branch exists."
+        description = "Base branch for the worktree (defaults to 'main'; for sub-issues with base_from='auto', the server automatically upgrades default root branch to the parent issue's active workspace branch when available)."
     )]
+    #[serde(default)]
     branch: String,
 }
 
@@ -70,6 +71,11 @@ struct StartWorkspaceRequest {
     )]
     #[serde(default)]
     plan_first: Option<bool>,
+    #[schemars(
+        description = "Base-branch strategy when `issue_id` is a sub-issue (`parent_issue_id` set): 'auto' (default — automatically branches from parent issue's active workspace branch if one exists, else repo default branch), 'parent' (require parent's active workspace branch), or 'root' (branch independently from repo's main/default branch)."
+    )]
+    #[serde(default)]
+    base_from: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -86,6 +92,11 @@ struct StartWorkspaceResponse {
         description = "Execution ID of the first (kickoff) execution started by this call — pass to get_execution / list_pending_approvals to monitor it."
     )]
     execution_id: String,
+    #[schemars(
+        description = "Target branches resolved for each attached repository (shows parent workspace branch when auto-stacked)."
+    )]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    resolved_target_branches: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -157,6 +168,7 @@ impl McpServer {
             mcp_servers,
             skills,
             plan_first,
+            base_from,
         }): Parameters<StartWorkspaceRequest>,
     ) -> Result<CallToolResult, ErrorData> {
         if repositories.is_empty() {
@@ -198,11 +210,35 @@ impl McpServer {
             }
         });
 
+        let base_from_mode = match base_from
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            None | Some("auto") => Some(SubIssueBaseMode::Auto),
+            Some("parent") => Some(SubIssueBaseMode::Parent),
+            Some("root") => Some(SubIssueBaseMode::Root),
+            Some(other) => {
+                return Self::err(
+                    format!(
+                        "Unknown base_from '{other}'. Allowed values: ['auto', 'parent', 'root']."
+                    ),
+                    None::<String>,
+                );
+            }
+        };
+
         let workspace_repos: Vec<WorkspaceRepoInput> = repositories
             .into_iter()
             .map(|r| WorkspaceRepoInput {
                 repo_id: r.repo_id,
-                target_branch: r.branch,
+                target_branch: if r.branch.trim().is_empty() {
+                    "main".to_string()
+                } else {
+                    r.branch
+                },
             })
             .collect();
 
@@ -350,6 +386,7 @@ impl McpServer {
             kind: None,
             mcp_servers,
             skills,
+            base_from: base_from_mode,
         };
 
         let create_and_start_url = self.url("/api/workspaces/start");
@@ -374,6 +411,13 @@ impl McpServer {
             return Ok(Self::tool_error(e));
         }
 
+        let resolved_target_branches = create_and_start_response
+            .resolved_repos
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.target_branch)
+            .collect();
+
         let response = StartWorkspaceResponse {
             executor: base_executor.to_string(),
             variant: selected_variant,
@@ -384,6 +428,7 @@ impl McpServer {
                 .session_id
                 .to_string(),
             execution_id: create_and_start_response.execution_process.id.to_string(),
+            resolved_target_branches,
         };
 
         McpServer::success(&response)

@@ -5,6 +5,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use db::models::{merge::Merge, workspace_repo::WorkspaceRepo};
 use deployment::Deployment;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
@@ -35,6 +36,14 @@ pub struct WorkspaceLineageNode {
     pub relation_kind: WorkspaceRelationKind,
     pub is_leaf_tip: bool,
     pub child_workspace_ids: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_issue_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_workspace_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_workspace_issue_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_workspace_issue_key: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -249,6 +258,10 @@ pub fn compute_issue_lineage(
             relation_kind,
             is_leaf_tip: children.is_empty(),
             child_workspace_ids: children.clone(),
+            parent_issue_id: None,
+            target_workspace_id: None,
+            target_workspace_issue_id: None,
+            target_workspace_issue_key: None,
         });
 
         for cid in children {
@@ -281,6 +294,166 @@ pub fn compute_issue_lineage(
     out
 }
 
+async fn enrich_cross_issue_targets(
+    pool: &SqlitePool,
+    nodes: &mut [WorkspaceLineageNode],
+    project_id: Option<Uuid>,
+) -> Result<(), ApiError> {
+    if nodes.is_empty() {
+        return Ok(());
+    }
+
+    let project_id = match project_id {
+        Some(pid) => pid,
+        None => {
+            let Some(pid) =
+                sqlx::query_scalar::<_, Uuid>("SELECT project_id FROM issues WHERE id = ?")
+                    .bind(nodes[0].issue_id)
+                    .fetch_optional(pool)
+                    .await?
+            else {
+                return Ok(());
+            };
+            pid
+        }
+    };
+
+    let issue_parents: Vec<(Uuid, Option<Uuid>)> =
+        sqlx::query_as("SELECT id, parent_issue_id FROM issues WHERE project_id = ?")
+            .bind(project_id)
+            .fetch_all(pool)
+            .await?;
+    let parent_by_issue: HashMap<Uuid, Option<Uuid>> = issue_parents.into_iter().collect();
+
+    let active_ws_rows: Vec<(Uuid, Uuid, String, String)> = sqlx::query_as(
+        r#"SELECT w.id, iw.issue_id, i.simple_id, w.branch
+           FROM workspaces w
+           JOIN issue_workspaces iw ON iw.workspace_id = w.id
+           JOIN issues i ON i.id = iw.issue_id
+           WHERE i.project_id = ? AND w.archived = 0
+           ORDER BY w.created_at DESC"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut owner_by_branch: HashMap<String, (Uuid, Uuid, String)> = HashMap::new();
+    for (ws_id, iss_id, simple_id, branch) in active_ws_rows {
+        if !db::models::repo::is_direct_branch(&branch) {
+            owner_by_branch
+                .entry(branch)
+                .or_insert((ws_id, iss_id, simple_id));
+        }
+    }
+
+    for node in nodes.iter_mut() {
+        node.parent_issue_id = parent_by_issue.get(&node.issue_id).copied().flatten();
+        if let Some(tb) = node.target_branch.as_deref()
+            && !db::models::repo::is_direct_branch(tb)
+            && let Some((target_ws_id, target_issue_id, target_issue_key)) = owner_by_branch.get(tb)
+            && *target_ws_id != node.workspace_id
+        {
+            node.target_workspace_id = Some(*target_ws_id);
+            node.target_workspace_issue_id = Some(*target_issue_id);
+            node.target_workspace_issue_key = Some(target_issue_key.clone());
+        }
+    }
+
+    Ok(())
+}
+
+/// Resolves whether `target_branch` belongs to an active workspace in `project_id`.
+pub async fn resolve_target_workspace_owner(
+    pool: &SqlitePool,
+    project_id: Uuid,
+    exclude_workspace_id: Option<Uuid>,
+    target_branch: &str,
+) -> Result<Option<(Uuid, Uuid, String)>, ApiError> {
+    if db::models::repo::is_direct_branch(target_branch) || target_branch.trim().is_empty() {
+        return Ok(None);
+    }
+    let row: Option<(Uuid, Uuid, String)> = sqlx::query_as(
+        r#"SELECT w.id, iw.issue_id, i.simple_id
+           FROM workspaces w
+           JOIN issue_workspaces iw ON iw.workspace_id = w.id
+           JOIN issues i ON i.id = iw.issue_id
+           WHERE i.project_id = ?
+             AND w.archived = 0
+             AND w.branch = ?
+             AND (? IS NULL OR w.id != ?)
+           ORDER BY w.created_at DESC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(target_branch)
+    .bind(exclude_workspace_id)
+    .bind(exclude_workspace_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParentRepoTipResolution {
+    Unique { workspace_id: Uuid, branch: String },
+    None,
+    Ambiguous(Vec<String>),
+}
+
+/// Finds unmerged active leaf-tip workspace branches on `parent_issue_id`, keyed by `repo_id`.
+pub async fn resolve_parent_issue_repo_tips(
+    pool: &SqlitePool,
+    parent_issue_id: Uuid,
+) -> Result<HashMap<Uuid, ParentRepoTipResolution>, ApiError> {
+    let nodes = load_issue_lineage(pool, parent_issue_id).await?;
+    let mut branches_by_repo: HashMap<Uuid, Vec<(Uuid, String)>> = HashMap::new();
+
+    for node in nodes {
+        if !node.is_leaf_tip || db::models::repo::is_direct_branch(&node.branch) {
+            continue;
+        }
+        let ws_repos = WorkspaceRepo::find_by_workspace_id(pool, node.workspace_id).await?;
+        for wr in ws_repos {
+            if db::models::repo::is_direct_branch(&wr.target_branch) {
+                continue;
+            }
+            let merges =
+                Merge::find_by_workspace_and_repo_id(pool, node.workspace_id, wr.repo_id).await?;
+            let root_target = node.root_branch.as_deref().unwrap_or(&wr.target_branch);
+            let already_merged_to_root = merges.iter().any(|m| {
+                matches!(m, Merge::Direct(dm) if dm.target_branch_name == root_target || dm.target_branch_name == wr.target_branch)
+            });
+            if already_merged_to_root {
+                continue;
+            }
+            branches_by_repo
+                .entry(wr.repo_id)
+                .or_default()
+                .push((node.workspace_id, node.branch.clone()));
+        }
+    }
+
+    let mut out = HashMap::new();
+    for (repo_id, list) in branches_by_repo {
+        let resolution = match list.len() {
+            0 => ParentRepoTipResolution::None,
+            1 => {
+                let (workspace_id, branch) = list.into_iter().next().unwrap();
+                ParentRepoTipResolution::Unique {
+                    workspace_id,
+                    branch,
+                }
+            }
+            _ => ParentRepoTipResolution::Ambiguous(
+                list.into_iter().map(|(_, branch)| branch).collect(),
+            ),
+        };
+        out.insert(repo_id, resolution);
+    }
+
+    Ok(out)
+}
+
 pub async fn load_issue_lineage(
     pool: &SqlitePool,
     issue_id: Uuid,
@@ -303,7 +476,9 @@ pub async fn load_issue_lineage(
     .await?;
 
     let inputs: Vec<LineageInput> = rows.into_iter().map(Into::into).collect();
-    Ok(compute_issue_lineage(&inputs, git_is_ancestor))
+    let mut nodes = compute_issue_lineage(&inputs, git_is_ancestor);
+    enrich_cross_issue_targets(pool, &mut nodes, None).await?;
+    Ok(nodes)
 }
 
 pub async fn load_project_lineage(
@@ -337,6 +512,7 @@ pub async fn load_project_lineage(
     for (_, inputs) in by_issue {
         all_nodes.extend(compute_issue_lineage(&inputs, git_is_ancestor));
     }
+    enrich_cross_issue_targets(pool, &mut all_nodes, Some(project_id)).await?;
     Ok(all_nodes)
 }
 

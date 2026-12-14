@@ -141,6 +141,12 @@ export type KanbanCardContentProps<TTag extends KanbanTag = KanbanTag> = {
    *  badge renders on the card; expanding reveals the children inline
    *  (rendered by the container). */
   subIssueCount?: number;
+  /** Optional live progress & running summary for sub-issues on this card. */
+  subIssueSummary?: {
+    doneCount: number;
+    runningCount: number;
+    reviewCount: number;
+  } | null;
   /** Whether this card's sub-issues are currently expanded. */
   isSubIssuesExpanded?: boolean;
   /** Toggle the inline sub-issue expansion for this card. */
@@ -183,6 +189,7 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
   relationships = [],
   isSubIssue,
   subIssueCount,
+  subIssueSummary,
   isSubIssuesExpanded,
   onToggleSubIssues,
   onOpenSubBoard,
@@ -531,8 +538,29 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
                   weight="bold"
                 />
                 <span className="text-sm font-medium">
-                  {t('kanban.subIssuesCount', { count: subIssueCount })}
+                  {subIssueSummary
+                    ? `${subIssueSummary.doneCount}/${subIssueCount} issue con`
+                    : t('kanban.subIssuesCount', { count: subIssueCount })}
                 </span>
+                {subIssueSummary && subIssueSummary.runningCount > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                    <span className="size-1.5 rounded-full bg-sky-400 animate-pulse" />
+                    {subIssueSummary.runningCount} chạy
+                  </span>
+                )}
+                {subIssueSummary &&
+                  subIssueSummary.runningCount === 0 &&
+                  subIssueSummary.reviewCount > 0 && (
+                    <span className="inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                      {subIssueSummary.reviewCount} review
+                    </span>
+                  )}
+                {subIssueSummary &&
+                  subIssueSummary.doneCount === subIssueCount && (
+                    <span className="text-[10px] font-semibold text-emerald-400">
+                      ✓
+                    </span>
+                  )}
               </button>
             )}
             {onOpenSubBoard && (

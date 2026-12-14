@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     Json,
@@ -14,7 +14,7 @@ use db::models::{
     requests::{
         CloseOrchestratorResponse, CreateAndStartWorkspaceRequest, CreateAndStartWorkspaceResponse,
         CreateWorkspaceApiRequest, OrchestratorStatus, SpawnOrchestratorRequest,
-        SpawnOrchestratorResponse, WorkspaceRepoInput,
+        SpawnOrchestratorResponse, SubIssueBaseMode, WorkspaceRepoInput,
     },
     scratch::{DraftWorkspaceRepo, Scratch, ScratchPayload, ScratchType},
     session::Session,
@@ -108,13 +108,118 @@ fn normalize_prompt(prompt: &str) -> Option<String> {
     }
 }
 
+const PARENT_BRANCH_CONTEXT_MARKER: &str = "<!-- vk:parent-branch-context -->";
+
+fn is_default_root_branch_name(
+    branch: &str,
+    repo_default: Option<&str>,
+    scratch_default: Option<&str>,
+) -> bool {
+    let trimmed = branch.trim();
+    trimmed.is_empty()
+        || trimmed == "main"
+        || trimmed == "master"
+        || repo_default.is_some_and(|d| d.trim() == trimmed)
+        || scratch_default.is_some_and(|d| d.trim() == trimmed)
+}
+
+fn prepend_parent_branch_context(prompt: &mut String, parent_key: &str, parent_branch: &str) {
+    if prompt.contains(PARENT_BRANCH_CONTEXT_MARKER) {
+        return;
+    }
+    let block = format!(
+        "{PARENT_BRANCH_CONTEXT_MARKER}\n\
+         Lưu ý ngữ cảnh nhánh cha: Workspace này được tách trực tiếp từ nhánh workspace của thẻ cha {parent_key} (`{parent_branch}`). \
+         Các thay đổi hiện có của thẻ cha đã nằm sẵn trong worktree của bạn — hãy giữ nguyên phần việc của thẻ cha và chỉ tập trung giải quyết đúng phạm vi của thẻ con này.\n\
+         <!-- vk:parent-branch-context:end -->"
+    );
+    if prompt.trim().is_empty() {
+        *prompt = block;
+    } else {
+        *prompt = format!("{block}\n\n{prompt}");
+    }
+}
+
+fn apply_sub_issue_base_resolution(
+    repos: &mut [WorkspaceRepoInput],
+    sibling_repos: &mut [WorkspaceRepoInput],
+    base_mode: SubIssueBaseMode,
+    parent_key: &str,
+    parent_tips: &HashMap<Uuid, super::lineage::ParentRepoTipResolution>,
+    repo_defaults: &HashMap<Uuid, Option<String>>,
+    scratch_defaults: &HashMap<Uuid, String>,
+) -> Result<Option<String>, ApiError> {
+    let mut matched_parent_branch: Option<String> = None;
+    let caller_len = repos.len();
+
+    for (idx, repo_input) in repos.iter_mut().chain(sibling_repos.iter_mut()).enumerate() {
+        let is_caller_repo = idx < caller_len;
+        if db::models::repo::is_direct_branch(&repo_input.target_branch) {
+            continue;
+        }
+        let tip = parent_tips.get(&repo_input.repo_id);
+        match base_mode {
+            SubIssueBaseMode::Root => {}
+            SubIssueBaseMode::Parent => {
+                if !is_caller_repo {
+                    if let Some(super::lineage::ParentRepoTipResolution::Unique {
+                        branch, ..
+                    }) = tip
+                    {
+                        repo_input.target_branch = branch.clone();
+                        matched_parent_branch.get_or_insert_with(|| branch.clone());
+                    }
+                    continue;
+                }
+                match tip {
+                    Some(super::lineage::ParentRepoTipResolution::Unique { branch, .. }) => {
+                        repo_input.target_branch = branch.clone();
+                        matched_parent_branch.get_or_insert_with(|| branch.clone());
+                    }
+                    Some(super::lineage::ParentRepoTipResolution::Ambiguous(branches)) => {
+                        return Err(ApiError::BadRequest(format!(
+                            "Thẻ cha {parent_key} đang có nhiều nhánh workspace ({}); hãy chỉ định rõ target_branch.",
+                            branches.join(", ")
+                        )));
+                    }
+                    Some(super::lineage::ParentRepoTipResolution::None) | None => {
+                        return Err(ApiError::BadRequest(format!(
+                            "Thẻ cha {parent_key} chưa có workspace branch đang hoạt động để kế thừa."
+                        )));
+                    }
+                }
+            }
+            SubIssueBaseMode::Auto => {
+                if let Some(super::lineage::ParentRepoTipResolution::Unique { branch, .. }) = tip {
+                    if repo_input.target_branch.trim() == branch.trim() {
+                        matched_parent_branch.get_or_insert_with(|| branch.clone());
+                    } else if is_default_root_branch_name(
+                        &repo_input.target_branch,
+                        repo_defaults
+                            .get(&repo_input.repo_id)
+                            .and_then(|d| d.as_deref()),
+                        scratch_defaults
+                            .get(&repo_input.repo_id)
+                            .map(|s| s.as_str()),
+                    ) {
+                        repo_input.target_branch = branch.clone();
+                        matched_parent_branch.get_or_insert_with(|| branch.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(matched_parent_branch)
+}
+
 pub async fn create_and_start_workspace(
     State(deployment): State<DeploymentImpl>,
     Json(payload): Json<CreateAndStartWorkspaceRequest>,
 ) -> Result<ResponseJson<ApiResponse<CreateAndStartWorkspaceResponse>>, ApiError> {
     let CreateAndStartWorkspaceRequest {
         name,
-        repos,
+        mut repos,
         linked_issue,
         mut executor_config,
         prompt,
@@ -122,6 +227,7 @@ pub async fn create_and_start_workspace(
         kind,
         mut mcp_servers,
         mut skills,
+        base_from,
     } = payload;
 
     let mut workspace_prompt = normalize_prompt(&prompt).ok_or_else(|| {
@@ -136,14 +242,9 @@ pub async fn create_and_start_workspace(
         ));
     }
 
-    let mut managed_workspace = deployment
-        .workspace_manager()
-        .load_managed_workspace(create_workspace_record(&deployment, name, kind).await?)
-        .await?;
-
     let pool = &deployment.db().pool;
 
-    // Resolve the linked issue once (read-only). Feeds Fix 1 (link) and Fix 2 (repo union).
+    // Resolve the linked issue once (read-only). Feeds link, repo union, and sub-issue base resolution.
     let linked_local_issue = match &linked_issue {
         Some(li) => match Issue::find_by_id(pool, li.issue_id).await? {
             Some(issue) => Some(issue),
@@ -165,7 +266,8 @@ pub async fn create_and_start_workspace(
     // UI starts. Applies to every linked-issue workspace; the union is deduped by
     // `repo_id` (caller entries win), so it's a no-op when the caller already
     // sent the full set. Scratch read/parse failures degrade to no expansion.
-    let sibling_repos: Vec<WorkspaceRepoInput> = match &linked_local_issue {
+    let mut project_scratch_defaults: HashMap<Uuid, String> = HashMap::new();
+    let mut sibling_repos: Vec<WorkspaceRepoInput> = match &linked_local_issue {
         Some(issue) => {
             match Scratch::find_by_id(pool, issue.project_id, &ScratchType::ProjectRepoDefaults)
                 .await
@@ -174,6 +276,11 @@ pub async fn create_and_start_workspace(
                     payload: ScratchPayload::ProjectRepoDefaults(defaults),
                     ..
                 })) => {
+                    for d in &defaults.repos {
+                        project_scratch_defaults
+                            .entry(d.repo_id)
+                            .or_insert_with(|| d.target_branch.clone());
+                    }
                     let default_ids: Vec<Uuid> = defaults.repos.iter().map(|r| r.repo_id).collect();
                     let existing_repo_ids: HashSet<Uuid> = Repo::find_by_ids(pool, &default_ids)
                         .await?
@@ -196,11 +303,55 @@ pub async fn create_and_start_workspace(
         None => Vec::new(),
     };
 
+    // Auto-base sub-issue workspaces onto their parent issue's active branch when appropriate.
+    if kind != Some(WorkspaceKind::Orchestrator)
+        && let Some(issue) = &linked_local_issue
+        && let Some(parent_id) = issue.parent_issue_id
+        && let Some(parent_issue) = Issue::find_by_id(pool, parent_id).await?
+    {
+        let base_mode = base_from.unwrap_or_default();
+        let all_ids: Vec<Uuid> = repos
+            .iter()
+            .chain(sibling_repos.iter())
+            .map(|r| r.repo_id)
+            .collect();
+        let repo_defaults: HashMap<Uuid, Option<String>> = Repo::find_by_ids(pool, &all_ids)
+            .await?
+            .into_iter()
+            .map(|r| (r.id, r.default_target_branch))
+            .collect();
+        let parent_tips = super::lineage::resolve_parent_issue_repo_tips(pool, parent_id).await?;
+        if let Some(parent_branch) = apply_sub_issue_base_resolution(
+            &mut repos,
+            &mut sibling_repos,
+            base_mode,
+            &parent_issue.simple_id,
+            &parent_tips,
+            &repo_defaults,
+            &project_scratch_defaults,
+        )? {
+            prepend_parent_branch_context(
+                &mut workspace_prompt,
+                &parent_issue.simple_id,
+                &parent_branch,
+            );
+        }
+    }
+
+    let mut managed_workspace = deployment
+        .workspace_manager()
+        .load_managed_workspace(create_workspace_record(&deployment, name, kind).await?)
+        .await?;
+
+    let mut resolved_repos: Vec<WorkspaceRepoInput> =
+        Vec::with_capacity(repos.len() + sibling_repos.len());
+
     for repo in &repos {
         managed_workspace
             .add_repository(repo, deployment.git())
             .await
             .map_err(ApiError::from)?;
+        resolved_repos.push(repo.clone());
     }
 
     for repo in &sibling_repos {
@@ -208,7 +359,9 @@ pub async fn create_and_start_workspace(
             .add_repository(repo, deployment.git())
             .await
         {
-            Ok(()) => {}
+            Ok(()) => {
+                resolved_repos.push(repo.clone());
+            }
             Err(WorkspaceError::BranchNotFound { repo_name, branch }) => {
                 tracing::warn!(
                     "skipping project sibling repo {} (branch '{}' not found): expanding project scope best-effort",
@@ -339,6 +492,7 @@ pub async fn create_and_start_workspace(
         CreateAndStartWorkspaceResponse {
             workspace,
             execution_process,
+            resolved_repos: Some(resolved_repos),
         },
     )))
 }
@@ -1165,16 +1319,20 @@ mod tests {
 
 #[cfg(test)]
 mod captain_executor_tests {
+    use std::collections::HashMap;
+
     use super::{
-        CaptainExecutorStatus, apply_card_directive_variant_fallback, apply_plan_first_to_kickoff,
-        apply_plan_first_to_kickoff_with_profiles, build_captain_executors,
+        CaptainExecutorStatus, PARENT_BRANCH_CONTEXT_MARKER, apply_card_directive_variant_fallback,
+        apply_plan_first_to_kickoff, apply_plan_first_to_kickoff_with_profiles,
+        apply_sub_issue_base_resolution, build_captain_executors,
         normalize_kickoff_executor_and_prompt, orchestrator_executor_config,
-        resolve_captain_executor,
+        prepend_parent_branch_context, resolve_captain_executor,
     };
     use crate::error::ApiError;
-    use db::models::requests::SpawnOrchestratorRequest;
+    use db::models::requests::{SpawnOrchestratorRequest, SubIssueBaseMode, WorkspaceRepoInput};
     use executors::profile::{ExecutorConfig, ExecutorConfigs, ExecutorProfileId};
     use executors::{executors::BaseCodingAgent, model_selector::PermissionPolicy};
+    use uuid::Uuid;
 
     #[test]
     fn resolve_captain_executor_accepts_supported_and_defaults_to_claude_headed() {
@@ -1540,5 +1698,89 @@ mod captain_executor_tests {
         normalize_kickoff_executor_and_prompt(&mut codex_fast, &mut prompt6, None, None, &profiles);
         assert_eq!(codex_fast.variant, None);
         assert_eq!(codex_fast.permission_policy, Some(PermissionPolicy::Auto));
+    }
+
+    #[test]
+    fn sub_issue_base_resolution_supports_auto_parent_and_root() {
+        let repo_id = Uuid::new_v4();
+        let mut tips = HashMap::new();
+        tips.insert(
+            repo_id,
+            super::super::lineage::ParentRepoTipResolution::Unique {
+                workspace_id: Uuid::new_v4(),
+                branch: "vk/parent-128".to_string(),
+            },
+        );
+        let mut repo_defaults = HashMap::new();
+        repo_defaults.insert(repo_id, Some("main".to_string()));
+        let scratch_defaults = HashMap::new();
+
+        // Auto rewrites default 'main' to parent branch
+        let mut repos_auto = vec![WorkspaceRepoInput {
+            repo_id,
+            target_branch: "main".to_string(),
+        }];
+        let mut siblings_auto = Vec::new();
+        let matched = apply_sub_issue_base_resolution(
+            &mut repos_auto,
+            &mut siblings_auto,
+            SubIssueBaseMode::Auto,
+            "BOTT-128",
+            &tips,
+            &repo_defaults,
+            &scratch_defaults,
+        )
+        .unwrap();
+        assert_eq!(repos_auto[0].target_branch, "vk/parent-128");
+        assert_eq!(matched.as_deref(), Some("vk/parent-128"));
+
+        // Root preserves 'main'
+        let mut repos_root = vec![WorkspaceRepoInput {
+            repo_id,
+            target_branch: "main".to_string(),
+        }];
+        let mut siblings_root = Vec::new();
+        let matched_root = apply_sub_issue_base_resolution(
+            &mut repos_root,
+            &mut siblings_root,
+            SubIssueBaseMode::Root,
+            "BOTT-128",
+            &tips,
+            &repo_defaults,
+            &scratch_defaults,
+        )
+        .unwrap();
+        assert_eq!(repos_root[0].target_branch, "main");
+        assert_eq!(matched_root, None);
+
+        // Parent errors when parent has no active workspace tip
+        let empty_tips = HashMap::new();
+        let mut repos_parent = vec![WorkspaceRepoInput {
+            repo_id,
+            target_branch: "main".to_string(),
+        }];
+        let mut siblings_parent = Vec::new();
+        assert!(
+            apply_sub_issue_base_resolution(
+                &mut repos_parent,
+                &mut siblings_parent,
+                SubIssueBaseMode::Parent,
+                "BOTT-128",
+                &empty_tips,
+                &repo_defaults,
+                &scratch_defaults,
+            )
+            .is_err()
+        );
+
+        let mut prompt = "Fix Gate 2".to_string();
+        prepend_parent_branch_context(&mut prompt, "BOTT-128", "vk/parent-128");
+        assert!(prompt.contains(PARENT_BRANCH_CONTEXT_MARKER));
+        assert!(prompt.contains("BOTT-128"));
+        assert!(prompt.contains("vk/parent-128"));
+        // Idempotent
+        let once = prompt.clone();
+        prepend_parent_branch_context(&mut prompt, "BOTT-128", "vk/parent-128");
+        assert_eq!(prompt, once);
     }
 }

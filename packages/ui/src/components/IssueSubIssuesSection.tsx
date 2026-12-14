@@ -4,7 +4,7 @@ import {
   CollapsibleSectionHeader,
   type SectionAction,
 } from './CollapsibleSectionHeader';
-import { SubIssueRow } from './SubIssueRow';
+import { SubIssueRow, type SubIssueWorkspaceInfo } from './SubIssueRow';
 import type { PriorityLevel } from './PriorityIcon';
 
 export interface SubIssueData {
@@ -16,12 +16,14 @@ export interface SubIssueData {
   statusName?: string;
   createdAt: string;
   parentIssueSortOrder: number | null;
+  workspaceInfo?: SubIssueWorkspaceInfo | null;
 }
 
 export interface IssueSubIssuesSectionProps {
   parentIssueId: string;
   subIssues: SubIssueData[];
   onSubIssueClick: (issueId: string) => void;
+  onSubIssueOpenWorkspace?: (workspaceId: string) => void;
   onSubIssueMarkIndependent?: (subIssueId: string) => void;
   onSubIssueDelete?: (subIssueId: string) => void;
   onSubIssuePriorityClick?: (subIssueId: string) => void;
@@ -34,6 +36,7 @@ export function IssueSubIssuesSection({
   parentIssueId,
   subIssues,
   onSubIssueClick,
+  onSubIssueOpenWorkspace,
   onSubIssueMarkIndependent,
   onSubIssueDelete,
   onSubIssuePriorityClick,
@@ -56,7 +59,11 @@ export function IssueSubIssuesSection({
           <div
             ref={provided.innerRef}
             {...provided.droppableProps}
-            className={isEmpty ? 'px-base py-1 flex flex-col relative' : 'p-base flex flex-col relative'}
+            className={
+              isEmpty
+                ? 'px-base py-1 flex flex-col relative'
+                : 'p-base flex flex-col relative'
+            }
           >
             {isReordering && (
               <div className="absolute inset-0 bg-background/50 flex items-center justify-center z-10">
@@ -83,7 +90,19 @@ export function IssueSubIssuesSection({
                   statusColor={subIssue.statusColor}
                   statusName={subIssue.statusName}
                   createdAt={subIssue.createdAt}
+                  workspaceInfo={subIssue.workspaceInfo}
                   onClick={() => onSubIssueClick(subIssue.id)}
+                  onOpenWorkspaceClick={
+                    onSubIssueOpenWorkspace &&
+                    subIssue.workspaceInfo?.workspaceId
+                      ? (e) => {
+                          e.stopPropagation();
+                          onSubIssueOpenWorkspace(
+                            subIssue.workspaceInfo!.workspaceId
+                          );
+                        }
+                      : undefined
+                  }
                   onMarkIndependentClick={
                     onSubIssueMarkIndependent
                       ? (e) => {

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -10,9 +10,11 @@ use axum::{
     routing::{get, post},
 };
 use db::models::{
+    execution_process::ExecutionProcess,
     issue::Issue as DbIssue,
     issue_workspace::IssueWorkspace,
     merge::{Merge, MergeStatus, PrMerge, PullRequestInfo},
+    project_status::ProjectStatus as DbProjectStatus,
     repo::{Repo, RepoError},
     workspace::Workspace,
     workspace_repo::WorkspaceRepo,
@@ -325,6 +327,165 @@ fn revision_approval_matches(
     scope == Some("revision") && revision.is_some() && revision == head_oid
 }
 
+pub(crate) async fn validate_no_open_sub_issues_for_issue(
+    pool: &sqlx::SqlitePool,
+    issue_id: Uuid,
+) -> Result<(), ApiError> {
+    let Some(issue) = DbIssue::find_by_id(pool, issue_id).await? else {
+        return Ok(());
+    };
+    let rows: Vec<(String, String, bool)> = sqlx::query_as(
+        "SELECT i.simple_id, ps.name, ps.is_terminal
+         FROM issues i
+         JOIN project_statuses ps ON ps.id = i.status_id
+         WHERE i.parent_issue_id = ?
+         ORDER BY i.issue_number ASC",
+    )
+    .bind(issue_id)
+    .fetch_all(pool)
+    .await?;
+
+    let open: Vec<String> = rows
+        .into_iter()
+        .filter(|(_, status_name, is_terminal)| {
+            !services::services::project_config::is_finished_status(status_name, *is_terminal)
+        })
+        .map(|(simple_id, status_name, _)| format!("{simple_id} ({status_name})"))
+        .collect();
+
+    if open.is_empty() {
+        return Ok(());
+    }
+
+    Err(ApiError::BadRequest(format!(
+        "Không thể merge/ship {} khi vẫn còn issue con chưa hoàn tất: {}. Hãy hoàn tất, gộp hoặc huỷ các issue con trước.",
+        issue.simple_id,
+        open.join(", ")
+    )))
+}
+
+async fn validate_no_open_sub_issues_for_workspace(
+    pool: &sqlx::SqlitePool,
+    workspace_id: Uuid,
+) -> Result<(), ApiError> {
+    if let Some((issue_id, _)) =
+        IssueWorkspace::find_issue_and_project_by_workspace(pool, workspace_id).await?
+    {
+        validate_no_open_sub_issues_for_issue(pool, issue_id).await?;
+    }
+    Ok(())
+}
+
+async fn find_active_workspace_owner_for_branch(
+    pool: &sqlx::SqlitePool,
+    exclude_workspace_id: Uuid,
+    repo_id: Uuid,
+    branch_name: &str,
+) -> Result<Option<(Workspace, String)>, ApiError> {
+    if db::models::repo::is_direct_branch(branch_name) || branch_name.trim().is_empty() {
+        return Ok(None);
+    }
+    let Some(target_ws) = sqlx::query_as::<_, Workspace>(
+        r#"SELECT w.*
+           FROM workspaces w
+           JOIN workspace_repos wr ON wr.workspace_id = w.id
+           WHERE w.archived = 0
+             AND w.id != ?1
+             AND wr.repo_id = ?2
+             AND w.branch = ?3
+           ORDER BY w.created_at DESC
+           LIMIT 1"#,
+    )
+    .bind(exclude_workspace_id)
+    .bind(repo_id)
+    .bind(branch_name)
+    .fetch_optional(pool)
+    .await?
+    else {
+        return Ok(None);
+    };
+
+    let issue_key: Option<String> = sqlx::query_scalar(
+        "SELECT i.simple_id
+         FROM issue_workspaces iw
+         JOIN issues i ON i.id = iw.issue_id
+         WHERE iw.workspace_id = ?
+         LIMIT 1",
+    )
+    .bind(target_ws.id)
+    .fetch_optional(pool)
+    .await?;
+
+    let label = issue_key.unwrap_or_else(|| {
+        target_ws
+            .name
+            .clone()
+            .unwrap_or_else(|| target_ws.branch.clone())
+    });
+    Ok(Some((target_ws, label)))
+}
+
+async fn validate_target_workspace_ready_for_merge(
+    deployment: &DeploymentImpl,
+    current_workspace_id: Uuid,
+    repo: &Repo,
+    target_branch: &str,
+) -> Result<(), ApiError> {
+    let pool = &deployment.db().pool;
+    let Some((target_ws, label)) =
+        find_active_workspace_owner_for_branch(pool, current_workspace_id, repo.id, target_branch)
+            .await?
+    else {
+        return Ok(());
+    };
+
+    if ExecutionProcess::find_latest_running_coding_agent_for_workspace(pool, target_ws.id)
+        .await?
+        .is_some()
+    {
+        return Err(ApiError::BadRequest(format!(
+            "Workspace của thẻ đích {label} đang có agent chạy; hãy chờ hoàn tất hoặc dừng agent trước khi gộp nhánh con vào."
+        )));
+    }
+
+    if let Some(container_ref) = target_ws.container_ref.as_deref() {
+        let wt_path = Path::new(container_ref).join(&repo.name);
+        if wt_path.exists()
+            && let Ok((tracked_uncommitted, _)) =
+                deployment.git().get_worktree_change_counts(&wt_path)
+            && tracked_uncommitted > 0
+        {
+            return Err(ApiError::BadRequest(format!(
+                "Workspace của thẻ đích {label} đang có thay đổi chưa commit; hãy commit hoặc dọn sạch trên workspace cha trước khi gộp nhánh con."
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+async fn validate_not_pushing_internal_parent_branch(
+    pool: &sqlx::SqlitePool,
+    current_workspace_id: Uuid,
+    repo: &Repo,
+    branch_name: &str,
+) -> Result<(), ApiError> {
+    if repo.default_target_branch.as_deref() == Some(branch_name)
+        || matches!(branch_name.trim(), "main" | "master" | "develop" | "trunk")
+    {
+        return Ok(());
+    }
+    if let Some((_, owner_label)) =
+        find_active_workspace_owner_for_branch(pool, current_workspace_id, repo.id, branch_name)
+            .await?
+    {
+        return Err(ApiError::BadRequest(format!(
+            "Đích `{branch_name}` là nhánh workspace nội bộ của {owner_label}, không phải nhánh gốc. Hãy gộp nội bộ (push=false) và chỉ push khi Ship thẻ cha về nhánh gốc."
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) struct MergeWorkspacePreflight {
     pub workspace_repo: WorkspaceRepo,
     pub repo: Repo,
@@ -339,6 +500,8 @@ pub(crate) async fn preflight_merge_workspace(
 ) -> Result<MergeWorkspacePreflight, ApiError> {
     let pool = &deployment.db().pool;
 
+    validate_no_open_sub_issues_for_workspace(pool, workspace.id).await?;
+
     let workspace_repo = WorkspaceRepo::find_by_workspace_and_repo_id(pool, workspace.id, repo_id)
         .await?
         .ok_or(RepoError::NotFound)?;
@@ -346,6 +509,14 @@ pub(crate) async fn preflight_merge_workspace(
     let repo = Repo::find_by_id(pool, workspace_repo.repo_id)
         .await?
         .ok_or(RepoError::NotFound)?;
+
+    validate_target_workspace_ready_for_merge(
+        deployment,
+        workspace.id,
+        &repo,
+        &workspace_repo.target_branch,
+    )
+    .await?;
 
     let merges = Merge::find_by_workspace_and_repo_id(pool, workspace.id, repo_id).await?;
     let has_open_pr = merges
@@ -396,11 +567,44 @@ pub(crate) async fn execute_merge_workspace_authorized(
     let vk_id = resolve_hivekanban_identifier(deployment, workspace.id).await;
     let commit_message = format!("{} (hivekanban {})", workspace_label, vk_id);
 
+    deployment
+        .git()
+        .commit(&preflight.worktree_path, &commit_message)?;
+
+    let target = &preflight.workspace_repo.target_branch;
+    let (_, behind) =
+        deployment
+            .git()
+            .get_branch_status(&preflight.repo.path, &workspace.branch, target)?;
+    if behind > 0
+        && let Err(e) = deployment.git().rebase_branch(
+            &preflight.repo.path,
+            &preflight.worktree_path,
+            target,
+            target,
+            &workspace.branch,
+        )
+    {
+        return match e {
+            GitServiceError::MergeConflicts {
+                message,
+                conflicted_files,
+            } => Err(ApiError::BadRequest(format!(
+                "Conflict khi tự động rebase lên `{target}` ({}): {message}",
+                conflicted_files.join(", ")
+            ))),
+            GitServiceError::RebaseInProgress => Err(ApiError::BadRequest(
+                "Đang có rebase chưa xử lý trong workspace trước khi merge.".to_string(),
+            )),
+            other => Err(ApiError::GitService(other)),
+        };
+    }
+
     let merge_commit_id = deployment.git().merge_changes(
         &preflight.repo.path,
         &preflight.worktree_path,
         &workspace.branch,
-        &preflight.workspace_repo.target_branch,
+        target,
         &commit_message,
     )?;
 
@@ -573,6 +777,7 @@ pub(crate) async fn preflight_ship_issue(
 ) -> Result<ShipIssuePreflight, ApiError> {
     let pool = &deployment.db().pool;
     let git = deployment.git();
+    validate_no_open_sub_issues_for_issue(pool, issue_id).await?;
     let lineage = super::lineage::load_issue_lineage(pool, issue_id).await?;
     if lineage.is_empty() {
         return Err(ApiError::BadRequest(
@@ -624,6 +829,22 @@ pub(crate) async fn preflight_ship_issue(
     };
 
     let primary_node = lineage.iter().find(|n| n.workspace_id == primary_tip_id);
+    if request.push
+        && let Some(first_wr) = primary_repos.first()
+        && let Ok(Some(repo)) = Repo::find_by_id(pool, first_wr.repo_id).await
+    {
+        let dest_branch = primary_node
+            .and_then(|n| {
+                if request.mode == ShipChainMode::ToParent {
+                    n.target_branch.as_deref()
+                } else {
+                    n.root_branch.as_deref().or(n.target_branch.as_deref())
+                }
+            })
+            .unwrap_or(&first_wr.target_branch);
+        validate_not_pushing_internal_parent_branch(pool, primary_ws.id, &repo, dest_branch)
+            .await?;
+    }
     let root_label = primary_node
         .and_then(|n| n.root_branch.as_deref().or(n.target_branch.as_deref()))
         .unwrap_or("main")
@@ -691,6 +912,12 @@ pub(crate) async fn execute_ship_issue_authorized(
                     repo.name
                 )));
             }
+            if request.push && is_root_merge {
+                validate_not_pushing_internal_parent_branch(pool, workspace.id, &repo, &target)
+                    .await?;
+            }
+            validate_target_workspace_ready_for_merge(deployment, workspace.id, &repo, &target)
+                .await?;
             let worktree_path = workspace_path.join(&repo.name);
             git.commit(&worktree_path, &commit_message)?;
 
@@ -811,6 +1038,222 @@ pub async fn ship_issue_workspaces(
     execute_ship_issue_authorized(deployment, &preflight, &request).await
 }
 
+#[derive(Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeReadySubIssuesRequest {
+    #[serde(default)]
+    pub approve_owner: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeReadySubIssuesResponse {
+    pub merged_issue_ids: Vec<Uuid>,
+    pub merged_workspace_ids: Vec<Uuid>,
+    pub failed_at: Option<ShipFailure>,
+}
+
+pub async fn merge_ready_sub_issues(
+    deployment: &DeploymentImpl,
+    parent_issue_id: Uuid,
+    request: MergeReadySubIssuesRequest,
+) -> Result<ApiResponse<MergeReadySubIssuesResponse, GitOperationError>, ApiError> {
+    let pool = &deployment.db().pool;
+    let git = deployment.git();
+    let Some(parent_issue) = DbIssue::find_by_id(pool, parent_issue_id).await? else {
+        return Err(ApiError::NotFound("Parent issue not found".into()));
+    };
+
+    let parent_lineage = super::lineage::load_issue_lineage(pool, parent_issue_id).await?;
+    let parent_branches: HashSet<String> = parent_lineage
+        .into_iter()
+        .map(|n| n.branch)
+        .filter(|b| !db::models::repo::is_direct_branch(b))
+        .collect();
+    if parent_branches.is_empty() {
+        return Err(ApiError::BadRequest(format!(
+            "{} chưa có nhánh workspace hoạt động để gộp các issue con.",
+            parent_issue.simple_id
+        )));
+    }
+
+    let statuses = DbProjectStatus::list_by_project(pool, parent_issue.project_id).await?;
+    let status_by_id: HashMap<Uuid, &DbProjectStatus> =
+        statuses.iter().map(|s| (s.id, s)).collect();
+    let done_status_id = statuses
+        .iter()
+        .find(|s| {
+            services::services::project_config::is_finished_status(&s.name, s.is_terminal)
+                && !services::services::project_config::is_cancelled_status_name(&s.name)
+        })
+        .map(|s| s.id);
+
+    let sub_issue_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM issues
+         WHERE parent_issue_id = ?
+         ORDER BY COALESCE(parent_issue_sort_order, 1e18) ASC, issue_number ASC",
+    )
+    .bind(parent_issue_id)
+    .fetch_all(pool)
+    .await?;
+    let mut sub_issues = Vec::with_capacity(sub_issue_ids.len());
+    for id in sub_issue_ids {
+        if let Some(child) = DbIssue::find_by_id(pool, id).await? {
+            sub_issues.push(child);
+        }
+    }
+
+    let mut ready_children: Vec<(DbIssue, ShipIssuePreflight)> = Vec::new();
+    for child in sub_issues {
+        let is_finished = status_by_id.get(&child.status_id).is_some_and(|s| {
+            services::services::project_config::is_finished_status(&s.name, s.is_terminal)
+        });
+        if is_finished {
+            continue;
+        }
+        let is_review = status_by_id
+            .get(&child.status_id)
+            .is_some_and(|s| crate::routes::local_kanban::is_review_status_name(&s.name));
+        if !is_review {
+            let st_name = status_by_id
+                .get(&child.status_id)
+                .map(|s| s.name.as_str())
+                .unwrap_or("Open");
+            return Err(ApiError::BadRequest(format!(
+                "Issue con {} đang ở trạng thái '{}' chưa sẵn sàng gộp vào {}.",
+                child.simple_id, st_name, parent_issue.simple_id
+            )));
+        }
+
+        let ship_req = ShipIssueWorkspacesRequest {
+            workspace_ids: Vec::new(),
+            mode: ShipChainMode::ToRoot,
+            push: false,
+            archive_unselected: false,
+            await_approval: false,
+        };
+        let preflight = preflight_ship_issue(deployment, child.id, &ship_req).await?;
+        let targets_parent = preflight.lineage.iter().any(|n| {
+            n.target_branch
+                .as_deref()
+                .is_some_and(|tb| parent_branches.contains(tb))
+        });
+        if !targets_parent {
+            return Err(ApiError::BadRequest(format!(
+                "Issue con {} không trỏ vào nhánh workspace của {} (đang trỏ '{}').",
+                child.simple_id, parent_issue.simple_id, preflight.root_label
+            )));
+        }
+
+        if let Some(owner) = request
+            .approve_owner
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if validate_issue_revision_approval(&child, preflight.primary_head_oid.as_deref())
+                .is_err()
+            {
+                let Some(head) = preflight.primary_head_oid.as_deref() else {
+                    return Err(ApiError::BadRequest(format!(
+                        "Không lấy được HEAD SHA cho issue con {}.",
+                        child.simple_id
+                    )));
+                };
+                DbIssue::set_approval(pool, child.id, owner, Some(head), "revision").await?;
+            }
+        } else {
+            validate_issue_revision_approval(&child, preflight.primary_head_oid.as_deref())?;
+        }
+
+        ready_children.push((child, preflight));
+    }
+
+    let mut merged_issue_ids = Vec::new();
+    let mut merged_workspace_ids = Vec::new();
+    let ship_req = ShipIssueWorkspacesRequest {
+        workspace_ids: Vec::new(),
+        mode: ShipChainMode::ToRoot,
+        push: false,
+        archive_unselected: false,
+        await_approval: false,
+    };
+
+    for (child, preflight) in ready_children {
+        // Re-check target worktree idle/clean before each merge step.
+        let container_ref = deployment
+            .container()
+            .ensure_container_exists(&preflight.primary_ws)
+            .await?;
+        let worktree_path = Path::new(&container_ref);
+        for wr in WorkspaceRepo::find_by_workspace_id(pool, preflight.primary_ws.id).await? {
+            if let Some(repo) = Repo::find_by_id(pool, wr.repo_id).await? {
+                validate_target_workspace_ready_for_merge(
+                    deployment,
+                    preflight.primary_ws.id,
+                    &repo,
+                    &wr.target_branch,
+                )
+                .await?;
+                let _ = git.get_head_info(&worktree_path.join(&repo.name));
+            }
+        }
+
+        let res = execute_ship_issue_authorized(deployment, &preflight, &ship_req).await?;
+        if !res.is_success() {
+            let msg = res
+                .message()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("Không thể gộp {}", child.simple_id));
+            return Err(ApiError::BadRequest(msg));
+        }
+        let Some(data) = res.into_data() else {
+            continue;
+        };
+        if let Some(failure) = data.failed_at {
+            return Ok(ApiResponse::success(MergeReadySubIssuesResponse {
+                merged_issue_ids,
+                merged_workspace_ids,
+                failed_at: Some(failure),
+            }));
+        }
+
+        for ws_id in &data.succeeded_workspace_ids {
+            if let Ok(Some(ws)) = Workspace::find_by_id(pool, *ws_id).await
+                && !ws.pinned
+            {
+                let _ = deployment.container().archive_workspace(ws.id).await;
+            }
+        }
+
+        if let Some(done_id) = done_status_id {
+            let patch = api_types::UpdateIssueRequest {
+                status_id: Some(done_id),
+                title: None,
+                description: None,
+                priority: None,
+                start_date: None,
+                target_date: None,
+                completed_at: None,
+                sort_order: None,
+                parent_issue_id: None,
+                parent_issue_sort_order: None,
+                extension_metadata: None,
+            };
+            let _ = crate::routes::local_kanban::update_issue_record(pool, child.id, patch).await?;
+        }
+
+        merged_issue_ids.push(child.id);
+        merged_workspace_ids.extend(data.succeeded_workspace_ids);
+    }
+
+    Ok(ApiResponse::success(MergeReadySubIssuesResponse {
+        merged_issue_ids,
+        merged_workspace_ids,
+        failed_at: None,
+    }))
+}
+
 pub async fn ship_workspace(
     Extension(workspace): Extension<Workspace>,
     State(deployment): State<DeploymentImpl>,
@@ -818,6 +1261,7 @@ pub async fn ship_workspace(
 ) -> Result<ResponseJson<ApiResponse<ShipWorkspaceResponse, GitOperationError>>, ApiError> {
     let pool = &deployment.db().pool;
     let git = deployment.git();
+    validate_no_open_sub_issues_for_workspace(pool, workspace.id).await?;
     let container_ref = deployment
         .container()
         .ensure_container_exists(&workspace)
@@ -847,6 +1291,11 @@ pub async fn ship_workspace(
                 repo.name
             )));
         }
+        if request.push {
+            validate_not_pushing_internal_parent_branch(pool, workspace.id, &repo, &target).await?;
+        }
+        validate_target_workspace_ready_for_merge(&deployment, workspace.id, &repo, &target)
+            .await?;
         let worktree_path = workspace_path.join(&repo.name);
 
         // Work an agent left uncommitted (headed sessions don't auto-commit).
@@ -1084,6 +1533,10 @@ pub(crate) async fn preflight_push_workspace(
             root_target_branch.unwrap_or_else(|| workspace_repo.target_branch.clone())
         }
     };
+    if request.target == PushTarget::TargetBranch {
+        validate_not_pushing_internal_parent_branch(pool, workspace.id, &repo, &branch_to_push)
+            .await?;
+    }
     let push_path = match request.target {
         PushTarget::Workspace => worktree_path.clone(),
         PushTarget::TargetBranch => repo.path.clone(),
@@ -1792,5 +2245,129 @@ mod tests {
         assert!(
             validate_revision_approval(Some("revision"), Some("abc123"), Some("abc123")).is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn validate_no_open_sub_issues_and_internal_push_guard() {
+        use db::models::project::{NewProject, Project};
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let project_id = Uuid::new_v4();
+        let prog_id = Uuid::new_v4();
+        let done_id = Uuid::new_v4();
+        let parent_id = Uuid::new_v4();
+        let child_id = Uuid::new_v4();
+        Project::create(
+            &pool,
+            NewProject {
+                id: project_id,
+                name: "Guard",
+                key: Some("GRD"),
+                color: "#888",
+                sort_order: 0,
+                default_agent_working_dir: None,
+                parent_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO project_statuses (id, project_id, name, color, is_terminal) VALUES (?, ?, 'In Progress', '#3b82f6', 0)")
+            .bind(prog_id)
+            .bind(project_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO project_statuses (id, project_id, name, color, is_terminal) VALUES (?, ?, 'Done', '#22c55e', 1)")
+            .bind(done_id)
+            .bind(project_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO issues (id, project_id, issue_number, simple_id, status_id, title) VALUES (?, ?, 1, 'GRD-1', ?, 'Parent')")
+            .bind(parent_id)
+            .bind(project_id)
+            .bind(prog_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO issues (id, project_id, issue_number, simple_id, status_id, title, parent_issue_id) VALUES (?, ?, 2, 'GRD-2', ?, 'Child', ?)")
+            .bind(child_id)
+            .bind(project_id)
+            .bind(prog_id)
+            .bind(parent_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let err = validate_no_open_sub_issues_for_issue(&pool, parent_id)
+            .await
+            .expect_err("open sub-issue must block merge/ship");
+        assert!(err.to_string().contains("GRD-2"));
+
+        sqlx::query("UPDATE issues SET status_id = ? WHERE id = ?")
+            .bind(done_id)
+            .bind(child_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            validate_no_open_sub_issues_for_issue(&pool, parent_id)
+                .await
+                .is_ok()
+        );
+
+        // Test internal parent branch push guard
+        let repo_id = Uuid::new_v4();
+        let parent_ws_id = Uuid::new_v4();
+        let child_ws_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO repos (id, path, name, display_name, default_target_branch) VALUES (?, '/tmp/r', 'r', 'r', 'main')")
+            .bind(repo_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO workspaces (id, branch, name) VALUES (?, 'vk/parent-1', 'Parent WS')",
+        )
+        .bind(parent_ws_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO workspaces (id, branch, name) VALUES (?, 'vk/child-2', 'Child WS')",
+        )
+        .bind(child_ws_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO workspace_repos (id, workspace_id, repo_id, target_branch) VALUES (?, ?, ?, 'main')")
+            .bind(Uuid::new_v4())
+            .bind(parent_ws_id)
+            .bind(repo_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO issue_workspaces (id, issue_id, workspace_id) VALUES (?, ?, ?)")
+            .bind(Uuid::new_v4())
+            .bind(parent_id)
+            .bind(parent_ws_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let repo = Repo::find_by_id(&pool, repo_id).await.unwrap().unwrap();
+        assert!(
+            validate_not_pushing_internal_parent_branch(&pool, child_ws_id, &repo, "main")
+                .await
+                .is_ok()
+        );
+        let push_err =
+            validate_not_pushing_internal_parent_branch(&pool, child_ws_id, &repo, "vk/parent-1")
+                .await
+                .expect_err("pushing internal parent branch must be blocked");
+        assert!(push_err.to_string().contains("GRD-1"));
     }
 }

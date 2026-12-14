@@ -3,6 +3,8 @@ import { useParams } from '@tanstack/react-router';
 import { DragDropContext, type DropResult } from '@hello-pangea/dnd';
 import { PlusIcon, LinkIcon } from '@phosphor-icons/react';
 import { useProjectContext } from '@/shared/hooks/useProjectContext';
+import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
+import { useProjectWorkspaceLineage } from '@/shared/hooks/useWorkspaceLineage';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
 import { useActions } from '@/shared/hooks/useActions';
 import { Actions } from '@/shared/actions';
@@ -38,10 +40,25 @@ export function IssueSubIssuesSectionContainer({
   const {
     issues,
     statuses,
+    getWorkspacesForIssue,
     updateIssue,
     removeIssue,
     isLoading: projectLoading,
   } = useProjectContext();
+  const { activeWorkspaces, archivedWorkspaces } = useWorkspaceContext();
+  const { data: lineageNodes = [] } = useProjectWorkspaceLineage(projectId);
+
+  const localWorkspacesById = useMemo(() => {
+    const map = new Map<string, (typeof activeWorkspaces)[number]>();
+    for (const w of activeWorkspaces) map.set(w.id, w);
+    for (const w of archivedWorkspaces) map.set(w.id, w);
+    return map;
+  }, [activeWorkspaces, archivedWorkspaces]);
+
+  const lineageByWorkspaceId = useMemo(
+    () => new Map(lineageNodes.map((n) => [n.workspaceId, n])),
+    [lineageNodes]
+  );
 
   // Create lookup maps for efficient access
   const statusesById = useMemo(() => {
@@ -67,6 +84,24 @@ export function IssueSubIssuesSectionContainer({
       })
       .map((issue) => {
         const status = statusesById.get(issue.status_id);
+        const linkedWs = getWorkspacesForIssue(issue.id);
+        const preferredWs =
+          linkedWs.find((w) => !w.archived && w.local_workspace_id) ??
+          linkedWs.find((w) => w.local_workspace_id) ??
+          null;
+        const localWs = preferredWs?.local_workspace_id
+          ? localWorkspacesById.get(preferredWs.local_workspace_id)
+          : undefined;
+        const lineageNode = preferredWs?.local_workspace_id
+          ? lineageByWorkspaceId.get(preferredWs.local_workspace_id)
+          : undefined;
+        const targetsParentBranch = Boolean(
+          lineageNode?.targetWorkspaceIssueId &&
+            lineageNode.targetWorkspaceIssueId === issueId
+        );
+        const targetLabel = targetsParentBranch
+          ? (lineageNode?.targetWorkspaceIssueKey ?? 'Cha')
+          : (lineageNode?.targetBranch ?? null);
 
         return {
           id: issue.id,
@@ -77,9 +112,31 @@ export function IssueSubIssuesSectionContainer({
           statusName: status?.name,
           createdAt: issue.created_at,
           parentIssueSortOrder: issue.parent_issue_sort_order ?? null,
+          workspaceInfo: preferredWs?.local_workspace_id
+            ? {
+                workspaceId: preferredWs.local_workspace_id,
+                isRunning: localWs?.isRunning,
+                hasPendingApproval: localWs?.hasPendingApproval,
+                executor: null,
+                filesChanged:
+                  preferredWs.files_changed ?? localWs?.filesChanged ?? 0,
+                linesAdded: preferredWs.lines_added ?? localWs?.linesAdded ?? 0,
+                linesRemoved:
+                  preferredWs.lines_removed ?? localWs?.linesRemoved ?? 0,
+                targetLabel,
+                targetsParentBranch,
+              }
+            : null,
         };
       });
-  }, [issues, issueId, statusesById]);
+  }, [
+    issues,
+    issueId,
+    statusesById,
+    getWorkspacesForIssue,
+    localWorkspacesById,
+    lineageByWorkspaceId,
+  ]);
 
   // Handle clicking on a sub-issue to navigate to it
   const handleSubIssueClick = useCallback(
@@ -91,6 +148,13 @@ export function IssueSubIssuesSectionContainer({
       appNavigation.goToProjectIssue(projectId, subIssueId);
     },
     [projectId, appNavigation]
+  );
+
+  const handleSubIssueOpenWorkspace = useCallback(
+    (workspaceId: string) => {
+      appNavigation.goToWorkspace(workspaceId);
+    },
+    [appNavigation]
   );
 
   // Track reordering state for loading overlay
@@ -206,6 +270,7 @@ export function IssueSubIssuesSectionContainer({
         parentIssueId={issueId}
         subIssues={subIssues}
         onSubIssueClick={handleSubIssueClick}
+        onSubIssueOpenWorkspace={handleSubIssueOpenWorkspace}
         onSubIssueMarkIndependent={handleSubIssueMarkIndependent}
         onSubIssueDelete={handleSubIssueDelete}
         onSubIssuePriorityClick={handleSubIssuePriorityClick}

@@ -948,6 +948,98 @@ async fn validate_status_belongs_to_project(
     }
 }
 
+pub(crate) fn is_review_status_name(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    !services::services::project_config::is_cancelled_status_name(&lower)
+        && !services::services::project_config::is_done_status_name(&lower)
+        && (lower.contains("review") || lower.contains("duyệt") || lower.contains("nghiệm thu"))
+}
+
+fn select_in_progress_status_id(statuses: &[DbProjectStatus]) -> Option<Uuid> {
+    let candidates: Vec<&DbProjectStatus> = statuses
+        .iter()
+        .filter(|s| {
+            !s.is_terminal
+                && !s.hidden
+                && !is_review_status_name(&s.name)
+                && !services::services::project_config::is_finished_status(&s.name, s.is_terminal)
+        })
+        .collect();
+
+    if let Some(exact) = candidates.iter().find(|s| {
+        matches!(
+            s.name.trim().to_lowercase().as_str(),
+            "in progress" | "doing" | "working" | "active" | "đang làm" | "đang chạy"
+        )
+    }) {
+        return Some(exact.id);
+    }
+
+    candidates
+        .into_iter()
+        .max_by_key(|s| s.sort_order)
+        .or_else(|| statuses.iter().find(|s| !s.is_terminal && !s.hidden))
+        .map(|s| s.id)
+}
+
+async fn maybe_demote_parent_on_open_child(
+    pool: &SqlitePool,
+    project_id: Uuid,
+    parent_id: Uuid,
+    child_status_id: Uuid,
+) -> Result<(), ApiError> {
+    if is_status_finished(pool, child_status_id).await {
+        return Ok(());
+    }
+
+    let Some((parent_status_id, parent_status_name, parent_is_terminal)) =
+        sqlx::query_as::<_, (Uuid, String, bool)>(
+            "SELECT i.status_id, ps.name, ps.is_terminal
+         FROM issues i
+         JOIN project_statuses ps ON ps.id = i.status_id
+         WHERE i.id = $1 AND i.project_id = $2",
+        )
+        .bind(parent_id)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await?
+    else {
+        return Ok(());
+    };
+
+    let parent_in_review = !parent_is_terminal && is_review_status_name(&parent_status_name);
+    let parent_done_not_cancelled = services::services::project_config::is_finished_status(
+        &parent_status_name,
+        parent_is_terminal,
+    )
+        && !services::services::project_config::is_cancelled_status_name(&parent_status_name);
+    if !parent_in_review && !parent_done_not_cancelled {
+        return Ok(());
+    }
+
+    let statuses = DbProjectStatus::list_by_project(pool, project_id).await?;
+    let Some(in_progress_id) = select_in_progress_status_id(&statuses) else {
+        return Ok(());
+    };
+    if in_progress_id == parent_status_id {
+        return Ok(());
+    }
+
+    sqlx::query(
+        "UPDATE issues
+         SET status_id = $1,
+             completed_at = NULL,
+             updated_at = datetime('now')
+         WHERE id = $2",
+    )
+    .bind(in_progress_id)
+    .bind(parent_id)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
 /// Shared create path for both kanban routers (`/v1/issues` and
 /// `/v1/fallback`-paired mutations). Validates the project and the parent
 /// hierarchy before writing.
@@ -987,6 +1079,12 @@ pub(crate) async fn create_issue_record(
         },
     )
     .await?;
+
+    if let Some(parent_id) = issue.parent_issue_id {
+        maybe_demote_parent_on_open_child(pool, issue.project_id, parent_id, issue.status_id)
+            .await?;
+    }
+
     Ok(issue)
 }
 
@@ -1008,26 +1106,34 @@ pub(crate) async fn update_issue_record(
     merge_and_update_issue(pool, id, req).await
 }
 
-async fn validate_sub_issues_closed_for_terminal(
+async fn validate_sub_issues_closed_for_status(
     pool: &SqlitePool,
     issue_id: Uuid,
     target_status_id: Uuid,
 ) -> Result<(), ApiError> {
-    let Some((target_is_terminal,)) =
-        sqlx::query_as::<_, (bool,)>("SELECT is_terminal FROM project_statuses WHERE id = $1")
-            .bind(target_status_id)
-            .fetch_optional(pool)
-            .await?
+    let Some((target_name, target_is_terminal)) = sqlx::query_as::<_, (String, bool)>(
+        "SELECT name, is_terminal FROM project_statuses WHERE id = $1",
+    )
+    .bind(target_status_id)
+    .fetch_optional(pool)
+    .await?
     else {
         return Ok(());
     };
 
-    if !target_is_terminal {
+    if services::services::project_config::is_cancelled_status_name(&target_name) {
         return Ok(());
     }
 
-    let sub_issues = sqlx::query_as::<_, (String, bool)>(
-        "SELECT i.simple_id, ps.is_terminal
+    let target_is_done =
+        services::services::project_config::is_finished_status(&target_name, target_is_terminal);
+    let target_is_review = !target_is_terminal && is_review_status_name(&target_name);
+    if !target_is_done && !target_is_review {
+        return Ok(());
+    }
+
+    let sub_issues = sqlx::query_as::<_, (String, String, bool)>(
+        "SELECT i.simple_id, ps.name, ps.is_terminal
          FROM issues i
          JOIN project_statuses ps ON ps.id = i.status_id
          WHERE i.parent_issue_id = $1
@@ -1037,19 +1143,36 @@ async fn validate_sub_issues_closed_for_terminal(
     .fetch_all(pool)
     .await?;
 
-    let open: Vec<String> = sub_issues
+    let open: Vec<(String, String)> = sub_issues
         .into_iter()
-        .filter(|(_, is_terminal)| !is_terminal)
-        .map(|(simple_id, _)| simple_id)
+        .filter(|(_, name, is_terminal)| {
+            !services::services::project_config::is_finished_status(name, *is_terminal)
+        })
+        .map(|(simple_id, name, _)| (simple_id, name))
         .collect();
 
     if open.is_empty() {
         return Ok(());
     }
 
+    if target_is_done {
+        let list = open
+            .into_iter()
+            .map(|(simple_id, _)| simple_id)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(ApiError::BadRequest(format!(
+            "Cannot move issue to a terminal column while sub-issues are still open: {list}"
+        )));
+    }
+
+    let list = open
+        .into_iter()
+        .map(|(simple_id, status_name)| format!("{simple_id} ({status_name})"))
+        .collect::<Vec<_>>()
+        .join(", ");
     Err(ApiError::BadRequest(format!(
-        "Cannot move issue to a terminal column while sub-issues are still open: {}",
-        open.join(", ")
+        "Cannot move issue to review while sub-issues are still open: {list}"
     )))
 }
 
@@ -1068,7 +1191,7 @@ pub(crate) async fn merge_and_update_issue(
             verification::guard(pool, existing.project_id, id, target_status_id)
                 .await
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-            validate_sub_issues_closed_for_terminal(pool, id, target_status_id).await?;
+            validate_sub_issues_closed_for_status(pool, id, target_status_id).await?;
         }
     }
     let title = req.title.unwrap_or(existing.title);
@@ -1168,6 +1291,18 @@ pub(crate) async fn merge_and_update_issue(
         return Err(ApiError::Conflict(
             "issue status changed while moving; reload and retry".into(),
         ));
+    }
+    if let Some(ref updated_issue) = updated
+        && let Some(parent_id) = updated_issue.parent_issue_id
+        && (Some(parent_id) != existing.parent_issue_id || status_id != existing.status_id)
+    {
+        maybe_demote_parent_on_open_child(
+            pool,
+            updated_issue.project_id,
+            parent_id,
+            updated_issue.status_id,
+        )
+        .await?;
     }
     Ok(updated)
 }
@@ -2472,54 +2607,15 @@ mod tests {
         let project = create_project_record(&pool, Uuid::new_v4(), "Hive", "#6366f1", None)
             .await
             .unwrap();
-        let todo = DbProjectStatus::create(
-            &pool,
-            Uuid::new_v4(),
-            project.id,
-            "Todo",
-            "#94a3b8",
-            0,
-            false,
-            false,
-        )
-        .await
-        .unwrap();
-        let in_progress = DbProjectStatus::create(
-            &pool,
-            Uuid::new_v4(),
-            project.id,
-            "In Progress",
-            "#3b82f6",
-            1,
-            false,
-            false,
-        )
-        .await
-        .unwrap();
-        let done = DbProjectStatus::create(
-            &pool,
-            Uuid::new_v4(),
-            project.id,
-            "Done",
-            "#22c55e",
-            2,
-            false,
-            true,
-        )
-        .await
-        .unwrap();
-        let cancelled = DbProjectStatus::create(
-            &pool,
-            Uuid::new_v4(),
-            project.id,
-            "Cancelled",
-            "#64748b",
-            3,
-            false,
-            true,
-        )
-        .await
-        .unwrap();
+        let seeded = DbProjectStatus::list_by_project(&pool, project.id)
+            .await
+            .unwrap();
+        let by_name = |name: &str| seeded.iter().find(|s| s.name == name).unwrap().clone();
+        let todo = by_name("Todo");
+        let in_progress = by_name("In Progress");
+        let in_review = by_name("In Review");
+        let done = by_name("Done");
+        let cancelled = by_name("Cancelled");
 
         let parent = create_issue_for(&pool, &project, &todo, "Parent")
             .await
@@ -2537,23 +2633,37 @@ mod tests {
         .await
         .unwrap();
 
-        for target in [done.id, cancelled.id] {
-            let err = super::merge_and_update_issue(&pool, parent.id, patch_status(target))
-                .await
-                .expect_err("moving parent with open sub-issues to a terminal column must fail");
-            match err {
-                ApiError::BadRequest(msg) => {
-                    assert!(
-                        msg.starts_with(
-                            "Cannot move issue to a terminal column while sub-issues are still open:"
-                        ),
-                        "unexpected message: {msg}"
-                    );
-                    assert!(msg.contains(&child1.simple_id));
-                    assert!(msg.contains(&child2.simple_id));
-                }
-                other => panic!("expected BadRequest, got {other:?}"),
+        let err = super::merge_and_update_issue(&pool, parent.id, patch_status(done.id))
+            .await
+            .expect_err("moving parent with open sub-issues to Done must fail");
+        match err {
+            ApiError::BadRequest(msg) => {
+                assert!(
+                    msg.starts_with(
+                        "Cannot move issue to a terminal column while sub-issues are still open:"
+                    ),
+                    "unexpected message: {msg}"
+                );
+                assert!(msg.contains(&child1.simple_id));
+                assert!(msg.contains(&child2.simple_id));
             }
+            other => panic!("expected BadRequest, got {other:?}"),
+        }
+
+        let review_err =
+            super::merge_and_update_issue(&pool, parent.id, patch_status(in_review.id))
+                .await
+                .expect_err("moving parent with open sub-issues to In Review must fail");
+        match review_err {
+            ApiError::BadRequest(msg) => {
+                assert!(
+                    msg.starts_with("Cannot move issue to review while sub-issues are still open:"),
+                    "unexpected message: {msg}"
+                );
+                assert!(msg.contains(&child1.simple_id));
+                assert!(msg.contains(&child2.simple_id));
+            }
+            other => panic!("expected BadRequest, got {other:?}"),
         }
 
         // Moving each sub-issue to a terminal column unblocks the parent.
@@ -2564,6 +2674,55 @@ mod tests {
             .await
             .unwrap();
 
+        let updated = super::merge_and_update_issue(&pool, parent.id, patch_status(in_review.id))
+            .await
+            .unwrap()
+            .expect("parent exists");
+        assert_eq!(updated.status_id, in_review.id);
+
+        // Creating a new open sub-issue auto-demotes parent back to In Progress.
+        let child3 = super::create_issue_record(
+            &pool,
+            issue_req(project.id, todo.id, None, Some(parent.id)),
+        )
+        .await
+        .unwrap();
+        let demoted = DbIssue::find_by_id(&pool, parent.id)
+            .await
+            .unwrap()
+            .expect("parent exists");
+        assert_eq!(demoted.status_id, in_progress.id);
+
+        // Moving parent directly to Cancelled is permitted even while child3 is open.
+        let cancelled_parent =
+            super::merge_and_update_issue(&pool, parent.id, patch_status(cancelled.id))
+                .await
+                .unwrap()
+                .expect("parent exists");
+        assert_eq!(cancelled_parent.status_id, cancelled.id);
+
+        // Reopening child3 keeps a cancelled parent cancelled, but demotes an In Review parent.
+        super::merge_and_update_issue(&pool, parent.id, patch_status(in_progress.id))
+            .await
+            .unwrap();
+        super::merge_and_update_issue(&pool, child3.id, patch_status(done.id))
+            .await
+            .unwrap();
+        super::merge_and_update_issue(&pool, parent.id, patch_status(in_review.id))
+            .await
+            .unwrap();
+        super::merge_and_update_issue(&pool, child3.id, patch_status(in_progress.id))
+            .await
+            .unwrap();
+        let demoted_on_reopen = DbIssue::find_by_id(&pool, parent.id)
+            .await
+            .unwrap()
+            .expect("parent exists");
+        assert_eq!(demoted_on_reopen.status_id, in_progress.id);
+
+        super::merge_and_update_issue(&pool, child3.id, patch_status(done.id))
+            .await
+            .unwrap();
         let updated = super::merge_and_update_issue(&pool, parent.id, patch_status(done.id))
             .await
             .unwrap()

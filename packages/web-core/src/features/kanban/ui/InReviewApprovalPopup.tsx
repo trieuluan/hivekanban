@@ -23,6 +23,7 @@ import {
   workspacesApi,
   type ShipIssueWorkspacesResponse,
 } from '@/shared/lib/api';
+import type { OpenSubIssueSummary } from '../model/subIssueDoneGuard';
 import type { WorkspaceWithStats } from '@vibe/ui/components/IssueWorkspaceCard';
 import { useBranchStatus } from '@/shared/hooks/useBranchStatus';
 import { useWorkspaceRepo } from '@/shared/hooks/useWorkspaceRepo';
@@ -139,6 +140,11 @@ export interface InReviewApprovalPopupProps {
   branch: string;
   hasCodeChanges?: boolean;
   workspaces?: WorkspaceWithStats[];
+  targetIssueKey?: string | null;
+  openSubIssues?: OpenSubIssueSummary[];
+  readyStackedSubIssueCount?: number;
+  compactLabel?: boolean;
+  onOpenIssue?: (issueId: string) => void;
   onOpenWorkspace?: (workspaceId: string) => void;
   onApprovedWithoutChanges?: () => Promise<void> | void;
   onMerged?: () => Promise<void> | void;
@@ -151,6 +157,11 @@ export function InReviewApprovalPopup({
   branch,
   hasCodeChanges = true,
   workspaces = [],
+  targetIssueKey,
+  openSubIssues,
+  readyStackedSubIssueCount = 0,
+  compactLabel = false,
+  onOpenIssue,
   onOpenWorkspace,
   onApprovedWithoutChanges,
   onMerged,
@@ -183,9 +194,13 @@ export function InReviewApprovalPopup({
 
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<
-    'approve' | 'merge' | 'push' | 'abort' | null
+    'approve' | 'merge' | 'push' | 'abort' | 'batch_children' | null
   >(null);
   const [error, setError] = useState<string | null>(null);
+  const hasOpenSubIssues = Boolean(openSubIssues && openSubIssues.length > 0);
+  const canBatchMergeSubIssues = Boolean(
+    hasOpenSubIssues && readyStackedSubIssueCount === openSubIssues!.length
+  );
   const [chainMode, setChainMode] = useState<'to_root' | 'to_parent'>(
     'to_root'
   );
@@ -316,18 +331,27 @@ export function InReviewApprovalPopup({
 
   const confirmGit = async (action: 'merge' | 'push' | 'push_ws') => {
     if (!repoId || !headOid) return;
-    const destLabel = action === 'push_ws' ? branch : rootBranchName;
+    const destLabel =
+      action === 'push_ws'
+        ? branch
+        : targetIssueKey
+          ? `${targetIssueKey} (${targetBranchName})`
+          : rootBranchName;
     const title =
       action === 'merge'
-        ? isMultiWorkspace
-          ? t('review.mergeMultiConfirmTitle', 'Merge workspace đã chọn')
-          : t('review.mergeConfirmTitle', 'Merge branch')
+        ? targetIssueKey
+          ? `Gộp vào ${targetIssueKey}`
+          : isMultiWorkspace
+            ? t('review.mergeMultiConfirmTitle', 'Merge workspace đã chọn')
+            : t('review.mergeConfirmTitle', 'Merge branch')
         : action === 'push_ws'
           ? t('review.pushWsConfirmTitle', 'Push nhánh workspace')
           : t('review.pushMainConfirmTitle', 'Push nhánh gốc');
     const confirmText =
       action === 'merge'
-        ? t('review.merge', 'Merge')
+        ? targetIssueKey
+          ? `Gộp → ${targetIssueKey}`
+          : t('review.merge', 'Merge')
         : action === 'push_ws'
           ? t('review.pushWs', 'Push nhánh WS')
           : t('review.pushMain', 'Push {{branch}}', { branch: destLabel });
@@ -335,14 +359,16 @@ export function InReviewApprovalPopup({
       title,
       message:
         action === 'merge'
-          ? isSingleStackedChain && chainMode === 'to_root'
-            ? `Merge cả chuỗi vào ${destLabel}. Hành động này sẽ không push.`
-            : isMultiTipForest
-              ? `Merge ${selectedTipIds.length} nhánh đã chọn vào ${destLabel}.`
-              : t(
-                  'review.mergeConfirmMessage',
-                  'Merge branch vào target. Hành động này sẽ không push.'
-                )
+          ? targetIssueKey
+            ? `Gộp nhánh ${branch} vào workspace của ${targetIssueKey} (${targetBranchName}). Không tác động nhánh main và không push.`
+            : isSingleStackedChain && chainMode === 'to_root'
+              ? `Merge cả chuỗi vào ${destLabel}. Hành động này sẽ không push.`
+              : isMultiTipForest
+                ? `Merge ${selectedTipIds.length} nhánh đã chọn vào ${destLabel}.`
+                : t(
+                    'review.mergeConfirmMessage',
+                    'Merge branch vào target. Hành động này sẽ không push.'
+                  )
           : action === 'push_ws'
             ? `Push nhánh workspace (${branch}) lên remote để mở PR.`
             : `Push nhánh ${destLabel} lên remote.`,
@@ -427,10 +453,150 @@ export function InReviewApprovalPopup({
     }
   };
 
+  const batchMergeSubIssues = async () => {
+    if (!openSubIssues || openSubIssues.length === 0 || runningAction !== null)
+      return;
+    const confirmed = await ConfirmDialog.show({
+      title: `Gộp ${openSubIssues.length} issue con vào ${issue.simple_id}`,
+      message: `Hệ thống sẽ duyệt revision, tự rebase và gộp tuần tự ${openSubIssues.map((s) => s.simpleId).join(', ')} vào nhánh workspace của ${issue.simple_id}, sau đó chuyển các thẻ con sang Done.`,
+      confirmText: 'Duyệt & Gộp tất cả',
+      cancelText: t('common:buttons.cancel'),
+      variant: 'merge',
+    });
+    if (confirmed !== 'confirmed') return;
+
+    setBusy('batch_children');
+    setError(null);
+    try {
+      const res = await kanbanApi.mergeReadySubIssues(issue.id, {
+        approveOwner: OWNER,
+      });
+      if (res.failedAt) {
+        setError(
+          `Conflict khi gộp vào ${res.failedAt.targetBranch}: ${res.failedAt.conflictedFiles.join(', ') || res.failedAt.message}`
+        );
+        await invalidateProject();
+        return;
+      }
+      setOpen(false);
+      await invalidateProject();
+    } catch (err) {
+      handleGitError(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const isApproved = effectiveHasCodeChanges
     ? gitUnlocked
     : Boolean(issue.approval_scope && issue.approval_owner);
   const hasRunningWorkspace = workspaces.some((w) => w.isRunning);
+
+  if (hasOpenSubIssues) {
+    return (
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
+            className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded border border-amber-500/45 bg-amber-500/15 px-2.5 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/25 focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand"
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            aria-controls={popoverId}
+          >
+            <LockSimpleIcon className="size-3.5 shrink-0" weight="bold" />
+            <span>Chờ {openSubIssues!.length} issue con</span>
+            <CaretDownIcon
+              className="size-3 shrink-0 opacity-80"
+              weight="bold"
+            />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          id={popoverId}
+          align="end"
+          sideOffset={6}
+          className="z-[10001] flex w-[min(22rem,calc(100vw-2rem))] flex-col gap-2.5"
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          onMouseDown={(event) => event.stopPropagation()}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className="flex items-start gap-2 rounded border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-xs text-amber-200">
+            <LockSimpleIcon
+              className="mt-0.5 size-3.5 shrink-0"
+              weight="bold"
+            />
+            <div className="min-w-0">
+              <p className="font-semibold">
+                Chưa thể Ship — còn {openSubIssues!.length} issue con chưa đóng
+              </p>
+              <p className="mt-0.5 text-[11px] text-amber-100/80">
+                Hoàn tất hoặc gộp hết các issue con để mở khóa Ship thẻ cha.
+              </p>
+            </div>
+          </div>
+
+          {error && (
+            <p
+              role="alert"
+              className="rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-xs leading-relaxed text-rose-200"
+            >
+              <WarningIcon
+                className="mr-1 inline size-3.5 shrink-0 align-[-2px]"
+                weight="bold"
+              />
+              {error}
+            </p>
+          )}
+
+          <div className="flex flex-col gap-1">
+            {openSubIssues!.map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenIssue?.(sub.id);
+                }}
+                className="flex items-center justify-between gap-2 rounded border border-border/70 bg-panel px-2 py-1.5 text-left text-xs hover:bg-secondary/60 transition-colors"
+              >
+                <span className="min-w-0 truncate">
+                  <span className="font-ibm-plex-mono text-normal mr-1.5">
+                    {sub.simpleId}
+                  </span>
+                  <span className="text-high">{sub.title}</span>
+                </span>
+                <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] text-low">
+                  {sub.statusName}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          {canBatchMergeSubIssues && (
+            <button
+              type="button"
+              disabled={runningAction !== null}
+              aria-busy={runningAction === 'batch_children'}
+              onClick={() => void batchMergeSubIssues()}
+              className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded border border-emerald-500/40 bg-emerald-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
+            >
+              {runningAction === 'batch_children' ? (
+                <SpinnerIcon className="size-3.5 animate-spin" weight="bold" />
+              ) : (
+                <GitMergeIcon className="size-3.5" weight="bold" />
+              )}
+              Duyệt & Gộp {openSubIssues!.length} issue con vào{' '}
+              {issue.simple_id}
+            </button>
+          )}
+        </PopoverContent>
+      </Popover>
+    );
+  }
 
   if (!effectiveHasCodeChanges) {
     if (isApproved) {
@@ -507,9 +673,17 @@ export function InReviewApprovalPopup({
           <span>
             {hasConflicts
               ? t('review.conflictShort', 'Rebase conflict')
-              : isApproved
-                ? t('review.approvedShort', 'Đã duyệt')
-                : t('review.buttonCompact', 'Duyệt & Ship')}
+              : targetIssueKey
+                ? isApproved
+                  ? compactLabel
+                    ? `Gộp → ${targetIssueKey}`
+                    : `Đã duyệt → ${targetIssueKey}`
+                  : compactLabel
+                    ? `Gộp → ${targetIssueKey}`
+                    : `Duyệt & Gộp → ${targetIssueKey}`
+                : isApproved
+                  ? t('review.approvedShort', 'Đã duyệt')
+                  : t('review.buttonCompact', 'Duyệt & Ship')}
           </span>
           <CaretDownIcon className="size-3 shrink-0 opacity-80" weight="bold" />
         </button>
@@ -775,6 +949,17 @@ export function InReviewApprovalPopup({
             </button>
           )}
 
+          {targetIssueKey && (
+            <div className="rounded border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 text-[11px] text-sky-200">
+              Đích gộp: nhánh workspace của{' '}
+              <span className="font-ibm-plex-mono font-semibold">
+                {targetIssueKey}
+              </span>{' '}
+              ({targetBranchName}) — không tác động{' '}
+              <span className="font-ibm-plex-mono">main</span>.
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
@@ -790,6 +975,7 @@ export function InReviewApprovalPopup({
               aria-busy={runningAction === 'merge'}
               className={cn(
                 'inline-flex h-8 w-full items-center justify-center gap-1.5 rounded border px-2.5 text-xs font-semibold transition-colors',
+                targetIssueKey && 'col-span-2',
                 'focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50',
                 gitUnlocked
                   ? 'border-emerald-500/40 bg-emerald-600 text-white hover:bg-emerald-500'
@@ -803,44 +989,51 @@ export function InReviewApprovalPopup({
               ) : (
                 <GitMergeIcon className="size-3.5" weight="bold" />
               )}
-              {isSingleStackedChain
-                ? chainMode === 'to_root'
-                  ? 'Merge chuỗi'
-                  : 'Merge vào cha'
-                : isMultiTipForest
-                  ? `Merge (${selectedTipIds.length})`
-                  : t('review.merge', 'Merge')}
+              {targetIssueKey
+                ? `Gộp vào ${targetIssueKey}`
+                : isSingleStackedChain
+                  ? chainMode === 'to_root'
+                    ? 'Merge chuỗi'
+                    : 'Merge vào cha'
+                  : isMultiTipForest
+                    ? `Merge (${selectedTipIds.length})`
+                    : t('review.merge', 'Merge')}
             </button>
-            <button
-              type="button"
-              onClick={() => void confirmGit('push')}
-              disabled={
-                hasConflicts ||
-                !gitUnlocked ||
-                !repoId ||
-                !headOid ||
-                runningAction !== null
-              }
-              aria-busy={runningAction === 'push'}
-              className={cn(
-                'inline-flex h-8 w-full items-center justify-center gap-1.5 rounded border px-2.5 text-xs font-semibold transition-colors',
-                'focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50',
-                gitUnlocked
-                  ? 'border-sky-500/40 bg-sky-600 text-white hover:bg-sky-500'
-                  : 'border-border bg-secondary/70 text-low'
-              )}
-            >
-              {runningAction === 'push' ? (
-                <SpinnerIcon className="size-3.5 animate-spin" weight="bold" />
-              ) : !gitUnlocked ? (
-                <LockSimpleIcon className="size-3.5" weight="bold" />
-              ) : (
-                <PaperPlaneTiltIcon className="size-3.5" weight="bold" />
-              )}
-              {t('review.pushMainLabel', 'Push {{branch}}', {
-                branch: rootBranchName,
-              })}
-            </button>
+            {!targetIssueKey && (
+              <button
+                type="button"
+                onClick={() => void confirmGit('push')}
+                disabled={
+                  hasConflicts ||
+                  !gitUnlocked ||
+                  !repoId ||
+                  !headOid ||
+                  runningAction !== null
+                }
+                aria-busy={runningAction === 'push'}
+                className={cn(
+                  'inline-flex h-8 w-full items-center justify-center gap-1.5 rounded border px-2.5 text-xs font-semibold transition-colors',
+                  'focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50',
+                  gitUnlocked
+                    ? 'border-sky-500/40 bg-sky-600 text-white hover:bg-sky-500'
+                    : 'border-border bg-secondary/70 text-low'
+                )}
+              >
+                {runningAction === 'push' ? (
+                  <SpinnerIcon
+                    className="size-3.5 animate-spin"
+                    weight="bold"
+                  />
+                ) : !gitUnlocked ? (
+                  <LockSimpleIcon className="size-3.5" weight="bold" />
+                ) : (
+                  <PaperPlaneTiltIcon className="size-3.5" weight="bold" />
+                )}
+                {t('review.pushMainLabel', 'Push {{branch}}', {
+                  branch: rootBranchName,
+                })}
+              </button>
+            )}
           </div>
           {gitUnlocked && (
             <div className="flex items-center justify-between text-[10px] text-low">

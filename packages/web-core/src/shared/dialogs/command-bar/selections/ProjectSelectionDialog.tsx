@@ -23,7 +23,8 @@ import type { PrioritySelectionResult } from './prioritySelection';
 import type { SubIssueSelectionResult } from './subIssueSelection';
 import type { RelationshipSelectionResult } from './relationshipSelection';
 import {
-  getOpenSubIssuesForDoneMove,
+  getOpenSubIssuesForReviewOrDoneMove,
+  isReviewMoveTargetStatus,
   showOpenSubIssuesBlockedDialog,
 } from '@/features/kanban/model/subIssueDoneGuard';
 
@@ -213,7 +214,7 @@ function ProjectSelectionContent({ selection }: { selection: SelectionMode }) {
         const blocked = selection.issueIds
           .map((issueId) => ({
             issueId,
-            openSubIssues: getOpenSubIssuesForDoneMove(
+            openSubIssues: getOpenSubIssuesForReviewOrDoneMove(
               issueId,
               result.statusId,
               issues,
@@ -234,7 +235,12 @@ function ProjectSelectionContent({ selection }: { selection: SelectionMode }) {
                 .map((sub) => [sub.id, sub])
             ).values()
           );
-          void showOpenSubIssuesBlockedDialog(uniqueOpen, t);
+          const targetStatus = statuses.find((s) => s.id === result.statusId);
+          void showOpenSubIssuesBlockedDialog(
+            uniqueOpen,
+            t,
+            isReviewMoveTargetStatus(targetStatus) ? 'review' : 'done'
+          );
         }
       } else if (selection.type === 'priority') {
         const result = data as PrioritySelectionResult;

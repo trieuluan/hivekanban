@@ -32,9 +32,12 @@ import { type BulkUpdateIssueItem } from '@/shared/lib/remoteApi';
 import { persistIssues, persistIssueSwap } from '@/shared/lib/persistIssues';
 import {
   ArrowLeftIcon,
+  ArrowSquareOutIcon,
   BrainIcon,
   CheckIcon,
   ClipboardTextIcon,
+  HandIcon,
+  LockSimpleIcon,
   PlusIcon,
   DotsThreeIcon,
   PaperclipIcon,
@@ -50,7 +53,9 @@ import {
 } from '../model/useCollapsedStatuses';
 import { findFinishedCleanableWorkspaceIds } from '../model/finishedWorkspaces';
 import {
-  getOpenSubIssuesForDoneMove,
+  getOpenSubIssues,
+  getOpenSubIssuesForReviewOrDoneMove,
+  isReviewMoveTargetStatus,
   showOpenSubIssuesBlockedDialog,
 } from '../model/subIssueDoneGuard';
 import { useFlipCards } from '../model/useFlipCards';
@@ -1078,10 +1083,7 @@ export function KanbanContainer() {
     [lineageNodes]
   );
 
-  const workspacesByIssueId = useMemo(() => {
-    if (!showWorkspaces) {
-      return new Map<string, WorkspaceWithStats[]>();
-    }
+  const allEnrichedWorkspacesByIssueId = useMemo(() => {
     if (lineageByWorkspaceId.size === 0) {
       return retainedWorkspacesByIssueId;
     }
@@ -1102,6 +1104,8 @@ export function KanbanContainer() {
             relationKind: node.relationKind,
             isLeafTip: node.isLeafTip,
             childWorkspaceIds: node.childWorkspaceIds,
+            targetWorkspaceIssueId: node.targetWorkspaceIssueId ?? null,
+            targetWorkspaceIssueKey: node.targetWorkspaceIssueKey ?? null,
           };
         })
         .sort((a, b) => {
@@ -1117,11 +1121,17 @@ export function KanbanContainer() {
     }
     return enriched;
   }, [
-    showWorkspaces,
     retainedWorkspacesByIssueId,
     lineageByWorkspaceId,
     lineageOrderByWorkspaceId,
   ]);
+
+  const workspacesByIssueId = useMemo(() => {
+    if (!showWorkspaces) {
+      return new Map<string, WorkspaceWithStats[]>();
+    }
+    return allEnrichedWorkspacesByIssueId;
+  }, [showWorkspaces, allEnrichedWorkspacesByIssueId]);
 
   const archivedWorkspacesById = useMemo(
     () => new Map(archivedWorkspaces.map((w) => [w.id, w])),
@@ -1321,14 +1331,19 @@ export function KanbanContainer() {
       //       and the backend round-trips a no-op (P5-E1).
       if (from === to && (move.index === undefined || !isManualSort)) return;
       if (from !== to) {
-        const openSubIssues = getOpenSubIssuesForDoneMove(
+        const openSubIssues = getOpenSubIssuesForReviewOrDoneMove(
           move.issueId,
           to,
           issues,
           statuses
         );
         if (openSubIssues.length > 0) {
-          void showOpenSubIssuesBlockedDialog(openSubIssues, t);
+          const targetStatus = statuses.find((s) => s.id === to);
+          void showOpenSubIssuesBlockedDialog(
+            openSubIssues,
+            t,
+            isReviewMoveTargetStatus(targetStatus) ? 'review' : 'done'
+          );
           return;
         }
       }
@@ -1881,6 +1896,69 @@ export function KanbanContainer() {
 
                         const subIssueChildren =
                           childrenByParentId.get(issue.id) ?? [];
+                        const subIssueIdSet = new Set(
+                          subIssueChildren.map((child) => child.id)
+                        );
+                        const cardOpenSubIssues = getOpenSubIssues(
+                          issue.id,
+                          issues,
+                          statuses
+                        );
+                        const subIssueStats = (() => {
+                          if (subIssueChildren.length === 0) return null;
+                          let doneCount = 0;
+                          let runningCount = 0;
+                          let reviewCount = 0;
+                          let totalAdded = 0;
+                          let totalRemoved = 0;
+                          for (const child of subIssueChildren) {
+                            const st = statusById.get(child.status_id);
+                            const finished = st
+                              ? isDoneStatus(st) ||
+                                isCancelledStatusName(st.name)
+                              : false;
+                            if (finished) doneCount += 1;
+                            if (!finished && child.status_id === reviewStatusId)
+                              reviewCount += 1;
+                            const cws =
+                              allEnrichedWorkspacesByIssueId.get(child.id) ??
+                              [];
+                            if (cws.some((w) => w.isRunning)) runningCount += 1;
+                            for (const w of cws) {
+                              totalAdded += w.linesAdded;
+                              totalRemoved += w.linesRemoved;
+                            }
+                          }
+                          return {
+                            doneCount,
+                            runningCount,
+                            reviewCount,
+                            totalAdded,
+                            totalRemoved,
+                          };
+                        })();
+                        const readyStackedSubIssueCount = (() => {
+                          if (cardOpenSubIssues.length === 0) return 0;
+                          const openSet = new Set(
+                            cardOpenSubIssues.map((s) => s.id)
+                          );
+                          let ready = 0;
+                          for (const child of subIssueChildren) {
+                            if (!openSet.has(child.id)) continue;
+                            if (child.status_id !== reviewStatusId) continue;
+                            const cws =
+                              allEnrichedWorkspacesByIssueId.get(child.id) ??
+                              [];
+                            const primary = cws[0];
+                            if (
+                              primary?.localWorkspaceId &&
+                              primary.targetWorkspaceIssueId === issue.id
+                            ) {
+                              ready += 1;
+                            }
+                          }
+                          return ready;
+                        })();
                         const isSubIssuesExpanded = expandedSubIssueParents.has(
                           issue.id
                         );
@@ -1991,9 +2069,25 @@ export function KanbanContainer() {
                                 issue.id,
                                 getRelationshipsForIssue(issue.id),
                                 issuesById
+                              ).filter(
+                                (rel) =>
+                                  !(
+                                    (rel.displayType === 'blocked_by' ||
+                                      rel.displayType === 'blocks') &&
+                                    subIssueIdSet.has(rel.relatedIssueId)
+                                  )
                               )}
                               isSubIssue={!!issue.parent_issue_id}
                               subIssueCount={subIssueChildren.length}
+                              subIssueSummary={
+                                subIssueStats
+                                  ? {
+                                      doneCount: subIssueStats.doneCount,
+                                      runningCount: subIssueStats.runningCount,
+                                      reviewCount: subIssueStats.reviewCount,
+                                    }
+                                  : null
+                              }
                               isSubIssuesExpanded={isSubIssuesExpanded}
                               onToggleSubIssues={() =>
                                 toggleSubIssuesExpanded(issue.id)
@@ -2073,21 +2167,99 @@ export function KanbanContainer() {
                               }}
                             />
                             {/* Inline sub-issues (expanded). Rendered under the
-                                parent card, each row opens that sub-issue. */}
+                                parent card with live workspace telemetry & diff. */}
                             {isSubIssuesExpanded &&
                               subIssueChildren.length > 0 && (
-                                <div className="mt-2 flex flex-col gap-1 border-l border-border pl-2">
+                                <div className="mt-2 flex flex-col gap-1.5 border-l-2 border-border pl-2">
+                                  {subIssueStats &&
+                                    (subIssueStats.totalAdded > 0 ||
+                                      subIssueStats.totalRemoved > 0) && (
+                                      <div className="flex items-center justify-between text-[10px] text-low px-0.5">
+                                        <span>
+                                          {subIssueStats.doneCount}/
+                                          {subIssueChildren.length} hoàn tất
+                                        </span>
+                                        <span className="font-ibm-plex-mono tabular-nums">
+                                          <span className="text-success">
+                                            +{subIssueStats.totalAdded}
+                                          </span>{' '}
+                                          <span className="text-error">
+                                            -{subIssueStats.totalRemoved}
+                                          </span>
+                                        </span>
+                                      </div>
+                                    )}
                                   {subIssueChildren.map((child) => {
                                     const childStatus = statusById.get(
                                       child.status_id
                                     );
+                                    const childFinished = childStatus
+                                      ? isDoneStatus(childStatus) ||
+                                        isCancelledStatusName(childStatus.name)
+                                      : false;
+                                    const childWorkspaces =
+                                      allEnrichedWorkspacesByIssueId.get(
+                                        child.id
+                                      ) ?? [];
+                                    const childPrimaryWs = childWorkspaces[0];
+                                    const childLocalWs =
+                                      childPrimaryWs?.localWorkspaceId
+                                        ? localWorkspacesById.get(
+                                            childPrimaryWs.localWorkspaceId
+                                          )
+                                        : undefined;
+                                    const childLive =
+                                      childPrimaryWs?.localWorkspaceId
+                                        ? liveTelemetry[
+                                            childPrimaryWs.localWorkspaceId
+                                          ]
+                                        : undefined;
+                                    const childTargetsParent = Boolean(
+                                      childPrimaryWs?.targetWorkspaceIssueId &&
+                                        childPrimaryWs.targetWorkspaceIssueId ===
+                                          issue.id
+                                    );
+                                    const childBaseLabel = childTargetsParent
+                                      ? (childPrimaryWs?.targetWorkspaceIssueKey ??
+                                        issue.simple_id)
+                                      : (childPrimaryWs?.targetBranch ?? null);
+                                    const childHasDiff = Boolean(
+                                      childPrimaryWs &&
+                                        (childPrimaryWs.linesAdded > 0 ||
+                                          childPrimaryWs.linesRemoved > 0 ||
+                                          childPrimaryWs.filesChanged > 0)
+                                    );
+                                    const childInReviewReady =
+                                      child.status_id === reviewStatusId &&
+                                      Boolean(
+                                        childPrimaryWs?.localWorkspaceId &&
+                                          childLocalWs?.branch &&
+                                          childLocalWs.kind !== 'orchestrator'
+                                      ) &&
+                                      getOpenSubIssues(
+                                        child.id,
+                                        issues,
+                                        statuses
+                                      ).length === 0;
+
                                     return (
-                                      <button
+                                      <div
                                         key={child.id}
-                                        type="button"
+                                        role="button"
+                                        tabIndex={0}
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           openIssue(child.id);
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (
+                                            e.key === 'Enter' ||
+                                            e.key === ' '
+                                          ) {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            openIssue(child.id);
+                                          }
                                         }}
                                         onMouseDown={(e) => e.stopPropagation()}
                                         onPointerDown={(e) =>
@@ -2099,28 +2271,218 @@ export function KanbanContainer() {
                                             : ''
                                         }`}
                                         title={child.title}
-                                        className="flex w-full min-w-0 flex-col items-start gap-1 rounded border border-border/70 bg-secondary/40 px-2 py-1.5 text-left text-sm text-normal hover:bg-secondary focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand transition-colors"
+                                        className={cn(
+                                          'flex w-full min-w-0 cursor-pointer flex-col gap-1 rounded border px-2 py-1.5 text-left text-sm text-normal transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand',
+                                          childPrimaryWs?.isRunning
+                                            ? 'border-sky-500/45 bg-sky-500/10 hover:bg-sky-500/15'
+                                            : child.status_id === reviewStatusId
+                                              ? 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15'
+                                              : childFinished
+                                                ? 'border-border/50 bg-secondary/25 opacity-80 hover:bg-secondary/50'
+                                                : 'border-border/70 bg-secondary/40 hover:bg-secondary'
+                                        )}
                                       >
-                                        <span className="flex w-full items-center justify-between gap-2">
+                                        <div className="flex w-full items-center justify-between gap-1.5 min-w-0">
                                           <span className="flex min-w-0 items-center gap-1 font-ibm-plex-mono text-xs text-low">
                                             <PriorityIcon
                                               priority={child.priority}
                                             />
-                                            {child.simple_id}
-                                          </span>
-                                          {childStatus && (
-                                            <span
-                                              className="shrink-0 rounded bg-primary px-1.5 py-0.5 text-xs text-normal"
-                                              title={childStatus.name}
-                                            >
-                                              {childStatus.name}
+                                            <span className="font-semibold text-normal">
+                                              {child.simple_id}
                                             </span>
-                                          )}
-                                        </span>
-                                        <span className="w-full truncate font-medium text-high">
+                                            {childBaseLabel && (
+                                              <span
+                                                className={cn(
+                                                  'rounded px-1 py-0.5 text-[10px] border truncate max-w-[7.5rem]',
+                                                  childTargetsParent
+                                                    ? 'border-sky-500/35 bg-sky-500/15 text-sky-300'
+                                                    : 'border-border/70 bg-primary/60 text-low'
+                                                )}
+                                              >
+                                                {childTargetsParent
+                                                  ? `↳ ${childBaseLabel}`
+                                                  : `← ${childBaseLabel}`}
+                                              </span>
+                                            )}
+                                          </span>
+                                          <span className="flex items-center gap-1 shrink-0">
+                                            {childPrimaryWs && (
+                                              <span className="font-ibm-plex-mono text-[10px] tabular-nums">
+                                                {childHasDiff ? (
+                                                  <>
+                                                    <span className="text-success">
+                                                      +
+                                                      {
+                                                        childPrimaryWs.linesAdded
+                                                      }
+                                                    </span>{' '}
+                                                    <span className="text-error">
+                                                      -
+                                                      {
+                                                        childPrimaryWs.linesRemoved
+                                                      }
+                                                    </span>
+                                                  </>
+                                                ) : (
+                                                  <span className="text-low">
+                                                    0 diff
+                                                  </span>
+                                                )}
+                                              </span>
+                                            )}
+                                            {childStatus && (
+                                              <span
+                                                className={cn(
+                                                  'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium',
+                                                  childFinished
+                                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                                    : child.status_id ===
+                                                        reviewStatusId
+                                                      ? 'bg-amber-500/20 text-amber-300'
+                                                      : childPrimaryWs?.isRunning
+                                                        ? 'bg-sky-500/20 text-sky-300'
+                                                        : 'bg-primary text-normal'
+                                                )}
+                                                title={childStatus.name}
+                                              >
+                                                {childFinished ? '✓ ' : ''}
+                                                {childStatus.name}
+                                              </span>
+                                            )}
+                                            {childPrimaryWs?.localWorkspaceId && (
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  openIssueWorkspace(
+                                                    child.id,
+                                                    childPrimaryWs.localWorkspaceId!
+                                                  );
+                                                }}
+                                                onMouseDown={(e) =>
+                                                  e.stopPropagation()
+                                                }
+                                                title="Mở workspace của issue con"
+                                                aria-label="Mở workspace của issue con"
+                                                className="rounded p-0.5 text-low hover:bg-primary hover:text-high transition-colors"
+                                              >
+                                                <ArrowSquareOutIcon
+                                                  className="size-3"
+                                                  weight="bold"
+                                                />
+                                              </button>
+                                            )}
+                                          </span>
+                                        </div>
+
+                                        <span className="w-full truncate text-xs font-medium text-high">
                                           {child.title}
                                         </span>
-                                      </button>
+
+                                        {childPrimaryWs?.isRunning && (
+                                          <div className="flex items-center justify-between gap-2 text-[10px] text-sky-300">
+                                            <span className="flex items-center gap-1 truncate">
+                                              {childPrimaryWs.hasPendingApproval ? (
+                                                <>
+                                                  <HandIcon
+                                                    className="size-3 text-brand shrink-0"
+                                                    weight="fill"
+                                                  />
+                                                  <span>Chờ duyệt quyền</span>
+                                                </>
+                                              ) : (
+                                                <>
+                                                  <span className="size-1.5 rounded-full bg-sky-400 animate-pulse shrink-0" />
+                                                  <span className="truncate">
+                                                    {[
+                                                      childLive?.executor ??
+                                                        'Agent',
+                                                      'đang chạy',
+                                                      childLive?.context_percent !=
+                                                      null
+                                                        ? `Ctx ${childLive.context_percent}%`
+                                                        : null,
+                                                    ]
+                                                      .filter(Boolean)
+                                                      .join(' · ')}
+                                                  </span>
+                                                </>
+                                              )}
+                                            </span>
+                                            {childPrimaryWs.filesChanged >
+                                              0 && (
+                                              <span className="font-ibm-plex-mono text-low shrink-0">
+                                                {childPrimaryWs.filesChanged}{' '}
+                                                files
+                                              </span>
+                                            )}
+                                          </div>
+                                        )}
+
+                                        {childInReviewReady &&
+                                          childPrimaryWs?.localWorkspaceId &&
+                                          childLocalWs && (
+                                            <div
+                                              className="mt-0.5 flex items-center justify-end"
+                                              onClick={(e) =>
+                                                e.stopPropagation()
+                                              }
+                                              onMouseDown={(e) =>
+                                                e.stopPropagation()
+                                              }
+                                              onPointerDown={(e) =>
+                                                e.stopPropagation()
+                                              }
+                                            >
+                                              <InReviewApprovalPopup
+                                                compactLabel
+                                                issue={child}
+                                                projectId={projectId}
+                                                workspaceId={
+                                                  childPrimaryWs.localWorkspaceId
+                                                }
+                                                branch={childLocalWs.branch}
+                                                hasCodeChanges={
+                                                  childPrimaryWs.filesChanged >
+                                                  0
+                                                }
+                                                workspaces={childWorkspaces}
+                                                targetIssueKey={
+                                                  childTargetsParent
+                                                    ? (childPrimaryWs.targetWorkspaceIssueKey ??
+                                                      issue.simple_id)
+                                                    : childPrimaryWs.targetWorkspaceIssueKey
+                                                }
+                                                onOpenWorkspace={(wsId) =>
+                                                  openIssueWorkspace(
+                                                    child.id,
+                                                    wsId
+                                                  )
+                                                }
+                                                onApprovedWithoutChanges={
+                                                  doneStatusId
+                                                    ? () => {
+                                                        updateIssue(child.id, {
+                                                          status_id:
+                                                            doneStatusId,
+                                                        });
+                                                      }
+                                                    : undefined
+                                                }
+                                                onMerged={
+                                                  doneStatusId
+                                                    ? () => {
+                                                        updateIssue(child.id, {
+                                                          status_id:
+                                                            doneStatusId,
+                                                        });
+                                                      }
+                                                    : undefined
+                                                }
+                                              />
+                                            </div>
+                                          )}
+                                      </div>
                                     );
                                   })}
                                 </div>
@@ -2228,6 +2590,11 @@ export function KanbanContainer() {
                                 inReviewGitWorkspace?.localWorkspaceId &&
                                   inReviewGitLocalWorkspace
                               );
+                              const hasLockedEpicSubIssues = Boolean(
+                                issue.status_id === reviewStatusId &&
+                                  !hasInReviewApproval &&
+                                  cardOpenSubIssues.length > 0
+                              );
                               const isCompletedWithoutMerge =
                                 isDoneStatus(status) &&
                                 !isCancelledStatusName(status.name) &&
@@ -2237,6 +2604,7 @@ export function KanbanContainer() {
                                 !showQuickDispatch &&
                                 !hasOpenWorkspaceBtn &&
                                 !hasInReviewApproval &&
+                                !hasLockedEpicSubIssues &&
                                 !singleDiffWs &&
                                 !isCompletedWithoutMerge &&
                                 !(isDoneOrCancelled && restoreTargetStatusId)
@@ -2260,6 +2628,14 @@ export function KanbanContainer() {
                                           inReviewGitWorkspace.filesChanged > 0
                                         }
                                         workspaces={issueWorkspaces}
+                                        targetIssueKey={
+                                          inReviewGitWorkspace.targetWorkspaceIssueKey
+                                        }
+                                        openSubIssues={cardOpenSubIssues}
+                                        readyStackedSubIssueCount={
+                                          readyStackedSubIssueCount
+                                        }
+                                        onOpenIssue={openIssue}
                                         onOpenWorkspace={(wsId) =>
                                           openIssueWorkspace(issue.id, wsId)
                                         }
@@ -2283,6 +2659,18 @@ export function KanbanContainer() {
                                         }
                                       />
                                     )}
+                                  {hasLockedEpicSubIssues && (
+                                    <span
+                                      className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded border border-amber-500/45 bg-amber-500/15 px-2.5 text-xs font-semibold text-amber-200"
+                                      title="Hoàn tất các issue con trước khi hoàn thành thẻ cha"
+                                    >
+                                      <LockSimpleIcon
+                                        className="size-3.5 shrink-0"
+                                        weight="bold"
+                                      />
+                                      Chờ {cardOpenSubIssues.length} issue con
+                                    </span>
+                                  )}
                                   {isCompletedWithoutMerge && (
                                     <span
                                       className="inline-flex min-h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded border border-emerald-500/30 bg-emerald-500/15 px-2 text-xs font-medium text-emerald-300"

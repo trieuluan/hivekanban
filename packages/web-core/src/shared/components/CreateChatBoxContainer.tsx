@@ -1,7 +1,10 @@
 import { useMemo, useCallback, useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
 import { useDropzone } from 'react-dropzone';
+import { GitBranchIcon } from '@phosphor-icons/react';
 import { useCreateMode } from '@/features/create-mode/model/useCreateMode';
+import { kanbanApi } from '@/shared/lib/api';
 import { AgentIcon } from '@/shared/components/AgentIcon';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
@@ -58,6 +61,7 @@ export function CreateChatBoxContainer({
   const {
     repos,
     targetBranches,
+    setTargetBranch,
     message,
     setMessage,
     clearDraft,
@@ -93,6 +97,43 @@ export function CreateChatBoxContainer({
 
   const showRepoPickerStep = !hasSelectedRepos || isSelectingRepos;
   const showChatStep = hasSelectedRepos && !isSelectingRepos;
+
+  const { data: parentBranchHint } = useQuery<{
+    parentSimpleId: string;
+    parentBranch: string;
+  } | null>({
+    queryKey: ['create-mode-parent-branch-hint', linkedIssue?.issueId],
+    enabled: Boolean(linkedIssue?.issueId),
+    staleTime: 15_000,
+    queryFn: async () => {
+      if (!linkedIssue?.issueId) return null;
+      try {
+        const issue = await kanbanApi.getIssue(linkedIssue.issueId);
+        if (!issue.parent_issue_id) return null;
+        const [parentIssue, parentLineage] = await Promise.all([
+          kanbanApi.getIssue(issue.parent_issue_id),
+          kanbanApi.getIssueWorkspaceLineage(issue.parent_issue_id),
+        ]);
+        const tip =
+          parentLineage.find((n) => n.isLeafTip) ?? parentLineage[0] ?? null;
+        if (!tip || isDirectFolderBranch(tip.branch)) return null;
+        return {
+          parentSimpleId: parentIssue.simple_id,
+          parentBranch: tip.branch,
+        };
+      } catch {
+        return null;
+      }
+    },
+  });
+
+  const isTargetingParentBranch = Boolean(
+    parentBranchHint &&
+      repos.some((r) => targetBranches[r.id] === parentBranchHint.parentBranch)
+  );
+  const hasDirectSelectedRepo = repos.some((r) =>
+    isDirectFolderBranch(targetBranches[r.id])
+  );
 
   // Attachment handling - insert markdown and track attachment IDs
   const handleInsertMarkdown = useCallback(
@@ -261,6 +302,12 @@ export function CreateChatBoxContainer({
     }
 
     const { title } = splitMessageToTitleDescription(message);
+    const usesStackedParentBranch = Boolean(
+      parentBranchHint &&
+        repos.some(
+          (r) => targetBranches[r.id] === parentBranchHint.parentBranch
+        )
+    );
     const data = {
       executor_config: executorConfig,
       name: title,
@@ -276,6 +323,11 @@ export function CreateChatBoxContainer({
           }
         : null,
       attachment_ids: getAttachmentIds(),
+      base_from: parentBranchHint
+        ? usesStackedParentBranch
+          ? ('parent' as const)
+          : ('root' as const)
+        : undefined,
     };
     const linkToIssue = linkedIssue
       ? {
@@ -293,7 +345,13 @@ export function CreateChatBoxContainer({
       onWorkspaceCreated(result.workspace.id);
     }
 
-    if (linkedIssue?.remoteProjectId) {
+    const hasInternalBranchTarget = data.repos.some(
+      (r) =>
+        (parentBranchHint &&
+          r.target_branch === parentBranchHint.parentBranch) ||
+        r.target_branch.startsWith('vk/')
+    );
+    if (linkedIssue?.remoteProjectId && !hasInternalBranchTarget) {
       saveProjectRepoDefaults(linkedIssue.remoteProjectId, data.repos).catch(
         (err) => console.warn('Failed to save project repo defaults:', err)
       );
@@ -314,6 +372,7 @@ export function CreateChatBoxContainer({
     clearDraft,
     linkedIssue,
     activeWorkspaces,
+    parentBranchHint,
   ]);
 
   // Determine error to display
@@ -364,6 +423,62 @@ export function CreateChatBoxContainer({
               <h2 className="mb-double text-center text-4xl font-medium tracking-tight text-high">
                 {t('createMode.headings.chatStep')}
               </h2>
+
+              {parentBranchHint && !hasDirectSelectedRepo && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-secondary/70 px-3 py-2 text-xs">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <GitBranchIcon
+                      className={
+                        isTargetingParentBranch
+                          ? 'size-3.5 shrink-0 text-sky-400'
+                          : 'size-3.5 shrink-0 text-low'
+                      }
+                      weight="bold"
+                    />
+                    {isTargetingParentBranch ? (
+                      <span className="truncate text-sky-300">
+                        ↳ Nhánh nền: Kế thừa từ{' '}
+                        <span className="font-ibm-plex-mono font-semibold">
+                          {parentBranchHint.parentSimpleId}
+                        </span>{' '}
+                        ({truncateBranchLabel(parentBranchHint.parentBranch)})
+                      </span>
+                    ) : (
+                      <span className="truncate text-normal">
+                        Nhánh nền:{' '}
+                        <span className="font-ibm-plex-mono">
+                          {repos
+                            .map((r) => targetBranches[r.id] || 'main')
+                            .join(', ')}
+                        </span>{' '}
+                        (độc lập với {parentBranchHint.parentSimpleId})
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isTargetingParentBranch) {
+                        for (const r of repos) {
+                          setTargetBranch(
+                            r.id,
+                            r.default_target_branch || 'main'
+                          );
+                        }
+                      } else {
+                        for (const r of repos) {
+                          setTargetBranch(r.id, parentBranchHint.parentBranch);
+                        }
+                      }
+                    }}
+                    className="shrink-0 rounded border border-border bg-panel px-2 py-1 text-[11px] font-medium text-high hover:bg-secondary transition-colors"
+                  >
+                    {isTargetingParentBranch
+                      ? `Đổi sang ${repos[0]?.default_target_branch || 'main'} (Độc lập)`
+                      : `↳ Dùng nhánh của ${parentBranchHint.parentSimpleId}`}
+                  </button>
+                </div>
+              )}
 
               <div className="flex justify-center @container">
                 <CreateChatBox

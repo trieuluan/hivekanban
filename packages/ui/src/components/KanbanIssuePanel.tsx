@@ -97,7 +97,12 @@ export interface KanbanIssuePanelProps {
 
   // Edit mode data
   issueId?: string | null;
-  parentIssue?: { id: string; simpleId: string } | null;
+  parentIssue?: {
+    id: string;
+    simpleId: string;
+    baseBranchLabel?: string | null;
+    targetsParentBranch?: boolean;
+  } | null;
   onParentIssueClick?: () => void;
   onRemoveParentIssue?: () => void;
   linkedPrs?: LinkedPullRequest[];

@@ -6,7 +6,9 @@ vi.mock('@vibe/ui/components/ConfirmDialog', () => ({
 
 import {
   getOpenSubIssuesForDoneMove,
+  getOpenSubIssuesForReviewOrDoneMove,
   isDoneMoveTargetStatus,
+  isReviewMoveTargetStatus,
 } from './subIssueDoneGuard';
 
 const STATUSES = [
@@ -86,6 +88,54 @@ describe('getOpenSubIssuesForDoneMove', () => {
     );
     expect(
       getOpenSubIssuesForDoneMove('parent', 'done', closed, STATUSES)
+    ).toEqual([]);
+  });
+});
+
+describe('getOpenSubIssuesForReviewOrDoneMove', () => {
+  const issues = [
+    {
+      id: 'parent',
+      simple_id: 'HIVE-1',
+      title: 'Parent',
+      status_id: 'prog',
+      parent_issue_id: null,
+    },
+    {
+      id: 'c1',
+      simple_id: 'HIVE-2',
+      title: 'Sub In Progress',
+      status_id: 'prog',
+      parent_issue_id: 'parent',
+    },
+    {
+      id: 'c2',
+      simple_id: 'HIVE-3',
+      title: 'Sub Done',
+      status_id: 'done',
+      parent_issue_id: 'parent',
+    },
+  ];
+
+  it('identifies review target status without matching Done/Cancelled', () => {
+    expect(isReviewMoveTargetStatus(STATUSES[2])).toBe(true);
+    expect(isReviewMoveTargetStatus(STATUSES[3])).toBe(false);
+    expect(isReviewMoveTargetStatus(STATUSES[4])).toBe(false);
+    expect(isReviewMoveTargetStatus(STATUSES[1])).toBe(false);
+  });
+
+  it('blocks moving parent to In Review and Done while sub-issues remain open', () => {
+    expect(
+      getOpenSubIssuesForReviewOrDoneMove('parent', 'rev', issues, STATUSES)
+    ).toHaveLength(1);
+    expect(
+      getOpenSubIssuesForReviewOrDoneMove('parent', 'done', issues, STATUSES)
+    ).toHaveLength(1);
+    expect(
+      getOpenSubIssuesForReviewOrDoneMove('parent', 'prog', issues, STATUSES)
+    ).toEqual([]);
+    expect(
+      getOpenSubIssuesForReviewOrDoneMove('parent', 'cancel', issues, STATUSES)
     ).toEqual([]);
   });
 });

@@ -710,6 +710,7 @@
     "pushFailedTitle": "Merged, but the push failed",
     "pushFailedMessage": "The changes are merged locally and the card is Done. Push it yourself when you can: {{error}}",
     "openSubIssuesTitle": "Cannot move to Done while sub-issues are open",
+    "openSubIssuesReviewTitle": "Cannot move to In Review while sub-issues are open",
     "openSubIssuesMessage": "Finish or cancel these sub-issues first:\n{{list}}"
   },
   "captain": {

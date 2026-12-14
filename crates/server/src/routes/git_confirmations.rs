@@ -385,6 +385,13 @@ async fn request_git_confirmation(
                     await_approval: false,
                 },
             };
+            let target_owner = crate::routes::workspaces::lineage::resolve_target_workspace_owner(
+                pool,
+                issue.project_id,
+                Some(ws_id),
+                &preflight.root_label,
+            )
+            .await?;
             let summary = serde_json::json!({
                 "action": "merge",
                 "issue_id": issue.id.to_string(),
@@ -393,6 +400,8 @@ async fn request_git_confirmation(
                 "workspace_id": ws_id.to_string(),
                 "branch": preflight.chain_label,
                 "destination": preflight.root_label,
+                "destination_kind": if target_owner.is_some() { "parent_workspace" } else { "root_branch" },
+                "destination_issue_key": target_owner.as_ref().map(|(_, _, key)| key.as_str()),
                 "head_sha": head_oid,
                 "push_after": request.push,
             })
@@ -483,6 +492,13 @@ async fn request_git_confirmation(
                 workspace_id,
                 repo_id,
             };
+            let target_owner = crate::routes::workspaces::lineage::resolve_target_workspace_owner(
+                pool,
+                issue.project_id,
+                Some(workspace.id),
+                &preflight.workspace_repo.target_branch,
+            )
+            .await?;
             let summary = serde_json::json!({
                 "action": "merge",
                 "issue_id": issue.id.to_string(),
@@ -491,6 +507,8 @@ async fn request_git_confirmation(
                 "workspace_id": workspace.id.to_string(),
                 "branch": workspace.branch,
                 "destination": preflight.workspace_repo.target_branch,
+                "destination_kind": if target_owner.is_some() { "parent_workspace" } else { "root_branch" },
+                "destination_issue_key": target_owner.as_ref().map(|(_, _, key)| key.as_str()),
                 "head_sha": preflight.head_oid,
                 "push_after": false,
             })
@@ -804,6 +822,9 @@ fn describe_confirmation(row: &PendingGitConfirmation) -> String {
             .get("destination")
             .and_then(|s| s.as_str())
             .unwrap_or("main");
+        if let Some(parent_key) = v.get("destination_issue_key").and_then(|s| s.as_str()) {
+            return format!("{action} for {issue_key} into {parent_key} (`{branch}` → `{dest}`)");
+        }
         return format!("{action} for {issue_key} (`{branch}` → `{dest}`)");
     }
     row.action_kind.as_str().to_string()
@@ -856,10 +877,21 @@ async fn deliver_git_confirmation_notification(
                 "{GIT_CONFIRMATION_MARKER}\n[Git Confirmation Partially Executed] ⚠️ Owner confirmed {desc}. Local merge succeeded, but remote push returned an error: {warning}\nDo NOT merge again; report the push error to the owner or retry push_issue(target='target_branch') if instructed."
             )
         } else {
-            let close_hint = if row.issue_id.is_some() {
-                " If the card is ready to close, move it to the project's finished status and summarize briefly."
+            let close_hint = if let Ok(v) =
+                serde_json::from_str::<serde_json::Value>(&row.summary_json)
+                && let Some(parent_key) = v.get("destination_issue_key").and_then(|s| s.as_str())
+            {
+                let issue_key = v
+                    .get("issue_key")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("sub-issue");
+                format!(
+                    " Move sub-issue {issue_key} to the project's finished status; once all sub-issues of {parent_key} are closed, verify the integrated code on {parent_key} before moving {parent_key} to review."
+                )
+            } else if row.issue_id.is_some() {
+                " If the card is ready to close, move it to the project's finished status and summarize briefly.".to_string()
             } else {
-                " Summarize the completed release tag briefly for the owner."
+                " Summarize the completed release tag briefly for the owner.".to_string()
             };
             format!(
                 "{GIT_CONFIRMATION_MARKER}\n[Git Confirmation Executed] ✓ Owner confirmed and executed {desc}.\nThe git action has already been completed by HiveKanban (do NOT call merge_issue / push_issue / create_release_tag again).{close_hint}"

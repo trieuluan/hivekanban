@@ -119,6 +119,12 @@ struct IssueSummary {
     )]
     #[serde(skip_serializing_if = "Option::is_none")]
     latest_pr_status: Option<PullRequestStatus>,
+    #[schemars(description = "Total sub-issues under this issue, omitted when zero")]
+    #[serde(skip_serializing_if = "is_zero")]
+    sub_issue_count: usize,
+    #[schemars(description = "Open (non-terminal) sub-issues under this issue, omitted when zero")]
+    #[serde(skip_serializing_if = "is_zero")]
+    open_sub_issue_count: usize,
 }
 
 /// `skip_serializing_if` gate for `pull_request_count`: most board cards have no PRs, and the
@@ -174,6 +180,46 @@ struct McpSubIssueSummary {
     title: String,
     #[schemars(description = "Current status of the sub-issue")]
     status: String,
+    #[schemars(description = "Whether the sub-issue is in a terminal (Done/Cancelled) status")]
+    is_terminal: bool,
+    #[schemars(description = "Active primary workspace ID on this sub-issue, if any")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_id: Option<String>,
+    #[schemars(description = "Active primary workspace branch on this sub-issue, if any")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    #[schemars(description = "Target branch the sub-issue workspace merges into, if any")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_branch: Option<String>,
+    #[schemars(
+        description = "True when this sub-issue workspace targets the parent issue's active branch"
+    )]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    targets_parent_branch: bool,
+    #[schemars(description = "Recorded owner approval scope on this sub-issue, if any")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approval_scope: Option<String>,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+struct McpParentIssueContext {
+    id: String,
+    simple_id: String,
+    title: String,
+    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_workspace_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_branch: Option<String>,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+struct McpSubIssueGate {
+    total: usize,
+    finished: usize,
+    open_simple_ids: Vec<String>,
+    can_enter_review: bool,
+    can_ship: bool,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -230,6 +276,14 @@ struct IssueDetails {
     relationships: Vec<McpRelationshipSummary>,
     #[schemars(description = "Sub-issues under this issue")]
     sub_issues: Vec<McpSubIssueSummary>,
+    #[schemars(
+        description = "Parent issue context & active workspace branch when this card is a sub-issue"
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_context: Option<McpParentIssueContext>,
+    #[schemars(description = "Sub-issue completion gate summary when this card has sub-issues")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sub_issue_gate: Option<McpSubIssueGate>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -825,14 +879,43 @@ impl McpServer {
             }
         };
 
+        let mut sub_counts_by_parent: HashMap<Uuid, (usize, usize)> = HashMap::new();
+        if !response.issues.is_empty() {
+            let all_url = self.url(&format!("/api/issues?project_id={}", project_id));
+            if let Ok(all_issues) = self
+                .send_json::<api_types::ListIssuesResponse>(self.client.get(&all_url))
+                .await
+            {
+                let terminal_by_status: HashMap<Uuid, bool> = project_statuses
+                    .as_ref()
+                    .map(|statuses| statuses.iter().map(|s| (s.id, s.is_terminal)).collect())
+                    .unwrap_or_default();
+                for item in all_issues.issues {
+                    if let Some(pid) = item.parent_issue_id {
+                        let is_term = terminal_by_status
+                            .get(&item.status_id)
+                            .copied()
+                            .unwrap_or(false);
+                        let entry = sub_counts_by_parent.entry(pid).or_insert((0, 0));
+                        entry.0 += 1;
+                        if !is_term {
+                            entry.1 += 1;
+                        }
+                    }
+                }
+            }
+        }
+
         let mut summaries = Vec::with_capacity(response.issues.len());
         for issue in &response.issues {
             let pull_requests = self.fetch_pull_requests(issue.id).await;
-            summaries.push(Self::issue_to_summary(
-                issue,
-                status_names_by_id.as_ref(),
-                &pull_requests,
-            ));
+            let mut summary =
+                Self::issue_to_summary(issue, status_names_by_id.as_ref(), &pull_requests);
+            if let Some(&(total, open)) = sub_counts_by_parent.get(&issue.id) {
+                summary.sub_issue_count = total;
+                summary.open_sub_issue_count = open;
+            }
+            summaries.push(summary);
         }
 
         // Compact on purpose: a 100-row list pretty-printed is ~35% whitespace (VIBE-23).
@@ -1406,6 +1489,8 @@ impl McpServer {
             pull_request_count: pull_requests.pull_requests.len(),
             latest_pr_url: latest_pr.map(|pr| pr.url.clone()),
             latest_pr_status: latest_pr.map(|pr| pr.status),
+            sub_issue_count: 0,
+            open_sub_issue_count: 0,
         }
     }
 
@@ -1427,6 +1512,29 @@ impl McpServer {
             .await;
 
         let sub_issues = self.fetch_sub_issues(issue.project_id, issue.id).await;
+        let sub_issue_gate = if sub_issues.is_empty() {
+            None
+        } else {
+            let total = sub_issues.len();
+            let open_simple_ids: Vec<String> = sub_issues
+                .iter()
+                .filter(|s| !s.is_terminal)
+                .map(|s| s.simple_id.clone())
+                .collect();
+            let finished = total.saturating_sub(open_simple_ids.len());
+            let can_enter = open_simple_ids.is_empty();
+            Some(McpSubIssueGate {
+                total,
+                finished,
+                open_simple_ids,
+                can_enter_review: can_enter,
+                can_ship: can_enter,
+            })
+        };
+        let parent_context = match issue.parent_issue_id {
+            Some(pid) => self.fetch_parent_context(issue.project_id, pid).await,
+            None => None,
+        };
         let pending_git_confirmation = self.fetch_pending_git_confirmation(issue.id).await;
 
         IssueDetails {
@@ -1469,6 +1577,8 @@ impl McpServer {
             tags,
             relationships,
             sub_issues,
+            parent_context,
+            sub_issue_gate,
         }
     }
 
@@ -1587,6 +1697,44 @@ impl McpServer {
             .collect()
     }
 
+    async fn fetch_parent_context(
+        &self,
+        project_id: Uuid,
+        parent_issue_id: Uuid,
+    ) -> Option<McpParentIssueContext> {
+        let url = self.url(&format!("/api/issues/{}", parent_issue_id));
+        let parent: Issue = self.send_json(self.client.get(&url)).await.ok()?;
+        let status = self.resolve_status_name(project_id, parent.status_id).await;
+        let lineage_url = self.url(&format!(
+            "/api/issues/{}/workspace-lineage",
+            parent_issue_id
+        ));
+        let (active_workspace_id, active_branch) = self
+            .send_json::<Vec<serde_json::Value>>(self.client.get(&lineage_url))
+            .await
+            .ok()
+            .and_then(|nodes| {
+                nodes
+                    .iter()
+                    .find(|n| n.get("isLeafTip").and_then(|v| v.as_bool()) == Some(true))
+                    .or_else(|| nodes.first())
+                    .and_then(|n| {
+                        let ws_id = n.get("workspaceId")?.as_str()?.to_string();
+                        let br = n.get("branch")?.as_str()?.to_string();
+                        Some((Some(ws_id), Some(br)))
+                    })
+            })
+            .unwrap_or((None, None));
+        Some(McpParentIssueContext {
+            id: parent.id.to_string(),
+            simple_id: parent.simple_id,
+            title: parent.title,
+            status,
+            active_workspace_id,
+            active_branch,
+        })
+    }
+
     /// Fetches sub-issues for a given parent issue.
     async fn fetch_sub_issues(
         &self,
@@ -1600,31 +1748,81 @@ impl McpServer {
                 Err(_) => return Vec::new(),
             };
 
-        let status_names = self
+        let status_info = self
             .fetch_project_statuses(project_id)
             .await
             .ok()
             .map(|statuses| {
                 statuses
                     .into_iter()
-                    .map(|s| (s.id, s.name))
+                    .map(|s| (s.id, (s.name, s.is_terminal)))
                     .collect::<HashMap<_, _>>()
             });
+
+        let lineage_url = self.url(&format!("/api/projects/{}/workspace-lineage", project_id));
+        let mut ws_by_issue: HashMap<String, (String, String, Option<String>, bool)> =
+            HashMap::new();
+        if let Ok(nodes) = self
+            .send_json::<Vec<serde_json::Value>>(self.client.get(&lineage_url))
+            .await
+        {
+            let parent_id_str = parent_issue_id.to_string();
+            for n in nodes {
+                let Some(issue_id_str) = n.get("issueId").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let is_tip = n.get("isLeafTip").and_then(|v| v.as_bool()).unwrap_or(true);
+                if !is_tip && ws_by_issue.contains_key(issue_id_str) {
+                    continue;
+                }
+                let Some(ws_id) = n.get("workspaceId").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let Some(branch) = n.get("branch").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let target_branch = n
+                    .get("targetBranch")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let targets_parent_branch = n
+                    .get("targetWorkspaceIssueId")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|tid| tid == parent_id_str);
+                ws_by_issue.insert(
+                    issue_id_str.to_string(),
+                    (
+                        ws_id.to_string(),
+                        branch.to_string(),
+                        target_branch,
+                        targets_parent_branch,
+                    ),
+                );
+            }
+        }
 
         response
             .issues
             .iter()
             .filter(|i| i.parent_issue_id == Some(parent_issue_id))
             .map(|i| {
-                let status = status_names
+                let (status, is_terminal) = status_info
                     .as_ref()
-                    .and_then(|m| m.get(&i.status_id).cloned())
-                    .unwrap_or_else(|| i.status_id.to_string());
+                    .and_then(|m| m.get(&i.status_id))
+                    .map(|(name, term)| (name.clone(), *term))
+                    .unwrap_or_else(|| (i.status_id.to_string(), false));
+                let ws = ws_by_issue.get(&i.id.to_string());
                 McpSubIssueSummary {
                     id: i.id.to_string(),
                     simple_id: i.simple_id.clone(),
                     title: i.title.clone(),
                     status,
+                    is_terminal,
+                    workspace_id: ws.map(|w| w.0.clone()),
+                    branch: ws.map(|w| w.1.clone()),
+                    target_branch: ws.and_then(|w| w.2.clone()),
+                    targets_parent_branch: ws.is_some_and(|w| w.3),
+                    approval_scope: i.approval_scope.clone(),
                 }
             })
             .collect()
@@ -2274,6 +2472,8 @@ mod tests {
             tags: Vec::new(),
             relationships: Vec::new(),
             sub_issues: Vec::new(),
+            parent_context: None,
+            sub_issue_gate: None,
         };
 
         let new = build_update_ack(

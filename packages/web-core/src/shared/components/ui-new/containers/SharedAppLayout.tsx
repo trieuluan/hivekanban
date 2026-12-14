@@ -88,7 +88,8 @@ import {
   persistProjectReorder,
 } from '@/shared/lib/persistIssues';
 import {
-  getOpenSubIssuesForDoneMove,
+  getOpenSubIssuesForReviewOrDoneMove,
+  isReviewMoveTargetStatus,
   showOpenSubIssuesBlockedDialog,
 } from '@/features/kanban/model/subIssueDoneGuard';
 import {
@@ -529,14 +530,21 @@ export function SharedAppLayout() {
         }
         case 'move-issue':
           {
-            const openSubIssues = getOpenSubIssuesForDoneMove(
+            const openSubIssues = getOpenSubIssuesForReviewOrDoneMove(
               outcome.issueId,
               outcome.targetStatusId,
               activeIssues,
               activeStatuses
             );
             if (openSubIssues.length > 0) {
-              void showOpenSubIssuesBlockedDialog(openSubIssues, t);
+              const targetStatus = activeStatuses.find(
+                (s) => s.id === outcome.targetStatusId
+              );
+              void showOpenSubIssuesBlockedDialog(
+                openSubIssues,
+                t,
+                isReviewMoveTargetStatus(targetStatus) ? 'review' : 'done'
+              );
               return;
             }
           }

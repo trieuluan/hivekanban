@@ -23,7 +23,12 @@ export interface IssuePropertyRowProps {
   statusId: string;
   priority: PriorityLevel | null;
   statuses: IssuePropertyStatus[];
-  parentIssue?: { id: string; simpleId: string } | null;
+  parentIssue?: {
+    id: string;
+    simpleId: string;
+    baseBranchLabel?: string | null;
+    targetsParentBranch?: boolean;
+  } | null;
   onParentIssueClick?: () => void;
   onRemoveParentIssue?: () => void;
   onStatusClick: () => void;
@@ -85,6 +90,25 @@ export function IssuePropertyRow({
               {parentIssue.simpleId}
             </span>
           </PrimaryButton>
+          {parentIssue.baseBranchLabel && (
+            <span
+              className={cn(
+                'rounded px-1.5 py-0.5 font-ibm-plex-mono text-[10px] border whitespace-nowrap',
+                parentIssue.targetsParentBranch
+                  ? 'border-sky-500/35 bg-sky-500/10 text-sky-300'
+                  : 'border-border/70 bg-secondary/60 text-low'
+              )}
+              title={
+                parentIssue.targetsParentBranch
+                  ? `Workspace của thẻ con đang tách từ nhánh của ${parentIssue.simpleId}`
+                  : `Workspace của thẻ con đang tách độc lập từ ${parentIssue.baseBranchLabel}`
+              }
+            >
+              {parentIssue.targetsParentBranch
+                ? `↳ nhánh ${parentIssue.baseBranchLabel}`
+                : `← ${parentIssue.baseBranchLabel}`}
+            </span>
+          )}
           {onRemoveParentIssue && (
             <IconButton
               icon={XIcon}

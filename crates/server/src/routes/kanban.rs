@@ -1133,6 +1133,28 @@ async fn ship_issue_handler(
     Ok(ResponseJson(res))
 }
 
+async fn merge_ready_sub_issues_handler(
+    State(deployment): State<DeploymentImpl>,
+    Path(issue_id): Path<Uuid>,
+    request: Option<Json<super::workspaces::git::MergeReadySubIssuesRequest>>,
+) -> Result<
+    ResponseJson<
+        utils::response::ApiResponse<
+            super::workspaces::git::MergeReadySubIssuesResponse,
+            super::workspaces::git::GitOperationError,
+        >,
+    >,
+    ApiError,
+> {
+    let body = request
+        .map(|r| r.0)
+        .unwrap_or(super::workspaces::git::MergeReadySubIssuesRequest {
+            approve_owner: None,
+        });
+    let res = super::workspaces::git::merge_ready_sub_issues(&deployment, issue_id, body).await?;
+    Ok(ResponseJson(res))
+}
+
 pub fn router(_deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
     Router::new()
         .route("/projects", get(list_projects))
@@ -1182,6 +1204,10 @@ pub fn router(_deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
             get(list_issue_workspace_lineage),
         )
         .route("/issues/{id}/ship", post(ship_issue_handler))
+        .route(
+            "/issues/{id}/merge-ready-sub-issues",
+            post(merge_ready_sub_issues_handler),
+        )
         .route(
             "/issues/{id}/dispatch-to-workspace",
             post(dispatch_issue_to_workspace),

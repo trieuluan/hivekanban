@@ -687,6 +687,12 @@ export type AddWorkspaceRepoResponse = { workspace: Workspace, repo: RepoWithTar
 
 export type MergeWorkspaceRequest = { repo_id: string, await_approval: boolean, };
 
+export type ShipFailure = { workspaceId: string, targetBranch: string, op: ConflictOp, conflictedFiles: Array<string>, message: string, };
+
+export type MergeReadySubIssuesRequest = { approveOwner: string | null, };
+
+export type MergeReadySubIssuesResponse = { mergedIssueIds: Array<string>, mergedWorkspaceIds: Array<string>, failedAt: ShipFailure | null, };
+
 export type ShipWorkspaceRequest = { 
 /**
  * Push the target branch to its remote after merging.
@@ -788,6 +794,8 @@ export type GetPrCommentsError = { "type": "no_pr_attached" } | { "type": "cli_n
 
 export type GetPrCommentsQuery = { repo_id: string, };
 
+export type SubIssueBaseMode = "auto" | "parent" | "root";
+
 export type CreateAndStartWorkspaceRequest = { name: string | null, repos: Array<WorkspaceRepoInput>, linked_issue: LinkedIssueInfo | null, executor_config: ExecutorConfig, prompt: string, attachment_ids: Array<string> | null, 
 /**
  * Discriminator for special-purpose workspaces (e.g. `orchestrator`).
@@ -802,9 +810,14 @@ mcp_servers?: Array<string>,
 /**
  * Optional list of on-demand skill names to enable for this workspace.
  */
-skills?: Array<string>, };
+skills?: Array<string>, 
+/**
+ * Base-branch strategy when `linked_issue` is a sub-issue (`parent_issue_id` set).
+ * Defaults to `auto` (branch off the parent issue's active workspace branch if unique).
+ */
+base_from?: SubIssueBaseMode, };
 
-export type CreateAndStartWorkspaceResponse = { workspace: Workspace, execution_process: ExecutionProcess, };
+export type CreateAndStartWorkspaceResponse = { workspace: Workspace, execution_process: ExecutionProcess, resolved_repos?: Array<WorkspaceRepoInput>, };
 
 export type SpawnOrchestratorRequest = { 
 /**

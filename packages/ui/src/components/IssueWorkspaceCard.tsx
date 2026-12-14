@@ -63,6 +63,8 @@ export interface WorkspaceWithStats {
   relationKind?: 'root' | 'stacked' | 'parallel' | 'divergent';
   isLeafTip?: boolean;
   childWorkspaceIds?: string[];
+  targetWorkspaceIssueId?: string | null;
+  targetWorkspaceIssueKey?: string | null;
   pendingWakeupAt?: string;
   pendingWakeupReason?: string;
 }
