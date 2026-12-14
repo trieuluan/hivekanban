@@ -38,21 +38,21 @@ pub(super) async fn review(
         !passed || r.milestone.is_none(),
         "PASS requires a verified result, not a milestone"
     );
-    let changed = !evidence.trim().eq_ignore_ascii_case(f.evidence.trim());
+    let normalize = |text: &str| {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let changed = normalize(evidence) != normalize(&f.evidence);
     let brief = if requested && changed {
         let options = sanitize_brief(
             r.brief
                 .clone()
                 .context("Explain the new permission or boundary in the brief")?,
         )?;
-        let normalize = |text: &str| {
-            text.split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .to_lowercase()
-        };
         let original = normalize(f.decision.trim_start_matches("resume:"));
-        if (f.recovery
+        if ((f.recovery || f.local_remaining.is_none())
             && !options
                 .options
                 .iter()
@@ -89,7 +89,10 @@ pub(super) async fn review(
         "Verified progress and passing test required"
     );
     let terminal = passed || !brief.is_empty();
-    let waiting = milestone == "waiting_external" && !terminal;
+    // A one-shot grant cannot be replayed. A duplicate scope request goes
+    // through the same bounded, read-only Captain review as a setup blocker.
+    let waiting = !terminal
+        && (milestone == "waiting_external" || (requested && f.local_remaining.is_none()));
     let room = f.local_remaining.unwrap_or_default() > 0;
     // A reworded explanation cannot turn the same failing test on the same tree into progress.
     let repeated: bool = if let Some(p) = r.proof.as_ref() {
@@ -199,7 +202,7 @@ pub(super) async fn review(
     let updated=sqlx::query("UPDATE remediation_findings SET version=version+1, evidence=?,brief=?,kind=?,grant_once=?,paused=?,
         local_stage=?,local_remaining=?,notice_count=0,notified_at=NULL,report_session=?,grant_session=?,strategy=?,stalls=?,retry_at=NULL,
         recovery=CASE WHEN ? THEN 0 ELSE recovery END,decision=CASE WHEN ? THEN '' ELSE decision END
-        WHERE issue=? AND code=? AND version=? AND grant_session=? AND (local_remaining IS NOT NULL OR retry_at IS NOT NULL) AND paused=0 AND grant_once=0")
+        WHERE issue=? AND code=? AND version=? AND grant_session=? AND paused=0 AND grant_once=0")
         .bind(evidence).bind(brief).bind(if terminal {&r.kind}else{&f.kind}).bind(next).bind(stopped)
         .bind(if progress {stage}else{f.local_stage}).bind(if terminal {None}else{f.local_remaining})
         .bind(worker).bind(worker).bind(strategy).bind(stalls).bind(terminal).bind(terminal).bind(issue).bind(&f.code).bind(f.version).bind(session.id).execute(&mut *tx).await?;
@@ -336,6 +339,47 @@ mod tests {
         assert_eq!(state["items"][0]["waiting"], true);
         assert_eq!(state["items"][0]["grant_once"], false);
         assert!(state["items"][0]["local_remaining"].is_null());
+    }
+
+    #[tokio::test]
+    async fn one_shot_setup_requires_new_authority_before_asking_again() {
+        for (scope, waiting) in [
+            ("  Check   local setup ", false),
+            ("Use a shared service", true),
+        ] {
+            let (pool, id) = fixture().await;
+            let s = Session::find_by_id(&pool, id).await.unwrap().unwrap();
+            report_for_session(&pool, &s, finding("EXTERNAL_LIMIT"))
+                .await
+                .unwrap();
+            decide(&pool,id,serde_json::from_value(json!({"action":"resume","code":"missing-quote","note":"check local setup","remember":false,"version":1})).unwrap()).await.unwrap();
+            let exec = Uuid::new_v4();
+            prepare(&pool, &s, exec, &action("CODEX"), false)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO execution_processes(id,session_id,status,completed_at) VALUES(?,?,'completed',datetime('now'))").bind(exec).bind(id).execute(&pool).await.unwrap();
+            let v = open(&pool, id).await.unwrap()[0].version;
+            assert!(
+                report_for_session(&pool, &s, finding("EXTERNAL_LIMIT"))
+                    .await
+                    .is_err()
+            );
+            let mut r = finding("EXTERNAL_LIMIT");
+            r.evidence = "Only the shared service is configured".into();
+            r.review_version = Some(v);
+            r.milestone = Some("scope_expansion".into());
+            r.brief=Some(serde_json::from_value(json!({"locale":"en","title":"Environment","options":[{"label":"Hold","action":"pause"},{"label":"Continue","action":"resume","scope":scope}]})).unwrap());
+            let state = report_for_session(&pool, &s, r).await.unwrap();
+            let item = &state["items"][0];
+            assert_eq!(item["waiting"], waiting);
+            assert_eq!(item["grant_once"], false);
+            assert_eq!(item["retry_at"].is_null(), waiting);
+            assert!(
+                prepare(&pool, &s, Uuid::new_v4(), &action("CODEX"), false)
+                    .await
+                    .is_err()
+            );
+        }
     }
 
     #[tokio::test]

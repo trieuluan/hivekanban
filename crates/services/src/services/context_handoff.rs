@@ -318,7 +318,9 @@ pub async fn status(pool: &SqlitePool, s: &Session, history: bool) -> Result<Val
     let targets = allowed(pool, s).await?;
     let used = captain_policy::handoffs(&mut *pool.acquire().await?, s.workspace_id).await?;
     let remediation = super::remediation::status(pool, s.workspace_id).await?;
+    let environment = super::remediation::environment::hints(pool, s.workspace_id).await;
     Ok(json!({
+        "environment":environment,
         "remediation":remediation,
         "captain_policy":policy,"handoffs_used":used,"remaining_handoffs":(i64::from(policy.limit)-used).max(0),
         "session_id":s.id, "executor":s.executor,

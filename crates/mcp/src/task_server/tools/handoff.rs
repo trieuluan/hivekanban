@@ -67,7 +67,7 @@ struct Finding {
     proof: Option<RecoveryProof>,
     /// Exact context_status version for local reviews and temporary external waits after a resume grant.
     review_version: Option<i64>,
-    /// After any completed resume grant, waiting_external defers a temporary external blocker without replay. For local recovery use scope_expansion with a brief only for new permissions, omit for PASS. For FIXABLE_BUG or EVIDENCE_GAP: Verified environment_ready, change_ready, test_advanced, blocked, quota, workspace_broken or waiting_external. Never repeat or fabricate progress.
+    /// After any completed resume grant, waiting_external defers a temporary external blocker without replay. Inspect context_status.environment for setup blockers, use waiting_external without a brief. After resume use scope_expansion with review_version and a brief only for new permissions, omit for PASS. For FIXABLE_BUG or EVIDENCE_GAP: Verified environment_ready, change_ready, test_advanced, blocked, quota, workspace_broken or waiting_external. Never repeat or fabricate progress.
     milestone: Option<String>,
     session_id: Uuid,
     /// Stable lowercase root cause key, shared across all retries.
@@ -193,7 +193,9 @@ impl McpServer {
         )
         .await
     }
-    #[tool(description = "Read executor, measured context, busy state and latest checkpoint.")]
+    #[tool(
+        description = "Read executor, measured context, busy state, latest checkpoint and environment (registered source vs checkout setup markers, no credentials)."
+    )]
     async fn context_status(&self, Parameters(req): Parameters<SessionRef>) -> ToolCallResult {
         self.context_call(req.session_id, "status", json!({})).await
     }
