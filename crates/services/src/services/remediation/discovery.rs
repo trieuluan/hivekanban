@@ -375,6 +375,9 @@ pub(super) async fn task_profile(pool: &SqlitePool, session: Uuid, id: Uuid) -> 
 }
 
 async fn scan(pool: &SqlitePool, w: &Work) -> Result<Value> {
+    if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM remediation_findings WHERE issue=? AND code=? AND version=? AND json_extract(NULLIF(resolution,''),'$.dependency')='sub_issues')").bind(w.issue).bind(&w.code).bind(w.version).fetch_one(pool).await?{
+        return Ok(json!({"state":"waiting_for_children"}))
+    }
     let session = Session::find_by_id(pool, w.session)
         .await?
         .context("Session missing")?;
@@ -571,22 +574,42 @@ async fn reserve(
 
 pub(super) fn ready(dependency: api_types::remediation::Dependency, p: &Value) -> bool {
     use api_types::remediation::Dependency::*;
-    p["state"] == "identified"
-        && match dependency {
-            Runtime => true,
-            DatabasePair => p["database"]["state"] == "candidate_only",
-            CheckoutDeployed => p["same_revision"] == true,
-        }
+    match dependency {
+        SubIssues => p["prerequisites_ready"] == true,
+        _ if p["state"] != "identified" => false,
+        Runtime => true,
+        DatabasePair => p["database"]["state"] == "candidate_only",
+        CheckoutDeployed => p["same_revision"] == true,
+    }
 }
 
 async fn publish(pool: &SqlitePool, w: &Work, lease: Uuid, profile: Value) -> Result<bool> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let raw = profile.to_string();
-    let dependency:Option<String>=sqlx::query_scalar("SELECT json_extract(NULLIF(resolution,''),'$.dependency') FROM remediation_findings WHERE issue=? AND code=? AND version=?")
+    let plan:Option<String>=sqlx::query_scalar("SELECT NULLIF(resolution,'') FROM remediation_findings WHERE issue=? AND code=? AND version=?")
         .bind(w.issue).bind(&w.code).bind(w.version).fetch_optional(&mut *tx).await?.flatten();
+    let plan: Value = plan
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default();
+    let dependency = plan["dependency"].as_str().map(str::to_owned);
+    let children = dependency.as_deref() == Some("sub_issues");
+    let mut profile = profile;
+    let mut changed_children = false;
+    if children {
+        let current = super::coordination::children(&mut tx, w.issue).await?;
+        changed_children = super::coordination::changed(&plan["required"], &current);
+        let done = !changed_children && !current.is_empty() && current.iter().all(|r| r.terminal);
+        profile["prerequisites_ready"] = json!(done);
+    }
+    let raw = profile.to_string();
     let event = dependency
         .as_ref()
-        .map(|key| format!("{}:{key}", w.version))
+        .map(|key| {
+            format!(
+                "{}:{key}:{}",
+                w.version,
+                if changed_children { "review" } else { "ready" }
+            )
+        })
         .unwrap_or_else(|| raw.clone());
     let fingerprint = format!("{:x}", Sha256::digest(event.as_bytes()));
     let n = sqlx::query(
@@ -607,16 +630,30 @@ async fn publish(pool: &SqlitePool, w: &Work, lease: Uuid, profile: Value) -> Re
     if n.rows_affected() == 0 {
         return Ok(false);
     }
-    let useful = profile["state"] == "identified"
+    let useful = children
+        || profile["state"] == "identified"
         || profile["related"].as_array().is_some_and(|a| {
             a.iter()
                 .any(|v| v["terminal"] == true || v["observed_image"].is_string())
         });
+    // An unrelated metadata change cannot satisfy an already diagnosed
+    // revision mismatch. A typed dependency always takes precedence.
+    let mismatch = dependency.is_none()
+        && matches!(plan["cause"].as_str(), Some("setup" | "isolation"))
+        && profile["same_revision"] == false
+        && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM captain_inspections WHERE issue=? AND code=? AND session=? AND decision_id=? AND version<=? AND state='observed'
+            AND json_extract(CASE WHEN json_valid(recipe) THEN recipe END,'$.type')='catalog' AND json_extract(recipe,'$.container')=? AND json_extract(recipe,'$.database_container')=?
+            AND json_extract(CASE WHEN json_valid(observed) THEN observed END,'$.facts.rolled_back')=1)")
+            .bind(w.issue).bind(&w.code).bind(w.session).bind(w.decision_id).bind(w.version)
+            .bind(profile["container"].as_str()).bind(profile["database"]["database_container"].as_str())
+            .fetch_one(&mut *tx).await?;
     let mut wake = false;
     if useful
-        && dependency
-            .as_ref()
-            .is_none_or(|key| serde_json::from_value(json!(key)).is_ok_and(|d| ready(d, &profile)))
+        && !mismatch
+        && (changed_children
+            || dependency.as_ref().is_none_or(|key| {
+                serde_json::from_value(json!(key)).is_ok_and(|d| ready(d, &profile))
+            }))
     {
         let added = sqlx::query(
             "INSERT OR IGNORE INTO captain_runtime_events(decision_id,fingerprint)
@@ -631,11 +668,11 @@ async fn publish(pool: &SqlitePool, w: &Work, lease: Uuid, profile: Value) -> Re
             // No grant, strategy, budget or execution changes. Only reopen the
             // notification path for new evidence after a parked preflight.
             wake=sqlx::query("UPDATE remediation_findings SET notice_count=0,notified_at=NULL,notice_execution=NULL,
-                strategy=CASE WHEN json_extract(NULLIF(resolution,''),'$.dependency') IS NOT NULL THEN 'preflight' ELSE strategy END,
-                resolution=CASE WHEN json_extract(NULLIF(resolution,''),'$.dependency') IS NOT NULL THEN '' ELSE resolution END
+                strategy=CASE WHEN NOT ? AND json_extract(NULLIF(resolution,''),'$.dependency') IS NOT NULL THEN 'preflight' ELSE strategy END,
+                resolution=CASE WHEN NOT ? AND json_extract(NULLIF(resolution,''),'$.dependency') IS NOT NULL THEN '' ELSE resolution END
                 WHERE issue=? AND code=? AND version=? AND grant_once=1 AND paused=0
                 AND (strategy='preflight_blocked' OR (strategy='preflight' AND notice_count>=2))")
-                .bind(w.issue).bind(&w.code).bind(w.version).execute(&mut *tx).await?.rows_affected()==1;
+                .bind(changed_children).bind(changed_children).bind(w.issue).bind(&w.code).bind(w.version).execute(&mut *tx).await?.rows_affected()==1;
             if wake {
                 sqlx::query("UPDATE captain_runtime SET wakes=wakes+1 WHERE decision_id=?")
                     .bind(w.decision_id)
@@ -747,6 +784,103 @@ mod tests {
         let l = Uuid::new_v4();
         (reserve(p, None, l, None).await.unwrap().unwrap(), l)
     }
+    #[tokio::test]
+    async fn direct_children_wake_the_reserved_review_only_once() {
+        let (p, id) = blocked().await;
+        let s = Session::find_by_id(&p, id).await.unwrap().unwrap();
+        let park = || {
+            let mut r = finding("EXTERNAL_LIMIT");
+            r.review_version = Some(2);
+            r.milestone = Some("await_evidence".into());
+            r.proof = None;
+            r.resolution=Some(serde_json::from_value(json!({"cause":"dependency","next_step":"Review required work","wake_when":"All children finished","dependency":"sub_issues"})).unwrap());
+            r
+        };
+        assert!(report_for_session(&p, &s, park()).await.is_err());
+        let child = Uuid::new_v4();
+        sqlx::query("INSERT INTO issues(id,project_id,issue_number,simple_id,status_id,title,parent_issue_id) VALUES(?1,?2,2,'REM-2',?2,'work',?2)").bind(child).bind(id).execute(&p).await.unwrap();
+        let done = Uuid::new_v4();
+        sqlx::query("INSERT INTO project_statuses(id,project_id,name,color,is_terminal) VALUES(?,?,'Cancelled','#999999',1)").bind(done).bind(id).execute(&p).await.unwrap();
+        let state = report_for_session(&p, &s, park()).await.unwrap();
+        assert_eq!(state["plan"]["action"], "wait_children");
+        assert!(report_for_session(&p, &s, park()).await.is_err());
+        let (w, l) = take(&p).await;
+        assert!(
+            !publish(&p, &w, l, json!({"state":"identified"}))
+                .await
+                .unwrap()
+        );
+        sqlx::query("UPDATE issues SET status_id=? WHERE id=?")
+            .bind(done)
+            .bind(child)
+            .execute(&p)
+            .await
+            .unwrap();
+        let (w, l) = take(&p).await;
+        assert!(publish(&p, &w, l, json!({})).await.unwrap());
+        assert_eq!(
+            status(&p, id).await.unwrap()["plan"]["action"],
+            "review_changed_children"
+        );
+        sqlx::query("UPDATE project_statuses SET name='Done' WHERE id=?")
+            .bind(done)
+            .execute(&p)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE issues SET parent_issue_id=NULL WHERE id=?")
+            .bind(child)
+            .execute(&p)
+            .await
+            .unwrap();
+        let (w, l) = take(&p).await;
+        assert!(!publish(&p, &w, l, json!({})).await.unwrap());
+        sqlx::query("UPDATE issues SET parent_issue_id=? WHERE id=?")
+            .bind(id)
+            .bind(child)
+            .execute(&p)
+            .await
+            .unwrap();
+        let (w, l) = take(&p).await;
+        assert!(publish(&p, &w, l, json!({})).await.unwrap());
+        assert!(!publish(&p, &w, l, json!({})).await.unwrap());
+        let v = status(&p, id).await.unwrap();
+        assert_eq!(v["items"][0]["strategy"], "preflight");
+        assert_eq!(v["items"][0]["execution"]["dispatch"], false);
+        assert!(v["task_goal"].is_null());
+    }
+
+    #[tokio::test]
+    async fn setup_never_inherits_schema_or_another_session() {
+        let (p, id) = blocked().await;
+        let reserve_setup = || async {
+            delegation::owner::reservation(&mut *p.acquire().await.unwrap(), id, id).await
+        };
+        assert_eq!(reserve_setup().await.unwrap().0, id);
+        let (w, l) = take(&p).await;
+        sqlx::query("INSERT INTO captain_inspections(id,issue,code,version,session,decision_id,state,recipe,observed)
+        VALUES(randomblob(16),?1,?2,1,?1,?3,'observed',?4,?5)")
+        .bind(id).bind(&w.code).bind(w.decision_id).bind(json!({"type":"catalog","container":"old","database_container":"db"}).to_string())
+        .bind(json!({"facts":{"rolled_back":true}}).to_string()).execute(&p).await.unwrap();
+        assert!(!publish(&p,&w,l,json!({"state":"identified","same_revision":false,"container":"old","database":{"database_container":"db"}})).await.unwrap());
+        assert_eq!(
+            status(&p, id).await.unwrap()["plan"]["action"],
+            "assess_prerequisite"
+        );
+        assert!(
+            delegation::owner::reservation(&mut *p.acquire().await.unwrap(), id, Uuid::new_v4())
+                .await
+                .is_err()
+        );
+        for q in [
+            "UPDATE remediation_findings SET inspection_plan=json_object('version',version,'recipe',json('{}'))",
+            "UPDATE remediation_findings SET inspection_plan=NULL,paused=1",
+            "UPDATE remediation_findings SET paused=0,grant_once=0",
+        ] {
+            sqlx::query(q).execute(&p).await.unwrap();
+            assert!(reserve_setup().await.is_err());
+        }
+    }
+
     #[tokio::test]
     async fn new_evidence_wakes_once_without_grant_or_version_changes() {
         let (p, id) = blocked().await;
@@ -963,6 +1097,36 @@ mod tests {
             JOIN workspace_repos wr ON wr.workspace_id=w.id JOIN repos r ON r.id=wr.repo_id
             WHERE i.simple_id=? AND f.strategy='preflight_blocked' AND f.notice_count=2 AND f.grant_once=1 AND f.paused=0")
             .bind(card).fetch_one(&src).await.unwrap();
+            if card == "BOTT-132" {
+                // Resolve the actual project graph and policy in read-only mode.
+                let (issue,project_id,ws):(Uuid,Uuid,Uuid)=sqlx::query_as("SELECT i.id,i.project_id,s.workspace_id FROM issues i JOIN remediation_findings f ON f.issue=i.id JOIN sessions s ON s.id=f.grant_session WHERE i.simple_id=? AND f.version=?").bind(card).bind(version).fetch_one(&src).await.unwrap();
+                let actual = status(&src, ws).await.unwrap();
+                let plan = &actual["plan"];
+                assert_eq!(actual["task_goal"]["goal"], "schema");
+                assert_eq!(
+                    plan["evidence_only"],
+                    json!(["BOTT-128", "BOTT-130", "BOTT-131"])
+                );
+                assert_eq!(plan["children"], json!([]));
+                assert_eq!(plan["grants_authority"], false);
+                assert_eq!(actual["items"][0]["execution"]["dispatch"], false);
+                assert!(matches!(
+                    plan["action"].as_str(),
+                    Some("assess_prerequisite" | "offer_offline_setup")
+                ));
+                let (_, _, v) = delegation::owner::reservation(
+                    &mut *src.acquire().await.unwrap(),
+                    issue,
+                    project_id,
+                )
+                .await
+                .unwrap();
+                assert_eq!(v, version);
+                eprintln!(
+                    "BOTT-132 v{version} action={} references={} scope=schema dispatch=false",
+                    plan["action"], plan["evidence_only"]
+                );
+            }
             let (p, id) = blocked().await;
             sqlx::query("UPDATE workspaces SET container_ref=?")
                 .bind(root)
@@ -1084,16 +1248,33 @@ mod tests {
                 let mut input = delegation::owner::tests::submit(&p, owner, message, card).await;
                 // Exercise proposal generation with a separate tool-free model call.
                 let system = format!(
-                    "{} Available task BOTT-132. Simulate delegate_task for this marked turn by returning only a JSON object with card (canonical key) and goal (enum schema, staging_test, demo_test or revoke).",
+                    "{} Available task BOTT-132. Simulate delegate_task for this marked turn by returning only a JSON object with card (canonical key) and goal (enum schema, offline_setup, staging_test, demo_test or revoke).",
                     delegation::OWNER_GUIDANCE
                 );
-                let proposal =
-                    crate::services::context_handoff::fast_completion(&router, &system, message)
-                        .await
-                        .unwrap();
-                let args: Value = serde_json::from_str(proposal.trim()).unwrap();
+                let proposal = crate::services::context_handoff::structured_completion(
+                    &router,
+                    &system,
+                    &format!(
+                        "{message}\n\n<!-- owner-turn session_id={owner} turn_id={} -->",
+                        input.turn_id
+                    ),
+                    delegation::owner::reading_schema(false),
+                )
+                .await
+                .unwrap();
+                let raw = proposal.trim();
+                let args: Value = serde_json::from_str(
+                    raw.strip_prefix("```json")
+                        .and_then(|s| s.strip_suffix("```"))
+                        .unwrap_or(raw),
+                )
+                .unwrap();
                 input.card = args["card"].as_str().unwrap().into();
                 input.goal = args["goal"].as_str().unwrap().into();
+                assert_eq!(
+                    input.goal, "schema",
+                    "The simulated Captain must provide a valid wire scope"
+                );
                 delegation::owner::resolve(&p, owner, input, &router)
                     .await
                     .unwrap();

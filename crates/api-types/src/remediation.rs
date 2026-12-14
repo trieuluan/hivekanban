@@ -6,6 +6,8 @@ pub enum Dependency {
     Runtime,
     DatabasePair,
     CheckoutDeployed,
+    /// Wait for the current set of required child issues to finish.
+    SubIssues,
 }
 use serde::{Deserialize, Serialize};
 
@@ -181,4 +183,15 @@ pub enum InspectionTarget {
         database: String,
         role: String,
     },
+}
+
+#[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskGoal {
+    Schema,
+    StagingTest,
+    DemoTest,
+    /// One registered offline-v1 image. Disposable local storage, no network.
+    OfflineSetup,
+    Revoke,
 }

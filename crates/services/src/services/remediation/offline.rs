@@ -11,7 +11,7 @@ pub struct Request {
     pub image: String,
 }
 
-fn valid_image(image: &str) -> bool {
+pub(super) fn valid_image(image: &str) -> bool {
     image.strip_prefix("sha256:").is_some_and(|id| {
         id.len() == 64
             && id
@@ -222,6 +222,19 @@ fn create_args<'a>(name: &'a str, image: &'a str, revision: &'a str) -> Vec<&'a 
 }
 
 async fn claim(pool: &SqlitePool, issue: Uuid, s: &Session, r: &Request) -> Result<i64> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let version = reserve(&mut tx, issue, s, r).await?;
+    tx.commit().await?;
+    changed_card(issue);
+    Ok(version)
+}
+
+pub(super) async fn reserve(
+    pool: &mut sqlx::SqliteConnection,
+    issue: Uuid,
+    s: &Session,
+    r: &Request,
+) -> Result<i64> {
     let result=sqlx::query("UPDATE remediation_findings SET version=version+1,offline_setup=?,strategy='preflight_blocked',notice_count=2,notified_at=NULL
         WHERE issue=? AND code=? AND version=? AND grant_session=? AND grant_once=1 AND paused=0 AND offline_setup=''
         AND NOT EXISTS(SELECT 1 FROM captain_inspections j WHERE j.issue=remediation_findings.issue AND j.code=remediation_findings.code AND j.version=remediation_findings.version AND j.state='running' AND j.started>unixepoch()-60)
@@ -235,7 +248,6 @@ async fn claim(pool: &SqlitePool, issue: Uuid, s: &Session, r: &Request) -> Resu
         result.rows_affected() == 1,
         "Offline setup already claimed or approval changed"
     );
-    changed_card(issue);
     Ok(r.version + 1)
 }
 
@@ -267,13 +279,26 @@ async fn finish(
     status(pool, s.workspace_id).await
 }
 
-pub async fn run(pool: SqlitePool, s: Session, r: Request) -> Result<Value> {
+pub(super) struct Prepared {
+    docker: Docker,
+    before: (String, String),
+    pub session: Session,
+    pub request: Request,
+    pub issue: Uuid,
+}
+
+pub(super) async fn prepare(
+    pool: &SqlitePool,
+    s: Session,
+    r: Request,
+    revision: Option<&str>,
+) -> Result<Prepared> {
     ensure!(
         Policy::read()?.remediation.enabled && valid_image(&r.image),
         "Supply the full trusted local sha256 image ID"
     );
-    let (issue, _) = card(&pool, s.workspace_id).await?;
-    let items = open(&pool, issue).await?;
+    let (issue, _) = card(pool, s.workspace_id).await?;
+    let items = open(pool, issue).await?;
     ensure!(
         items.first().is_some_and(|f| eligible(f)
             && f.code == r.code
@@ -281,15 +306,37 @@ pub async fn run(pool: SqlitePool, s: Session, r: Request) -> Result<Value> {
             && f.grant_session == Some(s.id)),
         "Need the current reserved preflight and original session"
     );
-    let before = snapshot(&pool, &s)
+    let before = snapshot(pool, &s)
         .await
         .context("Need a clean linked Git checkout")?;
+    ensure!(
+        revision.is_none_or(|pin| pin == before.0),
+        "Checkout differs from registered offline target"
+    );
     let docker = Docker(tempfile::tempdir()?);
     docker.verify(&r.image, &before.0).await?;
-    // Disconnecting the UI must not cancel cleanup. Never restart a claimed attempt.
+    Ok(Prepared {
+        docker,
+        before,
+        session: s,
+        request: r,
+        issue,
+    })
+}
+pub async fn run(pool: SqlitePool, s: Session, r: Request) -> Result<Value> {
+    let prepared = prepare(&pool, s, r, None).await?;
+    let v = claim(&pool, prepared.issue, &prepared.session, &prepared.request).await?;
+    launch(pool, prepared, v).await
+}
+
+pub(super) async fn launch(pool: SqlitePool, prepared: Prepared, v: i64) -> Result<Value> {
+    // UI disconnect must not cancel cleanup. Never restart a claimed attempt.
     tokio::spawn(async move {
-        let v = claim(&pool, issue, &s, &r).await?;
+        let Prepared{docker,before,session:s,request:r,issue}=prepared;
         let result = async {
+            ensure!(Policy::read()?.remediation.enabled && snapshot(&pool,&s).await?==before &&
+                sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM remediation_findings f JOIN issues i ON i.id=f.issue JOIN project_statuses ps ON ps.id=i.status_id WHERE f.issue=? AND f.code=? AND f.version=? AND f.grant_session=? AND f.paused=0 AND f.grant_once=1 AND f.strategy='preflight_blocked' AND ps.hidden=0 AND ps.is_terminal=0 AND json_extract(NULLIF(f.offline_setup,''),'$.state')='claimed')").bind(issue).bind(&r.code).bind(v).bind(s.id).fetch_one(&pool).await?,
+                "Offline authorization changed");
             docker.run(&r.image, &before.0).await?;
             ensure!(
                 snapshot(&pool, &s).await.context("Checkout unavailable")? == before,

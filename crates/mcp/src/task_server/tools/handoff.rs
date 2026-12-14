@@ -19,7 +19,7 @@ struct AwaitEvidence {
     session_id: Uuid,
     code: String,
     review_version: i64,
-    /// A measurable local preflight condition. Use checkout_deployed for revision mismatch.
+    /// A measurable local preflight condition. Use checkout_deployed for revision mismatch or sub_issues after assigning required work to existing direct children. Never wait on a related or split verification card.
     dependency: Option<api_types::remediation::Dependency>,
     /// setup, isolation or dependency.
     cause: String,
@@ -286,7 +286,7 @@ impl McpServer {
             .await
     }
     #[tool(
-        description = "Save a final synthesis for preflight_blocked or investigation_blocked using existing evidence only. Does not run Crew, change permissions, or mark a task complete."
+        description = "For required child work assign a direct child first, then set cause=dependency and dependency=sub_issues once. Unstructured setup waits may be refined once. Save a final synthesis for preflight_blocked or investigation_blocked using existing evidence only. Does not run Crew, change permissions, or mark a task complete."
     )]
     async fn remediation_await_evidence(
         &self,
@@ -657,17 +657,9 @@ struct DelegateTask {
     turn_id: Uuid,
     /// Canonical task key resolved from the Owner's natural-language instruction and current context.
     card: String,
-    goal: TaskGoal,
+    goal: api_types::remediation::TaskGoal,
 }
 
-#[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum TaskGoal {
-    Schema,
-    StagingTest,
-    DemoTest,
-    Revoke,
-}
 #[tool_router(router=delegation_router,vis="pub")]
 impl McpServer {
     #[tool(

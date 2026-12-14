@@ -101,6 +101,24 @@ pub(super) async fn fast_completion(
     system: &str,
     text: &str,
 ) -> Option<String> {
+    completion(router, system, text, None).await
+}
+
+pub(super) async fn structured_completion(
+    router: &NineRouterSettings,
+    system: &str,
+    text: &str,
+    schema: Value,
+) -> Option<String> {
+    completion(router, system, text, Some(schema)).await
+}
+
+async fn completion(
+    router: &NineRouterSettings,
+    system: &str,
+    text: &str,
+    schema: Option<Value>,
+) -> Option<String> {
     if !router.route_agents {
         return None;
     }
@@ -111,11 +129,26 @@ pub(super) async fn fast_completion(
         .timeout(Duration::from_secs(25))
         .build()
         .ok()?;
-    let response=client
-    .post(format!("{}/chat/completions",nine_router::base_url(router.port)))
-    .bearer_auth("hivekanban-local")
- .json(&json!({"model":model,"max_tokens":1800,"messages":[{"role":"system","content":system},{"role":"user","content":text}]}))
- .send().await.ok()?.error_for_status().ok()?.json::<Value>().await.ok()?;
+    let mut payload = json!({"model":model,"max_tokens":1800,"messages":[{"role":"system","content":system},{"role":"user","content":text}]});
+    if let Some(schema) = schema {
+        payload["response_format"] = json!({"type":"json_schema","json_schema":{"name":"task_intent","strict":true,"schema":schema}});
+        payload["temperature"] = json!(0);
+    }
+    let response = client
+        .post(format!(
+            "{}/chat/completions",
+            nine_router::base_url(router.port)
+        ))
+        .bearer_auth("hivekanban-local")
+        .json(&payload)
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json::<Value>()
+        .await
+        .ok()?;
     Some(
         response["choices"][0]["message"]["content"]
             .as_str()?

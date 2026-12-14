@@ -303,12 +303,44 @@ pub(super) async fn park(
             .context("Source unavailable. Park without offline_review.")?;
         saved["offline_review"]["blob"] = json!(blob);
     }
-    let update=sqlx::query("UPDATE remediation_findings SET resolution=?, notice_count=2 WHERE issue=? AND code=? AND version=? AND grant_session=? AND strategy=? AND paused=0 AND resolution=''")
-    .bind(saved.to_string()).bind(issue).bind(&f.code).bind(f.version).bind(s.id).bind(&f.strategy).execute(pool).await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if matches!(
+        plan.dependency,
+        Some(api_types::remediation::Dependency::SubIssues)
+    ) {
+        ensure!(
+            plan.cause == "dependency" && plan.offline_review.is_none(),
+            "Use a separate required-work dependency"
+        );
+        let children = super::coordination::children(&mut tx, issue).await?;
+        ensure!(
+            children.iter().any(|v| !v.terminal),
+            "First delegate required work to a direct child. Related cards are independent."
+        );
+        saved["required"] = json!(children.iter().map(|v| v.id).collect::<Vec<_>>());
+    }
+    if !f.resolution.is_empty() {
+        let previous: Value = serde_json::from_str(&f.resolution)?;
+        ensure!(
+            plan.dependency.is_some()
+                && previous["dependency"].is_null()
+                && matches!(
+                    previous["cause"].as_str(),
+                    Some("dependency" | "setup" | "isolation")
+                )
+                && previous["offline_review"].is_null()
+                && f.offline_setup.is_empty()
+                && f.pending_inspection().is_none(),
+            "Only refine an untyped wait once. Never replace a decision."
+        );
+    }
+    let update=sqlx::query("UPDATE remediation_findings SET resolution=?, notice_count=2 WHERE issue=? AND code=? AND version=? AND grant_session=? AND strategy=? AND paused=0 AND resolution=?")
+    .bind(saved.to_string()).bind(issue).bind(&f.code).bind(f.version).bind(s.id).bind(&f.strategy).bind(&f.resolution).execute(&mut *tx).await?;
     ensure!(
         update.rows_affected() == 1,
         "Resolution already recorded or stale"
     );
+    tx.commit().await?;
     changed_card(issue);
     status(pool, s.workspace_id).await
 }

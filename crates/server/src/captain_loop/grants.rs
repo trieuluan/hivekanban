@@ -151,7 +151,7 @@ pub(super) fn prompt(base: &str, grants: &[Grant]) -> String {
         ));
     }
     if grants.iter().any(|g| g.preflight) {
-        body.push_str("\n[Captain preflight] Read context_status.remediation.items[].execution, runtime_profile and next_action. Investigate within scope through runtime_preflight. Reuse fresh evidence. Never dispatch during preflight. Report verified environment_ready with proof.test=runtime-inspection and independent runtime, target, isolation and cleanup checks, or setup_incomplete with not_run proof and error_code. Never infer acceptance from a different revision. Request only missing authority. For observable waits use remediation_await_evidence with dependency. No manual evidence or repeat probes.\n");
+        body.push_str("\n[Captain preflight] Read context_status.remediation.plan, items[].execution, runtime_profile and next_action. Review the evidence_only cards before proposing new work. Keep permissions separate. Treat a finished child as a cue to verify, never proof of acceptance. Investigate within scope through runtime_preflight. Reuse fresh evidence. Never dispatch during preflight. Report verified environment_ready with proof.test=runtime-inspection and independent runtime, target, isolation and cleanup checks, or setup_incomplete with not_run proof and error_code. Never infer acceptance from a different revision. Request only missing authority. For observable waits use remediation_await_evidence with dependency. No manual evidence or repeat probes.\n");
         for g in grants.iter().filter(|g| g.preflight) {
             body.push_str(&format!(
                 "session_id={} code={} version={}\n",

@@ -97,7 +97,9 @@ pub(super) fn may_dispatch<'a>(
         && !f.preflight()
         && f.retry_at.is_none()
         && f.phase.is_none()
-        && !items.clone().any(|i| i.captain_pending)
+        && !items.clone().any(|i| {
+            i.captain_pending || i.paused || i.pending_inspection().is_some() || i.waiting(settings)
+        })
         && (f.grant_once || items.all(|i| !i.blocked(settings)))
 }
 
