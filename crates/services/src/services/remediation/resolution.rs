@@ -1,27 +1,6 @@
 //! Final synthesis consumes no execution grant and never schedules another check.
 use super::*;
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Resolution {
-    cause: String,
-    next_step: String,
-    wake_when: String,
-    service: Option<Restore>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Restore {
-    container_id: String,
-    image: String,
-    started_at: String,
-    revision: String,
-    impact: String,
-    restore: String,
-    verify: String,
-}
-
 pub(super) fn interruption(text: &str) -> bool {
     let lower = text.to_lowercase();
     lower.split([',', '.', ';', '\n']).any(|part| {
@@ -57,60 +36,64 @@ pub(super) fn interruption(text: &str) -> bool {
     })
 }
 
-impl Resolution {
-    async fn check(&self, asking: bool) -> Result<()> {
+async fn check(plan: &Resolution, asking: bool) -> Result<()> {
+    ensure!(
+        matches!(
+            plan.cause.as_str(),
+            "setup" | "isolation" | "dependency" | "permission" | "service_change"
+        ),
+        "Classify the blocker"
+    );
+    ensure!(
+        asking == matches!(plan.cause.as_str(), "permission" | "service_change"),
+        "Only new authority can request a decision"
+    );
+    ensure!(
+        plan.service.is_some() == (plan.cause == "service_change"),
+        "Service changes require restore evidence"
+    );
+    let mut seen = std::collections::HashSet::new();
+    let mut fact = |s: &str| -> Result<()> {
+        let clean = sanitize_text(s, 360)?;
         ensure!(
-            matches!(
-                self.cause.as_str(),
-                "setup" | "isolation" | "dependency" | "permission" | "service_change"
-            ),
-            "Classify the blocker"
+            clean.chars().count() >= 8 && seen.insert(clean.to_lowercase()),
+            "Supply distinct, concrete observations and a wake condition"
         );
-        ensure!(
-            asking == matches!(self.cause.as_str(), "permission" | "service_change"),
-            "Only new authority can request a decision"
-        );
-        ensure!(
-            self.service.is_some() == (self.cause == "service_change"),
-            "Service changes require restore evidence"
-        );
-        let mut seen = std::collections::HashSet::new();
-        let mut fact = |s: &str| -> Result<()> {
-            let clean = sanitize_text(s, 360)?;
-            ensure!(
-                clean.chars().count() >= 8 && seen.insert(clean.to_lowercase()),
-                "Supply distinct, concrete observations and a wake condition"
-            );
-            Ok(())
-        };
-        fact(&self.next_step)?;
-        fact(&self.wake_when)?;
-        if let Some(plan) = &self.service {
-            for value in [&plan.impact, &plan.restore, &plan.verify, &plan.started_at] {
-                fact(value)?;
-            }
-            ensure!(
-                (7..=64).contains(&plan.revision.len())
-                    && plan.revision.bytes().all(|b| b.is_ascii_hexdigit()),
-                "Observed revision required"
-            );
-            utils::worktree_guard::verify_restore_target(&plan.container_id,&plan.image,&plan.started_at,&plan.revision).await.context("Cannot verify local restore target. Keep service running and report await_evidence")?;
-        }
         Ok(())
+    };
+    fact(&plan.next_step)?;
+    fact(&plan.wake_when)?;
+    if let Some(plan) = &plan.service {
+        for value in [&plan.impact, &plan.restore, &plan.verify, &plan.started_at] {
+            fact(value)?;
+        }
+        ensure!(
+            (7..=64).contains(&plan.revision.len())
+                && plan.revision.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Observed revision required"
+        );
+        utils::worktree_guard::verify_restore_target(
+            &plan.container_id,
+            &plan.image,
+            &plan.started_at,
+            &plan.revision,
+        )
+        .await
+        .context(
+            "Cannot verify local restore target. Keep service running and report await_evidence",
+        )?;
     }
+    Ok(())
 }
-
 pub(super) async fn guard(f: &Finding, scope: &str) -> Result<()> {
     if !f.resolution.is_empty() {
         let plan: Resolution = serde_json::from_str(&f.resolution)?;
         if plan.service.is_some() {
-            return plan.check(true).await;
+            return check(&plan, true).await;
         }
     }
     if f.grant_once && !f.restore_plan.is_empty() {
-        return serde_json::from_str::<Resolution>(&f.restore_plan)?
-            .check(true)
-            .await;
+        return check(&serde_json::from_str::<Resolution>(&f.restore_plan)?, true).await;
     }
     ensure!(
         !interruption(scope),
@@ -120,29 +103,62 @@ pub(super) async fn guard(f: &Finding, scope: &str) -> Result<()> {
 }
 
 pub(super) fn interrupts(b: &DecisionBrief) -> bool {
-    b.options
-        .iter()
-        .any(|o| o.action.trim().eq_ignore_ascii_case("resume") && interruption(&o.scope))
+    b.options.iter().any(|o| {
+        o.action.trim().eq_ignore_ascii_case("resume")
+            && (interruption(&o.scope) || interruption(&o.label))
+    })
 }
-pub(super) async fn expansion(f: &Finding, r: &Report) -> Result<String> {
-    let interrupts = r.brief.as_ref().is_some_and(interrupts);
+pub(super) async fn expansion(f: &Finding, r: &Report, sanitized: &str) -> Result<String> {
+    let brief: DecisionBrief = serde_json::from_str(sanitized)?;
+    let interrupts = interrupts(&brief) || interruption(&brief.title);
     if let Some(plan) = &r.resolution {
         ensure!(
             !interrupts || plan.service.is_some(),
             "Service change requires a verified restore plan"
         );
-        plan.check(true).await?;
+        check(plan, true).await?;
         return Ok(serde_json::to_string(plan)?);
     }
     ensure!(
-        !interrupts
-            && !matches!(
-                f.strategy.as_str(),
-                "preflight_blocked" | "investigation_blocked"
-            ),
-        "Supply resolution with the specific new permission and wake condition"
+        !interrupts,
+        "Service change requires resolution.cause=service_change, next_step, wake_when and verified service metadata with rollback"
     );
-    Ok(String::new())
+    if !matches!(
+        f.strategy.as_str(),
+        "preflight_blocked" | "investigation_blocked"
+    ) {
+        return Ok(String::new());
+    }
+    // Older clients cannot send resolution. Summarize only an unambiguous
+    // proposal. The actual scope remains in the validated, versioned brief.
+    let mut choices = brief.options.iter().filter(|o| o.action == "resume");
+    let choice = choices
+        .next()
+        .context("Supply a resume option with the new scope")?;
+    ensure!(
+        choices.next().is_none() && brief.options.iter().any(|o| o.action == "pause"),
+        "Supply resolution (cause permission, next_step, wake_when) or one resume option and a pause option"
+    );
+    let label = &choice.label;
+    let (next_step, wake_when) = if brief.locale.as_deref() == Some("vi") {
+        (
+            format!("Đề nghị duyệt phương án {label}"),
+            format!("Chờ chủ dự án duyệt phạm vi mới cho {label}"),
+        )
+    } else {
+        (
+            format!("Request approval for {label}"),
+            format!("Owner approves the new scope for {label}"),
+        )
+    };
+    let plan = Resolution {
+        cause: "permission".into(),
+        next_step,
+        wake_when,
+        service: None,
+    };
+    check(&plan, true).await?;
+    Ok(serde_json::to_string(&plan)?)
 }
 
 pub(super) async fn park(
@@ -179,7 +195,7 @@ pub(super) async fn park(
         legacy=serde_json::from_str::<Resolution>(&r.evidence).context("Use remediation_await_evidence with session_id, code, review_version, cause (setup, isolation or dependency), next_step, wake_when. If unavailable, retry await_evidence once with evidence as a JSON string containing exactly cause, next_step and wake_when. Never retry unchanged.")?;
         &legacy
     };
-    plan.check(false).await?;
+    check(plan, false).await?;
     let update=sqlx::query("UPDATE remediation_findings SET resolution=?, notice_count=2 WHERE issue=? AND code=? AND version=? AND grant_session=? AND strategy=? AND paused=0 AND resolution=''")
     .bind(serde_json::to_string(plan)?).bind(issue).bind(&f.code).bind(f.version).bind(s.id).bind(&f.strategy).execute(pool).await?;
     ensure!(
@@ -199,11 +215,11 @@ mod tests {
         assert!(!interruption("Restart the unit tests"));
         assert!(!interruption("Không dừng runner"));
         let invalid:Resolution=serde_json::from_value(json!({"cause":"service_change","next_step":"Stop runner","wake_when":"After permission"})).unwrap();
-        assert!(invalid.check(true).await.is_err());
+        assert!(check(&invalid, true).await.is_err());
         let same: Resolution = serde_json::from_value(
             json!({"cause":"setup","next_step":"Wait for input","wake_when":"wait for input"}),
         )
         .unwrap();
-        assert!(same.check(false).await.is_err());
+        assert!(check(&same, false).await.is_err());
     }
 }

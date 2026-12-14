@@ -224,6 +224,17 @@ pub(super) async fn activity(
     Ok(ResponseJson(ApiResponse::success(result)))
 }
 
+pub(super) async fn offline_setup(
+    State(deployment): State<DeploymentImpl>,
+    Extension(session): Extension<Session>,
+    Json(request): Json<remediation::offline::Request>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let result = remediation::offline::run(deployment.db().pool.clone(), session, request)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(result)))
+}
+
 pub(super) async fn report(
     State(deployment): State<DeploymentImpl>,
     Extension(session): Extension<Session>,

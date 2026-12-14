@@ -41,34 +41,83 @@ fn card_title(title: &str) -> &str {
     }
 }
 
-// Historical summaries can mistake a parent reference for the current card.
-// Never rewrite an instruction to target a different card.
-pub(super) fn checked(mut brief: DecisionBrief, id: &str) -> Option<DecisionBrief> {
+// A restriction on the parent's grant is not a dispatch target. Accept only
+// closed clauses, never arbitrary text following a negation or a card ID.
+fn preserves_grant(before: &str, after: &str) -> bool {
+    static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)(?:^|[.;:!?\n,])\s*(?:",
+            r"(?:bảo lưu|giữ nguyên|không(?: dùng| sử dụng)?",
+            // Only known nouns may intervene in a list of exclusions.
+            r"(?: (?:credentials|broker|stack|HALT|VPS|Live|Telegram)(?:,| hay| hoặc| và))*)",
+            r" (?:quyền|lượt)(?: của)?",
+            r"|(?:preserve|do not use|never use) (?:the )?grant (?:for|of)",
+            r") $"
+        ))
+        .unwrap()
+    });
+    static END: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?: hoặc Offline Setup chính thức)?\s*(?:$|[.;!?](?:\s|$))").unwrap()
+    });
+    PREFIX.is_match(before) && END.is_match(after)
+}
+
+pub(super) async fn target<'a>(
+    db: impl sqlx::Executor<'a, Database = sqlx::Sqlite>,
+    issue: Uuid,
+) -> Result<(String, Option<String>)> {
+    Ok(sqlx::query_as("SELECT i.simple_id,p.simple_id FROM issues i LEFT JOIN issues p ON p.id=i.parent_issue_id AND p.project_id=i.project_id WHERE i.id=?")
+       .bind(issue).fetch_one(db).await?)
+}
+
+pub(super) async fn for_issue(
+    pool: &SqlitePool,
+    issue: Uuid,
+    raw: DecisionBrief,
+) -> Result<DecisionBrief> {
+    let (id, parent) = target(pool, issue).await?;
+    checked(sanitize_brief(raw)?, &id, parent.as_deref())
+}
+
+pub(super) fn checked(
+    mut brief: DecisionBrief,
+    id: &str,
+    parent: Option<&str>,
+) -> Result<DecisionBrief> {
     // Limit matching to this project's keys so UTF-8 and SHA-256 remain valid.
     let prefix = id.rsplit_once('-').map(|(prefix, _)| prefix).unwrap_or(id);
-    let foreign = |text: &str| {
-        CARD_ID.find_iter(text).any(|m| {
-            m.as_str()
-                .rsplit_once('-')
-                .is_some_and(|(key, _)| key.eq_ignore_ascii_case(prefix))
-                && !m.as_str().eq_ignore_ascii_case(id)
-        })
+    let foreign = |text: &str, scope: bool| {
+        CARD_ID
+            .find_iter(text)
+            .find(|m| {
+                m.as_str()
+                    .rsplit_once('-')
+                    .is_some_and(|(key, _)| key.eq_ignore_ascii_case(prefix))
+                    && !m.as_str().eq_ignore_ascii_case(id)
+                    && !(scope
+                        && parent.is_some_and(|p| p.eq_ignore_ascii_case(m.as_str()))
+                        && preserves_grant(&text[..m.start()], &text[m.end()..]))
+            })
+            .map(|m| m.as_str().to_owned())
     };
-    if brief
-        .options
-        .iter()
-        .any(|o| foreign(&o.scope) || foreign(&o.label))
-    {
-        return None;
+    for o in &brief.options {
+        for (field, text) in [("label", &o.label), ("scope", &o.scope)] {
+            if let Some(other) = foreign(text, field == "scope") {
+                anyhow::bail!(
+                    "Option {} {field} references {other}. Target only {id}. Move background card IDs to the summary and keep grant restrictions explicit.",
+                    o.id
+                );
+            }
+        }
     }
-    if foreign(&brief.title) {
+    if foreign(&brief.title, false).is_some() {
         brief.title = if brief.locale.as_deref() == Some("vi") {
             format!("Quyết định cho {id}")
         } else {
             format!("Decision for {id}")
         };
     }
-    Some(brief)
+    Ok(brief)
 }
 
 fn decode(text: &str, locale: &str) -> Option<DecisionBrief> {
@@ -223,22 +272,23 @@ pub async fn resolve(
         .into_iter()
         .find(|f| f.code == code && f.version == version)
         .ok_or_else(|| anyhow::anyhow!("Finding changed. Reopen the decision."))?;
-    let (simple_id, title): (String, String) =
-        sqlx::query_as("SELECT simple_id,title FROM issues WHERE id=?")
+    let (simple_id, title, parent): (String, String, Option<String>) =
+        sqlx::query_as("SELECT i.simple_id,i.title,p.simple_id FROM issues i LEFT JOIN issues p ON p.id=i.parent_issue_id AND p.project_id=i.project_id WHERE i.id=?")
             .bind(issue)
             .fetch_one(pool)
             .await?;
     if let Ok(b) = serde_json::from_str::<DecisionBrief>(&f.brief)
         && b.locale.as_ref() == Some(&locale)
         && let Ok(b) = sanitize_brief(b)
-        && let Some(b) = checked(b, &simple_id)
+        && let Ok(b) = checked(b, &simple_id, parent.as_deref())
     {
         return Ok(json!({"source":"captain","brief":b}));
     }
     let cached:Option<(String,String)>=sqlx::query_as("SELECT source,body FROM remediation_briefs WHERE issue=? AND code=? AND locale=? AND version=?")
         .bind(issue).bind(&code).bind(&locale).bind(version).fetch_optional(pool).await?;
     if let Some((source, text)) = cached
-        && let Some(b) = decode(&text, &locale).and_then(|b| checked(b, &simple_id))
+        && let Some(b) =
+            decode(&text, &locale).and_then(|b| checked(b, &simple_id, parent.as_deref()).ok())
     {
         return Ok(json!({"source":source,"brief":b}));
     }
@@ -262,7 +312,11 @@ pub async fn resolve(
     let data = json!({"simple_id":simple_id,"title":clean(card_title(&title)).chars().take(220).collect::<String>(),"kind":f.kind,"evidence":evidence.chars().take(3000).collect::<String>(),"previous_brief":clean(&f.brief).chars().take(5000).collect::<String>()});
     let Some((source, b)) = generate(pool, project, router, &locale, data)
         .await
-        .and_then(|(source, b)| checked(b, &simple_id).map(|b| (source, b)))
+        .and_then(|(source, b)| {
+            checked(b, &simple_id, parent.as_deref())
+                .ok()
+                .map(|b| (source, b))
+        })
     else {
         *miss = Some((issue, code, version, locale, std::time::Instant::now()));
         return Ok(local);

@@ -528,6 +528,7 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
         .route("/", get(get_session).put(update_session))
         .route("/executions", get(get_session_executions))
         .route("/context", post(context::action))
+        .route("/remediation/offline-setup", post(context::offline_setup))
         .route("/remediation/remind", post(context::remind))
         .route("/remediation/inbox", get(context::inbox))
         .route("/remediation/proposal", post(context::proposal))

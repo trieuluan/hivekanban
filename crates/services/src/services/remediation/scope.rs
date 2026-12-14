@@ -8,13 +8,22 @@ fn normalize(text: &str) -> String {
         .to_lowercase()
 }
 
-fn expansion(f: &Finding, r: &Report, changed: bool) -> Result<String> {
+async fn expansion(
+    pool: &SqlitePool,
+    issue: Uuid,
+    f: &Finding,
+    r: &Report,
+    changed: bool,
+) -> Result<String> {
     Ok(if changed {
-        let options = sanitize_brief(
+        let options = localized::for_issue(
+            pool,
+            issue,
             r.brief
                 .clone()
                 .context("Explain the new permission or boundary in the brief")?,
-        )?;
+        )
+        .await?;
         let original = normalize(f.decision.trim_start_matches("resume:"));
         if ((f.recovery || f.local_remaining.is_none())
             && !options
@@ -165,9 +174,15 @@ pub(super) async fn preflight(
             let proof = r.proof.as_ref().context("Missing proof")?;
             let checks=proof.checks.as_ref().context("Static review alone cannot release a turn. Provide proof.checks with observed runtime, target, isolation and cleanup, or report setup_incomplete.")?;
 
-            receipt = serde_json::to_string(
-                &json!({"checkout":checkout(pool,session).await?,"checks":checks,"expires":chrono::Utc::now().timestamp()+600}),
+            let tree = checkout(pool, session).await?;
+            let expires = offline::expiry(
+                &f.offline_setup,
+                &proof.test,
+                &tree,
+                chrono::Utc::now().timestamp(),
             )?;
+            receipt =
+                serde_json::to_string(&json!({"checkout":tree,"checks":checks,"expires":expires}))?;
             false
         }
         Some("scope_expansion") => false,
@@ -181,7 +196,7 @@ pub(super) async fn preflight(
         ),
     };
     let asking = r.milestone.as_deref() == Some("scope_expansion");
-    let brief = expansion(f, r, asking && changed)?;
+    let brief = expansion(pool, issue, f, r, asking && changed).await?;
     ensure!(
         !asking || !brief.is_empty(),
         "Keep the reserved grant for unchanged scope"
@@ -195,7 +210,7 @@ pub(super) async fn preflight(
         ""
     };
     let plan = if asking {
-        resolution::expansion(f, r).await?
+        resolution::expansion(f, r, &brief).await?
     } else {
         String::new()
     };
@@ -256,9 +271,9 @@ pub(super) async fn review(
         "PASS requires a verified result, not a milestone"
     );
     let changed = normalize(evidence) != normalize(&f.evidence);
-    let brief = expansion(f, r, requested && changed)?;
+    let brief = expansion(pool, issue, f, r, requested && changed).await?;
     let plan = if !brief.is_empty() {
-        resolution::expansion(f, r).await?
+        resolution::expansion(f, r, &brief).await?
     } else {
         String::new()
     };
@@ -288,7 +303,7 @@ pub(super) async fn review(
     }
     ensure!(
         f.strategy != "investigation_blocked" || passed || !brief.is_empty(),
-        "Investigation stopped. Provide a resolution."
+        "Investigation stopped. Only submit scope_expansion with changed evidence and a distinct resume scope, or park once with remediation_await_evidence."
     );
     if milestone == "waiting_external" && f.kind == "EXTERNAL_LIMIT" && f.local_remaining.is_none()
     {
@@ -714,7 +729,7 @@ mod tests {
 
     #[tokio::test]
     async fn repeated_setup_investigation_stops_without_reissuing_grants() {
-        for spent in [false, true] {
+        for (spent, legacy) in [(false, false), (true, false), (false, true), (true, true)] {
             let (pool, s) = reserved().await;
             if spent {
                 super::super::tests::ready(&pool, &s).await.unwrap();
@@ -776,6 +791,13 @@ mod tests {
             }
             let state = report_for_session(&pool, &s, final_report).await.unwrap();
             assert_eq!(state["items"][0]["resolution"]["cause"], "isolation");
+            assert_eq!(
+                state["items"][0]["next_action"]
+                    .as_str()
+                    .unwrap()
+                    .contains("environment_ready"),
+                !spent
+            );
             assert_eq!(state["items"][0]["grant_once"], !spent);
             assert!(
                 report_for_session(&pool, &s, park(f.version))
@@ -793,6 +815,10 @@ mod tests {
                 r.evidence = "New permission needed for separate local fixture".into();
                 r.resolution=Some(serde_json::from_value(json!({"cause":"permission","next_step":"Use a separate fixture","wake_when":"Owner authorizes fixture creation"})).unwrap());
                 r.brief=Some(serde_json::from_value(json!({"locale":"en","title":"New boundary","options":[{"label":"Pause","action":"pause"},{"label":"Allow","action":"resume","scope":scope}]})).unwrap());
+                if legacy {
+                    r.kind = "DESIGN_DECISION".into();
+                    r.resolution = None;
+                }
                 r
             };
             assert!(
@@ -800,9 +826,17 @@ mod tests {
                     .await
                     .is_err()
             );
+            let mut stale = request("Create an isolated fixture");
+            stale.review_version = Some(f.version - 1);
+            assert!(report_for_session(&pool, &s, stale).await.is_err());
+            let mut duplicate = request("Create an isolated fixture");
+            duplicate.evidence = f.evidence.clone();
+            assert!(report_for_session(&pool, &s, duplicate).await.is_err());
             let changed = report_for_session(&pool, &s, request("Create an isolated fixture"))
                 .await
                 .unwrap();
+            assert_eq!(changed["items"][0]["kind"], "EXTERNAL_LIMIT");
+            assert_eq!(changed["items"][0]["resolution"]["cause"], "permission");
             assert_eq!(changed["items"][0]["waiting"], true);
             assert_eq!(changed["items"][0]["grant_once"], false);
             assert!(

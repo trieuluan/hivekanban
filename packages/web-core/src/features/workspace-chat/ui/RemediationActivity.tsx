@@ -1,5 +1,5 @@
 import { activityKey } from './useRemediationActivity';
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import {
   queryOptions,
   useQueries,
@@ -1256,6 +1256,109 @@ export function briefQuery(id: string, f: Finding, vi: boolean) {
 
 type Presentation = { brief: DecisionBrief; source: BriefResult['source'] };
 
+export function offlineImageValid(value: string) {
+  return /^sha256:[a-f0-9]{64}$/.test(value.trim());
+}
+
+/** Collapse long technical scope contracts by default inside the modal. */
+export function shouldCollapseScope(scope: string): boolean {
+  const trimmed = scope.trim();
+  if (!trimmed) return false;
+  return trimmed.length > 240 || trimmed.split('\n').length > 4;
+}
+
+/** Map ADR-079 offline check state and expiry into localized badge + copy. */
+export function resolveOfflineSetupStatus(
+  offline: NonNullable<Finding['offline_setup']>,
+  nowSeconds: number,
+  vi: boolean
+): {
+  stateKey: 'verified' | 'expired' | 'failed' | 'claimed';
+  badgeLabel: string;
+  message: string;
+  pillClass: string;
+  dotClass: string;
+} {
+  if (offline.state === 'verified') {
+    if ((offline.expires ?? 0) <= nowSeconds) {
+      return {
+        stateKey: 'expired',
+        badgeLabel: vi ? 'Đã hết hạn' : 'Expired',
+        message: vi
+          ? 'Kết quả kiểm tra ngoại tuyến đã hết hạn. Cần bằng chứng mới.'
+          : 'Offline check result expired. Fresh evidence required.',
+        pillClass: 'border-warning/35 bg-warning/10 text-warning',
+        dotClass: 'bg-warning',
+      };
+    }
+    return {
+      stateKey: 'verified',
+      badgeLabel: vi ? 'Kiểm tra đạt' : 'Verified',
+      message: vi
+        ? 'Kiểm tra ngoại tuyến đạt. Chờ Captain xác minh phạm vi.'
+        : 'Offline check passed. Awaiting Captain review.',
+      pillClass: 'border-success/35 bg-success/10 text-success',
+      dotClass: 'bg-success',
+    };
+  }
+  if (offline.state === 'failed') {
+    return {
+      stateKey: 'failed',
+      badgeLabel: vi ? 'Thất bại' : 'Failed',
+      message: vi
+        ? 'Kiểm tra ngoại tuyến thất bại. Lượt chính vẫn được giữ.'
+        : 'Offline check failed. Main turn reserved.',
+      pillClass: 'border-error/35 bg-error/10 text-error',
+      dotClass: 'bg-error',
+    };
+  }
+  return {
+    stateKey: 'claimed',
+    badgeLabel: vi ? 'Đã giữ lượt' : 'Slot claimed',
+    message: vi
+      ? 'Đã nhận lượt kiểm tra. Nếu bị gián đoạn, hãy kiểm tra tài nguyên tạm.'
+      : 'Check claimed. If interrupted, verify temporary resources.',
+    pillClass: 'border-brand/35 bg-brand/10 text-brand',
+    dotClass: 'bg-brand',
+  };
+}
+
+function DecisionCheckbox({
+  checked,
+  disabled,
+  onChange,
+  children,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (next: boolean) => void;
+  children: ReactNode;
+}) {
+  return (
+    <label className="flex cursor-pointer items-start gap-2.5 text-xs text-normal">
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+        className="sr-only"
+      />
+      <span
+        aria-hidden="true"
+        className={cn(
+          'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors',
+          checked
+            ? 'border-brand bg-brand text-on-brand'
+            : 'border-low bg-primary'
+        )}
+      >
+        {checked && <CheckIcon size={10} weight="bold" />}
+      </span>
+      <span className="min-w-0 flex-1">{children}</span>
+    </label>
+  );
+}
+
 export function Decision({
   id,
   simpleId,
@@ -1296,6 +1399,8 @@ export function Decision({
 
   const [localScope, setLocalScope] = useState(false);
   const [remember, setRemember] = useState(false);
+  const [scopeExpanded, setScopeExpanded] = useState(false);
+  const [offlineOpen, setOfflineOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -1321,6 +1426,7 @@ export function Decision({
 
   function selectBriefOption(opt: DecisionOption) {
     setLocalScope(false);
+    setScopeExpanded(false);
     pin();
     setSelectedOptionId(opt.id);
     setCustomAction(opt.action);
@@ -1334,6 +1440,55 @@ export function Decision({
     setCustomAction(opt.action);
     setCustomNote(opt.scope || opt.label);
     setIsCustomEdited(false);
+  }
+
+  const [offlineImage, setOfflineImage] = useState('');
+  async function checkOffline() {
+    if (
+      !f.can_check_offline ||
+      stale ||
+      saving ||
+      !offlineImageValid(offlineImage) ||
+      f.grant_session !== id
+    )
+      return;
+    setSaving(true);
+    try {
+      const response = await fetch(
+        '/api/sessions/' +
+          encodeURIComponent(id) +
+          '/remediation/offline-setup',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code: f.code,
+            version: f.version,
+            image: offlineImage.trim(),
+          }),
+        }
+      );
+      const result = await response.json();
+      if (!response.ok || !result.success) throw new Error(result.message);
+      close();
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : t(
+              'Không xác nhận được kết quả. Kiểm tra trạng thái trước khi tiếp tục.',
+              'Check the current status before continuing.'
+            )
+      );
+    } finally {
+      setSaving(false);
+      for (const key of [
+        'remediation-activity',
+        'captain-decisions',
+        'session-context',
+      ])
+        void client.invalidateQueries({ queryKey: [key] });
+    }
   }
 
   async function save(remind = false) {
@@ -1404,6 +1559,9 @@ export function Decision({
 
   const sev = resolveSeverityMeta(brief.severity, vi);
   const kindLabel = resolveFindingKindLabel(f.kind, vi);
+  const offlineMeta = f.offline_setup
+    ? resolveOfflineSetupStatus(f.offline_setup, Date.now() / 1000, vi)
+    : null;
 
   return (
     <Dialog
@@ -1413,571 +1571,790 @@ export function Decision({
         if (!next && !saving) close();
       }}
       aria-label={brief.title}
-      className="new-design max-h-[90vh] max-w-2xl overflow-y-auto p-5 text-xs text-normal"
+      className="new-design flex max-h-[88vh] !max-w-2xl flex-col !gap-0 overflow-hidden !p-0 text-xs text-normal"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 pr-7">
-        <div className="flex flex-wrap items-center gap-2">
-          <span
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-semibold',
-              sev.pillClass
-            )}
-          >
-            <span className={cn('size-1.5 rounded-full', sev.dotClass)} />
-            {source === 'local'
-              ? t('Bằng chứng gốc', 'Original evidence')
-              : sev.label}
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-panel px-2.5 py-0.5 text-2xs text-normal">
-            {simpleId && (
-              <strong className="font-semibold text-high">{simpleId}</strong>
-            )}
-            {simpleId ? '·' : ''}
-            <span>{kindLabel}</span>
+      {/* Zone 1: Sticky Header */}
+      <div className="shrink-0 space-y-2 border-b border-border/80 px-5 pt-4 pb-3.5 pr-11">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-semibold',
+                sev.pillClass
+              )}
+            >
+              <span className={cn('size-1.5 rounded-full', sev.dotClass)} />
+              {source === 'local'
+                ? t('Bằng chứng gốc', 'Original evidence')
+                : sev.label}
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-panel px-2.5 py-0.5 text-2xs text-normal">
+              {simpleId && (
+                <strong className="font-semibold text-high">{simpleId}</strong>
+              )}
+              {simpleId ? '·' : ''}
+              <span>{kindLabel}</span>
+            </span>
+          </div>
+          <span className="shrink-0 whitespace-nowrap font-ibm-plex-mono text-2xs tabular-nums text-low">
+            {f.attempts} {t('lượt', 'runs')} ·{' '}
+            {t('Tự động tối đa', 'Auto limit')} {f.limit}
           </span>
         </div>
-        <span className="shrink-0 whitespace-nowrap font-ibm-plex-mono text-2xs tabular-nums text-low">
-          {f.attempts} {t('lượt', 'runs')} · {t('Tự động tối đa', 'Auto limit')}{' '}
-          {f.limit}
-        </span>
-      </div>
 
-      {f.grant_once && (f.notice_count ?? 0) >= 2 && !stale && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-panel px-3 py-2 text-xs">
-          <div className="min-w-0 flex-1">
-            <div className="font-semibold text-high">
+        <DialogHeader className="space-y-1 text-left">
+          <DialogTitle className="text-base font-semibold leading-snug text-high">
+            {brief.title}
+          </DialogTitle>
+          {(source === 'cli' || source === 'router') && (
+            <p className="text-2xs text-low">
+              {source === 'cli' ? 'Captain CLI' : '9Router FAST'} ·{' '}
               {t(
-                'Đã cấp 1 lượt nhưng Crew chưa chạy',
-                'Turn granted, but Crew has not started'
-              )}
-            </div>
-            <p className="mt-0.5 text-2xs text-low">
-              {t(
-                'Gửi lại tín hiệu đánh thức Thuyền trưởng với lượt đã cấp.',
-                'Re-notify Captain about the existing turn grant.'
+                'AI tổng hợp. Kiểm tra phạm vi trước khi xác nhận.',
+                'AI summary. Check the scope before confirming.'
               )}
             </p>
-          </div>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void save(true)}
-            className="shrink-0 rounded-md border border-brand/40 bg-brand/15 px-2.5 py-1 text-2xs font-semibold text-brand transition-colors hover:bg-brand/25 disabled:opacity-50"
+          )}
+          {preparing && (
+            <p role="status" className="text-xs text-low">
+              {preparingLabel(vi)}
+            </p>
+          )}
+          {pinned && source !== incoming.source && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-brand/30 bg-brand/[0.06] px-2.5 py-1.5 text-xs text-brand"
+            >
+              <span>
+                {t(
+                  'Đã giữ lựa chọn của bạn trong khi có phương án mới.',
+                  'Your choice is preserved while new options are available.'
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPinned(undefined)}
+                className="shrink-0 font-semibold underline-offset-2 hover:underline"
+              >
+                {t('Xem phương án mới', 'Show new options')}
+              </button>
+            </div>
+          )}
+          {brief.summary && (!preparing || source !== 'local') && (
+            <DialogDescription className="text-xs leading-relaxed text-normal">
+              {brief.summary}
+            </DialogDescription>
+          )}
+        </DialogHeader>
+      </div>
+
+      {/* Zone 2: Scrollable Body */}
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-3.5">
+        {f.offline_setup && offlineMeta && (
+          <div
+            role="status"
+            className="space-y-1.5 rounded-lg border border-border bg-panel/75 px-3 py-2.5 text-xs break-words"
           >
-            {t('Nhắc lại ngay', 'Remind now')}
-          </button>
-        </div>
-      )}
-      {stale && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
-        >
-          <div className="min-w-0 flex-1">
-            <div className="font-semibold">
-              {t(
-                'Yêu cầu vừa được cập nhật phương án hoặc trạng thái mới',
-                'This request has new options or changed state'
-              )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-2xs font-semibold',
+                  offlineMeta.pillClass
+                )}
+              >
+                <span
+                  className={cn('size-1.5 rounded-full', offlineMeta.dotClass)}
+                />
+                {offlineMeta.badgeLabel}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5 font-ibm-plex-mono text-2xs text-low">
+                {f.offline_setup.revision && (
+                  <span className="rounded border border-border bg-primary px-1.5 py-0.5">
+                    {f.offline_setup.revision.slice(0, 12)}
+                  </span>
+                )}
+                {f.offline_setup.image && (
+                  <span className="rounded border border-border bg-primary px-1.5 py-0.5">
+                    {f.offline_setup.image.slice(0, 19)}
+                  </span>
+                )}
+              </div>
+            </div>
+            <p className="font-medium text-high">{offlineMeta.message}</p>
+            {f.offline_setup.reason && (
+              <p className="text-2xs leading-relaxed text-normal">
+                {f.offline_setup.reason}
+              </p>
+            )}
+          </div>
+        )}
+
+        {f.grant_once &&
+          !f.local_stopped &&
+          (f.notice_count ?? 0) >= 2 &&
+          !stale && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-panel px-3 py-2 text-xs">
+              <div className="min-w-0 flex-1">
+                <div className="font-semibold text-high">
+                  {t(
+                    'Đã cấp 1 lượt nhưng Crew chưa chạy',
+                    'Turn granted, but Crew has not started'
+                  )}
+                </div>
+                <p className="mt-0.5 text-2xs text-low">
+                  {t(
+                    'Gửi lại tín hiệu đánh thức Thuyền trưởng với lượt đã cấp.',
+                    'Re-notify Captain about the existing turn grant.'
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void save(true)}
+                className="shrink-0 rounded-md border border-brand/40 bg-brand/15 px-2.5 py-1 text-2xs font-semibold text-brand transition-colors hover:bg-brand/25 disabled:opacity-50"
+              >
+                {t('Nhắc lại ngay', 'Remind now')}
+              </button>
+            </div>
+          )}
+
+        {stale && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold">
+                {t(
+                  'Yêu cầu vừa được cập nhật phương án hoặc trạng thái mới',
+                  'This request has new options or changed state'
+                )}
+              </div>
+              <p className="mt-0.5 text-2xs text-normal">
+                {t(
+                  'Bản nháp hiện tại vẫn được giữ để bạn đối chiếu hoặc sao chép.',
+                  'Your current draft is preserved for reference or copying.'
+                )}
+              </p>
+            </div>
+            {onReloadLatest && (
+              <button
+                type="button"
+                onClick={onReloadLatest}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md bg-warning px-2.5 py-1 text-2xs font-semibold text-primary transition-opacity hover:opacity-90"
+              >
+                <span>{t('Xem bản mới', 'Load latest')}</span>
+                <ArrowRightIcon size={11} weight="bold" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {chatText && (
+          <div className="rounded-lg border border-brand/35 bg-brand/[0.07] px-3 py-2 text-xs">
+            <div className="font-semibold text-brand">
+              {t('Từ lệnh chat', 'From chat command')} ·{' '}
+              <span className="font-ibm-plex-mono">
+                &ldquo;{chatText}&rdquo;
+              </span>
             </div>
             <p className="mt-0.5 text-2xs text-normal">
               {t(
-                'Bản nháp hiện tại vẫn được giữ để bạn đối chiếu hoặc sao chép.',
-                'Your current draft is preserved for reference or copying.'
+                'Đã chọn sẵn phương án tương ứng. Kiểm tra phạm vi trước khi xác nhận.',
+                'Matching option pre-selected. Verify the scope before confirming.'
               )}
             </p>
           </div>
-          {onReloadLatest && (
-            <button
-              type="button"
-              onClick={onReloadLatest}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-warning px-2.5 py-1 text-2xs font-semibold text-primary transition-opacity hover:opacity-90"
-            >
-              <span>{t('Xem bản mới', 'Load latest')}</span>
-              <ArrowRightIcon size={11} weight="bold" />
-            </button>
-          )}
-        </div>
-      )}
-      {chatText && (
-        <div className="rounded-lg border border-brand/35 bg-brand/[0.07] px-3 py-2 text-xs">
-          <div className="font-semibold text-brand">
-            {t('Từ lệnh chat', 'From chat command')} ·{' '}
-            <span className="font-ibm-plex-mono">&ldquo;{chatText}&rdquo;</span>
-          </div>
-          <p className="mt-0.5 text-2xs text-normal">
-            {t(
-              'Đã chọn sẵn phương án tương ứng. Kiểm tra phạm vi trước khi xác nhận.',
-              'Matching option pre-selected. Verify the scope before confirming.'
-            )}
-          </p>
-        </div>
-      )}
-      <DialogHeader className="text-left">
-        <DialogTitle className="text-base font-semibold leading-snug text-high">
-          {brief.title}
-        </DialogTitle>
-        {(source === 'cli' || source === 'router') && (
-          <p className="text-2xs text-low">
-            {source === 'cli' ? 'Captain CLI' : '9Router FAST'} ·{' '}
-            {t(
-              'AI tổng hợp. Kiểm tra phạm vi trước khi xác nhận.',
-              'AI summary. Check the scope before confirming.'
-            )}
-          </p>
         )}
-        {preparing && (
-          <p role="status" className="text-xs text-low">
-            {preparingLabel(vi)}
-          </p>
-        )}
-        {pinned && source !== incoming.source && (
-          <div
-            role="status"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-brand/30 bg-brand/[0.06] px-2.5 py-1.5 text-xs text-brand"
-          >
-            <span>
-              {t(
-                'Đã giữ lựa chọn của bạn trong khi có phương án mới.',
-                'Your choice is preserved while new options are available.'
+
+        {f.resolution && (
+          <div className="space-y-2 rounded-lg border border-border bg-panel/75 px-3 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-high">
+                {t('Điều kiện & Bước chuẩn bị', 'Prerequisites & Next Step')}
+              </span>
+              {f.resolution.cause && (
+                <span className="rounded border border-border bg-primary px-1.5 py-0.5 font-ibm-plex-mono text-2xs text-low">
+                  {f.resolution.cause}
+                </span>
               )}
-            </span>
-            <button
-              type="button"
-              onClick={() => setPinned(undefined)}
-              className="shrink-0 font-semibold underline-offset-2 hover:underline"
-            >
-              {t('Xem phương án mới', 'Show new options')}
-            </button>
+            </div>
+            <dl className="space-y-1.5 break-words text-2xs">
+              <div className="grid grid-cols-1 gap-1 sm:grid-cols-[100px_1fr] sm:gap-2">
+                <dt className="font-medium text-low">
+                  {t('Bước chuẩn bị', 'Next step')}
+                </dt>
+                <dd className="leading-relaxed text-normal">
+                  {f.resolution.next_step}
+                </dd>
+              </div>
+              <div className="grid grid-cols-1 gap-1 sm:grid-cols-[100px_1fr] sm:gap-2">
+                <dt className="font-medium text-low">
+                  {t('Mở lại khi', 'Resume when')}
+                </dt>
+                <dd className="leading-relaxed text-normal">
+                  {f.resolution.wake_when}
+                </dd>
+              </div>
+            </dl>
+            {f.resolution.service && (
+              <dl className="grid grid-cols-1 gap-2 border-t border-border/60 pt-2 text-2xs sm:grid-cols-2">
+                <div>
+                  <dt className="font-medium text-low">
+                    {t('Phiên bản', 'Revision')}
+                  </dt>
+                  <dd className="mt-0.5 font-ibm-plex-mono text-normal">
+                    {f.resolution.service.revision}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-low">
+                    {t('Ảnh hưởng', 'Impact')}
+                  </dt>
+                  <dd className="mt-0.5 text-normal">
+                    {f.resolution.service.impact}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-low">
+                    {t('Khôi phục', 'Restore')}
+                  </dt>
+                  <dd className="mt-0.5 text-normal">
+                    {f.resolution.service.restore}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-low">
+                    {t('Xác minh', 'Verify')}
+                  </dt>
+                  <dd className="mt-0.5 text-normal">
+                    {f.resolution.service.verify}
+                  </dd>
+                </div>
+              </dl>
+            )}
           </div>
         )}
-        {brief.summary && (!preparing || source !== 'local') && (
-          <DialogDescription className="text-xs leading-relaxed text-normal">
-            {brief.summary}
-          </DialogDescription>
-        )}
-      </DialogHeader>
 
-      <fieldset disabled={saving} className="space-y-2.5">
-        <legend className="text-xs font-semibold text-high">
-          {t('Bạn muốn xử lý thế nào?', 'How would you like to proceed?')}
-        </legend>
+        <fieldset disabled={saving} className="space-y-2.5">
+          <legend className="text-xs font-semibold text-high">
+            {t('Bạn muốn xử lý thế nào?', 'How would you like to proceed?')}
+          </legend>
 
-        <div className="space-y-2">
-          {brief.options.map((opt, index) => {
-            const selected = opt.id === selectedOptionId;
-            const modeBadge = resolveActionBadge(opt.action, vi);
-            const hasDetails = Boolean(
-              opt.pros || opt.cons || opt.risk || opt.scope
-            );
+          <div className="space-y-2">
+            {brief.options.map((opt, index) => {
+              const selected = opt.id === selectedOptionId;
+              const modeBadge = resolveActionBadge(opt.action, vi);
+              const evalItems = [
+                opt.pros
+                  ? {
+                      key: 'pros',
+                      label: t('Ưu điểm', 'Pros'),
+                      dotClass: 'bg-success',
+                      text: opt.pros,
+                    }
+                  : null,
+                opt.cons
+                  ? {
+                      key: 'cons',
+                      label: t('Nhược điểm', 'Cons'),
+                      dotClass: 'bg-warning',
+                      text: opt.cons,
+                    }
+                  : null,
+                opt.risk
+                  ? {
+                      key: 'risk',
+                      label: t('Rủi ro', 'Risk'),
+                      dotClass: 'bg-error',
+                      text: opt.risk,
+                    }
+                  : null,
+              ].filter(
+                (item): item is NonNullable<typeof item> => item !== null
+              );
+              const hasDetails = evalItems.length > 0 || Boolean(opt.scope);
+              const canCollapseScope = shouldCollapseScope(opt.scope);
 
-            return (
-              <label
-                key={opt.id}
-                className={cn(
-                  'block cursor-pointer rounded-lg border px-3 py-2.5 transition-colors',
-                  selected
-                    ? 'border-brand bg-brand/[0.07]'
-                    : 'border-border bg-secondary hover:bg-panel/70'
-                )}
-              >
-                <input
-                  type="radio"
-                  className="sr-only"
-                  name="decision-option"
-                  value={opt.id}
-                  checked={selected}
-                  onChange={() => selectBriefOption(opt)}
-                />
+              return (
+                <div
+                  key={opt.id}
+                  className={cn(
+                    'rounded-lg border px-3 py-2.5 transition-colors',
+                    selected
+                      ? 'border-brand bg-brand/[0.07]'
+                      : 'border-border bg-secondary hover:bg-panel/70'
+                  )}
+                >
+                  <label className="block cursor-pointer">
+                    <input
+                      type="radio"
+                      className="sr-only"
+                      name="decision-option"
+                      value={opt.id}
+                      checked={selected}
+                      onChange={() => selectBriefOption(opt)}
+                    />
 
-                <div className="flex items-start gap-2.5">
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded-full border',
-                      selected ? 'border-brand' : 'border-low'
-                    )}
-                  >
-                    {selected && (
-                      <span className="size-1.5 rounded-full bg-brand" />
-                    )}
-                  </span>
-
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <span className="font-semibold leading-snug text-high">
-                        {index + 1}. {opt.label}
-                      </span>
-                      <span className="flex shrink-0 items-center gap-1.5">
-                        {opt.recommended && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-brand px-2 py-0.5 text-micro font-bold text-on-brand">
-                            <StarIcon size={10} weight="fill" />
-                            {source === 'captain'
-                              ? t('Captain đề xuất', 'Captain recommendation')
-                              : t('AI đề xuất', 'AI recommendation')}
-                          </span>
+                    <div className="flex items-start gap-2.5">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded-full border',
+                          selected ? 'border-brand' : 'border-low'
                         )}
-                        <span
-                          className={cn(
-                            'rounded-full border px-2 py-0.5 text-micro font-medium',
-                            modeBadge.className
-                          )}
-                        >
-                          {modeBadge.label}
-                        </span>
+                      >
+                        {selected && (
+                          <span className="size-1.5 rounded-full bg-brand" />
+                        )}
                       </span>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <span className="font-semibold leading-snug text-high">
+                            {index + 1}. {opt.label}
+                          </span>
+                          <span className="flex shrink-0 items-center gap-1.5">
+                            {opt.recommended && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-brand px-2 py-0.5 text-micro font-bold text-on-brand">
+                                <StarIcon size={10} weight="fill" />
+                                {source === 'captain'
+                                  ? t(
+                                      'Captain đề xuất',
+                                      'Captain recommendation'
+                                    )
+                                  : t('AI đề xuất', 'AI recommendation')}
+                              </span>
+                            )}
+                            <span
+                              className={cn(
+                                'rounded-full border px-2 py-0.5 text-micro font-medium',
+                                modeBadge.className
+                              )}
+                            >
+                              {modeBadge.label}
+                            </span>
+                          </span>
+                        </div>
+
+                        {!selected && opt.summary && (
+                          <p className="mt-1 text-2xs leading-relaxed text-low">
+                            {opt.summary}
+                          </p>
+                        )}
+                      </div>
                     </div>
+                  </label>
 
-                    {!selected && opt.summary && (
-                      <p className="mt-1 text-2xs leading-relaxed text-low">
-                        {opt.summary}
-                      </p>
-                    )}
-
-                    {selected && (
-                      <div className="mt-2.5 border-t border-brand/20 pt-2.5">
-                        {hasDetails ? (
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                            {opt.pros && (
-                              <div className="rounded-md border border-border/60 bg-primary/80 p-2">
-                                <div className="mb-0.5 flex items-center gap-1.5 text-2xs font-semibold text-normal">
-                                  <span className="size-1.5 rounded-full bg-success" />
-                                  {t('Ưu điểm', 'Pros')}
+                  {selected && (
+                    <div className="mt-2.5 space-y-2 border-t border-brand/20 pt-2.5 pl-6">
+                      {hasDetails ? (
+                        <>
+                          {evalItems.length > 0 && (
+                            <div
+                              className={cn(
+                                'grid grid-cols-1 gap-2',
+                                evalItems.length === 2 && 'sm:grid-cols-2',
+                                evalItems.length >= 3 && 'sm:grid-cols-3'
+                              )}
+                            >
+                              {evalItems.map((item) => (
+                                <div
+                                  key={item.key}
+                                  className="rounded-md border border-border/60 bg-primary/80 p-2"
+                                >
+                                  <div className="mb-0.5 flex items-center gap-1.5 text-2xs font-semibold text-high">
+                                    <span
+                                      className={cn(
+                                        'size-1.5 rounded-full',
+                                        item.dotClass
+                                      )}
+                                    />
+                                    {item.label}
+                                  </div>
+                                  <p className="text-2xs leading-relaxed text-normal">
+                                    {item.text}
+                                  </p>
                                 </div>
-                                <p className="text-2xs leading-relaxed text-normal">
-                                  {opt.pros}
-                                </p>
-                              </div>
-                            )}
-                            {opt.cons && (
-                              <div className="rounded-md border border-border/60 bg-primary/80 p-2">
-                                <div className="mb-0.5 flex items-center gap-1.5 text-2xs font-semibold text-normal">
-                                  <span className="size-1.5 rounded-full bg-warning" />
-                                  {t('Nhược điểm', 'Cons')}
-                                </div>
-                                <p className="text-2xs leading-relaxed text-normal">
-                                  {opt.cons}
-                                </p>
-                              </div>
-                            )}
-                            {opt.risk && (
-                              <div className="rounded-md border border-border/60 bg-primary/80 p-2">
-                                <div className="mb-0.5 flex items-center gap-1.5 text-2xs font-semibold text-normal">
-                                  <span className="size-1.5 rounded-full bg-error" />
-                                  {t('Rủi ro', 'Risk')}
-                                </div>
-                                <p className="text-2xs leading-relaxed text-normal">
-                                  {opt.risk}
-                                </p>
-                              </div>
-                            )}
-                            {opt.scope && (
-                              <div className="rounded-md border border-border/60 bg-primary/80 p-2">
-                                <div className="mb-0.5 flex items-center gap-1.5 text-2xs font-semibold text-normal">
+                              ))}
+                            </div>
+                          )}
+                          {opt.scope && (
+                            <div className="rounded-md border border-border/60 bg-primary/80 p-2.5">
+                              <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 text-2xs font-semibold text-high">
                                   <span className="size-1.5 rounded-full bg-brand" />
                                   {t('Phạm vi thay đổi', 'Change scope')}
                                 </div>
-                                <p className="text-2xs leading-relaxed text-normal">
-                                  {opt.scope}
-                                </p>
+                                <div className="flex items-center gap-2 text-2xs font-medium text-brand">
+                                  {canCollapseScope && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setScopeExpanded((v) => !v)
+                                        }
+                                        className="hover:underline"
+                                      >
+                                        {scopeExpanded
+                                          ? t('Thu gọn', 'Collapse')
+                                          : t('Xem đầy đủ', 'Show full')}
+                                      </button>
+                                      <span className="text-border">·</span>
+                                    </>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setCustomOpen(true)}
+                                    className="hover:underline"
+                                  >
+                                    {t('Tùy chỉnh riêng', 'Customize')}
+                                  </button>
+                                </div>
                               </div>
-                            )}
-                          </div>
-                        ) : (
-                          opt.summary && (
-                            <p className="text-2xs leading-relaxed text-normal">
-                              {opt.summary}
-                            </p>
-                          )
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </label>
-            );
-          })}
-        </div>
-
-        <div className="space-y-1.5 pt-0.5">
-          <div className="overflow-hidden rounded-lg border border-border bg-primary">
-            <button
-              type="button"
-              aria-expanded={evidenceOpen}
-              onClick={() => setEvidenceOpen((prev) => !prev)}
-              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-2xs transition-colors hover:bg-panel/50"
-            >
-              <span className="flex items-center gap-1.5 font-medium text-normal">
-                <CaretRightIcon
-                  size={12}
-                  className={cn(
-                    'shrink-0 transition-transform duration-150',
-                    evidenceOpen && 'rotate-90'
-                  )}
-                />
-                {t('Xem bằng chứng kỹ thuật', 'View technical evidence')}
-              </span>
-              <span className="truncate font-ibm-plex-mono text-2xs text-low">
-                {f.code}
-                {f.baseline ? ` · ${f.baseline.slice(0, 10)}` : ''}
-              </span>
-            </button>
-            {f.resolution && (
-              <div className="space-y-1 break-words text-xs text-normal">
-                <p>{f.resolution.next_step}</p>
-                <p>
-                  {t('Tiếp tục khi ', 'Resume when ')}
-                  {f.resolution.wake_when}
-                </p>
-                {f.resolution.service && (
-                  <>
-                    <p>
-                      {t('Phiên bản', 'Revision')} ·{' '}
-                      {f.resolution.service.revision}
-                    </p>
-                    <p>
-                      {t('Ảnh hưởng', 'Impact')} · {f.resolution.service.impact}
-                    </p>
-                    <p>
-                      {t('Khôi phục', 'Restore')} ·{' '}
-                      {f.resolution.service.restore}
-                    </p>
-                    <p>
-                      {t('Xác minh', 'Verify')} · {f.resolution.service.verify}
-                    </p>
-                  </>
-                )}
-              </div>
-            )}
-            {evidenceOpen && (
-              <div className="space-y-2 border-t border-border px-3 py-2.5">
-                <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words font-ibm-plex-mono text-2xs leading-relaxed text-normal">
-                  {f.evidence}
-                </pre>
-                {f.captain_question && f.captain_question !== f.evidence && (
-                  <p className="whitespace-pre-wrap break-words text-2xs text-low">
-                    {t(
-                      'Câu hỏi ban đầu của Thuyền trưởng',
-                      'Initial Captain question'
-                    )}{' '}
-                    · {f.captain_question}
-                  </p>
-                )}
-                {f.decision &&
-                  (() => {
-                    const prev = parseSavedDecision(f.decision, vi);
-                    return (
-                      <p className="break-words border-t border-border/60 pt-2 text-2xs text-low">
-                        {t('Quyết định trước', 'Last decision')} ·{' '}
-                        {prev.modeLabel && (
-                          <span className="font-semibold text-normal">
-                            [{prev.modeLabel}]{' '}
-                          </span>
-                        )}
-                        {prev.note || f.decision}
-                      </p>
-                    );
-                  })()}
-              </div>
-            )}
-          </div>
-
-          <div className="overflow-hidden rounded-lg border border-border bg-primary">
-            <button
-              type="button"
-              aria-expanded={customOpen}
-              onClick={() => setCustomOpen((prev) => !prev)}
-              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-2xs transition-colors hover:bg-panel/50"
-            >
-              <span className="flex items-center gap-1.5 font-medium text-normal">
-                <CaretRightIcon
-                  size={12}
-                  className={cn(
-                    'shrink-0 transition-transform duration-150',
-                    customOpen && 'rotate-90'
-                  )}
-                />
-                {t('Tùy chỉnh chỉ dẫn riêng', 'Customize instructions')}
-              </span>
-              <span
-                className={cn(
-                  'truncate text-2xs',
-                  isCustomEdited ? 'font-medium text-brand' : 'text-low'
-                )}
-              >
-                {isCustomEdited
-                  ? t('Đã chỉnh sửa riêng', 'Custom override active')
-                  : !selectedOptionId
-                    ? t('Chưa chọn phương án', 'No option selected')
-                    : t(
-                        'Đang dùng phạm vi của phương án đã chọn',
-                        'Using selected option scope'
+                              <p
+                                className={cn(
+                                  'whitespace-pre-line break-words text-2xs leading-relaxed text-normal',
+                                  canCollapseScope &&
+                                    !scopeExpanded &&
+                                    'line-clamp-4'
+                                )}
+                              >
+                                {opt.scope}
+                              </p>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        opt.summary && (
+                          <p className="text-2xs leading-relaxed text-normal">
+                            {opt.summary}
+                          </p>
+                        )
                       )}
-              </span>
-            </button>
-            {customOpen && (
-              <div className="space-y-2 border-t border-border px-3 py-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-1 gap-1.5">
-                    {modePills.map(([mode, label]) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => {
-                          pin();
-                          setLocalScope(false);
-                          setCustomAction(mode);
-                          setIsCustomEdited(true);
-                        }}
-                        className={cn(
-                          'flex-1 rounded-md border px-2 py-1 text-2xs font-medium transition-colors',
-                          customAction === mode
-                            ? 'border-brand bg-brand/10 text-brand'
-                            : 'border-border bg-secondary text-low hover:text-high'
-                        )}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  {isCustomEdited && selectedOptionId && (
-                    <button
-                      type="button"
-                      onClick={resetToSelectedOption}
-                      className="text-2xs font-medium text-brand hover:underline"
-                    >
-                      {t('Khôi phục theo phương án', 'Reset to option')}
-                    </button>
+                    </div>
                   )}
                 </div>
-                <textarea
-                  value={customNote}
-                  maxLength={1800}
-                  onChange={(e) => {
-                    pin();
-                    setLocalScope(false);
-                    setCustomNote(e.target.value);
-                    setIsCustomEdited(true);
-                  }}
-                  className="w-full rounded-md border border-border bg-secondary p-2.5 text-xs text-high placeholder:text-low focus:outline-none focus:ring-1 focus:ring-brand"
-                  rows={3}
-                  placeholder={t(
-                    'Quyết định, phạm vi và điều kiện áp dụng…',
-                    'Decision, scope and conditions…'
-                  )}
-                />
-                {noteRequired && !submission.note.trim() && (
-                  <p className="text-2xs text-brand">
+              );
+            })}
+          </div>
+
+          <div className="space-y-1.5 pt-0.5">
+            {f.can_check_offline && f.grant_session === id && !stale && (
+              <div className="overflow-hidden rounded-lg border border-border bg-primary">
+                <button
+                  type="button"
+                  aria-expanded={offlineOpen}
+                  onClick={() => setOfflineOpen((prev) => !prev)}
+                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-2xs transition-colors hover:bg-panel/50"
+                >
+                  <span className="flex items-center gap-1.5 font-medium text-normal">
+                    <CaretRightIcon
+                      size={12}
+                      className={cn(
+                        'shrink-0 transition-transform duration-150',
+                        offlineOpen && 'rotate-90'
+                      )}
+                    />
                     {t(
-                      'Cần nhập ghi chú phạm vi trước khi xác nhận.',
-                      'Scope note is required before confirming.'
+                      'Kiểm tra ngoại tuyến một lần',
+                      'One-time offline check'
                     )}
-                  </p>
+                  </span>
+                  <span className="truncate font-ibm-plex-mono text-2xs text-low">
+                    {t('Tối đa 60s · Không mạng', 'Max 60s · No network')}
+                  </span>
+                </button>
+                {offlineOpen && (
+                  <div className="space-y-2 border-t border-border px-3 py-2.5">
+                    <p className="text-2xs leading-relaxed text-low">
+                      {t(
+                        'Chỉ dùng image Docker local đã kiểm tra, không chứa bí mật, đúng commit và có /hivedeck-offline-check v1. Chạy tối đa 60 giây, không mạng, không gắn thư mục máy. Captain sẽ xem xét trước khi dùng lượt chính.',
+                        'Use a trusted local Docker image without secrets for this commit with /hivedeck-offline-check v1. Runs for up to 60 seconds without network or host mounts. Captain reviews before using the reserved turn.'
+                      )}
+                    </p>
+                    <label className="block text-2xs font-medium text-normal">
+                      {t('ID đầy đủ của image', 'Full image ID')}
+                      <div className="mt-1 flex flex-col gap-2 sm:flex-row sm:items-center">
+                        <input
+                          className="min-w-0 flex-1 rounded-md border border-border bg-secondary px-2.5 py-1.5 font-ibm-plex-mono text-xs text-high placeholder:text-low focus:outline-none focus:ring-1 focus:ring-brand"
+                          placeholder="sha256:…"
+                          value={offlineImage}
+                          onChange={(e) => setOfflineImage(e.target.value)}
+                          disabled={saving}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') e.preventDefault();
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="shrink-0 rounded-md border border-brand/40 bg-brand/15 px-3 py-1.5 text-xs font-semibold text-brand transition-colors hover:bg-brand/25 disabled:opacity-50"
+                          disabled={saving || !offlineImageValid(offlineImage)}
+                          onClick={() => void checkOffline()}
+                        >
+                          {t(
+                            'Duyệt và kiểm tra ngoại tuyến',
+                            'Approve and run offline check'
+                          )}
+                        </button>
+                      </div>
+                    </label>
+                  </div>
                 )}
               </div>
             )}
+
+            <div className="overflow-hidden rounded-lg border border-border bg-primary">
+              <button
+                type="button"
+                aria-expanded={evidenceOpen}
+                onClick={() => setEvidenceOpen((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-2xs transition-colors hover:bg-panel/50"
+              >
+                <span className="flex items-center gap-1.5 font-medium text-normal">
+                  <CaretRightIcon
+                    size={12}
+                    className={cn(
+                      'shrink-0 transition-transform duration-150',
+                      evidenceOpen && 'rotate-90'
+                    )}
+                  />
+                  {t('Xem bằng chứng kỹ thuật', 'View technical evidence')}
+                </span>
+                <span className="truncate font-ibm-plex-mono text-2xs text-low">
+                  {f.code}
+                  {f.baseline ? ` · ${f.baseline.slice(0, 10)}` : ''}
+                </span>
+              </button>
+              {evidenceOpen && (
+                <div className="space-y-2 border-t border-border px-3 py-2.5">
+                  <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words font-ibm-plex-mono text-2xs leading-relaxed text-normal">
+                    {f.evidence}
+                  </pre>
+                  {f.captain_question && f.captain_question !== f.evidence && (
+                    <p className="whitespace-pre-wrap break-words text-2xs text-low">
+                      {t(
+                        'Câu hỏi ban đầu của Thuyền trưởng',
+                        'Initial Captain question'
+                      )}{' '}
+                      · {f.captain_question}
+                    </p>
+                  )}
+                  {f.decision &&
+                    (() => {
+                      const prev = parseSavedDecision(f.decision, vi);
+                      return (
+                        <p className="break-words border-t border-border/60 pt-2 text-2xs text-low">
+                          {t('Quyết định trước', 'Last decision')} ·{' '}
+                          {prev.modeLabel && (
+                            <span className="font-semibold text-normal">
+                              [{prev.modeLabel}]{' '}
+                            </span>
+                          )}
+                          {prev.note || f.decision}
+                        </p>
+                      );
+                    })()}
+                </div>
+              )}
+            </div>
+
+            <div className="overflow-hidden rounded-lg border border-border bg-primary">
+              <button
+                type="button"
+                aria-expanded={customOpen}
+                onClick={() => setCustomOpen((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-2xs transition-colors hover:bg-panel/50"
+              >
+                <span className="flex items-center gap-1.5 font-medium text-normal">
+                  <CaretRightIcon
+                    size={12}
+                    className={cn(
+                      'shrink-0 transition-transform duration-150',
+                      customOpen && 'rotate-90'
+                    )}
+                  />
+                  {t('Tùy chỉnh chỉ dẫn riêng', 'Customize instructions')}
+                </span>
+                <span
+                  className={cn(
+                    'truncate text-2xs',
+                    isCustomEdited ? 'font-medium text-brand' : 'text-low'
+                  )}
+                >
+                  {isCustomEdited
+                    ? t('Đã chỉnh sửa riêng', 'Custom override active')
+                    : !selectedOptionId
+                      ? t('Chưa chọn phương án', 'No option selected')
+                      : t(
+                          'Đang dùng phạm vi của phương án đã chọn',
+                          'Using selected option scope'
+                        )}
+                </span>
+              </button>
+              {customOpen && (
+                <div className="space-y-2 border-t border-border px-3 py-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-1 gap-1.5">
+                      {modePills.map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => {
+                            pin();
+                            setLocalScope(false);
+                            setCustomAction(mode);
+                            setIsCustomEdited(true);
+                          }}
+                          className={cn(
+                            'flex-1 rounded-md border px-2 py-1 text-2xs font-medium transition-colors',
+                            customAction === mode
+                              ? 'border-brand bg-brand/10 text-brand'
+                              : 'border-border bg-secondary text-low hover:text-high'
+                          )}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    {isCustomEdited && selectedOptionId && (
+                      <button
+                        type="button"
+                        onClick={resetToSelectedOption}
+                        className="text-2xs font-medium text-brand hover:underline"
+                      >
+                        {t('Khôi phục theo phương án', 'Reset to option')}
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    value={customNote}
+                    maxLength={1800}
+                    onChange={(e) => {
+                      pin();
+                      setLocalScope(false);
+                      setCustomNote(e.target.value);
+                      setIsCustomEdited(true);
+                    }}
+                    className="w-full rounded-md border border-border bg-secondary p-2.5 text-xs text-high placeholder:text-low focus:outline-none focus:ring-1 focus:ring-brand"
+                    rows={3}
+                    placeholder={t(
+                      'Quyết định, phạm vi và điều kiện áp dụng…',
+                      'Decision, scope and conditions…'
+                    )}
+                  />
+                  {noteRequired && !submission.note.trim() && (
+                    <p className="text-2xs text-brand">
+                      {t(
+                        'Cần nhập ghi chú phạm vi trước khi xác nhận.',
+                        'Scope note is required before confirming.'
+                      )}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      </fieldset>
+        </fieldset>
+      </div>
 
-      {error && (
-        <p role="alert" className="text-xs text-error">
-          {error}
-        </p>
-      )}
-
-      <DialogFooter className="items-center justify-between gap-3 border-t border-border pt-3 sm:justify-between sm:space-x-0">
-        <div className="space-y-1">
+      {/* Zone 3: Sticky Footer */}
+      <DialogFooter className="shrink-0 flex-col items-stretch gap-2.5 border-t border-border/80 bg-secondary/95 px-5 py-3 sm:flex-col sm:justify-start sm:space-x-0">
+        <div className="space-y-2">
           {submission.action === 'resume' && (
-            <label className="flex cursor-pointer items-start gap-2 text-xs text-normal">
-              <input
-                type="checkbox"
-                checked={localScope}
-                onChange={(e) => setLocalScope(e.target.checked)}
-                className="mt-0.5 accent-brand"
-              />
+            <DecisionCheckbox
+              checked={localScope}
+              disabled={saving}
+              onChange={setLocalScope}
+            >
               <span>
                 {t(
-                  `Cho Captain tự đổi cách làm trong tối đa ${f.recovery_budget ?? 3} lượt offline. Không dùng mạng, tài khoản hoặc dữ liệu chung.`,
-                  `Allow Captain to change approach within ${f.recovery_budget ?? 3} offline turns. No network, accounts or shared data.`
-                )}
-                {!!f.fallback?.length && (
-                  <span className="block text-low">
-                    {t('Cho phép chuyển sang', 'Allow switching to')}{' '}
-                    {f.fallback.join(' → ')}
-                  </span>
-                )}
-                {f.clean_workspace && (
-                  <span className="block text-low">
-                    {t(
-                      'Cho phép tạo workspace sạch khi bị lỗi',
-                      'Allow a clean workspace for checkout failures'
-                    )}
-                  </span>
+                  `Cho Captain tự đổi cách làm trong tối đa ${f.recovery_budget ?? 3} lượt offline`,
+                  `Allow Captain to change approach within ${f.recovery_budget ?? 3} offline turns`
                 )}
               </span>
-            </label>
-          )}
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-normal">
-            <input
-              type="checkbox"
-              checked={remember}
-              className="sr-only"
-              onChange={(e) => setRemember(e.target.checked)}
-            />
-            <span
-              aria-hidden="true"
-              className={cn(
-                'flex size-3.5 shrink-0 items-center justify-center rounded border transition-colors',
-                remember
-                  ? 'border-brand bg-brand text-on-brand'
-                  : 'border-low bg-primary'
+              <span className="mt-0.5 block text-2xs text-low">
+                {t(
+                  'Không dùng mạng, tài khoản hoặc dữ liệu chung.',
+                  'No network, accounts or shared data.'
+                )}
+              </span>
+              {!!f.fallback?.length && (
+                <span className="mt-0.5 block text-2xs text-low">
+                  {t('Cho phép chuyển sang', 'Allow switching to')}{' '}
+                  {f.fallback.join(' → ')}
+                </span>
               )}
-            >
-              {remember && <CheckIcon size={10} weight="bold" />}
-            </span>
+              {f.clean_workspace && (
+                <span className="mt-0.5 block text-2xs text-low">
+                  {t(
+                    'Cho phép tạo workspace sạch khi bị lỗi',
+                    'Allow a clean workspace for checkout failures'
+                  )}
+                </span>
+              )}
+            </DecisionCheckbox>
+          )}
+
+          <DecisionCheckbox
+            checked={remember}
+            disabled={saving}
+            onChange={setRemember}
+          >
             <span>
               {t(
                 'Lưu quyết định vào bộ nhớ dự án',
                 'Save decision to project memory'
               )}
             </span>
-          </label>
-          <p className="text-2xs text-low">
+          </DecisionCheckbox>
+        </div>
+
+        {error && (
+          <p
+            role="alert"
+            className="rounded-md border border-error/35 bg-error/10 px-2.5 py-1.5 text-xs text-error"
+          >
+            {error}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-2.5">
+          <p className="min-w-0 flex-1 text-2xs text-low">
             {t(
               'Cấp lượt sẽ báo Thuyền trưởng đang chạy để giao Crew. Chỉ đọc không cho phép sửa hay triển khai.',
               'A grant notifies the active Captain to dispatch Crew. Read-only never authorizes edits or deployment.'
             )}
           </p>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            disabled={saving}
-            onClick={close}
-            className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-normal transition-colors hover:bg-panel hover:text-high disabled:opacity-50"
-          >
-            {t('Để sau', 'Later')}
-          </button>
-          <button
-            type="button"
-            disabled={!canConfirm}
-            onClick={() => void save()}
-            className="rounded-md bg-brand px-3.5 py-1.5 text-xs font-semibold text-on-brand transition-colors hover:bg-brand-hover disabled:opacity-50"
-          >
-            {saving
-              ? t('Đang lưu…', 'Saving…')
-              : submission.action === 'pause'
-                ? t('Tạm dừng', 'Pause')
-                : submission.action === 'design'
-                  ? t('Duyệt 1 lượt chỉ đọc', 'Approve one read-only turn')
-                  : submission.action === 'resume'
-                    ? localScope
-                      ? t('Duyệt phạm vi local', 'Approve local scope')
-                      : t('Duyệt 1 lượt thực thi', 'Approve one execution')
-                    : t('Xác nhận phương án', 'Confirm option')}
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={close}
+              className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-normal transition-colors hover:bg-panel hover:text-high disabled:opacity-50"
+            >
+              {t('Để sau', 'Later')}
+            </button>
+            <button
+              type="button"
+              disabled={!canConfirm}
+              onClick={() => void save()}
+              className="rounded-md bg-brand px-3.5 py-1.5 text-xs font-semibold text-on-brand transition-colors hover:bg-brand-hover disabled:opacity-50"
+            >
+              {saving
+                ? t('Đang lưu…', 'Saving…')
+                : submission.action === 'pause'
+                  ? t('Tạm dừng', 'Pause')
+                  : submission.action === 'design'
+                    ? t('Duyệt 1 lượt chỉ đọc', 'Approve one read-only turn')
+                    : submission.action === 'resume'
+                      ? localScope
+                        ? t('Duyệt phạm vi local', 'Approve local scope')
+                        : t('Duyệt 1 lượt thực thi', 'Approve one execution')
+                      : t('Xác nhận phương án', 'Confirm option')}
+            </button>
+          </div>
         </div>
       </DialogFooter>
     </Dialog>

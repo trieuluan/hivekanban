@@ -30,6 +30,7 @@ struct Row {
     #[sqlx(flatten)]
     finding: Finding,
     simple_id: String,
+    parent_key: Option<String>,
     target: Uuid,
     issue: Uuid,
 }
@@ -46,7 +47,7 @@ const TARGET:&str="COALESCE(CASE WHEN f.grant_once=1 THEN f.grant_session END,
 
 pub async fn inbox(pool: &SqlitePool, captain: Uuid) -> Result<Value> {
     let sql = format!(
-        "SELECT {FINDING_COLUMNS}, i.simple_id, crew.id AS target
+        "SELECT {FINDING_COLUMNS}, i.simple_id, (SELECT p.simple_id FROM issues p WHERE p.id=i.parent_issue_id AND p.project_id=i.project_id) AS parent_key, crew.id AS target
       FROM sessions cs JOIN workspaces cw ON cw.id=cs.workspace_id
       JOIN issues i ON cw.captain_project_id IS NULL OR cw.captain_project_id=i.project_id
       JOIN project_statuses ps ON ps.id=i.status_id
@@ -72,7 +73,7 @@ pub async fn inbox(pool: &SqlitePool, captain: Uuid) -> Result<Value> {
             || f.local_stopped()
             || (f.phase.is_some() && !f.decision.is_empty())
         {
-            result.push(json!({"id":row.target,"issue":row.issue,"simple_id":row.simple_id,"finding":present(f,Some(&row.simple_id),&settings)}));
+            result.push(json!({"id":row.target,"issue":row.issue,"simple_id":row.simple_id,"finding":present(f,&row.simple_id,row.parent_key.as_deref(),&settings)}));
         }
     }
     Ok(Value::Array(result))
@@ -91,11 +92,7 @@ pub async fn replace(pool: &SqlitePool, session: &Session, input: Proposal) -> R
                 && !f.grant_once
         })
         .context("Decision changed or not waiting for Owner. Read context_status.")?;
-    let id: String = sqlx::query_scalar("SELECT simple_id FROM issues WHERE id=?")
-        .bind(issue)
-        .fetch_one(pool)
-        .await?;
-    let brief = localized::checked(sanitize_brief(input.brief)?, &id).context("Invalid target")?;
+    let brief = localized::for_issue(pool, issue, input.brief).await?;
     ensure!(
         brief.locale.is_some()
             && (2..=3).contains(&brief.options.len())
@@ -184,6 +181,8 @@ pub(super) async fn validate_selection<'a>(
         let brief = sanitize_brief(serde_json::from_str(
             &raw.context("Stale choice. Reopen the decision.")?,
         )?)?;
+        let (id, parent) = localized::target(&mut *conn, issue).await?;
+        let brief = localized::checked(brief, &id, parent.as_deref())?;
         let opt = brief
             .options
             .iter()

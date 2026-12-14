@@ -1,0 +1,110 @@
+//! Single wire contract for MCP tools and the session report endpoint.
+use serde::{Deserialize, Serialize};
+
+// Legacy tool clients send null for omitted optional strings.
+fn nullable_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
+#[derive(Debug, schemars::JsonSchema, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DecisionOption {
+    /// Stable option slug. Omit for server numbering.
+    #[serde(default, deserialize_with = "nullable_string")]
+    pub id: String,
+    pub label: String,
+    /// resume (one bounded turn), design (read-only), or pause.
+    pub action: String,
+    #[serde(default)]
+    pub recommended: bool,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub pros: String,
+    #[serde(default)]
+    pub cons: String,
+    #[serde(default)]
+    pub risk: String,
+    #[serde(default)]
+    /// Exact instructions and limits. Required for resume.
+    pub scope: String,
+}
+
+#[derive(Debug, schemars::JsonSchema, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DecisionBrief {
+    #[serde(default)]
+    /// Use context_status.brief_locale (en or vi).
+    pub locale: Option<String>,
+    pub title: String,
+    #[serde(default = "default_severity")]
+    pub severity: String,
+    #[serde(default)]
+    pub summary: String,
+    /// Give 2-3 choices including pause, with pros, cons and risk.
+    pub options: Vec<DecisionOption>,
+}
+
+fn default_severity() -> String {
+    "medium".into()
+}
+
+#[derive(Debug, schemars::JsonSchema, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupChecks {
+    pub runtime: String,
+    pub isolation: String,
+    pub target: String,
+    pub cleanup: String,
+}
+
+#[derive(Debug, schemars::JsonSchema, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proof {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<SetupChecks>,
+    pub test: String,
+    /// pass, fail or not_run. Never infer a successful check.
+    pub result: String,
+    pub approach: String,
+    pub error_code: Option<String>,
+}
+#[derive(Debug, schemars::JsonSchema, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Report {
+    /// await_evidence needs setup, isolation or dependency. For scope_expansion use permission or service_change. Service changes require verified service metadata and rollback.
+    pub resolution: Option<Resolution>,
+    pub proof: Option<Proof>,
+    /// Exact version from context_status for this session and finding.
+    pub review_version: Option<i64>,
+    /// setup_incomplete, waiting_external, await_evidence, environment_ready, scope_expansion or a local recovery milestone. Omit for PASS.
+    pub milestone: Option<String>,
+    pub code: String,
+    /// EXTERNAL_LIMIT, DESIGN_DECISION, FIXABLE_BUG, EVIDENCE_GAP, CAPTAIN_REVIEW or PASS.
+    pub kind: String,
+    /// Changed, redacted facts. Never send credentials.
+    pub evidence: String,
+    #[serde(default, deserialize_with = "nullable_string")]
+    pub baseline: String,
+    #[serde(default)]
+    pub brief: Option<DecisionBrief>,
+}
+
+#[derive(Debug, schemars::JsonSchema, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Resolution {
+    pub cause: String,
+    pub next_step: String,
+    pub wake_when: String,
+    pub service: Option<Restore>,
+}
+
+#[derive(Debug, schemars::JsonSchema, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Restore {
+    pub container_id: String,
+    pub image: String,
+    pub started_at: String,
+    pub revision: String,
+    pub impact: String,
+    pub restore: String,
+    pub verify: String,
+}

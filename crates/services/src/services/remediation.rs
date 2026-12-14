@@ -1,11 +1,14 @@
 //! Card-level remediation ledger. A session, worktree or executor is not a budget boundary.
 pub(crate) mod environment;
 pub mod localized;
+pub mod offline;
 pub mod proposals;
 mod recovery;
 mod resolution;
 mod scope;
-pub use resolution::Resolution;
+pub use api_types::remediation::{
+    DecisionBrief, DecisionOption, Proof, Report, Resolution, SetupChecks,
+};
 pub mod usage;
 use super::captain_policy::Policy;
 use anyhow::{Context, Result, ensure};
@@ -145,77 +148,6 @@ Handle the first active finding. If running wait, if reviewing report now. If ow
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct DecisionOption {
-    #[serde(default)]
-    pub id: String,
-    pub label: String,
-    pub action: String,
-    #[serde(default)]
-    pub recommended: bool,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub pros: String,
-    #[serde(default)]
-    pub cons: String,
-    #[serde(default)]
-    pub risk: String,
-    #[serde(default)]
-    pub scope: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct DecisionBrief {
-    #[serde(default)]
-    pub locale: Option<String>,
-    pub title: String,
-    #[serde(default = "default_severity")]
-    pub severity: String,
-    #[serde(default)]
-    pub summary: String,
-    pub options: Vec<DecisionOption>,
-}
-
-fn default_severity() -> String {
-    "medium".into()
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SetupChecks {
-    pub runtime: String,
-    pub isolation: String,
-    pub target: String,
-    pub cleanup: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Proof {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checks: Option<SetupChecks>,
-    pub test: String,
-    pub result: String,
-    pub approach: String,
-    pub error_code: Option<String>,
-}
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Report {
-    pub resolution: Option<Resolution>,
-    pub proof: Option<Proof>,
-    pub review_version: Option<i64>,
-    pub milestone: Option<String>,
-    pub code: String,
-    pub kind: String,
-    pub evidence: String,
-    #[serde(default)]
-    pub baseline: String,
-    #[serde(default)]
-    pub brief: Option<DecisionBrief>,
-}
-
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct Finding {
     code: String,
@@ -234,6 +166,8 @@ pub struct Finding {
     strategy: String,
     #[serde(skip_serializing)]
     preparation: String,
+    #[serde(skip_serializing)]
+    offline_setup: String,
     #[serde(skip_serializing)]
     resolution: String,
     #[serde(skip_serializing)]
@@ -554,6 +488,14 @@ pub async fn report_for_session(
     mut r: Report,
 ) -> Result<Value> {
     let (issue, _) = card(pool, session.workspace_id).await?;
+    ensure!(
+        r.resolution.is_none()
+            || matches!(
+                r.milestone.as_deref(),
+                Some("await_evidence" | "scope_expansion")
+            ),
+        "Specify await_evidence or scope_expansion when supplying resolution"
+    );
     if let Some(f) = open(pool, issue).await?.into_iter().find(|f| {
         f.code == r.code
             && (f.preflight()
@@ -575,6 +517,27 @@ pub async fn report_for_session(
             r.kind != "CAPTAIN_REVIEW",
             "Report the result of local work"
         );
+        // A decision about an external boundary must still require preflight
+        // after approval, even when the tool describes it as a design choice.
+        if f.kind == "EXTERNAL_LIMIT"
+            && f.local_remaining.is_none()
+            && r.kind == "DESIGN_DECISION"
+            && r.milestone.as_deref() == Some("scope_expansion")
+            && r.brief.is_some()
+        {
+            r.kind = f.kind.clone();
+        }
+        if f.preflight() && !f.offline_setup.is_empty() {
+            let probe: Value = serde_json::from_str(&f.offline_setup)?;
+            ensure!(
+                probe["state"] != "claimed"
+                    || chrono::Utc::now()
+                        .timestamp()
+                        .saturating_sub(probe["started"].as_i64().unwrap_or_default())
+                        > 150,
+                "Offline setup is in progress. Wait for the result."
+            );
+        }
         if r.milestone.as_deref() == Some("await_evidence") {
             return resolution::park(pool, session, issue, &f, &r).await;
         }
@@ -702,7 +665,7 @@ async fn record_report(
     let brief_json = if r.kind == "PASS" {
         String::new()
     } else if let Some(brief) = r.brief {
-        let brief = sanitize_brief(brief)?;
+        let brief = localized::for_issue(pool, issue, brief).await?;
         ensure!(
             !resolution::interrupts(&brief),
             "Service changes require verified scope expansion"
@@ -744,14 +707,14 @@ async fn record_report(
     status(pool, ws).await
 }
 
-fn present(f: &Finding, simple_id: Option<&str>, settings: &Settings) -> Value {
+fn present(f: &Finding, simple_id: &str, parent: Option<&str>, settings: &Settings) -> Value {
     let parsed_brief = if f.brief.trim().is_empty() {
         Value::Null
     } else {
         serde_json::from_str::<DecisionBrief>(&f.brief)
             .ok()
             .and_then(|b| sanitize_brief(b).ok())
-            .and_then(|b| localized::checked(b, simple_id?))
+            .and_then(|b| localized::checked(b, simple_id, parent).ok())
             .map(|b| json!(b))
             .unwrap_or(Value::Null)
     };
@@ -798,14 +761,42 @@ fn present(f: &Finding, simple_id: Option<&str>, settings: &Settings) -> Value {
     }
     if !f.resolution.is_empty() {
         item["resolution"] = serde_json::from_str::<Value>(&f.resolution).unwrap_or_default();
+        if !f.paused && f.strategy == "investigation_blocked" {
+            item["next_action"] = json!(
+                "Wait. Only verified new acceptance proof or a genuinely new scope_expansion can resolve this spent turn. No automatic retry."
+            );
+        }
     } else if matches!(
         f.strategy.as_str(),
         "investigation_blocked" | "preflight_blocked"
     ) && !f.paused
     {
         item["next_action"] = json!(
-            "Final synthesis once from existing evidence. No new probes or execution. If new proof already available use environment_ready only for reserved preflight, PASS only for verified acceptance. Otherwise call remediation_await_evidence with session_id, code, review_version, cause (setup, isolation or dependency), next_step and wake_when. For older clients call remediation_report with EXTERNAL_LIMIT, review_version, milestone await_evidence and evidence set to a JSON string containing cause, next_step and wake_when. For genuinely new authority only use scope_expansion and a brief plus resolution cause permission or service_change with verified restore metadata. No unsafe restart."
+            "Final synthesis once from existing evidence. No new probes or execution. If new proof already available use environment_ready only for reserved preflight, PASS only for verified acceptance. Otherwise call remediation_await_evidence with session_id, code, review_version, cause (setup, isolation or dependency), next_step and wake_when. For older clients call remediation_report with EXTERNAL_LIMIT, review_version, milestone await_evidence and evidence set to a JSON string containing cause, next_step and wake_when. For new authority only use scope_expansion with changed evidence, one new resume scope and pause. Service changes require resolution.cause=service_change and verified restore metadata. No unsafe restart."
         );
+    }
+    if f.preflight() && !f.paused {
+        item["can_check_offline"] = json!(settings.enabled && offline::eligible(f));
+        if f.strategy == "preflight_blocked" && !f.resolution.is_empty() {
+            item["next_action"] = json!(
+                "Stop polling. New passing setup evidence permits environment_ready on the same session and current version with runtime, target, isolation and cleanup checks. Only request scope_expansion for a different permission."
+            );
+        }
+        if !f.offline_setup.is_empty() {
+            let probe: Value = serde_json::from_str(&f.offline_setup).unwrap_or_default();
+            item["next_action"] = json!(match probe["state"].as_str() {
+                Some("verified")
+                    if f.strategy == "preflight"
+                        && probe["expires"].as_i64().unwrap_or(0)
+                            > chrono::Utc::now().timestamp() =>
+                    "Review the offline result against the approved scope now. The pinned image ran its v1 check with no network, no host mounts, a temporary filesystem and verified container removal. Verify target restrictions separately. If sufficient submit environment_ready with proof.test=offline-v1 and all four checks, then re-read status. No external actions during setup.",
+                Some("claimed") =>
+                    "Offline setup claimed. Do not repeat. If interrupted, verify cleanup and obtain fresh independent evidence.",
+                _ =>
+                    "Offline setup failed, stopped or expired. Stop. Never rerun it. Only fresh independent setup observations may support environment_ready.",
+            });
+            item["offline_setup"] = probe;
+        }
     }
     if f.captain_pending {
         item["kind"] = json!("CAPTAIN_REVIEW");
@@ -825,13 +816,10 @@ pub async fn status(pool: &SqlitePool, ws: Uuid) -> Result<Value> {
     };
     let settings = Policy::current().remediation;
     let findings = open(pool, issue).await?;
-    let simple_id: Option<String> = sqlx::query_scalar("SELECT simple_id FROM issues WHERE id=?")
-        .bind(issue)
-        .fetch_optional(pool)
-        .await?;
+    let (simple_id, parent) = localized::target(pool, issue).await?;
     let items: Vec<_> = findings
         .iter()
-        .map(|f| present(f, simple_id.as_deref(), &settings))
+        .map(|f| present(f, &simple_id, parent.as_deref(), &settings))
         .collect();
 
     let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM remediation_runs WHERE issue=?")
@@ -930,7 +918,7 @@ pub async fn decide(pool: &SqlitePool, session_id: Uuid, d: Decision) -> Result<
     let mut tx = pool.begin().await?;
     let (origin, option) =
         proposals::validate_selection(&mut tx, issue, project, session_id, &d).await?;
-    let changed=sqlx::query("UPDATE remediation_findings SET preparation='',resolution='',restore_plan=CASE WHEN ? AND json_extract(NULLIF(resolution,''),'$.cause')='service_change' THEN resolution ELSE '' END,local_stage=0,local_remaining=?,recovery=?,recovery_limit=?,permitted_targets=?,stalls=0,strategy=CASE WHEN kind='EXTERNAL_LIMIT' AND ? THEN 'preflight' ELSE '' END,retry_at=NULL,checks=0,
+    let changed=sqlx::query("UPDATE remediation_findings SET offline_setup='',preparation='',resolution='',restore_plan=CASE WHEN ? AND json_extract(NULLIF(resolution,''),'$.cause')='service_change' THEN resolution ELSE '' END,local_stage=0,local_remaining=?,recovery=?,recovery_limit=?,permitted_targets=?,stalls=0,strategy=CASE WHEN kind='EXTERNAL_LIMIT' AND ? THEN 'preflight' ELSE '' END,retry_at=NULL,checks=0,
     goal=CASE WHEN goal='' THEN (SELECT substr(title||char(10)||coalesce(description,''),1,3000) FROM issues WHERE id=issue) ELSE goal END,captain_pending=0,decision=?,grant_once=?,paused=?,grant_session=?,notified_at=NULL,notice_count=0,version=version+1 WHERE issue=? AND code=? AND version=? AND kind!='PASS'
  AND NOT EXISTS(SELECT 1 FROM remediation_activity a WHERE a.issue=remediation_findings.issue AND a.code=remediation_findings.code)")
  .bind(d.action=="resume").bind(scoped.then_some(limit as i64)).bind(recovery).bind(limit as i64).bind(serde_json::to_string(&permitted)?).bind(!scoped && d.action=="resume" && policy.remediation.enabled).bind(&text).bind(d.action!="pause").bind(d.action=="pause").bind(session_id).bind(issue).bind(&d.code).bind(d.version).execute(&mut *tx).await?;
@@ -1514,18 +1502,137 @@ mod tests {
         assert!(guard(&pool, id).await.is_err());
     }
 
+    async fn test_captain(pool: &SqlitePool, id: Uuid) -> Uuid {
+        let captain = Uuid::new_v4();
+        sqlx::query("INSERT INTO workspaces(id,branch,kind,captain_project_id) VALUES(?,'captain','orchestrator',?)").bind(captain).bind(id).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO sessions(id,workspace_id) VALUES(?1,?1)")
+            .bind(captain)
+            .execute(pool)
+            .await
+            .unwrap();
+        captain
+    }
+
+    #[tokio::test]
+    async fn parent_grant_restrictions_survive_review_without_retargeting() {
+        use proposals::*;
+        let (pool, id) = fixture().await;
+        let parent = Uuid::new_v4();
+        sqlx::query("INSERT INTO issues(id,project_id,issue_number,simple_id,status_id,title) VALUES(?1,?2,2,'REM-2',?2,'Parent')").bind(parent).bind(id).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE issues SET parent_issue_id=? WHERE id=?")
+            .bind(parent)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let crew = Session::find_by_id(&pool, id).await.unwrap().unwrap();
+        let make = |scope: &str| -> DecisionBrief {
+            serde_json::from_value(json!({"locale":"vi","title":"REM-1 cần ADR-079","options":[
+            {"id":"test","label":"Đối chiếu ADR-079","action":"resume","scope":scope},
+            {"id":"hold","label":"Tạm dừng","action":"pause","scope":"Không chạy Crew; bảo lưu quyền REM-2."}
+        ]})).unwrap()
+        };
+        for bad in [
+            "Dùng quyền REM-2.",
+            "Không dùng quyền REM-2 để sửa.",
+            "Giữ nguyên quyền REM-2. Chạy rem-2",
+            "Bảo lưu quyền REM-3.",
+            "Không dùng broker, sửa quyền REM-2.",
+            "Do not use grant for REM-2 and run it.",
+        ] {
+            assert!(
+                localized::for_issue(&pool, id, make(bad)).await.is_err(),
+                "{bad}"
+            );
+        }
+        let mut label = make("Do not use grant for REM-2.");
+        localized::for_issue(&pool, id, label.clone())
+            .await
+            .unwrap();
+        label.options[0].label = "Bảo lưu quyền REM-2.".into();
+        assert!(localized::for_issue(&pool, id, label).await.is_err());
+        let mut report = finding("EXTERNAL_LIMIT");
+        report.brief = Some(make("Resume REM-2"));
+        assert!(report_for_session(&pool, &crew, report).await.is_err());
+        let original = "Build local từ b71c899, không mạng, không bí mật, không broker, stack, HALT hay quyền REM-2. Báo SHA-256 cuối.";
+        let mut report = finding("EXTERNAL_LIMIT");
+        report.brief = Some(make(original));
+        let state = report_for_session(&pool, &crew, report).await.unwrap();
+        assert_eq!(state["items"][0]["brief"]["options"][0]["scope"], original);
+        let proposal = |scope: &str| Proposal {
+            version: 1,
+            code: "missing-quote".into(),
+            brief: make(scope),
+        };
+        let err = replace(&pool, &crew, proposal("Chạy REM-2"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("test scope references REM-2"));
+        let updated = "REM-1: Đọc ADR-079. Không dùng credentials, broker, stack, HALT, VPS, Live, Telegram, quyền REM-2 hoặc Offline Setup chính thức. Không pull/push.";
+        assert_eq!(
+            replace(&pool, &crew, proposal(updated)).await.unwrap()["version"],
+            2
+        );
+        let captain = test_captain(&pool, id).await;
+        let pending = inbox(&pool, captain).await.unwrap();
+        assert_eq!(
+            pending[0]["finding"]["brief"]["options"][0]["scope"],
+            updated
+        );
+        assert_eq!(pending[0]["finding"]["grant_once"], false);
+        let resolved = localized::resolve(
+            &pool,
+            id,
+            localized::Request {
+                version: 2,
+                code: "missing-quote".into(),
+                locale: "vi".into(),
+            },
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resolved["source"], "captain");
+        assert_eq!(resolved["brief"]["options"][0]["scope"], updated);
+        let choice = || Decision {
+            code: "missing-quote".into(),
+            version: 2,
+            action: "resume".into(),
+            note: updated.into(),
+            remember: false,
+            selection: Some(Selection {
+                captain: None,
+                locale: "vi".into(),
+                option_id: Some("test".into()),
+                from_chat: false,
+                local_scope: false,
+                recovery: false,
+                recovery_policy: None,
+            }),
+        };
+        sqlx::query("UPDATE issues SET parent_issue_id=NULL WHERE id=?")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            decide(&pool, id, choice())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("references REM-2")
+        );
+        let item = &status(&pool, id).await.unwrap()["items"][0];
+        assert!(item["brief"].is_null());
+        assert_eq!(item["grant_once"], false);
+    }
+
     #[tokio::test]
     async fn shared_decision_is_scoped_versioned_and_consumable_once() {
         use proposals::*;
         let (pool, id) = fixture().await;
         let crew = Session::find_by_id(&pool, id).await.unwrap().unwrap();
-        let captain = Uuid::new_v4();
-        sqlx::query("INSERT INTO workspaces(id,branch,kind,captain_project_id) VALUES(?,'captain','orchestrator',?)").bind(captain).bind(id).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO sessions(id,workspace_id) VALUES(?1,?1)")
-            .bind(captain)
-            .execute(&pool)
-            .await
-            .unwrap();
+        let captain = test_captain(&pool, id).await;
         report_for_session(&pool, &crew, finding("EXTERNAL_LIMIT"))
             .await
             .unwrap();
@@ -1666,9 +1773,9 @@ mod tests {
         assert_eq!(a["brief"]["title"], "Quyết định cho REM-1");
         let mut brief: DecisionBrief = serde_json::from_value(a["brief"].clone()).unwrap();
         brief.options[0].scope = "Check SHA-256 on REM-1".into();
-        assert!(localized::checked(brief.clone(), "REM-1").is_some());
+        assert!(localized::checked(brief.clone(), "REM-1", None).is_ok());
         brief.options[0].scope = "Pause rem-77".into();
-        assert!(localized::checked(brief, "REM-1").is_none());
+        assert!(localized::checked(brief, "REM-1", None).is_err());
         assert_eq!(a, b.unwrap());
         server.await.unwrap();
         router.route_agents = false;

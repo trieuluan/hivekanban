@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DecisionBrief } from './contextActions';
 import {
   activeTurnLabel,
+  offlineImageValid,
   grantLabel,
   localStatus,
   deriveDecisionSubmission,
@@ -14,7 +15,9 @@ import {
   parseSavedDecision,
   resolveActionBadge,
   resolveFindingKindLabel,
+  resolveOfflineSetupStatus,
   resolveSeverityMeta,
+  shouldCollapseScope,
 } from './RemediationActivity';
 
 const sampleBrief: DecisionBrief = {
@@ -330,4 +333,58 @@ it('shows the bounded exit and wake condition for a stopped investigation', () =
     'Check mount · Tiếp tục khi source restored'
   );
   expect(localStatus(stopped, false)).toContain('Resume when source restored');
+});
+
+it('accepts only an immutable local SHA-256 image ID for offline setup', () => {
+  const id = 'sha256:' + 'a'.repeat(64);
+  expect(offlineImageValid(' ' + id + ' ')).toBe(true);
+  for (const value of [
+    'latest',
+    'repo@' + id,
+    '--pull=always',
+    id.slice(1),
+    id + ' --network=host',
+    '',
+  ])
+    expect(offlineImageValid(value)).toBe(false);
+});
+
+it('collapses long or multi-line change scope contracts', () => {
+  expect(shouldCollapseScope('')).toBe(false);
+  expect(shouldCollapseScope('   \n  ')).toBe(false);
+  expect(shouldCollapseScope('Chỉ tắt automated trailing PATCH.')).toBe(false);
+  expect(shouldCollapseScope('a\nb\nc\nd')).toBe(false);
+  expect(shouldCollapseScope('a\nb\nc\nd\ne')).toBe(true);
+  expect(shouldCollapseScope('x'.repeat(241))).toBe(true);
+});
+
+it('resolves offline setup status badges and expiry cleanly in vi and en', () => {
+  const base = {
+    image: 'sha256:' + 'b'.repeat(64),
+    revision: 'b71c89908e123456',
+    reason: 'Probe log',
+  };
+  expect(
+    resolveOfflineSetupStatus(
+      { ...base, state: 'verified', expires: 2000 },
+      1500,
+      true
+    )
+  ).toMatchObject({ stateKey: 'verified', badgeLabel: 'Kiểm tra đạt' });
+
+  expect(
+    resolveOfflineSetupStatus(
+      { ...base, state: 'verified', expires: 1500 },
+      1500,
+      false
+    )
+  ).toMatchObject({ stateKey: 'expired', badgeLabel: 'Expired' });
+
+  expect(
+    resolveOfflineSetupStatus({ ...base, state: 'failed' }, 1500, true)
+  ).toMatchObject({ stateKey: 'failed', badgeLabel: 'Thất bại' });
+
+  expect(
+    resolveOfflineSetupStatus({ ...base, state: 'claimed' }, 1500, false)
+  ).toMatchObject({ stateKey: 'claimed', badgeLabel: 'Slot claimed' });
 });

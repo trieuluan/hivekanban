@@ -69,6 +69,14 @@ export type Finding = {
       revision: string;
     } | null;
   };
+  can_check_offline?: boolean;
+  offline_setup?: {
+    state: 'claimed' | 'failed' | 'verified';
+    image: string;
+    reason?: string;
+    revision?: string;
+    expires?: number;
+  };
   setup_checks?: Record<string, string>;
   tried_approaches?: string[];
   checks_remaining?: number;
