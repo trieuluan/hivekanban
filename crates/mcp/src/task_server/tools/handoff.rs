@@ -276,7 +276,7 @@ impl McpServer {
 #[tool_router(router=context_management_router,vis="pub")]
 impl McpServer {
     #[tool(
-        description = "If can_propose_inspection and runtime_profile is missing use discover=true alone once for local discovery. When auto_inspect=true omit proposal to use the saved policy once. When can_propose_inspection, check inspection_history and propose a missing target even after a different observation. EVIDENCE_AVAILABLE returns existing facts without approval or dispatch. Use full lowercase container IDs or sha256 image digest and local ports. Never guess targets or request manual input. No commands or SQL. Re-read status."
+        description = "If can_propose_inspection and runtime_profile is missing use discover=true alone once for local discovery. When auto_inspect=true omit proposal to use the saved policy once. When can_propose_inspection, check inspection_history and propose a missing target even after a different observation. EVIDENCE_AVAILABLE returns existing facts without approval or dispatch. Use full lowercase IDs for automatic verified project container metadata, including the DB container. PostgreSQL connections and image checks with port binds require separate authority. Never guess targets or request manual input. No commands or SQL. Re-read status."
     )]
     async fn runtime_preflight(
         &self,

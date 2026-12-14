@@ -193,14 +193,17 @@ fn resolve(work: &Work, rows: &[Container], release: Option<&Manifest>) -> Value
     let [worker] = selected.as_slice() else {
         return json!({"state":"ambiguous_service","matches":selected.len(), "services":workers.iter().map(|c| &c.service).collect::<BTreeSet<_>>()});
     };
-    if release.is_some_and(|m| {
-        !m.image_ids.iter().any(|(key, image)| {
-            !key.starts_with("rollback")
-                && !key.starts_with("old_")
-                && !key.ends_with("snapshot")
-                && image == &worker.image
+    let trusted_image = |c: &Container| {
+        release.is_none_or(|m| {
+            m.image_ids.iter().any(|(key, image)| {
+                !key.starts_with("rollback")
+                    && !key.starts_with("old_")
+                    && !key.ends_with("snapshot")
+                    && image == &c.image
+            })
         })
-    }) {
+    };
+    if !trusted_image(worker) {
         return json!({"state":"image_mismatch"});
     }
     let topology = format!(
@@ -214,6 +217,11 @@ fn resolve(work: &Work, rows: &[Container], release: Option<&Manifest>) -> Value
         facts["suggestion"] = json!({"type":"image","image":worker.image,"ports":ports});
     }
     facts["database"] = database_candidate(worker, rows);
+    // Siblings are eligible only inside this verified deployment. Never expose
+    // paths, environment, IP addresses or unrelated Compose projects.
+    facts["services"] = json!(workers.iter().filter(|c| c.id!=worker.id && c.root==worker.root && trusted_image(c))
+        .map(|c|json!({"service":c.service,"container":c.id,"image":c.image,"started":c.started})).collect::<Vec<_>>());
+
     facts
 }
 
@@ -401,6 +409,49 @@ fn matches_runtime(profile: &Value, rows: &[Container], bind_db: bool) -> bool {
         && (!bind_db || database_candidate(worker, rows) == profile["database"])
 }
 
+pub(super) fn metadata_target<'a>(p: &'a Value, id: &str) -> Option<&'a Value> {
+    if p["state"] != "identified"
+        || !hex(id, 64)
+        || !p["checkout_digest"].as_str().is_some_and(|s| hex(s, 64))
+    {
+        return None;
+    }
+    if p["container"] == id {
+        return Some(p);
+    }
+    let db = &p["database"];
+    if db["state"] == "candidate_only" && db["database_container"] == id {
+        return Some(db);
+    }
+    p["services"]
+        .as_array()?
+        .iter()
+        .find(|v| v["container"] == id)
+}
+
+// A prior snapshot supplies identity only. Check the live Compose group on both
+// sides of the read, including the original worker and unique DB network.
+pub(super) async fn metadata_binding(p: &Value, id: &str, tree: &Value) -> Result<Value> {
+    ensure!(p["checkout_digest"] == *tree, "runtime_changed");
+    let pin = metadata_target(p, id).context("runtime_changed")?;
+    let rows = inventory(p["compose_project"].as_str().context("runtime_changed")?).await?;
+    let db = pin["database_container"] == id;
+    ensure!(matches_runtime(p, &rows, db), "runtime_changed");
+    let worker = rows
+        .iter()
+        .find(|c| p["container"] == c.id)
+        .context("runtime_changed")?;
+    ensure!(
+        rows.iter().any(|c| c.id == id
+            && c.root == worker.root
+            && c.image == pin["image"]
+            && c.started == pin["started"]
+            && c.service == pin["service"]),
+        "runtime_changed"
+    );
+    Ok(json!({"metadata":id,"worker":p["container"]==id,"topology":p["topology"]}))
+}
+
 pub(super) async fn recheck(
     pool: &SqlitePool,
     decision: Uuid,
@@ -528,13 +579,16 @@ async fn publish(pool: &SqlitePool, w: &Work, lease: Uuid, profile: Value) -> Re
 }
 
 pub async fn refresh(pool: &SqlitePool, project: Option<Uuid>) -> Result<()> {
+    if Policy::current().remediation.enabled {
+        inspection::resume_metadata(pool, project).await?;
+    }
     refresh_one(pool, project, None).await
 }
 pub async fn discover(pool: &SqlitePool, s: &Session, code: &str, version: i64) -> Result<Value> {
     refresh_one(pool, None, Some((s.id, code, version))).await?;
     status(pool, s.workspace_id).await
 }
-async fn refresh_one(
+pub(super) async fn refresh_one(
     pool: &SqlitePool,
     project: Option<Uuid>,
     only: Option<(Uuid, &str, i64)>,
@@ -829,6 +883,59 @@ mod tests {
                     .await
                     .unwrap()
             );
+            if let Some(db) = v["database"]["database_container"].as_str() {
+                let session = Session::find_by_id(&p, id).await.unwrap().unwrap();
+                let recipe = |id: &str| inspection::Recipe::Container {
+                    container: id.to_owned(),
+                };
+                let first = inspection::propose(
+                    &p,
+                    &session,
+                    w.code.clone(),
+                    version,
+                    recipe(v["container"].as_str().unwrap()),
+                )
+                .await
+                .unwrap();
+                let worker = &first["items"][0];
+                assert_eq!(worker["inspection"]["state"], "observed");
+                assert!(worker["inspection_plan"].is_null());
+                let next = worker["version"].as_i64().unwrap();
+                if std::env::var_os("HD_PENDING_METADATA").is_some() {
+                    let plan = json!({"version":next+1,"recipe":recipe(db)});
+                    sqlx::query("UPDATE remediation_findings SET version=version+1,inspection_plan=?,strategy='preflight_blocked',notice_count=2")
+                        .bind(plan.to_string()).execute(&p).await.unwrap();
+                    sqlx::query("UPDATE captain_runtime SET checked=0")
+                        .execute(&p)
+                        .await
+                        .unwrap();
+                    refresh(&p, None).await.unwrap();
+                } else {
+                    inspection::propose(&p, &session, w.code.clone(), next, recipe(db))
+                        .await
+                        .unwrap();
+                }
+                let current = status(&p, id).await.unwrap();
+                let receipt = &current["items"][0];
+                assert_eq!(receipt["inspection"]["state"], "observed");
+                assert_eq!(
+                    receipt["inspection_history"][0]["recipe"],
+                    json!(recipe(db))
+                );
+                assert!(receipt["inspection_plan"].is_null());
+                assert_eq!(receipt["grant_once"], true);
+                let repeated = inspection::propose(
+                    &p,
+                    &session,
+                    w.code,
+                    receipt["version"].as_i64().unwrap(),
+                    recipe(db),
+                )
+                .await
+                .unwrap();
+                assert_eq!(repeated["proposal_result"]["reason"], "EVIDENCE_AVAILABLE");
+                assert_eq!(repeated["items"][0]["version"], receipt["version"]);
+            }
         }
     }
 }
