@@ -1474,6 +1474,10 @@ export function Decision({
     customNote,
     isCustomEdited,
   });
+  const schemaTables =
+    isCustomEdited || source === 'local'
+      ? undefined
+      : brief.options.find((o) => o.id === selectedOptionId)?.schema_tables;
   const selectedEffect = isCustomEdited
     ? undefined
     : brief.options.find((o) => o.id === selectedOptionId)?.effect;
@@ -1578,6 +1582,7 @@ export function Decision({
                   selection: {
                     captain,
                     locale: vi ? 'vi' : 'en',
+                    schema_tables: schemaTables,
                     local_scope: allowRecovery && localScope,
                     recovery: allowRecovery && localScope,
                     recovery_policy:
@@ -2309,6 +2314,15 @@ export function Decision({
               )}
             </div>
 
+            {Boolean(schemaTables?.length) && (
+              <p className="break-words rounded-lg border border-border p-3 text-xs text-high">
+                {t(
+                  'Quyền chỉ đọc trong quyết định này, tối đa 24 giờ. Kiểm tra Alembic và cấu trúc bảng trên cặp runner và PostgreSQL local đầu tiên được xác minh. Không đọc bản ghi nghiệp vụ.',
+                  'Read only for this decision, up to 24 hours. Inspect Alembic and table schema on the first verified local runner and PostgreSQL pair. No business rows.'
+                )}{' '}
+                <code>{schemaTables?.join(', ')}</code>
+              </p>
+            )}
             <div className="overflow-hidden rounded-lg border border-border bg-primary">
               <button
                 type="button"

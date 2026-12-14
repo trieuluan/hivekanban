@@ -13,6 +13,7 @@ export type Checkpoint = {
 export type DecisionAction = 'pause' | 'design' | 'resume';
 export type DecisionSeverity = 'high' | 'medium' | 'low' | 'unknown';
 export type DecisionOption = {
+  schema_tables?: string[];
   id: string;
   label: string;
   action: DecisionAction;
@@ -82,7 +83,10 @@ export type Finding = {
     related?: { card: string; terminal: boolean; observed_image?: string }[];
   };
   inspection_plan?:
-    | ({ type: 'image' | 'container' | 'postgres' } & Record<string, unknown>)
+    | ({ type: 'image' | 'container' | 'postgres' | 'catalog' } & Record<
+        string,
+        unknown
+      >)
     | null;
   auto_inspect?: boolean;
   action_missing?: boolean;

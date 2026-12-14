@@ -13,6 +13,8 @@ pub struct Proposal {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
+    #[serde(default)]
+    pub schema_tables: Vec<String>,
     pub captain: Option<Uuid>,
     pub locale: String,
     pub option_id: Option<String>,
@@ -68,7 +70,7 @@ pub async fn inbox(pool: &SqlitePool, captain: Uuid) -> Result<Value> {
         .await?;
     let settings = Policy::current().remediation;
     let mut result = vec![];
-    for row in rows {
+    for row in &rows {
         let f = &row.finding;
         if f.waiting(&settings)
             || f.grant_once
@@ -76,7 +78,7 @@ pub async fn inbox(pool: &SqlitePool, captain: Uuid) -> Result<Value> {
             || f.local_stopped()
             || (f.phase.is_some() && !f.decision.is_empty())
         {
-            result.push(json!({"id":row.target,"issue":row.issue,"simple_id":row.simple_id,"finding":present(f,&row.simple_id,row.parent_key.as_deref(),&settings)}));
+            result.push(json!({"id":row.target,"issue":row.issue,"simple_id":row.simple_id,"finding":present(f,rows.iter().filter(|x|x.issue==row.issue).map(|x|&x.finding),&row.simple_id,row.parent_key.as_deref(),&settings)}));
         }
     }
     Ok(Value::Array(result))
@@ -156,6 +158,11 @@ pub(super) async fn validate_selection<'a>(
     let Some(selection) = &d.selection else {
         return Ok(("crew", None));
     };
+    ensure!(
+        selection.schema_tables.is_empty()
+            || (selection.option_id.is_some() && d.action == "resume" && !selection.local_scope),
+        "Schema access requires an explicit option"
+    );
     let origin = if let Some(captain) = selection.captain {
         let sql=format!("SELECT EXISTS(SELECT 1 FROM sessions cs JOIN workspaces cw ON cw.id=cs.workspace_id
           JOIN remediation_findings f ON f.issue=? AND f.code=?
@@ -198,6 +205,10 @@ pub(super) async fn validate_selection<'a>(
             .iter()
             .find(|o| o.id == option)
             .context("Unknown option")?;
+        ensure!(
+            opt.schema_tables == selection.schema_tables,
+            "Schema scope changed. Review the listed tables."
+        );
         if let Some(effect) = opt.effect {
             ensure!(
                 !selection.local_scope || effect == api_types::remediation::Effect::Worktree,

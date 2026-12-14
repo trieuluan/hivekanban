@@ -231,6 +231,7 @@ pub(super) async fn expansion(f: &Finding, r: &Report, sanitized: &str) -> Resul
         )
     };
     let plan = Resolution {
+        dependency: None,
         offline_review: None,
         cause: "permission".into(),
         next_step,
@@ -276,6 +277,21 @@ pub(super) async fn park(
         &legacy
     };
     check(plan, false).await?;
+    if let Some(dependency) = plan.dependency {
+        ensure!(
+            f.strategy == "preflight_blocked" && f.inspectable,
+            "Only reserved local preflight can watch runtime dependencies"
+        );
+        let current: Value = f
+            .runtime_profile
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default();
+        ensure!(
+            !discovery::ready(dependency, &current),
+            "Dependency already satisfied. Read context_status."
+        );
+    }
     let mut saved = serde_json::to_value(plan)?;
     if let Some(review) = &plan.offline_review {
         ensure!(

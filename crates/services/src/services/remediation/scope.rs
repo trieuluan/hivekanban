@@ -287,6 +287,12 @@ pub(super) async fn preflight(
             if proof.test == "runtime-inspection" || f.inspection.is_some() {
                 let observation: Value =
                     serde_json::from_str(f.inspection.as_deref().context("Missing inspection")?)?;
+                if observation["recipe"]["type"] == "catalog" {
+                    ensure!(
+                        observation["data"]["binding"]["same_revision"] == true,
+                        "Catalog evidence is diagnostic only until the deployed revision matches checkout"
+                    );
+                }
                 let until = observation["started"].as_i64().unwrap_or_default() + 600;
                 ensure!(
                     proof.test == "runtime-inspection"

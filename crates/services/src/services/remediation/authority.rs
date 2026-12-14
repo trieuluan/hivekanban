@@ -88,13 +88,59 @@ pub(super) fn route(f: &Finding, settings: &Settings) -> Authority {
     }
 }
 
-pub(super) fn may_dispatch(f: &Finding, items: &[Finding], settings: &Settings) -> bool {
+pub(super) fn may_dispatch<'a>(
+    f: &Finding,
+    mut items: impl Iterator<Item = &'a Finding> + Clone,
+    settings: &Settings,
+) -> bool {
     route(f, settings) == Authority::Automatic
         && !f.preflight()
         && f.retry_at.is_none()
         && f.phase.is_none()
-        && !items.iter().any(|i| i.captain_pending)
-        && (f.grant_once || items.iter().all(|i| !i.blocked(settings)))
+        && !items.clone().any(|i| i.captain_pending)
+        && (f.grant_once || items.all(|i| !i.blocked(settings)))
+}
+
+// Keep the legacy coordination detail for older clients. Project the same
+// gate used at dispatch into the public execution contract.
+pub(super) fn execution<'a>(
+    f: &Finding,
+    items: impl Iterator<Item = &'a Finding> + Clone,
+    settings: &Settings,
+    item: &Value,
+) -> Value {
+    let detail = item["coordination"].as_str().unwrap_or_default();
+    let dispatch = may_dispatch(f, items, settings)
+        && !f.action_missing
+        && matches!(detail, "dispatch" | "automatic");
+    let failed = matches!(
+        item["inspection"]["state"].as_str(),
+        Some("failed" | "interrupted")
+    );
+    let (state, mode) = match detail {
+        "awaiting_owner" => ("waiting_permission", "request"),
+        "owner_paused" | "local_stopped" => ("paused", "hold"),
+        "inspecting" => ("running", "investigate"),
+        "dispatching" | "dispatched" => ("running", "implement"),
+        "review" => ("review", "verify"),
+        _ if f.kind == "PASS" => ("done", "hold"),
+        _ if !settings.enabled || f.paused => ("paused", "hold"),
+        _ if failed || f.action_missing => ("failed", "diagnose"),
+        "preflight" if f.inspectable => ("ready", "investigate"),
+        _ if dispatch => (
+            "ready",
+            if f.kind == "EVIDENCE_GAP" {
+                "verify"
+            } else {
+                "implement"
+            },
+        ),
+        "missing_tool" | "external_blocked" => ("failed", "diagnose"),
+        _ => ("waiting_dependency", "hold"),
+    };
+    json!({"state":state,"mode":mode,"reason":detail,"version":f.version,
+        "dispatch":dispatch,"dependency":item["resolution"]["dependency"],
+        "operation":if mode=="investigate"&&state=="ready"{Some("runtime_preflight")}else if dispatch{Some("run_session_prompt")}else{None}})
 }
 
 #[cfg(test)]

@@ -1,4 +1,12 @@
 //! Single wire contract for MCP tools and the session report endpoint.
+
+#[derive(Debug, schemars::JsonSchema, Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum Dependency {
+    Runtime,
+    DatabasePair,
+    CheckoutDeployed,
+}
 use serde::{Deserialize, Serialize};
 
 // Legacy tool clients send null for omitted optional strings.
@@ -23,6 +31,10 @@ pub enum Effect {
 
 #[derive(Debug, schemars::JsonSchema, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DecisionOption {
+    /// Optional public table names for a local schema-only preflight. Only with resume + local_read.
+    /// Owner confirmation covers Alembic and these tables on the first verified database pair.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schema_tables: Vec<String>,
     /// Stable option slug. Omit for server numbering.
     #[serde(default, deserialize_with = "nullable_string")]
     pub id: String,
@@ -125,6 +137,8 @@ pub struct OfflineReview {
 #[serde(deny_unknown_fields)]
 pub struct Resolution {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency: Option<Dependency>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offline_review: Option<OfflineReview>,
     pub cause: String,
     pub next_step: String,
@@ -142,4 +156,29 @@ pub struct Restore {
     pub impact: String,
     pub restore: String,
     pub verify: String,
+}
+
+#[derive(schemars::JsonSchema, Debug, Deserialize, Serialize, Clone)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InspectionTarget {
+    Image {
+        image: String,
+        ports: Vec<u16>,
+    },
+    Container {
+        container: String,
+    },
+    /// Read only the migration revision and catalog for selected public tables.
+    /// Use the two IDs from runtime_profile. No role, connection string or SQL.
+    Catalog {
+        container: String,
+        database_container: String,
+        tables: Vec<String>,
+    },
+    Postgres {
+        container: String,
+        database_container: String,
+        database: String,
+        role: String,
+    },
 }

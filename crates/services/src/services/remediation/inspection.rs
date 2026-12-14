@@ -4,24 +4,9 @@ use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
 use std::{net::Ipv4Addr, time::Duration};
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Recipe {
-    Image {
-        image: String,
-        ports: Vec<u16>,
-    },
-    Container {
-        container: String,
-    },
-    Postgres {
-        container: String,
-        database_container: String,
-        database: String,
-        role: String,
-    },
-}
-
+pub use api_types::remediation::InspectionTarget as Recipe;
+mod catalog;
+mod grants;
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerAction {
@@ -71,15 +56,32 @@ fn identifier(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
 }
+pub(super) fn validate_tables(tables: &[String]) -> Result<()> {
+    ensure!(
+        (1..=8).contains(&tables.len())
+            && tables.iter().all(|t| identifier(t)
+                && t.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')),
+        "Choose up to eight public tables"
+    );
+    Ok(())
+}
 fn is_id(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
-impl Recipe {
+trait Resource {
+    fn canonical(self) -> Self;
+    fn validate(&self) -> Result<()>;
+}
+impl Resource for Recipe {
     fn canonical(mut self) -> Self {
         if let Self::Image { ports, .. } = &mut self {
             ports.sort_unstable();
+        } else if let Self::Catalog { tables, .. } = &mut self {
+            tables.sort_unstable();
+            tables.dedup();
         }
         self
     }
@@ -100,6 +102,19 @@ impl Recipe {
                 );
             }
             Self::Container { container } => ensure!(is_id(container), "Use the full container ID"),
+            Self::Catalog {
+                container,
+                database_container,
+                tables,
+            } => {
+                ensure!(
+                    is_id(container)
+                        && is_id(database_container)
+                        && container != database_container,
+                    "Invalid runtime pair"
+                );
+                validate_tables(tables)?;
+            }
             Self::Postgres {
                 container,
                 database_container,
@@ -192,8 +207,12 @@ async fn observe(recipe: &Recipe) -> Result<Value> {
         Recipe::Postgres {
             container,
             database_container,
-            database,
-            role,
+            ..
+        }
+        | Recipe::Catalog {
+            container,
+            database_container,
+            ..
         } => {
             let worker = metadata(&docker, container)
                 .await
@@ -202,45 +221,7 @@ async fn observe(recipe: &Recipe) -> Result<Value> {
                 .await
                 .context("database_unavailable")?;
             let ip = source_ip(&worker, &db).context("ambiguous_network")?;
-            // Local Unix socket only, clean environment, fixed system view, no client SQL.
-            let sql = format!(
-                "BEGIN READ ONLY; SET LOCAL statement_timeout='2s'; SET LOCAL lock_timeout='300ms'; SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE client_addr='{ip}'::inet AND datname=pg_catalog.current_database() AND pg_catalog.current_setting('transaction_read_only')='on'; ROLLBACK;"
-            );
-            let count = docker
-                .call(
-                    &[
-                        "exec",
-                        "--user",
-                        "postgres",
-                        database_container,
-                        "/usr/bin/env",
-                        "-i",
-                        "HOME=/nonexistent",
-                        "PGCONNECT_TIMEOUT=2",
-                        "PGPASSFILE=/dev/null",
-                        "/usr/local/bin/psql",
-                        "-X",
-                        "-w",
-                        "-qAt",
-                        "-v",
-                        "ON_ERROR_STOP=1",
-                        "-h",
-                        "/var/run/postgresql",
-                        "-p",
-                        "5432",
-                        "-U",
-                        role,
-                        "-d",
-                        database,
-                        "-c",
-                        &sql,
-                    ],
-                    6,
-                )
-                .await
-                .context("read_only_unavailable")?
-                .parse::<u32>()?;
-            ensure!(count > 0, "connection_not_observed");
+            let mut facts = catalog::read(&docker, recipe, ip).await?;
             let after = metadata(&docker, container).await?;
             let dest = metadata(&docker, database_container).await?;
             ensure!(
@@ -249,9 +230,9 @@ async fn observe(recipe: &Recipe) -> Result<Value> {
                     && ip == source_ip(&after, &dest)?,
                 "Runtime changed"
             );
-            Ok(
-                json!({"worker":worker.facts(),"db":db.facts(),"matching_connections":count,"read_only":true,"rolled_back":true}),
-            )
+            facts["worker"] = worker.facts();
+            facts["db"] = db.facts();
+            Ok(facts)
         }
     }
 }
@@ -295,7 +276,12 @@ pub(super) async fn verify_identity(entry: &Value) -> Result<()> {
             metadata(&docker, &container).await?.facts() == *facts,
             "TARGET_CHANGED"
         ),
-        Recipe::Postgres {
+        Recipe::Catalog {
+            container,
+            database_container,
+            ..
+        }
+        | Recipe::Postgres {
             container,
             database_container,
             ..
@@ -341,8 +327,11 @@ pub(super) fn reason(entry: &Value, profile: &Value) -> &'static str {
             return "TARGET_CHANGED";
         }
     }
+    if r["type"] == "catalog" && profile["state"] != "identified" {
+        return "TARGET_CHANGED";
+    }
     if profile["state"] == "identified" {
-        let worker = if r["type"] == "postgres" {
+        let worker = if r["type"] == "postgres" || r["type"] == "catalog" {
             &data["facts"]["worker"]
         } else {
             &data["facts"]
@@ -430,7 +419,7 @@ pub async fn propose(
     recipe.validate()?;
     // A checkout lookup needs a separate connection. Never hold a write lock across Git.
     let key = serde_json::to_string(&recipe)?;
-    if matches!(recipe, Recipe::Container { .. }) {
+    if matches!(recipe, Recipe::Container { .. } | Recipe::Catalog { .. }) {
         // Probes advance the finding version. Resolve the current deployment
         // without waiting for the next background tick or opening an inbox item.
         discovery::refresh_one(pool, None, Some((s.id, &code, version))).await?;
@@ -493,7 +482,7 @@ pub async fn propose(
             }
         }
     }
-    if matches!(recipe, Recipe::Container { .. }) {
+    if matches!(recipe, Recipe::Container { .. } | Recipe::Catalog { .. }) {
         let runtime:Option<(bool,Option<String>)>=sqlx::query_as(
             "SELECT r.lease IS NOT NULL AND r.next_check>unixepoch(),
                CASE WHEN r.session=d.session AND r.version=d.version AND r.checked>unixepoch()-180 THEN r.snapshot END
@@ -505,10 +494,13 @@ pub async fn propose(
             !discovering,
             "DISCOVERY_RUNNING: wait for the current scan and read context_status. No approval needed."
         );
-        if let Some(profile) = profile
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .filter(|v| local_metadata(&recipe, v))
-        {
+        let profile = profile
+            .map(|raw| serde_json::from_str::<Value>(&raw))
+            .transpose()?
+            .unwrap_or_default();
+        let automatic = grants::evaluate(&mut tx, &t, &recipe, &profile).await?
+            == authority::Authority::Automatic;
+        if automatic || matches!(recipe, Recipe::Catalog { .. }) {
             let failed: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM captain_inspections
                 WHERE decision_id=? AND session=? AND recipe=? AND state!='observed')",
@@ -520,10 +512,12 @@ pub async fn propose(
             .await?;
             ensure!(
                 !failed,
-                "Previous metadata check failed or was interrupted. Do not replay the same target."
+                "Previous resource check failed or was interrupted. Do not replay the same target."
             );
-            let claimed = reserve(tx, t, recipe).await?;
-            return execute(pool, s, claimed, Some(profile)).await;
+            if automatic {
+                let claimed = reserve(tx, t, recipe).await?;
+                return execute(pool, s, claimed, Some(profile)).await;
+            }
         }
     }
     let plan = json!({"version":version+1,"recipe":recipe});
@@ -568,9 +562,7 @@ async fn claim(
         Some((recipe, scope)) => {
             recipe.validate()?;
             if let Some((key, id)) = t.key(scope) {
-                sqlx::query("INSERT INTO captain_inspection_rules(project,code,decision,scope,target,recipe,after_row) VALUES(?,?,?,?,?,?,(SELECT max(rowid) FROM remediation_decisions))
-              ON CONFLICT(project,code,decision,scope,target) DO UPDATE SET rule_id=excluded.rule_id,recipe=excluded.recipe,after_row=excluded.after_row")
-            .bind(t.project).bind(&code).bind(&t.decision).bind(key).bind(id).bind(serde_json::to_string(&recipe)?).execute(&mut *tx).await?;
+                grants::remember(&mut tx, &t, key, id, &recipe).await?;
             }
             recipe
         }
@@ -631,6 +623,9 @@ async fn finish(
                 | "database_unavailable"
                 | "ambiguous_network"
                 | "read_only_unavailable"
+                | "identity_unavailable"
+                | "catalog_too_large"
+                | "migration_ambiguous"
                 | "connection_not_observed" => reason.as_str(),
                 _ => "inspection_failed",
             };
@@ -677,24 +672,23 @@ async fn execute(
     tokio::spawn(async move {
         let result = tokio::time::timeout(Duration::from_secs(35), async {
             let tree = scope::checkout(&pool, &s).await?;
-            let (facts, binding) = if let Some(profile) = metadata_profile {
-                let Recipe::Container { container } = &recipe else {
-                    anyhow::bail!("Invalid metadata target")
-                };
-                let before = discovery::metadata_binding(&profile, container, &tree).await?;
-                let facts = observe(&recipe).await?;
-                let after = discovery::metadata_binding(&profile, container, &tree).await?;
-                ensure!(before == after, "runtime_changed");
-                (facts, after)
-            } else {
-                discovery::recheck(&pool, t.decision_id, t.session, t.version, &recipe, &tree)
-                    .await?;
-                let facts = observe(&recipe).await?;
-                let binding =
-                    discovery::recheck(&pool, t.decision_id, t.session, t.version, &recipe, &tree)
-                        .await?;
-                (facts, binding)
+            let automatic=metadata_profile.is_some();
+            let profile=match metadata_profile {
+                Some(profile)=>profile,
+                None=>{
+                    // Owner proposal and inspection claim each advanced one version.
+                    let raw:Option<String>=sqlx::query_scalar(
+                        "SELECT snapshot FROM captain_runtime WHERE decision_id=? AND session=? AND version=? AND snapshot IS NOT NULL")
+                        .bind(t.decision_id).bind(t.session).bind(t.version-2).fetch_optional(&pool).await?;
+                    raw.map(|raw|serde_json::from_str(&raw)).transpose()?.unwrap_or_default()
+                }
             };
+            let binding=discovery::recheck(&profile,&recipe,&tree,automatic).await?;
+            let current:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM captain_inspectable WHERE issue=? AND code=? AND session=? AND version=? AND decision_id=?)")
+                .bind(t.issue).bind(&t.code).bind(t.session).bind(t.version).bind(t.decision_id).fetch_one(&pool).await?;
+            ensure!(current && Policy::current().remediation.enabled,"Reservation changed");
+            let facts=observe(&recipe).await?;
+            ensure!(binding==discovery::recheck(&profile,&recipe,&tree,automatic).await?,"runtime_changed");
             ensure!(
                 tree == scope::checkout(&pool, &s).await?,
                 "Checkout changed"
@@ -711,8 +705,10 @@ async fn execute(
 }
 
 pub async fn rules(pool: &SqlitePool) -> Result<Value> {
-    let list:Vec<String>=sqlx::query_scalar("SELECT json_object('id',lower(hex(r.rule_id)),'project',p.name,'code',r.code,'scope',r.scope,'target',lower(hex(r.target)),'decision',r.decision,'recipe',json(r.recipe))
-        FROM captain_inspection_rules r JOIN projects p ON p.id=r.project ORDER BY p.name,r.code,r.scope").fetch_all(pool).await?;
+    let list:Vec<String>=sqlx::query_scalar("SELECT json_object('id',lower(hex(g.id)),'project',p.name,
+        'code',g.code,'scope',g.scope,'target',lower(hex(g.target)),'decision',g.decision,
+        'recipe',json(g.resource),'expires',g.expires) FROM captain_resource_grants g JOIN projects p ON p.id=g.project
+        WHERE g.expires IS NULL OR g.expires>unixepoch() ORDER BY p.name,g.code,g.scope").fetch_all(pool).await?;
     Ok(Value::Array(
         list.into_iter()
             .map(|s| serde_json::from_str(&s))
@@ -720,7 +716,7 @@ pub async fn rules(pool: &SqlitePool) -> Result<Value> {
     ))
 }
 pub async fn revoke(pool: &SqlitePool, id: Uuid) -> Result<Value> {
-    let n = sqlx::query("DELETE FROM captain_inspection_rules WHERE rule_id=?")
+    let n = sqlx::query("DELETE FROM captain_resource_grants WHERE id=?")
         .bind(id)
         .execute(pool)
         .await?;
@@ -740,8 +736,8 @@ pub async fn owner(pool: &SqlitePool, s: &Session, r: OwnerAction) -> Result<Val
         OwnerAction::Revoke { code, version } => {
             let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
             let t = target(&mut tx, s.id, &code, version).await?;
-            sqlx::query("DELETE FROM captain_inspection_rules WHERE project=? AND code=? AND decision=? AND target IN (?,?,?)")
-        .bind(t.project).bind(&code).bind(t.decision).bind(t.project).bind(t.issue).bind(t.session).execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM captain_resource_grants WHERE project=? AND code=? AND decision=? AND target IN (?,?,?,?)")
+                .bind(t.project).bind(&code).bind(t.decision).bind(t.project).bind(t.issue).bind(t.session).bind(t.decision_id).execute(&mut *tx).await?;
             tx.commit().await?;
             changed_card(t.issue);
         }
@@ -765,6 +761,77 @@ mod tests {
     }
     async fn approve(pool: &SqlitePool, id: Uuid, version: i64) {
         decide(pool,id,serde_json::from_value(json!({"action":"resume","code":CODE,"note":"only local observation","remember":false,"version":version})).unwrap()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn resource_grants_only_cover_verified_subsets() {
+        use authority::Authority::*;
+        let (pool, s) = reserved().await;
+        let mut tx = pool.begin().await.unwrap();
+        let mut t = target(&mut tx, s.id, CODE, 2).await.unwrap();
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let profile = json!({"state":"identified","checkout_digest":"c".repeat(64),"container":a,"database":{"state":"candidate_only","database_container":b}});
+        let request = |tables: &[&str]| Recipe::Catalog {
+            container: a.clone(),
+            database_container: b.clone(),
+            tables: tables.iter().map(|v| v.to_string()).collect(),
+        };
+        let r = request(&["daily_loss_baselines"]);
+        assert!(request(&["x';delete"]).validate().is_err());
+        assert!(request(&[]).validate().is_err());
+        assert!(
+            grants::evaluate(&mut tx, &t, &r, &Value::Null)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            grants::evaluate(&mut tx, &t, &r, &profile).await.unwrap(),
+            Owner
+        );
+        grants::remember(
+            &mut tx,
+            &t,
+            "issue",
+            t.issue,
+            &request(&["daily_loss_baselines", "other"]),
+        )
+        .await
+        .unwrap();
+        t.session = Uuid::new_v4();
+        assert_eq!(
+            grants::evaluate(&mut tx, &t, &r, &profile).await.unwrap(),
+            Automatic
+        );
+        assert_eq!(
+            grants::evaluate(&mut tx, &t, &request(&["unapproved"]), &profile)
+                .await
+                .unwrap(),
+            Owner
+        );
+        let original = t.issue;
+        t.issue = Uuid::new_v4();
+        assert_eq!(
+            grants::evaluate(&mut tx, &t, &r, &profile).await.unwrap(),
+            Owner
+        );
+        t.issue = original;
+        sqlx::query("UPDATE captain_resource_grants SET expires=0")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(
+            grants::evaluate(&mut tx, &t, &r, &profile).await.unwrap(),
+            Owner
+        );
+        grants::remember(&mut tx, &t, "issue", t.issue, &r)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let list = rules(&pool).await.unwrap();
+        let id = Uuid::parse_str(list[0]["id"].as_str().unwrap()).unwrap();
+        revoke(&pool, id).await.unwrap();
+        assert_eq!(rules(&pool).await.unwrap(), json!([]));
     }
     fn recipe() -> Recipe {
         Recipe::Image {

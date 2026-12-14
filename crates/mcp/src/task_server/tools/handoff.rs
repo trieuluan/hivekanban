@@ -5,7 +5,7 @@ use std::{
 };
 
 use super::{McpServer, ToolCallResult};
-use api_types::remediation::{DecisionBrief, Report};
+use api_types::remediation::{DecisionBrief, InspectionTarget, Report};
 use db::models::session::Session;
 use rmcp::{handler::server::wrapper::Parameters, schemars, tool, tool_router};
 use serde::Deserialize;
@@ -19,6 +19,8 @@ struct AwaitEvidence {
     session_id: Uuid,
     code: String,
     review_version: i64,
+    /// A measurable local preflight condition. Use checkout_deployed for revision mismatch.
+    dependency: Option<api_types::remediation::Dependency>,
     /// setup, isolation or dependency.
     cause: String,
     /// Concrete safe alternative, in the Owner's language.
@@ -46,26 +48,9 @@ struct UpdateBrief {
     /// Use brief_locale. Include pause and any requested bounded alternative.
     brief: DecisionBrief,
 }
-#[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-enum InspectionTarget {
-    Image {
-        image: String,
-        ports: Vec<u16>,
-    },
-    Container {
-        container: String,
-    },
-    Postgres {
-        container: String,
-        database_container: String,
-        database: String,
-        role: String,
-    },
-}
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct RuntimeInspection {
-    /// Omit for auto_inspect. Otherwise propose a verified local target for Owner approval only.
+    /// Omit for auto_inspect. Submit a scoped resource. Only new authority opens an Owner request.
     proposal: Option<InspectionTarget>,
     /// Read local metadata only. No proposal or inspection when true.
     discover: Option<bool>,
@@ -276,7 +261,7 @@ impl McpServer {
 #[tool_router(router=context_management_router,vis="pub")]
 impl McpServer {
     #[tool(
-        description = "If can_propose_inspection and runtime_profile is missing use discover=true alone once for local discovery. When auto_inspect=true omit proposal to use the saved policy once. When can_propose_inspection, check inspection_history and propose a missing target even after a different observation. EVIDENCE_AVAILABLE returns existing facts without approval or dispatch. Use full lowercase IDs for automatic verified project container metadata, including the DB container. PostgreSQL connections and image checks with port binds require separate authority. Never guess targets or request manual input. No commands or SQL. Re-read status."
+        description = "Follow context_status.remediation.items[].execution and next_action. Use discover=true alone to refresh a missing profile. Omit proposal for auto_inspect. Otherwise submit a missing scoped resource once. Use catalog with verified worker and database_container IDs and required table names for PostgreSQL schema. Server resolves connection identity, applies grants and records evidence. Never guess names, supply SQL or repeat failed checks."
     )]
     async fn runtime_preflight(
         &self,
@@ -309,7 +294,7 @@ impl McpServer {
             json!({
                 "code":r.code,"kind":"EXTERNAL_LIMIT","review_version":r.review_version,
                 "milestone":"await_evidence","evidence":r.wake_when,
-                "resolution":{"cause":r.cause,"next_step":r.next_step,"wake_when":r.wake_when,"offline_review":r.offline_review}
+                "resolution":{"dependency":r.dependency,"cause":r.cause,"next_step":r.next_step,"wake_when":r.wake_when,"offline_review":r.offline_review}
             }),
         )
         .await
@@ -620,6 +605,7 @@ mod review_tests {
         assert!(rx.try_recv().is_err());
         let saved = client()
             .remediation_await_evidence(Parameters(AwaitEvidence {
+                dependency: None,
                 session_id: session,
                 code: "setup".into(),
                 review_version: 69,

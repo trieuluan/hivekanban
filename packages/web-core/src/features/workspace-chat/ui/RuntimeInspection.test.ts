@@ -80,3 +80,19 @@ it('distinguishes old receipts from a new approval', () => {
   ).toBe('Runtime changed');
   expect(inspectionRequest(row, 'once')).toBeNull();
 });
+
+it('keeps a scoped schema request actionable even after a missed notice', () => {
+  const row: Finding = {
+    ...f,
+    action_missing: true,
+    inspection_plan: { type: 'catalog', tables: ['example'] },
+  };
+  expect(inspectionLabel(row, true)).toContain('Chờ duyệt');
+  expect(inspectionRequest(row, 'issue')).toEqual({
+    code: f.code,
+    version: 11,
+    action: 'inspect',
+    remember: 'issue',
+  });
+  expect(inspectionRequest({ ...row, paused: true }, 'issue')).toBeNull();
+});

@@ -17,6 +17,11 @@ export function inspectionRequest(f: Finding, remember: string) {
 
 export function inspectionLabel(f: Finding, vi: boolean) {
   const t = (v: string, e: string) => (vi ? v : e);
+  if (f.inspection_plan?.type === 'catalog')
+    return t(
+      'Đọc cấu trúc PostgreSQL · Chờ duyệt',
+      'Read PostgreSQL schema · Awaiting approval'
+    );
   if (f.action_missing)
     return t(
       'Đã nhắc hai lần · Chưa có kết quả',
@@ -253,26 +258,34 @@ export function RuntimeInspection({
       {f.can_inspect && f.inspection_plan && (
         <fieldset className="space-y-3" disabled={busy || stale}>
           <p>
-            {f.inspection_plan.type === 'postgres'
+            {f.inspection_plan.type === 'catalog'
               ? t(
-                  'Đếm kết nối bằng psql trong container PostgreSQL qua socket local, chỉ đọc và rollback.',
-                  'Count connections via psql in the PostgreSQL container using a local socket, read only with rollback.'
+                  'Xác minh kết nối runner, đọc phiên bản Alembic và cấu trúc các bảng bên dưới. Chỉ đọc và rollback. Không đọc bản ghi nghiệp vụ.',
+                  'Verify runner connection and read Alembic revision and schema for the listed tables in read-only transactions with rollback. No business rows.'
                 )
-              : f.inspection_plan.type === 'image'
+              : f.inspection_plan.type === 'postgres'
                 ? t(
-                    'Kiểm tra image, giữ rồi nhả cổng localhost. Không khởi chạy image.',
-                    'Check the image and briefly bind localhost ports without launching the image.'
+                    'Đếm kết nối bằng psql trong container PostgreSQL qua socket local, chỉ đọc và rollback.',
+                    'Count connections via psql in the PostgreSQL container using a local socket, read only with rollback.'
                   )
-                : t(
-                    'Chỉ đọc thông tin container.',
-                    'Read container metadata only.'
-                  )}
+                : f.inspection_plan.type === 'image'
+                  ? t(
+                      'Kiểm tra image, giữ rồi nhả cổng localhost. Không khởi chạy image.',
+                      'Check the image and briefly bind localhost ports without launching the image.'
+                    )
+                  : t(
+                      'Chỉ đọc thông tin container.',
+                      'Read container metadata only.'
+                    )}
           </p>
           <pre className="whitespace-pre-wrap break-all">
             {JSON.stringify(f.inspection_plan, null, 2)}
           </pre>
           <label className="block">
-            {t('Quyền kiểm tra', 'Inspection permission')}
+            {t(
+              'Quyền kiểm tra · lưu tối đa 24 giờ',
+              'Inspection permission · save for up to 24 hours'
+            )}
             <select
               className={style}
               value={remember}
@@ -288,10 +301,15 @@ export function RuntimeInspection({
           </label>
           {remember !== 'once' && (
             <p className="text-warning">
-              {t(
-                'Tự kiểm tra một lần cho mỗi phê duyệt mới trùng mã lỗi và phạm vi, với đúng các đích trên. Không tự cấp quyền chạy Crew.',
-                'One automatic check per future approval with the same code, scope and pinned targets. No Crew grant.'
-              )}
+              {f.inspection_plan.type === 'catalog'
+                ? t(
+                    'Cho phép đọc lại các bảng đã chọn trong 24 giờ với đúng cặp container này và phạm vi đã chọn, kể cả khi nội dung quyết định thay đổi. Thu hồi trong Cài đặt Captain.',
+                    'Allow schema reads on these tables and this container pair within the selected scope for 24 hours, even across different decisions. Revoke in Captain settings.'
+                  )
+                : t(
+                    'Tự kiểm tra một lần cho mỗi phê duyệt mới trùng mã lỗi và phạm vi, với đúng các đích trên. Không tự cấp quyền chạy Crew.',
+                    'One automatic check per future approval with the same code, scope and pinned targets. No Crew grant.'
+                  )}
             </p>
           )}
           <button

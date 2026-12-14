@@ -159,7 +159,12 @@ async fn release(root: &Path, repo: &Path) -> Option<Manifest> {
     (actual.trim() == m.git_sha).then_some(m)
 }
 
-fn resolve(work: &Work, rows: &[Container], release: Option<&Manifest>) -> Value {
+fn resolve(
+    work: &Work,
+    rows: &[Container],
+    release: Option<&Manifest>,
+    hint: Option<&str>,
+) -> Value {
     let d = work.decision.to_ascii_lowercase();
     let g = work
         .goal
@@ -189,6 +194,11 @@ fn resolve(work: &Work, rows: &[Container], release: Option<&Manifest>) -> Value
     }
     if selected.is_empty() && workers.len() == 1 {
         selected.push(workers[0]);
+    }
+    if selected.is_empty()
+        && let Some(id) = hint
+    {
+        selected.extend(workers.iter().copied().filter(|c| c.id == id));
     }
     let [worker] = selected.as_slice() else {
         return json!({"state":"ambiguous_service","matches":selected.len(), "services":workers.iter().map(|c| &c.service).collect::<BTreeSet<_>>()});
@@ -309,7 +319,7 @@ async fn project_inventory(project: Uuid, repo: &Path, name: &str) -> Result<Vec
         .map_err(|_| anyhow::anyhow!("Local inventory unavailable"))
 }
 
-async fn project_runtime(w: &Work, repo: &Path, checkout: &Path) -> Value {
+async fn project_runtime(w: &Work, repo: &Path, checkout: &Path, hint: Option<&str>) -> Value {
     let mut names = BTreeSet::new();
     for name in [
         repo.file_name().and_then(|n| n.to_str()).unwrap_or(""),
@@ -335,7 +345,7 @@ async fn project_runtime(w: &Work, repo: &Path, checkout: &Path) -> Value {
                 Some(m)
             };
             let group: Vec<_> = rows.iter().filter(|c| &c.root == root).cloned().collect();
-            let mut item = resolve(w, &group, manifest.as_ref());
+            let mut item = resolve(w, &group, manifest.as_ref(), hint);
             if item["state"] != "identified" {
                 unresolved = item;
                 continue;
@@ -382,10 +392,23 @@ async fn scan(pool: &SqlitePool, w: &Work) -> Result<Value> {
             tools.push(tool)
         }
     }
-    let mut profile = project_runtime(w, repo, checkout).await;
+    // Carry only a unique, recent project service ID across decisions and
+    // worktrees. Rebuild every fact from trusted roots and live inventory.
+    let ids:Vec<String>=sqlx::query_scalar("SELECT DISTINCT json_extract(r.snapshot,'$.container')
+        FROM captain_runtime r JOIN remediation_decisions d ON d.id=r.decision_id JOIN issues i ON i.id=d.issue
+        WHERE i.project_id=? AND r.checked>unixepoch()-600 AND json_extract(r.snapshot,'$.state')='identified'
+        AND json_type(r.snapshot,'$.container')='text' LIMIT 2").bind(w.project).fetch_all(pool).await?;
+    let prior = match ids.as_slice() {
+        [id] if hex(id, 64) => Some(id.as_str()),
+        _ => None,
+    };
+    let mut profile = project_runtime(w, repo, checkout, prior).await;
     let head = &hint["git"]["checkout_head"];
     if profile["runtime_revision"].is_string() && head.is_string() {
         profile["same_revision"] = json!(profile["runtime_revision"] == *head);
+    }
+    if profile["database"]["state"] == "candidate_only" && profile["state"] == "identified" {
+        profile["capabilities"] = json!([{"type":"catalog","container":profile["container"],"database_container":profile["database"]["database_container"],"requires":["tables"],"effect":"read_schema"}]);
     }
     profile["tools"] = json!(tools);
     profile["checkout_revision"] = hint["git"]["checkout_head"].clone();
@@ -431,7 +454,7 @@ pub(super) fn metadata_target<'a>(p: &'a Value, id: &str) -> Option<&'a Value> {
 
 // A prior snapshot supplies identity only. Check the live Compose group on both
 // sides of the read, including the original worker and unique DB network.
-pub(super) async fn metadata_binding(p: &Value, id: &str, tree: &Value) -> Result<Value> {
+async fn metadata_binding(p: &Value, id: &str, tree: &Value) -> Result<Value> {
     ensure!(p["checkout_digest"] == *tree, "runtime_changed");
     let pin = metadata_target(p, id).context("runtime_changed")?;
     let rows = inventory(p["compose_project"].as_str().context("runtime_changed")?).await?;
@@ -453,20 +476,33 @@ pub(super) async fn metadata_binding(p: &Value, id: &str, tree: &Value) -> Resul
 }
 
 pub(super) async fn recheck(
-    pool: &SqlitePool,
-    decision: Uuid,
-    session: Uuid,
-    version: i64,
+    p: &Value,
     recipe: &inspection::Recipe,
     tree: &Value,
+    automatic: bool,
 ) -> Result<Value> {
-    // Proposal and claim each advance the finding by one version.
-    let raw:Option<String>=sqlx::query_scalar("SELECT snapshot FROM captain_runtime WHERE decision_id=? AND session=? AND version=? AND snapshot IS NOT NULL")
-       .bind(decision).bind(session).bind(version-2).fetch_optional(pool).await?;
-    let Some(raw) = raw else {
-        return Ok(Value::Null);
-    };
-    let p: Value = serde_json::from_str(&raw)?;
+    use inspection::Recipe;
+    match recipe {
+        Recipe::Catalog {
+            container,
+            database_container,
+            ..
+        } => {
+            ensure!(
+                p["container"] == *container
+                    && p["database"]["database_container"] == *database_container,
+                "runtime_changed"
+            );
+            metadata_binding(p, database_container, tree).await?;
+            return Ok(
+                json!({"worker":true,"database":true,"same_revision":p["same_revision"],"topology":p["topology"]}),
+            );
+        }
+        Recipe::Container { container } if automatic => {
+            return metadata_binding(p, container, tree).await;
+        }
+        _ => ensure!(!automatic, "Invalid automatic resource"),
+    }
     if p["state"] != "identified" {
         return Ok(Value::Null);
     }
@@ -479,7 +515,7 @@ pub(super) async fn recheck(
     if worker || image || database {
         ensure!(p["checkout_digest"] == *tree, "runtime_changed");
         let rows = inventory(p["compose_project"].as_str().context("runtime_changed")?).await?;
-        ensure!(matches_runtime(&p, &rows, database), "runtime_changed");
+        ensure!(matches_runtime(p, &rows, database), "runtime_changed");
         return Ok(
             json!({"worker":worker,"image":image,"database":database,"topology":p["topology"]}),
         );
@@ -519,10 +555,26 @@ async fn reserve(
     Ok(row)
 }
 
+pub(super) fn ready(dependency: api_types::remediation::Dependency, p: &Value) -> bool {
+    use api_types::remediation::Dependency::*;
+    p["state"] == "identified"
+        && match dependency {
+            Runtime => true,
+            DatabasePair => p["database"]["state"] == "candidate_only",
+            CheckoutDeployed => p["same_revision"] == true,
+        }
+}
+
 async fn publish(pool: &SqlitePool, w: &Work, lease: Uuid, profile: Value) -> Result<bool> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let raw = profile.to_string();
-    let fingerprint = format!("{:x}", Sha256::digest(raw.as_bytes()));
+    let dependency:Option<String>=sqlx::query_scalar("SELECT json_extract(NULLIF(resolution,''),'$.dependency') FROM remediation_findings WHERE issue=? AND code=? AND version=?")
+        .bind(w.issue).bind(&w.code).bind(w.version).fetch_optional(&mut *tx).await?.flatten();
+    let event = dependency
+        .as_ref()
+        .map(|key| format!("{}:{key}", w.version))
+        .unwrap_or_else(|| raw.clone());
+    let fingerprint = format!("{:x}", Sha256::digest(event.as_bytes()));
     let n = sqlx::query(
         "UPDATE captain_runtime SET session=?1,version=?2,checked=unixepoch(),
         next_check=unixepoch()+90,lease=NULL,snapshot=?3
@@ -547,19 +599,26 @@ async fn publish(pool: &SqlitePool, w: &Work, lease: Uuid, profile: Value) -> Re
                 .any(|v| v["terminal"] == true || v["observed_image"].is_string())
         });
     let mut wake = false;
-    if useful {
+    if useful
+        && dependency
+            .as_ref()
+            .is_none_or(|key| serde_json::from_value(json!(key)).is_ok_and(|d| ready(d, &profile)))
+    {
         let added = sqlx::query(
             "INSERT OR IGNORE INTO captain_runtime_events(decision_id,fingerprint)
-            SELECT decision_id,? FROM captain_runtime WHERE decision_id=? AND wakes<3",
+            SELECT decision_id,? FROM captain_runtime WHERE decision_id=? AND (wakes<3 OR ?)",
         )
         .bind(fingerprint)
         .bind(w.decision_id)
+        .bind(dependency.is_some())
         .execute(&mut *tx)
         .await?;
         if added.rows_affected() == 1 {
             // No grant, strategy, budget or execution changes. Only reopen the
             // notification path for new evidence after a parked preflight.
-            wake=sqlx::query("UPDATE remediation_findings SET notice_count=0,notified_at=NULL,notice_execution=NULL
+            wake=sqlx::query("UPDATE remediation_findings SET notice_count=0,notified_at=NULL,notice_execution=NULL,
+                strategy=CASE WHEN json_extract(NULLIF(resolution,''),'$.dependency') IS NOT NULL THEN 'preflight' ELSE strategy END,
+                resolution=CASE WHEN json_extract(NULLIF(resolution,''),'$.dependency') IS NOT NULL THEN '' ELSE resolution END
                 WHERE issue=? AND code=? AND version=? AND grant_once=1 AND paused=0
                 AND (strategy='preflight_blocked' OR (strategy='preflight' AND notice_count>=2))")
                 .bind(w.issue).bind(&w.code).bind(w.version).execute(&mut *tx).await?.rows_affected()==1;
@@ -615,6 +674,47 @@ mod tests {
     use super::super::tests::{finding, fixture};
     use super::*;
 
+    async fn approve_schema(p: &SqlitePool, id: Uuid, version: i64) -> i64 {
+        let brief = json!({"locale":"vi","title":"Kiểm tra cấu trúc","options":[{"id":"inspect","action":"resume","effect":"local_read","scope":"Chỉ đọc cấu trúc","schema_tables":["daily_loss_baselines"],"label":"Đọc cấu trúc"},{"id":"hold","action":"pause","label":"Dừng"}]});
+        sqlx::query("UPDATE remediation_findings SET brief=?")
+            .bind(brief.to_string())
+            .execute(p)
+            .await
+            .unwrap();
+        let choice = |tables: Value| {
+            serde_json::from_value(json!({"code":"missing-quote","version":version,"remember":false,"action":"resume","note":"Chỉ đọc cấu trúc","selection":{"locale":"vi","option_id":"inspect","schema_tables":tables}})).unwrap()
+        };
+        assert!(decide(p, id, choice(json!(["other"]))).await.is_err());
+        assert!(decide(p, id, choice(json!([]))).await.is_err());
+        decide(p, id, choice(json!(["daily_loss_baselines"])))
+            .await
+            .unwrap();
+        version + 1
+    }
+    #[tokio::test]
+    async fn structured_schema_consent_is_bound_to_one_decision() {
+        let (p, id) = blocked().await;
+        approve_schema(&p, id, 2).await;
+        let item = &status(&p, id).await.unwrap()["items"][0];
+        assert_eq!(
+            item["authorized_schema_tables"],
+            json!(["daily_loss_baselines"])
+        );
+        assert_eq!(item["execution"]["mode"], "investigate");
+        assert_eq!(item["execution"]["dispatch"], false);
+        let rules = inspection::rules(&p).await.unwrap();
+        assert_eq!(rules[0]["scope"], "decision");
+        assert_eq!(
+            rules[0]["recipe"]["tables"],
+            json!(["daily_loss_baselines"])
+        );
+        assert_eq!(
+            status(&p, id).await.unwrap()["items"][0]["auto_inspect"],
+            false
+        );
+        decide(&p,id,serde_json::from_value(json!({"action":"resume","code":"missing-quote","version":3,"note":"Chỉ đọc cấu trúc","remember":false})).unwrap()).await.unwrap();
+        assert!(status(&p, id).await.unwrap()["items"][0]["authorized_schema_tables"].is_null());
+    }
     async fn blocked() -> (SqlitePool, Uuid) {
         let (p, id) = fixture().await;
         let s = Session::find_by_id(&p, id).await.unwrap().unwrap();
@@ -622,7 +722,7 @@ mod tests {
             .await
             .unwrap();
         decide(&p,id,serde_json::from_value(json!({"action":"resume","code":"missing-quote","version":1,"note":"inspect local Docker runner PostgreSQL metadata","remember":false})).unwrap()).await.unwrap();
-        sqlx::query("UPDATE remediation_findings SET notice_count=2,strategy='preflight_blocked',resolution='{}'").execute(&p).await.unwrap();
+        sqlx::query("UPDATE remediation_findings SET notice_count=2,strategy='preflight_blocked',resolution=json_object('cause','setup','next_step','Verify the selected deployment','wake_when','Runtime identity available')").execute(&p).await.unwrap();
         (p, id)
     }
     async fn take(p: &SqlitePool) -> (Work, Uuid) {
@@ -675,6 +775,35 @@ mod tests {
                 .execute(&p)
                 .await
                 .unwrap();
+        }
+    }
+    #[tokio::test]
+    async fn typed_wait_ignores_unrelated_evidence_and_wakes_once() {
+        let (p, id) = blocked().await;
+        sqlx::query("UPDATE remediation_findings SET resolution=?")
+            .bind(json!({"dependency":"checkout_deployed"}).to_string())
+            .execute(&p)
+            .await
+            .unwrap();
+        for (same, expected) in [(false, false), (true, true), (true, false)] {
+            let (w, l) = take(&p).await;
+            assert_eq!(
+                publish(
+                    &p,
+                    &w,
+                    l,
+                    json!({"state":"identified","same_revision":same})
+                )
+                .await
+                .unwrap(),
+                expected
+            );
+            let item = status(&p, id).await.unwrap()["items"][0].clone();
+            assert_eq!(item["grant_once"], true);
+            assert_eq!(item["execution"]["dispatch"], false);
+            if expected {
+                assert_eq!(item["execution"]["mode"], "investigate");
+            }
         }
     }
     #[tokio::test]
@@ -740,14 +869,19 @@ mod tests {
         let mut legacy = c("postgres", "internal");
         legacy.root = "/other-worktree".into();
         rows.extend([legacy, c("api", "internal")]);
-        let v = resolve(&w, &rows, None);
+        let v = resolve(&w, &rows, None, None);
         assert_eq!(v["service"], "runner");
         w.decision = "resume: Đọc thông tin môi trường local".into();
         w.goal = "Kiểm tra runner".into();
-        assert_eq!(resolve(&w, &rows, None), v);
+        assert_eq!(resolve(&w, &rows, None, None), v);
         w.goal = "Kiểm tra môi trường".into();
-        assert_eq!(resolve(&w, &rows, None)["state"], "ambiguous_service");
-        assert_eq!(resolve(&w, &[], None)["state"], "ambiguous_service");
+        assert_eq!(resolve(&w, &rows, None, None)["state"], "ambiguous_service");
+        assert_eq!(resolve(&w, &[], None, None)["state"], "ambiguous_service");
+        assert_eq!(resolve(&w, &rows, None, Some(&rows[0].id)), v);
+        assert_eq!(
+            resolve(&w, &rows, None, Some("gone"))["state"],
+            "ambiguous_service"
+        );
         w.decision = "resume: runner".into();
         assert_eq!(v["database"]["service"], "postgres-new");
         assert_eq!(v["database"]["connection_verified"], false);
@@ -764,9 +898,9 @@ mod tests {
         assert!(matches_runtime(&v, &moved, false));
         rows.push(c("postgres-other", "internal"));
         assert!(!matches_runtime(&v, &rows, true));
-        assert_eq!(resolve(&w, &rows, None)["database"]["matches"], 2);
+        assert_eq!(resolve(&w, &rows, None, None)["database"]["matches"], 2);
         rows.push(c("runner", "internal"));
-        assert_eq!(resolve(&w, &rows, None)["state"], "ambiguous_service");
+        assert_eq!(resolve(&w, &rows, None, None)["state"], "ambiguous_service");
         assert_eq!(
             ports("test 127.0.0.1:18080 and :18081 if available."),
             [18080, 18081]
@@ -927,7 +1061,7 @@ mod tests {
                 let repeated = inspection::propose(
                     &p,
                     &session,
-                    w.code,
+                    w.code.clone(),
                     receipt["version"].as_i64().unwrap(),
                     recipe(db),
                 )
@@ -935,6 +1069,75 @@ mod tests {
                 .unwrap();
                 assert_eq!(repeated["proposal_result"]["reason"], "EVIDENCE_AVAILABLE");
                 assert_eq!(repeated["items"][0]["version"], receipt["version"]);
+                if let Ok(table) = std::env::var("HD_CATALOG_TABLE") {
+                    assert_eq!(card, "BOTT-132");
+                    assert_eq!(table, "daily_loss_baselines");
+                    assert_eq!(v["database"]["service"], "postgres-v0038");
+                    assert_eq!(v["same_revision"], false);
+                    let r = inspection::Recipe::Catalog {
+                        container: v["container"].as_str().unwrap().into(),
+                        database_container: db.into(),
+                        tables: vec![table],
+                    };
+                    let scoped = std::env::var_os("HD_TEST_DECISION").is_some();
+                    let mut current = receipt["version"].as_i64().unwrap();
+                    if scoped {
+                        current = approve_schema(&p, id, current).await;
+                    }
+                    let plan =
+                        inspection::propose(&p, &session, w.code.clone(), current, r.clone())
+                            .await
+                            .unwrap();
+                    let item = &plan["items"][0];
+                    let result = if scoped {
+                        assert!(item["inspection_plan"].is_null());
+                        assert_eq!(item["version"], current + 2);
+                        eprintln!("structured decision reused without a second approval");
+                        plan
+                    } else {
+                        assert_eq!(item["inspection_plan"]["type"], "catalog");
+                        inspection::owner(
+                            &p,
+                            &session,
+                            inspection::OwnerAction::Inspect {
+                                code: w.code.clone(),
+                                version: item["version"].as_i64().unwrap(),
+                                remember: inspection::DurationScope::Issue,
+                            },
+                        )
+                        .await
+                        .unwrap()
+                    };
+                    let item = &result["items"][0];
+                    let facts = &item["inspection"]["data"]["facts"];
+                    eprintln!(
+                        "catalog result {} error={} migration={} tables={} rollback={}",
+                        item["inspection"]["state"],
+                        item["inspection"]["data"]["error"],
+                        facts["catalog"]["revision"],
+                        facts["catalog"]["tables"]
+                            .as_object()
+                            .map_or(0, |o| o.len()),
+                        facts["rolled_back"]
+                    );
+                    assert_eq!(facts["rolled_back"], true);
+                    assert_eq!(facts["catalog"]["revision"], "0038");
+                    assert!(
+                        facts["catalog"]["tables"]["daily_loss_baselines"]["columns"].is_array()
+                    );
+                    assert_eq!(item["grant_once"], true);
+                    assert!(item["inspection_plan"].is_null());
+                    let cached = inspection::propose(
+                        &p,
+                        &session,
+                        w.code.clone(),
+                        item["version"].as_i64().unwrap(),
+                        r,
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(cached["proposal_result"]["reason"], "EVIDENCE_AVAILABLE");
+                }
             }
         }
     }

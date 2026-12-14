@@ -2,9 +2,10 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 
 type Rule = {
   id: string;
+  expires?: number;
   project: string;
   code: string;
-  scope: 'project' | 'session' | 'issue';
+  scope: 'decision' | 'project' | 'session' | 'issue';
   target: string;
   decision: string;
   recipe: Record<string, unknown>;
@@ -41,8 +42,18 @@ export function CaptainInspectionRules({ vi }: { vi: boolean }) {
     onSettled: () => client.invalidateQueries({ queryKey: key }),
   });
   const names = vi
-    ? { project: 'Dự án', session: 'Phiên', issue: 'Thẻ' }
-    : { project: 'Project', session: 'Session', issue: 'Card' };
+    ? {
+        decision: 'Quyết định',
+        project: 'Dự án',
+        session: 'Phiên',
+        issue: 'Thẻ',
+      }
+    : {
+        decision: 'Decision',
+        project: 'Project',
+        session: 'Session',
+        issue: 'Card',
+      };
   return (
     <section className="space-y-2 rounded-xl border border-border bg-secondary p-4 text-xs">
       <h3 className="font-semibold text-high">
@@ -52,8 +63,8 @@ export function CaptainInspectionRules({ vi }: { vi: boolean }) {
       </h3>
       <p className="text-low">
         {vi
-          ? 'Lưu quyền trong Yêu cầu thực thi khi chọn đích kiểm tra. Chỉ tự kiểm tra khi phê duyệt mới trùng mã và phạm vi. Thu hồi có hiệu lực ngay cho lượt chưa bắt đầu.'
-          : 'Save a rule when choosing inspection targets in Execution requests. Only future approvals with matching code and scope qualify. Revocation applies immediately to checks that have not started.'}
+          ? 'Lưu quyền trong Yêu cầu thực thi khi chọn đích kiểm tra. Quyền đọc cấu trúc áp dụng cho đúng bảng và cặp container. Các quy tắc khác cần quyết định mới trùng mã và phạm vi. Thu hồi có hiệu lực ngay cho lượt chưa bắt đầu.'
+          : 'Save a rule when choosing inspection targets in Execution requests. Schema grants cover the listed tables and container pair. Other rules require a new approval with matching code and scope. Revocation applies immediately to checks that have not started.'}
       </p>
       {rules.data?.length === 0 && (
         <p>{vi ? 'Chưa lưu quyền nào.' : 'No saved rules.'}</p>
@@ -74,6 +85,13 @@ export function CaptainInspectionRules({ vi }: { vi: boolean }) {
         <details key={r.id} className="border-t border-border pt-2">
           <summary className="cursor-pointer break-words">
             {r.project} · {names[r.scope]} {r.target.slice(0, 8)} · {r.code}
+            {r.expires && (
+              <>
+                {' '}
+                · {vi ? 'Hết hạn' : 'Expires'}{' '}
+                {new Date(r.expires * 1000).toLocaleString()}
+              </>
+            )}
           </summary>
           <p className="my-2 break-words">{r.decision}</p>
           <pre className="whitespace-pre-wrap break-all">
