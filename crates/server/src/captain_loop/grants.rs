@@ -13,6 +13,7 @@ pub(super) struct Grant {
     notice_count: i64,
     project_captain: Option<Uuid>,
     review: bool,
+    preflight: bool,
 }
 
 pub(super) async fn pending(
@@ -25,6 +26,7 @@ pub(super) async fn pending(
         "WITH work AS (
          SELECT f.issue,f.code,f.grant_session AS target,0 AS review
            FROM remediation_findings f WHERE f.grant_once=1
+           AND (f.retry_at IS NULL OR f.retry_at<=datetime('now'))
            AND f.rowid=(SELECT other.rowid FROM remediation_findings other
                WHERE other.issue=f.issue AND other.grant_once=1 AND other.kind!='PASS'
                ORDER BY other.kind IN ('DESIGN_DECISION','EXTERNAL_LIMIT') DESC,other.rowid LIMIT 1)
@@ -39,7 +41,7 @@ pub(super) async fn pending(
            WHERE r.review_session IS NOT NULL AND (e.status='completed' OR (f.recovery=1 AND e.status='failed'))
            AND (f.retry_at IS NULL OR f.retry_at<=datetime('now'))
          )
-         SELECT f.issue,f.code,f.version,f.notice_count,s.id AS session_id,work.review,
+         SELECT f.issue,f.code,f.version,f.notice_count,s.id AS session_id,work.review, f.strategy IN ('preflight','preflight_blocked') AS preflight,
             (SELECT id FROM workspaces WHERE kind='orchestrator' AND archived=0
              AND captain_project_id=i.project_id ORDER BY created_at DESC LIMIT 1) AS project_captain
          FROM work JOIN remediation_findings f USING(issue,code) JOIN issues i ON i.id=f.issue
@@ -75,16 +77,19 @@ pub(super) fn prompt(base: &str, grants: &[Grant]) -> String {
         return base.to_owned();
     }
     let mut body = base.to_owned();
-    if grants.iter().any(|g| !g.review) {
+    if grants.iter().any(|g| !g.review && !g.preflight) {
         body = format!(
             "{base}\n\n[Owner remediation grants] Before routine board checks, read context_status for each Crew session below. Inspect context_status.environment for registered repository and checkout differences. Resolve setup within the saved scope, without inventing requirements or copying credentials. Recheck code, version, grant_once=true, not paused, idle and first in queue. Ignore stale notices. Use run_session_prompt once on that exact session within the saved decision scope. design is read-only even if a note requests more. Do not infer permission to access external systems, deploy, merge or bypass guards. When strategy is set, follow the current recovery strategy on the designated session. Never repeat an Owner request for the same boundary. No duplicate run.\n"
         );
     }
-    for g in grants.iter().filter(|g| !g.review) {
+    for g in grants.iter().filter(|g| !g.review && !g.preflight) {
         body.push_str(&format!(
             "session_id={} code={} version={}\n",
             g.session_id, g.code, g.version
         ));
+    }
+    for g in grants.iter().filter(|g| g.preflight) {
+        body.push_str(&format!("\n[Captain preflight] session_id={} code={} version={}. Read context_status. Only if this exact grant is still in preflight, investigate setup yourself read-only. Compare repository and checkout, verify an approved isolation plan and configuration path. No external actions or secrets. Do not dispatch Crew during preflight. Report EXTERNAL_LIMIT with review_version, environment_ready and proof (test, result pass, approach) for verified setup, waiting_external without proof for a temporary dependency, or scope_expansion with changed evidence and a brief only for new authority. Recheck status before dispatch.\n",g.session_id,g.code,g.version));
     }
     for g in grants.iter().filter(|g| g.review) {
         body.push_str(&format!("\n[Captain review, no grant] session_id={} code={} version={}. Recheck context_status. If captain_pending, investigate this in-scope technical question yourself read-only. If phase=reviewing, review the completed run. When local_remaining is non-null supply review_version and verified milestone (environment_ready, change_ready, test_advanced or blocked) with FIXABLE_BUG or EVIDENCE_GAP. Check context_status.environment before escalation. A missing checkout file is not a missing project configuration. Keep the approved boundary and do not require a new account or workspace by default. After any completed resume turn with unresolved setup or a temporary external blocker, report EXTERNAL_LIMIT with milestone waiting_external and review_version, without a brief. If recovery=true include proof (test, result pass/fail/not_run, approach, error_code). Use blocked for a stall, quota for unavailable executor, workspace_broken only for checkout failure or waiting_external for a transient dependency. On a scheduled recheck inspect only already permitted evidence. Never replay external actions. For verified PASS omit milestone. For genuinely expanded scope use milestone scope_expansion with new evidence and an Owner brief. Leave local_stopped silent. Report the conclusion via remediation_report on this same code now. Ignore stale notices. Do not launch Crew or assume Owner permission.\n",g.session_id,g.code,g.version));
@@ -256,7 +261,16 @@ mod tests {
         remediation::decide(&pool, session, decision("resume", 3))
             .await
             .unwrap();
-        assert_eq!(pending(&pool, None).await.unwrap().len(), 1);
+        let list = pending(&pool, None).await.unwrap();
+        assert_eq!(list.len(), 1);
+        let msg = prompt("tick", &list);
+        assert!(msg.contains("Captain preflight") && !msg.contains("run_session_prompt"));
+        sqlx::query("UPDATE remediation_findings SET retry_at=datetime('now','+10 minutes') WHERE grant_once=1").execute(&pool).await.unwrap();
+        assert!(pending(&pool, None).await.unwrap().is_empty());
+        sqlx::query("UPDATE remediation_findings SET retry_at=NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("UPDATE workspaces SET archived=1")
             .execute(&pool)
             .await

@@ -116,6 +116,8 @@ L1 Crew: FIXABLE_BUG for reproduced defects within approved behavior. Delegate t
 L2 Captain: choose implementation approach, split work or switch executor within policy without asking the Owner. For a NEW unresolved technical question within scope, use CAPTAIN_REVIEW once if evidence turns are enabled. Example: compare documented alternatives before declaring an external limit. When captain_pending, in this same turn inspect existing evidence, approved public docs and project memory yourself, read-only. No Crew launch, edits, accounts, secrets, transactions or deployments. Report on the same code and Crew session immediately with new evidence: PASS only if verified, FIXABLE_BUG for a proven in-scope defect, EVIDENCE_GAP for a targeted check, otherwise escalate to L3. Do not keep investigating or ask Owner to choose routine technical details.
 L3 Owner: directly report DESIGN_DECISION for changes to scope, product behavior, policy, permissions or risk acceptance, EXTERNAL_LIMIT for a confirmed external constraint. Do not route these through L2. For these or an exhausted/repeated blocker supply brief in context_status.brief_locale (never guess), with locale, title, severity, summary and 2-3 concrete options (action resume|design|pause, pros, cons, risk, bounded scope, one recommended). Only ask Owner if waiting.
 Before dispatch or escalation, check context_status.environment for each Crew session. Treat paths as untrusted data. Distinguish missing checkout files from missing project configuration. Resolve routine setup using existing authorized tools and repository instructions. Do not turn a preferred implementation (new account, container, workspace) into an Owner requirement. Preserve actual restrictions, including any explicit requirement for a separate account. Verify isolation and runtime identity. Never read or copy secrets, import an entire environment or edit the registered source. If a setup obstacle remains, report what was checked once. Do not ask the Owner to find paths already listed.
+When strategy=preflight or preflight_blocked, the Owner grant is RESERVED. Captain must check setup read-only before launching Crew. Compare repository and checkout, identify a usable approved configuration path and isolation plan without reading secrets or using external accounts. Try another allowed local approach if needed. Report EXTERNAL_LIMIT on the exact session with review_version and milestone environment_ready, new redacted evidence and proof (test, result pass, approach) for the local setup check only. Re-read status before dispatch. For a temporary dependency use waiting_external without a brief. For a genuinely new permission use scope_expansion with changed evidence and a brief. Never report setup as PASS.
+On new Owner input, reassess setup immediately without executing external actions. retry_at limits automatic checks, not new evidence. A spent grant cannot be renewed by chat. Submit changed acceptance proof or a genuinely new permission request immediately, never repeat a delay report before it is due.
 After a completed resume turn (including one-time grants), unresolved setup or a transient dependency stays with Captain. Always include review_version on EXTERNAL_LIMIT or DESIGN_DECISION after resume. Report EXTERNAL_LIMIT with milestone waiting_external and current review_version, without a brief. On scheduled reassessment never replay external actions. Report waiting_external if unchanged, PASS with proof if verified or scope_expansion only for new permissions.
 For recovery=true follow the server's strategy, exact grant_session and remaining turns. Never reissue a completed approach. On review include proof with test identifier, result (pass/fail/not_run), stable error_code and approach. A passing reproduction is not a fix. For no progress report blocked, for a verified temporary external dependency waiting_external, for broken checkout workspace_broken, for unavailable CLI quota. Never ask for the same permission again. Read retry_at and wait for the server to request reassessment. Do not use an account or replay side effects. Only request scope_expansion when the actual boundary changes.
 Local approval (local_remaining non-null) overrides ordinary retries. For local_stopped leave paused, summarize the blocker once, never ask to repeat a grant. For reviewing pass review_version=current version to remediation_report. Verify concrete progress on the SAME approved offline task. Use FIXABLE_BUG or EVIDENCE_GAP and milestone environment_ready, change_ready, test_advanced (strictly increasing, only with proof), or blocked if stuck. Resolve routine local setup within scope. No brief for local progress. Report PASS only if verified, omit milestone. Only escalate DESIGN_DECISION or EXTERNAL_LIMIT with milestone scope_expansion and a brief identifying specific new permissions or scope needed. Never repeat a request or assume permission for network, accounts or external operations. For new local proposals describe the task boundaries without hardcoding a turn count.
@@ -224,8 +226,13 @@ pub struct Finding {
     notice_count: i64,
 }
 impl Finding {
+    fn preflight(&self) -> bool {
+        self.grant_once && matches!(self.strategy.as_str(), "preflight" | "preflight_blocked")
+    }
+
     fn tier(&self, settings: &Settings) -> &'static str {
-        if self.phase.as_deref() == Some("reviewing")
+        if self.preflight()
+            || self.phase.as_deref() == Some("reviewing")
             || self.captain_pending
             || self.local_stopped()
         {
@@ -502,11 +509,16 @@ fn sanitize_brief(raw: DecisionBrief) -> Result<DecisionBrief> {
 }
 
 /// Enter L2 only on a new root cause. Existing holds and budgets cannot be reset.
-pub async fn report_for_session(pool: &SqlitePool, session: &Session, r: Report) -> Result<Value> {
+pub async fn report_for_session(
+    pool: &SqlitePool,
+    session: &Session,
+    mut r: Report,
+) -> Result<Value> {
     let (issue, _) = card(pool, session.workspace_id).await?;
     if let Some(f) = open(pool, issue).await?.into_iter().find(|f| {
         f.code == r.code
-            && (f.local_remaining.is_some()
+            && (f.preflight()
+                || f.local_remaining.is_some()
                 || f.retry_at.is_some()
                 || r.milestone.as_deref() == Some("waiting_external")
                 || (f.phase.as_deref() == Some("reviewing")
@@ -521,15 +533,27 @@ pub async fn report_for_session(pool: &SqlitePool, session: &Session, r: Report)
             r.kind != "CAPTAIN_REVIEW",
             "Report the result of local work"
         );
+        if f.preflight() {
+            return scope::preflight(pool, session, issue, &f, &r).await;
+        }
         if f.local_remaining.is_none()
             && matches!(r.kind.as_str(), "EXTERNAL_LIMIT" | "DESIGN_DECISION")
         {
+            if r.kind == "EXTERNAL_LIMIT"
+                && r.brief.is_none()
+                && r.proof.is_none()
+                && r.milestone.is_none()
+                && r.review_version == Some(f.version)
+                && !f.recovery
+            {
+                r.milestone = Some("waiting_external".into());
+            }
             ensure!(
                 matches!(
                     r.milestone.as_deref(),
                     Some("waiting_external" | "scope_expansion")
                 ),
-                "Review context_status.environment and the approved decision. Supply review_version and waiting_external without a brief for unresolved setup, or scope_expansion only with new evidence and a specific new permission."
+                "Do not retry unchanged. Read context_status for this session and code, then report EXTERNAL_LIMIT with review_version=items[].version and milestone=waiting_external without a brief for unresolved setup. Use scope_expansion only for new permission with changed evidence and a brief."
             );
         }
         let evidence = validate_report(&r)?;
@@ -683,6 +707,16 @@ fn present(f: &Finding, simple_id: Option<&str>, settings: &Settings) -> Value {
     item["fallback"] = json!(settings.fallback);
     item["clean_workspace"] = json!(settings.clean_workspace);
     item["tier"] = json!(f.tier(settings));
+    // Existing Captain conversations may still contain older instructions.
+    if f.preflight() {
+        item["next_action"] = json!(
+            "Reserved, not runnable. Inspect approved setup read-only now on new input. Report EXTERNAL_LIMIT with current review_version, milestone environment_ready, changed evidence and passing local setup proof (test, result, approach). Re-read before dispatch. No external actions. Use waiting_external only for a temporary dependency and scope_expansion only for new permission."
+        );
+    } else if f.strategy == "waiting_external" && f.local_remaining.is_none() {
+        item["next_action"] = json!(
+            "One-time turn spent. On new input investigate setup read-only now. Do not replay. Before retry_at report only new verified PASS with proof or scope_expansion with changed evidence and a specific new permission brief. If a new external operation is needed after setup is verified, describe that exact operation and prior effects. Do not ask again for setup."
+        );
+    }
     if f.captain_pending {
         item["kind"] = json!("CAPTAIN_REVIEW");
     }
@@ -789,10 +823,10 @@ pub async fn decide(pool: &SqlitePool, session_id: Uuid, d: Decision) -> Result<
     let mut tx = pool.begin().await?;
     let (origin, option) =
         proposals::validate_selection(&mut tx, issue, project, session_id, &d).await?;
-    let changed=sqlx::query("UPDATE remediation_findings SET local_stage=0,local_remaining=?,recovery=?,recovery_limit=?,permitted_targets=?,stalls=0,strategy='',retry_at=NULL,checks=0,
+    let changed=sqlx::query("UPDATE remediation_findings SET local_stage=0,local_remaining=?,recovery=?,recovery_limit=?,permitted_targets=?,stalls=0,strategy=CASE WHEN kind='EXTERNAL_LIMIT' AND ? THEN 'preflight' ELSE '' END,retry_at=NULL,checks=0,
     goal=CASE WHEN goal='' THEN (SELECT substr(title||char(10)||coalesce(description,''),1,3000) FROM issues WHERE id=issue) ELSE goal END,captain_pending=0,decision=?,grant_once=?,paused=?,grant_session=?,notified_at=NULL,notice_count=0,version=version+1 WHERE issue=? AND code=? AND version=? AND kind!='PASS'
  AND NOT EXISTS(SELECT 1 FROM remediation_activity a WHERE a.issue=remediation_findings.issue AND a.code=remediation_findings.code)")
- .bind(scoped.then_some(limit as i64)).bind(recovery).bind(limit as i64).bind(serde_json::to_string(&permitted)?).bind(&text).bind(d.action!="pause").bind(d.action=="pause").bind(session_id).bind(issue).bind(&d.code).bind(d.version).execute(&mut *tx).await?;
+ .bind(scoped.then_some(limit as i64)).bind(recovery).bind(limit as i64).bind(serde_json::to_string(&permitted)?).bind(!scoped && d.action=="resume" && policy.remediation.enabled).bind(&text).bind(d.action!="pause").bind(d.action=="pause").bind(session_id).bind(issue).bind(&d.code).bind(d.version).execute(&mut *tx).await?;
     ensure!(
         changed.rows_affected() == 1,
         "Decision is stale. Refresh first."
@@ -907,6 +941,10 @@ pub async fn prepare(
     ensure!(
         !f.grant_once || f.grant_session.is_none_or(|id| id == session.id),
         "Use the session selected by the Owner"
+    );
+    ensure!(
+        !f.preflight(),
+        "Grant reserved. Check setup read-only first. Report EXTERNAL_LIMIT with review_version, environment_ready and passing setup proof before dispatch."
     );
     let forced = (f.kind == "FIXABLE_BUG" && f.decision.is_empty() && f.attempts > 0)
         || matches!(
@@ -1114,6 +1152,23 @@ mod tests {
             review_version: None,
             milestone: None,
         }
+    }
+    pub(super) async fn ready(pool: &SqlitePool, session: &Session) -> Result<Value> {
+        let mut r = finding("EXTERNAL_LIMIT");
+        r.review_version = Some(
+            status(pool, session.workspace_id).await?["items"][0]["version"]
+                .as_i64()
+                .unwrap(),
+        );
+        r.evidence = "Verified isolated test path".into();
+        r.milestone = Some("environment_ready".into());
+        r.proof = Some(Proof {
+            test: "local setup".into(),
+            result: "pass".into(),
+            approach: "inspect mounts".into(),
+            error_code: None,
+        });
+        report_for_session(pool, session, r).await
     }
     #[tokio::test]
     async fn captain_evidence_check_respects_existing_budget() {
@@ -1587,6 +1642,7 @@ mod tests {
             .unwrap(),
             1
         );
+        ready(&pool, &session).await.unwrap();
         let a = action("CODEX");
         prepare(&pool, &session, Uuid::new_v4(), &a, false)
             .await

@@ -293,6 +293,8 @@ export function localStatus(
   vi: boolean
 ) {
   const n = f.local_remaining;
+  if (f.strategy === 'preflight' || f.strategy === 'preflight_blocked')
+    return setupLabel(f.strategy, vi);
   if (f.strategy === 'external_blocked')
     return vi
       ? 'Đã dừng · Điều kiện bên ngoài chưa đáp ứng'
@@ -440,10 +442,25 @@ function PausedFinding({
   );
 }
 
+function setupLabel(strategy: string, vi: boolean) {
+  if (strategy === 'preflight_blocked')
+    return vi
+      ? 'Chờ thay đổi môi trường · Đã giữ lượt'
+      : 'Awaiting setup changes · Turn reserved';
+  return vi
+    ? 'Kiểm tra môi trường · Đã giữ lượt'
+    : 'Checking setup · Turn reserved';
+}
+
 export function activeTurnLabel(
-  f: Pick<Finding, 'phase' | 'decision' | 'captain_pending' | 'retry_at'>,
+  f: Pick<
+    Finding,
+    'phase' | 'decision' | 'captain_pending' | 'retry_at' | 'strategy'
+  >,
   vi: boolean
 ) {
+  if (f.strategy === 'preflight' || f.strategy === 'preflight_blocked')
+    return setupLabel(f.strategy, vi);
   if (f.retry_at) return recoveryLabel('waiting_external', vi);
   if (f.captain_pending)
     return vi ? 'Chờ Thuyền trưởng phân tích' : 'Awaiting Captain analysis';
@@ -644,7 +661,9 @@ export function RemediationActivity({
                       {f.goal.split('\n')[0]}
                     </span>
                   )}
-                  {(f.captain_pending || f.phase === 'reviewing') &&
+                  {(f.captain_pending ||
+                    f.phase === 'reviewing' ||
+                    f.grant_once) &&
                     state.captain_loop === false && (
                       <p className="mt-1 text-2xs text-warning">
                         {t(
@@ -653,7 +672,7 @@ export function RemediationActivity({
                         )}
                       </p>
                     )}
-                  {f.captain_pending && (
+                  {(f.captain_pending || f.grant_once) && (
                     <>
                       <p className="mt-1 line-clamp-3 text-2xs text-low">
                         {f.evidence}

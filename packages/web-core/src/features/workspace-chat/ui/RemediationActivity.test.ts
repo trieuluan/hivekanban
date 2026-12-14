@@ -164,6 +164,13 @@ describe('RemediationActivity formatters', () => {
 });
 
 describe('activeTurnLabel', () => {
+  it('distinguishes reserved setup from an execution', () => {
+    const grant = { decision: 'resume: test', strategy: 'preflight' };
+    expect(activeTurnLabel(grant, true)).toContain('Đã giữ lượt');
+    expect(
+      activeTurnLabel({ ...grant, strategy: 'preflight_blocked' }, false)
+    ).toContain('Awaiting setup changes');
+  });
   it('distinguishes design, ordinary work, review and idle findings', () => {
     const design = { decision: 'design: Read only' };
     expect(activeTurnLabel({ ...design, phase: 'running' }, true)).toBe(

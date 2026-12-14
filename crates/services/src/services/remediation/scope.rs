@@ -1,6 +1,110 @@
 //! Only a reviewed, completed reservation can release another local turn.
 use super::*;
 
+fn normalize(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn expansion(f: &Finding, r: &Report, changed: bool) -> Result<String> {
+    Ok(if changed {
+        let options = sanitize_brief(
+            r.brief
+                .clone()
+                .context("Explain the new permission or boundary in the brief")?,
+        )?;
+        let original = normalize(f.decision.trim_start_matches("resume:"));
+        if ((f.recovery || f.local_remaining.is_none())
+            && !options
+                .options
+                .iter()
+                .any(|o| o.action == "resume" && !o.scope.trim().is_empty()))
+            || options
+                .options
+                .iter()
+                .any(|o| o.action == "resume" && normalize(&o.scope) == original)
+        {
+            String::new()
+        } else {
+            serde_json::to_string(&options)?
+        }
+    } else {
+        String::new()
+    })
+}
+
+// Setup reports never reserve a process. Only an existing, unspent grant
+// can advance to dispatch. A change of scope cancels that grant.
+pub(super) async fn preflight(
+    pool: &SqlitePool,
+    session: &Session,
+    issue: Uuid,
+    f: &Finding,
+    r: &Report,
+) -> Result<Value> {
+    ensure!(
+        f.kind == "EXTERNAL_LIMIT"
+            && r.kind == "EXTERNAL_LIMIT"
+            && f.decision.starts_with("resume:")
+            && f.local_remaining.is_none()
+            && !f.paused
+            && f.phase.is_none()
+            && f.grant_session == Some(session.id)
+            && r.review_version == Some(f.version),
+        "Read context_status and report EXTERNAL_LIMIT with the reserved session and review_version"
+    );
+    let evidence = validate_report(r)?;
+    let changed = normalize(&evidence) != normalize(&f.evidence);
+    let waiting = match r.milestone.as_deref() {
+        Some("environment_ready") if r.brief.is_none() => {
+            recovery::proof(r)?;
+            ensure!(
+                changed && r.proof.as_ref().is_some_and(|p| p.result == "pass"),
+                "Provide new setup evidence and passing local check proof"
+            );
+            false
+        }
+        Some("scope_expansion") => false,
+        Some("waiting_external") if r.brief.is_none() && r.proof.is_none() => true,
+        _ => anyhow::bail!(
+            "Use environment_ready with passing proof, waiting_external without a brief, or scope_expansion for new authority"
+        ),
+    };
+    let asking = r.milestone.as_deref() == Some("scope_expansion");
+    let brief = expansion(f, r, asking && changed)?;
+    ensure!(
+        !asking || !brief.is_empty(),
+        "Keep the reserved grant for unchanged scope"
+    );
+    let blocked = waiting && f.checks >= 2;
+    let strategy = if blocked {
+        "preflight_blocked"
+    } else if waiting {
+        "preflight"
+    } else {
+        ""
+    };
+    let result=sqlx::query("UPDATE remediation_findings SET version=version+1,evidence=?,strategy=?,
+        retry_at=CASE WHEN ? THEN datetime('now',CASE checks WHEN 0 THEN '+15 minutes' ELSE '+1 hour' END) END,
+        checks=CASE WHEN ? THEN min(checks+1,2) ELSE 0 END,notice_count=?,notified_at=NULL,
+        brief=CASE WHEN ? THEN ? ELSE brief END,decision=CASE WHEN ? THEN '' ELSE decision END,
+        grant_once=CASE WHEN ? THEN 0 ELSE grant_once END, report_session=?
+        WHERE issue=? AND code=? AND version=? AND grant_session=? AND grant_once=1 AND paused=0
+        AND (?=0 OR (strategy='preflight' AND (retry_at IS NULL OR retry_at<=datetime('now'))))
+        AND NOT EXISTS(SELECT 1 FROM remediation_activity WHERE issue=?)")
+        .bind(evidence).bind(strategy).bind(waiting && !blocked).bind(waiting).bind(if blocked {2}else{0})
+        .bind(asking).bind(brief).bind(asking).bind(asking).bind(session.id)
+        .bind(issue).bind(&f.code).bind(f.version).bind(session.id).bind(waiting).bind(issue).execute(pool).await?;
+    if result.rows_affected() == 1 {
+        changed_card(issue);
+    } else {
+        ensure!(waiting, "Preflight changed. Read context_status again");
+    }
+    status(pool, session.workspace_id).await
+}
+
 pub(super) async fn review(
     pool: &SqlitePool,
     session: &Session,
@@ -38,37 +142,8 @@ pub(super) async fn review(
         !passed || r.milestone.is_none(),
         "PASS requires a verified result, not a milestone"
     );
-    let normalize = |text: &str| {
-        text.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
-    };
     let changed = normalize(evidence) != normalize(&f.evidence);
-    let brief = if requested && changed {
-        let options = sanitize_brief(
-            r.brief
-                .clone()
-                .context("Explain the new permission or boundary in the brief")?,
-        )?;
-        let original = normalize(f.decision.trim_start_matches("resume:"));
-        if ((f.recovery || f.local_remaining.is_none())
-            && !options
-                .options
-                .iter()
-                .any(|o| o.action == "resume" && !o.scope.trim().is_empty()))
-            || options
-                .options
-                .iter()
-                .any(|o| o.action == "resume" && normalize(&o.scope) == original)
-        {
-            String::new()
-        } else {
-            serde_json::to_string(&options)?
-        }
-    } else {
-        String::new()
-    };
+    let brief = expansion(f, r, requested && changed)?;
     let policy = Policy::read()?;
     let milestone = r.milestone.as_deref().unwrap_or("");
     let proof = recovery::proof(r)?;
@@ -82,8 +157,26 @@ pub(super) async fn review(
         WHERE r.issue=? AND r.code=? AND r.finding_version=? AND r.reserved_grant=1 AND r.review_session=? AND r.local_outcome IS NULL
         AND e.session_id=? AND (e.status='completed' OR (e.status='failed' AND f.recovery=1))")
         .bind(issue).bind(&f.code).bind(f.version).bind(session.id).bind(session.id).fetch_one(pool).await?;
-    ensure!(due, "Wait for the scheduled Captain review");
+    // A fresh status read during the delay may lead to another identical
+    // report. Acknowledge the existing schedule without spending a check.
+    if !due
+        && !changed
+        && r.kind == "EXTERNAL_LIMIT"
+        && milestone == "waiting_external"
+        && f.strategy == "waiting_external"
+        && r.proof.is_none()
+    {
+        return status(pool, session.workspace_id).await;
+    }
     let tested = r.proof.as_ref().is_some_and(|p| p.result == "pass");
+    let early_resolution = f.strategy == "waiting_external"
+        && f.local_remaining.is_none()
+        && changed
+        && (!brief.is_empty() || (passed && tested));
+    ensure!(
+        due || early_resolution,
+        "Only new acceptance proof or a changed permission boundary can resolve a wait early"
+    );
     ensure!(
         !passed || (completed && ((!f.recovery && f.retry_at.is_none()) || (tested && changed))),
         "Verified progress and passing test required"
@@ -353,6 +446,7 @@ mod tests {
                 .await
                 .unwrap();
             decide(&pool,id,serde_json::from_value(json!({"action":"resume","code":"missing-quote","note":"check local setup","remember":false,"version":1})).unwrap()).await.unwrap();
+            super::super::tests::ready(&pool, &s).await.unwrap();
             let exec = Uuid::new_v4();
             prepare(&pool, &s, exec, &action("CODEX"), false)
                 .await
@@ -382,6 +476,102 @@ mod tests {
         }
     }
 
+    async fn reserved() -> (SqlitePool, Session) {
+        let (pool, id) = fixture().await;
+        let s = Session::find_by_id(&pool, id).await.unwrap().unwrap();
+        report_for_session(&pool, &s, finding("EXTERNAL_LIMIT"))
+            .await
+            .unwrap();
+        decide(&pool,id,serde_json::from_value(json!({"action":"resume","code":"missing-quote","note":"one check","remember":false,"version":1})).unwrap()).await.unwrap();
+        (pool, s)
+    }
+    #[tokio::test]
+    async fn preflight_preserves_one_dispatch_and_accepts_new_proof_early() {
+        let (pool, s) = reserved().await;
+        let mut r = progress(2, "environment_ready");
+        r.kind = "EXTERNAL_LIMIT".into();
+        assert!(report_for_session(&pool, &s, r).await.is_err());
+        assert!(
+            prepare(&pool, &s, Uuid::new_v4(), &action("CODEX"), false)
+                .await
+                .is_err()
+        );
+        let mut wait = progress(2, "waiting_external");
+        wait.kind = "EXTERNAL_LIMIT".into();
+        let result = report_for_session(&pool, &s, wait).await.unwrap();
+        assert_eq!(result["runs"], 0);
+        assert_eq!(result["items"][0]["grant_once"], true);
+        assert!(result["items"][0]["retry_at"].is_string());
+        let mut stale = progress(2, "waiting_external");
+        stale.kind = "EXTERNAL_LIMIT".into();
+        assert!(report_for_session(&pool, &s, stale).await.is_err());
+        let state = super::super::tests::ready(&pool, &s).await.unwrap();
+        assert_eq!(state["runs"], 0);
+        assert!(state["items"][0]["retry_at"].is_null());
+        assert_eq!(state["items"][0]["strategy"], "");
+        let exec = Uuid::new_v4();
+        prepare(&pool, &s, exec, &action("CODEX"), false)
+            .await
+            .unwrap();
+        assert!(
+            prepare(&pool, &s, Uuid::new_v4(), &action("CODEX"), false)
+                .await
+                .is_err()
+        );
+        sqlx::query("INSERT INTO execution_processes(id,session_id,status,completed_at) VALUES(?,?,'completed',datetime('now'))").bind(exec).bind(s.id).execute(&pool).await.unwrap();
+        let mut wait = progress(5, "waiting_external");
+        wait.kind = "EXTERNAL_LIMIT".into();
+        report_for_session(&pool, &s, wait).await.unwrap();
+        assert!(super::super::tests::ready(&pool, &s).await.is_err());
+        let mut pass = finding("PASS");
+        pass.review_version = Some(6);
+        pass.proof = Some(Proof {
+            test: "verified result".into(),
+            result: "pass".into(),
+            approach: "inspect existing evidence".into(),
+            error_code: None,
+        });
+        let state = report_for_session(&pool, &s, pass).await.unwrap();
+        assert_eq!(state["runs"], 1);
+        assert_eq!(state["items"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn preflight_scope_change_releases_only_to_owner() {
+        let (pool, s) = reserved().await;
+        let mut r = progress(2, "scope_expansion");
+        r.kind = "EXTERNAL_LIMIT".into();
+        r.brief=Some(serde_json::from_value(json!({"locale":"en","title":"Setup access","options":[{"label":"Stop","action":"pause"},{"label":"Allow","action":"resume","scope":"Use shared service"}]})).unwrap());
+        let state = report_for_session(&pool, &s, r).await.unwrap();
+        assert_eq!(state["items"][0]["waiting"], true);
+        assert_eq!(state["items"][0]["grant_once"], false);
+        assert!(
+            prepare(&pool, &s, Uuid::new_v4(), &action("CODEX"), false)
+                .await
+                .is_err()
+        );
+    }
+    #[tokio::test]
+    async fn preflight_stops_polling_without_spending_or_overriding_pause() {
+        let (pool, s) = reserved().await;
+        for v in 2..5 {
+            let mut wait = progress(v, "waiting_external");
+            wait.kind = "EXTERNAL_LIMIT".into();
+            report_for_session(&pool, &s, wait).await.unwrap();
+            sqlx::query("UPDATE remediation_findings SET retry_at=datetime('now','-1 second') WHERE retry_at IS NOT NULL").execute(&pool).await.unwrap();
+        }
+        let state = status(&pool, s.workspace_id).await.unwrap();
+        assert_eq!(state["items"][0]["strategy"], "preflight_blocked");
+        assert_eq!(state["items"][0]["grant_once"], true);
+        assert_eq!(state["runs"], 0);
+        decide(&pool,s.id,serde_json::from_value(json!({"action":"pause","code":"missing-quote","note":"stop","remember":false,"version":5})).unwrap()).await.unwrap();
+        assert!(super::super::tests::ready(&pool, &s).await.is_err());
+        assert!(
+            prepare(&pool, &s, Uuid::new_v4(), &action("CODEX"), false)
+                .await
+                .is_err()
+        );
+    }
     #[tokio::test]
     async fn temporary_external_limit_defers_even_a_single_grant_without_replay() {
         let (pool, id) = fixture().await;
@@ -390,6 +580,7 @@ mod tests {
             .await
             .unwrap();
         decide(&pool,id,serde_json::from_value(json!({"action":"resume","code":"missing-quote","note":"one check","remember":false,"version":1})).unwrap()).await.unwrap();
+        super::super::tests::ready(&pool, &s).await.unwrap();
         let exec = Uuid::new_v4();
         prepare(&pool, &s, exec, &action("CODEX"), false)
             .await
@@ -399,9 +590,22 @@ mod tests {
             let v = open(&pool, id).await.unwrap()[0].version;
             let mut r = progress(v, "waiting_external");
             r.kind = "EXTERNAL_LIMIT".into();
+            if i == 0 {
+                let mut stale = finding("EXTERNAL_LIMIT");
+                stale.review_version = Some(v - 1);
+                assert!(report_for_session(&pool, &s, stale).await.is_err());
+                r.milestone = None;
+            }
             let state = report_for_session(&pool, &s, r).await.unwrap();
             assert_eq!(state["items"][0]["local_stopped"], i == 2);
             assert_eq!(state["items"][0]["waiting"], false);
+            if i == 0 {
+                let mut duplicate = progress(v, "waiting_external");
+                duplicate.kind = "EXTERNAL_LIMIT".into();
+                duplicate.review_version = Some(v + 1);
+                let again = report_for_session(&pool, &s, duplicate).await.unwrap();
+                assert_eq!(again["items"][0], state["items"][0]);
+            }
             assert!(
                 prepare(&pool, &s, Uuid::new_v4(), &action("CODEX"), false)
                     .await
