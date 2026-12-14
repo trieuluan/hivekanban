@@ -256,10 +256,9 @@ async fn forward_request(
         }
         extractor.finish();
         let u = &extractor.snapshot;
-        if let Err(err)=sqlx::query("INSERT INTO remediation_usage(execution,input,output,cost,source)
-         SELECT ?,?,?,?,'proxy' WHERE EXISTS(SELECT 1 FROM remediation_runs WHERE execution=?)
-         ON CONFLICT(execution) DO UPDATE SET input=input+excluded.input,output=output+excluded.output,cost=cost+excluded.cost")
-            .bind(execution_id).bind(u.has_usage.then_some(i64::from(u.input_tokens))).bind(u.has_usage.then_some(i64::from(u.output_tokens))).bind(u.cost_usd).bind(execution_id).execute(&pool).await{
+        if let Err(err) =
+            services::services::remediation::usage::proxy(&pool, execution_id, u).await
+        {
             tracing::warn!(%err,"Remediation usage unavailable");
         }
         inspector.record_response_usage(session_id, extractor.snapshot);

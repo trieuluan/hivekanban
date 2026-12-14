@@ -121,3 +121,20 @@ describe('CaptainDecisions inbox helpers', () => {
     expect(decisionIntent(enMulti)).toEqual({ card: 'BOTT-128', index: 2 });
   });
 });
+
+it('does not count scheduled or parked reviews as running', () => {
+  const scheduled = makeRow('BOTT-128', {
+    phase: 'reviewing',
+    retry_at: '2026-12-14 07:42:18',
+  });
+  const parked = makeRow('BOTT-129', {
+    phase: 'reviewing',
+    strategy: 'investigation_blocked',
+    local_stopped: true,
+  });
+  expect(summarizePassiveInbox([scheduled, parked], false, true)).toEqual({
+    activeCount: 0,
+    pausedCount: 1,
+    label: '1 đã hẹn kiểm tra · 1 tạm dừng',
+  });
+});

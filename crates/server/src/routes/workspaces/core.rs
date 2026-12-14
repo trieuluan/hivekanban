@@ -136,6 +136,14 @@ pub async fn delete_workspace(
     Ok((StatusCode::ACCEPTED, ResponseJson(ApiResponse::success(()))))
 }
 
+async fn check_cleanup_usage(workspace: &Workspace) -> Result<(), ApiError> {
+    if let Some(path) = workspace.container_ref.as_deref() {
+        utils::worktree_guard::check(std::path::Path::new(path))
+            .await
+            .map_err(|error| ApiError::Conflict(error.to_string()))?;
+    }
+    Ok(())
+}
 pub(crate) async fn delete_workspace_and_cleanup(
     deployment: &DeploymentImpl,
     workspace: Workspace,
@@ -154,6 +162,7 @@ pub(crate) async fn delete_workspace_and_cleanup(
         ));
     }
 
+    check_cleanup_usage(&workspace).await?;
     let dev_servers =
         ExecutionProcess::find_running_dev_servers_by_workspace(pool, workspace_id).await?;
 
@@ -220,6 +229,7 @@ pub async fn cleanup_finished_workspaces(
                 row.workspace.id,
             )
             .await?
+                || check_cleanup_usage(&row.workspace).await.is_err()
             {
                 skipped_running_count += 1;
             } else {

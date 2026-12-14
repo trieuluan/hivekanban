@@ -188,6 +188,11 @@ impl ManagedWorkspace {
     }
 
     pub async fn prepare_deletion_context(&self) -> Result<WorkspaceDeletionContext, sqlx::Error> {
+        if let Some(path) = self.workspace.container_ref.as_deref() {
+            utils::worktree_guard::check(Path::new(path))
+                .await
+                .map_err(sqlx::Error::Io)?;
+        }
         let repositories =
             WorkspaceRepo::find_repos_for_workspace(&self.db.pool, self.workspace.id).await?;
         let session_ids = Session::find_by_workspace_id(&self.db.pool, self.workspace.id)
@@ -272,6 +277,7 @@ impl WorkspaceManager {
                         workspace_dir.display(),
                         e
                     );
+                    return;
                 } else {
                     info!(
                         "Background cleanup completed for workspace {}",
@@ -519,6 +525,7 @@ impl WorkspaceManager {
         workspace_dir: &Path,
         repos: &[Repo],
     ) -> Result<(), WorkspaceError> {
+        utils::worktree_guard::check(workspace_dir).await?;
         info!("Cleaning up workspace at {}", workspace_dir.display());
 
         let mut cleanup_data: Vec<WorktreeCleanup> = Vec::new();
@@ -555,14 +562,9 @@ impl WorkspaceManager {
         }
 
         // Remove the workspace directory itself
-        if workspace_dir.exists()
-            && let Err(e) = tokio::fs::remove_dir_all(workspace_dir).await
-        {
-            debug!(
-                "Could not remove workspace directory {}: {}",
-                workspace_dir.display(),
-                e
-            );
+        if workspace_dir.try_exists()? {
+            utils::worktree_guard::check(workspace_dir).await?;
+            tokio::fs::remove_dir_all(workspace_dir).await?;
         }
 
         Ok(())
@@ -620,7 +622,7 @@ impl WorkspaceManager {
         WorktreeManager::move_worktree(&repo.path, &temp_path, &expected_worktree_path).await?;
 
         if temp_path.exists() {
-            let _ = tokio::fs::remove_dir_all(&temp_path).await;
+            tokio::fs::remove_dir(&temp_path).await?;
         }
 
         info!(
@@ -768,46 +770,30 @@ impl WorkspaceManager {
     }
 
     async fn cleanup_workspace_without_repos(workspace_dir: &Path) -> Result<(), WorkspaceError> {
+        utils::worktree_guard::check(workspace_dir).await?;
         info!(
             "Cleaning up orphaned workspace at {}",
             workspace_dir.display()
         );
 
-        let entries = match std::fs::read_dir(workspace_dir) {
-            Ok(entries) => entries,
-            Err(e) => {
-                debug!(
-                    "Cannot read workspace directory {}, attempting direct removal: {}",
-                    workspace_dir.display(),
-                    e
-                );
-                return tokio::fs::remove_dir_all(workspace_dir)
-                    .await
-                    .map_err(WorkspaceError::Io);
-            }
-        };
-
-        for entry in entries.filter_map(|e| e.ok()) {
+        if !workspace_dir.try_exists()? {
+            return Ok(());
+        }
+        for entry in std::fs::read_dir(workspace_dir)? {
+            let entry = entry?;
             let path = entry.path();
             if is_symlink_path(&path).await {
                 let _ = remove_symlink_only(&path).await;
                 continue;
             }
-            if path.is_dir()
-                && let Err(e) = WorktreeManager::cleanup_suspected_worktree(&path).await
-            {
-                warn!("Failed to cleanup suspected worktree: {}", e);
+            if path.is_dir() {
+                WorktreeManager::cleanup_suspected_worktree(&path).await?;
             }
         }
 
-        if workspace_dir.exists()
-            && let Err(e) = tokio::fs::remove_dir_all(workspace_dir).await
-        {
-            debug!(
-                "Could not remove workspace directory {}: {}",
-                workspace_dir.display(),
-                e
-            );
+        if workspace_dir.try_exists()? {
+            utils::worktree_guard::check(workspace_dir).await?;
+            tokio::fs::remove_dir_all(workspace_dir).await?;
         }
 
         Ok(())
@@ -931,6 +917,28 @@ mod tests {
         assert_eq!(c, vec!["feature", "master", "main"]);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleanup_preserves_parent_and_children_while_in_use() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let child = root.join("repo");
+        std::fs::create_dir_all(&child).unwrap();
+        let path = child.join("open");
+        let file = std::fs::File::create(&path).unwrap();
+        assert!(
+            WorkspaceManager::cleanup_workspace(&root, &[])
+                .await
+                .is_err()
+        );
+        assert!(
+            WorkspaceManager::cleanup_workspace_without_repos(&root)
+                .await
+                .is_err()
+        );
+        assert!(path.is_file());
+        drop(file);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[tokio::test]
     async fn direct_folder_workspace_links_without_copying_and_cleans_up_safely() {
         use db::models::repo::DIRECT_FOLDER_TARGET_BRANCH;

@@ -102,6 +102,9 @@ pub async fn replace(pool: &SqlitePool, session: &Session, input: Proposal) -> R
             && brief.options.iter().any(|o| o.action == "pause"),
         "Supply 2–3 localized options including pause"
     );
+    if resolution::interrupts(&brief) {
+        resolution::guard(&f, "restart service").await?;
+    }
     let body = serde_json::to_string(&brief)?;
     if f.brief == body {
         return Ok(json!({"version":f.version,"updated":false}));
@@ -212,7 +215,7 @@ pub async fn remind(pool: &SqlitePool, session: &Session, input: Reminder) -> Re
     let changed = sqlx::query(
         "UPDATE remediation_findings SET notice_count=0,notified_at=NULL
       WHERE issue=? AND code=? AND version=? AND grant_session=? AND grant_once=1
-      AND paused=0 AND notice_count>=2 AND kind!='PASS'
+      AND paused=0 AND notice_count>=2 AND kind!='PASS' AND strategy!='preflight_blocked'
       AND NOT EXISTS(SELECT 1 FROM remediation_activity WHERE issue=?)",
     )
     .bind(issue)

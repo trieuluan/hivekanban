@@ -67,6 +67,46 @@ fn inspect(source: &Path, root: &Path, name: &str) -> Option<Value> {
     )
 }
 
+// Read Git metadata only. A checkout directory name or a matching SHA alone
+// cannot establish that this worktree belongs to the registered repository.
+async fn identity(dir: &Path) -> Result<(std::path::PathBuf, String)> {
+    let info = crate::services::verification::git(
+        dir,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+            "HEAD",
+        ],
+    )
+    .await?;
+    let mut lines = info.lines();
+    let root = Path::new(lines.next().context("Missing Git root")?);
+    let common = Path::new(lines.next().context("Missing Git common directory")?);
+    let head = lines.next().context("Missing revision")?;
+    ensure!(
+        lines.next().is_none()
+            && root.is_absolute()
+            && common.is_absolute()
+            && root.canonicalize()? == dir.canonicalize()?
+            && matches!(head.len(), 40 | 64)
+            && head.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Unexpected Git metadata"
+    );
+    Ok((common.canonicalize()?, head.to_owned()))
+}
+
+pub(super) async fn linked_heads(source: &Path, checkout: &Path) -> Result<(String, String)> {
+    let ((parent, head), (linked, revision)) =
+        tokio::try_join!(identity(source), identity(checkout))?;
+    ensure!(
+        parent == linked && source.canonicalize()? != checkout.canonicalize()?,
+        "Checkout belongs to another repository"
+    );
+    Ok((head, revision))
+}
+
 pub(crate) async fn hints(pool: &SqlitePool, ws: Uuid) -> Vec<Value> {
     let Ok(Some(workspace)) = Workspace::find_by_id(pool, ws).await else {
         return vec![];
@@ -78,7 +118,7 @@ pub(crate) async fn hints(pool: &SqlitePool, ws: Uuid) -> Vec<Value> {
         return vec![];
     };
     repos.sort_by_key(|r| r.id);
-    tokio::task::spawn_blocking(move || {
+    let mut hints: Vec<Value> = tokio::task::spawn_blocking(move || {
         repos
             .iter()
             .take(12)
@@ -87,7 +127,18 @@ pub(crate) async fn hints(pool: &SqlitePool, ws: Uuid) -> Vec<Value> {
             .collect()
     })
     .await
-    .unwrap_or_default()
+    .unwrap_or_default();
+    // Bound additional work even on multi-repository cards. Hints never grant permission.
+    let _=tokio::time::timeout(std::time::Duration::from_secs(2),async{
+        for hint in &mut hints{
+            let (Some(source),Some(checkout))=(hint["repository"].as_str(),hint["checkout"].as_str()) else{continue};
+            hint["git"]=match linked_heads(Path::new(source),Path::new(checkout)).await {
+                Ok((repo,worktree))=>json!({"linked":true,"repository_head":repo,"checkout_head":worktree,"same_head":repo==worktree}),
+                Err(_)=>json!({"linked":null})
+            };
+        }
+    }).await;
+    hints
 }
 
 #[cfg(test)]

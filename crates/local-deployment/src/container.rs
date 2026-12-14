@@ -919,41 +919,24 @@ impl LocalContainerService {
         }
     }
 
-    async fn cleanup_workspace(&self, workspace: &Workspace) {
+    async fn cleanup_workspace(&self, workspace: &Workspace) -> Result<(), ContainerError> {
+        let Some(container_ref) = &workspace.container_ref else {
+            return Ok(());
+        };
+        if workspace.kind.is_some_and(|k| k.is_no_worktree()) {
+            return Ok(());
+        }
+        let workspace_dir = PathBuf::from(container_ref);
+        utils::worktree_guard::check(&workspace_dir).await?;
+        let repositories =
+            WorkspaceRepo::find_repos_for_workspace(&self.db.pool, workspace.id).await?;
         self.force_clean_workspace_nested_worktrees_inner(workspace.id)
             .await;
-        let Some(container_ref) = &workspace.container_ref else {
-            return;
-        };
-        let workspace_dir = PathBuf::from(container_ref);
-
-        let repositories = WorkspaceRepo::find_repos_for_workspace(&self.db.pool, workspace.id)
+        WorkspaceManager::cleanup_workspace(&workspace_dir, &repositories)
             .await
-            .unwrap_or_default();
-
-        if repositories.is_empty() {
-            tracing::warn!(
-                "No repositories found for workspace {}, cleaning up workspace directory only",
-                workspace.id
-            );
-            if workspace_dir.exists()
-                && let Err(e) = tokio::fs::remove_dir_all(&workspace_dir).await
-            {
-                tracing::warn!("Failed to remove workspace directory: {}", e);
-            }
-        } else {
-            WorkspaceManager::cleanup_workspace(&workspace_dir, &repositories)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(
-                        "Failed to clean up workspace for workspace {}: {}",
-                        workspace.id,
-                        e
-                    );
-                });
-        }
-
-        let _ = Workspace::mark_worktree_deleted(&self.db.pool, workspace.id).await;
+            .map_err(Self::map_workspace_manager_error)?;
+        Workspace::mark_worktree_deleted(&self.db.pool, workspace.id).await?;
+        Ok(())
     }
 
     async fn cleanup_expired_workspaces(&self) -> Result<(), DeploymentError> {
@@ -974,7 +957,9 @@ impl LocalContainerService {
             expired_workspaces.len()
         );
         for workspace in &expired_workspaces {
-            self.cleanup_workspace(workspace).await;
+            if let Err(error) = self.cleanup_workspace(workspace).await {
+                tracing::warn!(%error,id=%workspace.id,"Workspace retained");
+            }
         }
         Ok(())
     }
@@ -1005,6 +990,7 @@ impl LocalContainerService {
                                 workspace_id,
                                 e
                             );
+                            continue;
                         }
                         WorkspaceManager::spawn_workspace_deletion_cleanup(ctx, true);
                         tracing::info!("Reaped leftover ephemeral workspace {}", workspace_id);
@@ -1320,6 +1306,17 @@ impl LocalContainerService {
             if !maintenance
                 && ctx.execution_process.run_reason == ExecutionProcessRunReason::CodingAgent
             {
+                let store = self.msg_stores.read().await.get(&exec_id).cloned();
+                let total = store.and_then(|store| {
+                    services::services::remediation::usage::cli_total(&store.get_history())
+                });
+                if let Some(m) = total
+                    && let Err(e) =
+                        services::services::remediation::usage::record_cli(&db.pool, exec_id, m)
+                            .await
+                {
+                    tracing::warn!(%e,"CLI usage unavailable");
+                }
                 services::services::remediation::execution_finished(&db.pool, exec_id).await;
                 let usage = self.msg_stores.try_read().ok().and_then(|stores| {
                     stores.get(&exec_id).and_then(|store| {
@@ -3627,7 +3624,7 @@ impl ContainerService for LocalContainerService {
 
     async fn delete(&self, workspace: &Workspace) -> Result<(), ContainerError> {
         self.try_stop(workspace, true).await;
-        self.cleanup_workspace(workspace).await;
+        self.cleanup_workspace(workspace).await?;
         Ok(())
     }
 

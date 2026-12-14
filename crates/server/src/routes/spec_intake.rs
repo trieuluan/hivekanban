@@ -285,6 +285,7 @@ async fn cleanup_ephemeral_workspace(deployment: &DeploymentImpl, workspace_id: 
                             workspace_id,
                             e
                         );
+                        return;
                     }
                     WorkspaceManager::spawn_workspace_deletion_cleanup(ctx, true);
                 }

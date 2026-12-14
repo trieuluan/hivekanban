@@ -5,9 +5,8 @@
 //!
 //! Ticks are event-driven: the loop polls a cheap fingerprint of what the
 //! captain watches (its cards, the agent runs on those cards, agents waiting
-//! for approval or an answer) and wakes the captain when it changes. While
-//! cards are in visible non-terminal columns a slow heartbeat also wakes it,
-//! as a safety net. An idle board costs nothing.
+//! for approval or an answer). Deadlines and changed evidence wake the Captain.
+//! An unchanged board costs no model calls.
 //!
 //! There is at most one loop per captain workspace (the global captain and
 //! one per project, ADR-032). Loops live in memory: a backend restart stops
@@ -51,8 +50,7 @@ pub fn startup_message(body: &str) -> String {
     format!("{TICK_MARKER}\n{STARTUP_MARKER}\n{body}")
 }
 
-/// Safety-net tick while cards are in visible non-terminal columns and
-/// nothing else woke the captain.
+/// Legacy display interval for clients that show the loop cadence.
 pub const HEARTBEAT: Duration = Duration::from_secs(30 * 60);
 /// Wait this long after the previous tick finished, so a burst of changes
 /// (and the captain's own moves) wakes it once.
@@ -230,16 +228,13 @@ async fn run(
     let mut failures = 0u32;
     // Fingerprint at the last tick. The spawn's first prompt was a tick, so
     // start from the current state rather than ticking again right away.
-    let mut last_board: Option<u64> = {
+    let mut last_board: Option<BoardState> = {
         let pool = &deployment.db().pool;
         let project = Workspace::captain_project_id(pool, info.workspace_id)
             .await
             .ok()
             .flatten();
-        watch_state(&deployment, project)
-            .await
-            .ok()
-            .map(|state| state.signature)
+        watch_state(&deployment, project).await.ok()
     };
     let reason = loop {
         tokio::select! {
@@ -291,7 +286,7 @@ async fn step(
     executor_config: &ExecutorConfig,
     tick_prompt: &str,
     failures: &mut u32,
-    last_board: &mut Option<u64>,
+    last_board: &mut Option<BoardState>,
 ) -> anyhow::Result<Step> {
     let pool = &deployment.db().pool;
     let Some(workspace) = Workspace::find_by_id(pool, info.workspace_id).await? else {
@@ -331,12 +326,20 @@ async fn step(
     if grants.is_empty() && since < chrono::Duration::from_std(DEBOUNCE)? {
         return Ok(Step::Wait);
     }
-    // Wake on a change, or on the heartbeat while there is work in flight.
+    // Do not spend a turn on an unchanged board. Scheduled reviews arrive via grants.
     // Owner messages don't wait for ticks; they run at once.
     let board = watch_state(deployment, project_id).await?;
-    let changed = *last_board != Some(board.signature);
-    let heartbeat = board.active && since >= chrono::Duration::from_std(HEARTBEAT)?;
-    if !changed && !heartbeat && grants.is_empty() {
+    let changed = last_board.as_ref().map(|b| b.signature) != Some(board.signature);
+    if !changed && grants.is_empty() {
+        return Ok(Step::Wait);
+    }
+    let budget = services::services::captain_policy::Policy::current()
+        .remediation
+        .captain_tokens;
+    if budget > 0
+        && services::services::remediation::usage::recent(pool, workspace.id, "captain").await?
+            >= budget as i64
+    {
         return Ok(Step::Wait);
     }
 
@@ -353,35 +356,72 @@ async fn step(
         return Ok(Step::Stop("captain session missing"));
     };
     clear_owner_chat_prompt(session.id);
-    if let Err(e) = run_follow_up(
+    let mut targets = std::collections::BTreeSet::new();
+    if let Some(previous) = last_board.as_ref() {
+        targets.extend(board.delta(previous));
+    }
+    targets.extend(grants.iter().map(|g| g.issue));
+    let mut message = grants::prompt(tick_prompt, &grants);
+    if !targets.is_empty() && targets.len() <= 8 {
+        message.push_str(&format!("\nFocus on changed or due issues {targets:?}. Skip unrelated history and unchanged checks."));
+    }
+    let tick = run_follow_up(
         deployment,
         session,
         workspace,
-        tick_message(&grants::prompt(tick_prompt, &grants)),
+        tick_message(&message),
         executor_config.clone(),
         None,
         None,
         None,
     )
-    .await
-    {
-        tracing::warn!("captain loop could not start a tick: {e:?}");
+    .await;
+    let Ok(result) = tick else {
+        tracing::warn!("captain loop could not start a tick");
         *failures += 1;
         return Ok(Step::Failed);
+    };
+    let Some(turn) = result.0.into_data() else {
+        return Ok(Step::Failed);
+    };
+    if turn.queued || turn.delivered_to_live_session {
+        return Ok(Step::Wait);
     }
+    let issue = if targets.len() == 1 && last_board.is_some() {
+        targets.first().copied()
+    } else {
+        None
+    };
+    if let Err(error)=sqlx::query("INSERT OR IGNORE INTO captain_turns(execution,issue) VALUES(?,(SELECT id FROM issues WHERE id=?))")
+        .bind(turn.execution_process.id)
+        .bind(issue)
+        .execute(pool)
+        .await {tracing::warn!(%error,"Captain attribution unavailable");}
     if !previous_failed {
         *failures = 0;
     }
-    *last_board = Some(board.signature);
+    *last_board = Some(board);
     grants::sent(pool, &grants).await?;
     Ok(Step::Ticked)
 }
 
 struct BoardState {
     /// A card the captain must act on: visible and not yet terminal.
+    #[cfg(test)]
     active: bool,
+    cards: HashMap<Uuid, u64>,
     /// Changes when any card is added, removed, moved or edited.
     signature: u64,
+}
+impl BoardState {
+    fn delta(&self, old: &Self) -> std::collections::BTreeSet<Uuid> {
+        self.cards
+            .keys()
+            .chain(old.cards.keys())
+            .filter(|id| self.cards.get(id) != old.cards.get(id))
+            .copied()
+            .collect()
+    }
 }
 
 /// What the captain watches, in its scope (its project, or every project
@@ -412,10 +452,10 @@ async fn watch_state(
             .await?
         }
     };
-    let runs: Vec<(Uuid, String, Option<String>)> = match project_id {
+    let runs: Vec<(Uuid, Uuid, String, Option<String>)> = match project_id {
         Some(project_id) => {
             sqlx::query_as(
-                "SELECT ep.id,
+                "SELECT iw.issue_id,ep.id,
                         CASE
                             WHEN ep.status = 'completed'
                                  AND ep.id = (
@@ -466,7 +506,7 @@ async fn watch_state(
         }
         None => {
             sqlx::query_as(
-                "SELECT ep.id,
+                "SELECT iw.issue_id,ep.id,
                         CASE
                             WHEN ep.status = 'completed'
                                  AND ep.id = (
@@ -514,6 +554,14 @@ async fn watch_state(
             .await?
         }
     };
+    let mut owners = HashMap::new();
+    let runs: Vec<_> = runs
+        .into_iter()
+        .map(|(issue, id, status, time)| {
+            owners.entry(id).or_insert_with(Vec::new).push(issue);
+            (id, status, time)
+        })
+        .collect();
     let running: Vec<Uuid> = runs
         .iter()
         .filter(|(_, status, _)| status == "running")
@@ -525,7 +573,30 @@ async fn watch_state(
         .into_iter()
         .collect();
     waiting.sort();
-    Ok(summarize(rows, runs, waiting))
+    use std::hash::{Hash, Hasher};
+    let mut cards = HashMap::new();
+    for row in &rows {
+        row.hash(
+            cards
+                .entry(row.0)
+                .or_insert_with(std::collections::hash_map::DefaultHasher::new),
+        );
+    }
+    let mut runs = runs;
+    runs.sort();
+    for run in &runs {
+        if run.1 == "running" && waiting.binary_search(&run.0).is_err() {
+            continue;
+        }
+        for id in &owners[&run.0] {
+            if let Some(h) = cards.get_mut(id) {
+                run.hash(h);
+            }
+        }
+    }
+    let mut board = summarize(rows, runs, waiting);
+    board.cards = cards.into_iter().map(|(id, h)| (id, h.finish())).collect();
+    Ok(board)
 }
 
 fn summarize(
@@ -536,14 +607,19 @@ fn summarize(
     use std::hash::{Hash, Hasher};
     rows.sort();
     runs.sort();
+    #[cfg(test)]
     let active = rows
         .iter()
         .any(|(_, hidden, is_terminal, _)| !hidden && !is_terminal);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     rows.hash(&mut hasher);
+    // A launch by Captain is not a new task. Completion and pending approvals are.
+    runs.retain(|(_, status, _)| status != "running");
     runs.hash(&mut hasher);
     waiting.hash(&mut hasher);
     BoardState {
+        cards: HashMap::new(),
+        #[cfg(test)]
         active,
         signature: hasher.finish(),
     }
@@ -566,6 +642,18 @@ mod tests {
 
     fn row(hidden: bool, is_terminal: bool, updated: &str) -> (Uuid, bool, bool, String) {
         (Uuid::from_u128(1), hidden, is_terminal, updated.to_string())
+    }
+
+    #[test]
+    fn delta_excludes_unchanged_and_includes_removed_cards() {
+        let mut old = summarize_board(vec![]);
+        let mut new = summarize_board(vec![]);
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let c = Uuid::from_u128(3);
+        old.cards.extend([(a, 1), (b, 2), (c, 3)]);
+        new.cards.extend([(a, 1), (c, 4)]);
+        assert_eq!(new.delta(&old), [b, c].into_iter().collect());
     }
 
     #[test]
@@ -607,6 +695,7 @@ mod tests {
         let done = summarize(vec![], vec![run("completed", Some("t9"))], vec![]).signature;
         let waiting =
             summarize(vec![], vec![run("running", None)], vec![Uuid::from_u128(7)]).signature;
+        assert_eq!(running, summarize(vec![], vec![], vec![]).signature);
         assert_ne!(running, done);
         assert_ne!(running, waiting);
     }

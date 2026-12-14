@@ -269,6 +269,7 @@ impl WorktreeManager {
         git_repo_path: &Path,
         worktree_path: &Path,
     ) -> Result<(), WorktreeError> {
+        utils::worktree_guard::check(worktree_path).await?;
         let git_repo_path_owned = git_repo_path.to_path_buf();
         let worktree_path_owned = worktree_path.to_path_buf();
 
@@ -333,6 +334,7 @@ impl WorktreeManager {
                         e
                     );
                     // Force cleanup metadata and try one more time
+                    utils::worktree_guard::check_sync(&worktree_path)?;
                     Self::force_cleanup_worktree_metadata(&git_repo_path, &worktree_path)?;
                     // Clean up physical directory if it exists
                     // Needed if previous attempt failed after directory creation
@@ -392,9 +394,7 @@ impl WorktreeManager {
         for cleanup_data in data {
             tracing::debug!("Cleaning up worktree: {:?}", cleanup_data.worktree_path);
 
-            if let Err(e) = Self::cleanup_worktree(cleanup_data).await {
-                tracing::error!("Failed to cleanup worktree: {}", e);
-            }
+            Self::cleanup_worktree(cleanup_data).await?;
         }
         Ok(())
     }
@@ -471,6 +471,7 @@ impl WorktreeManager {
 
     /// Simple worktree cleanup when we can't determine the main repo
     async fn simple_worktree_cleanup(worktree_path: &Path) -> Result<(), WorktreeError> {
+        utils::worktree_guard::check(worktree_path).await?;
         let worktree_path_owned = worktree_path.to_path_buf();
 
         tokio::task::spawn_blocking(move || -> Result<(), WorktreeError> {
@@ -493,6 +494,7 @@ impl WorktreeManager {
         old_path: &Path,
         new_path: &Path,
     ) -> Result<(), WorktreeError> {
+        utils::worktree_guard::check(old_path).await?;
         let repo_path = repo_path.to_path_buf();
         let old_path = old_path.to_path_buf();
         let new_path = new_path.to_path_buf();

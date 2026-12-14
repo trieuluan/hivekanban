@@ -31,6 +31,7 @@ pub(super) async fn tree(pool: &SqlitePool, s: &Session) -> Result<String> {
                 && dir != repo.path.canonicalize()?,
             "Not an isolated checkout"
         );
+        environment::linked_heads(&repo.path, &dir).await?;
         hash.update(repo.id.as_bytes());
         hash.update(fingerprint(&dir).await?);
     }
@@ -113,6 +114,13 @@ pub(super) fn proof(r: &Report) -> Result<Option<String>> {
         !sanitize_text(&p.test, 180)?.is_empty() || p.result == "not_run",
         "Missing test identifier"
     );
+    if let Some(checks) = &p.checks {
+        ensure!(
+            r.kind == "EXTERNAL_LIMIT" && r.milestone.as_deref() == Some("environment_ready"),
+            "Setup observations belong only to preflight"
+        );
+        super::scope::validate_checks(checks)?;
+    }
     if let Some(e) = &p.error_code {
         sanitize_text(e, 100)?;
     }
@@ -302,6 +310,27 @@ mod tests {
         )
         .await
         .unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let linked = other.path().join("actual-worktree");
+        git(
+            dir,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                linked.to_str().unwrap(),
+                "HEAD",
+            ],
+        )
+        .await
+        .unwrap();
+        let (source, head) = environment::linked_heads(dir, &linked).await.unwrap();
+        assert_eq!(source, head);
+        let clone = other.path().join("other-repo");
+        git(dir, &["clone", "--local", ".", clone.to_str().unwrap()])
+            .await
+            .unwrap();
+        assert!(environment::linked_heads(&clone, &linked).await.is_err());
         let old = fingerprint(dir).await.unwrap();
         std::fs::write(dir.join("a"), "after").unwrap();
         let new = fingerprint(dir).await.unwrap();

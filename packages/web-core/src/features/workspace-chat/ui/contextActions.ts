@@ -58,13 +58,41 @@ export type Finding = {
   goal?: string;
   stalls?: number;
   strategy?: string;
+  resolution?: {
+    cause: string;
+    next_step: string;
+    wake_when: string;
+    service?: {
+      impact: string;
+      restore: string;
+      verify: string;
+      revision: string;
+    } | null;
+  };
+  setup_checks?: Record<string, string>;
+  tried_approaches?: string[];
+  checks_remaining?: number;
   retry_at?: string | null;
   fallback?: string[];
   clean_workspace?: boolean;
   decision_at?: string | null;
   brief?: DecisionBrief | null;
 };
+type UsageMeter = {
+  input: number | null;
+  output: number | null;
+  cache_read: number | null;
+  cache_write: number | null;
+  cost: number | null;
+  measured: number;
+  executions?: number;
+};
 export type RemediationStatus = {
+  crew_usage?: UsageMeter;
+  captain_usage?: UsageMeter;
+  budget?: Partial<
+    Record<'crew' | 'captain' | 'card', [number | null, number]>
+  >;
   simple_id?: string | null;
   captain_loop?: boolean;
   items: Finding[];

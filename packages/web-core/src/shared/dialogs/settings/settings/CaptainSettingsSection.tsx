@@ -18,6 +18,9 @@ const bounds = {
 } as const;
 type Remediation = Record<keyof typeof bounds | 'compact', number> &
   Record<'enabled' | 'medium' | 'delta' | 'targeted', boolean> & {
+    card_tokens?: number;
+    captain_tokens?: number;
+    crew_tokens?: number;
     recovery_turns: number;
     fallback: BaseCodingAgent[];
     clean_workspace: boolean;
@@ -487,6 +490,44 @@ export function CaptainSettingsSection() {
               </label>
               {remToggle('medium')}
               {remToggle('targeted')}
+              <div className="space-y-2 py-3">
+                <h4 className={heading}>
+                  {vi
+                    ? 'Ngân sách token trong 24 giờ'
+                    : 'Rolling 24h token budgets'}
+                </h4>
+                <p className="text-xs text-low">
+                  {vi
+                    ? '0 là không giới hạn. Kiểm tra giữa các lượt theo số liệu đã nhận, bỏ qua cache đọc. Lượt Captain cho nhiều thẻ chỉ tính vào workspace.'
+                    : '0 means unlimited. Checked between turns using reported usage, excluding cache reads. Multi-card Captain turns count only toward the workspace.'}
+                </p>
+                {(
+                  [
+                    ['card_tokens', vi ? 'Tổng mỗi thẻ' : 'Per card'],
+                    ['crew_tokens', vi ? 'Crew mỗi thẻ' : 'Crew per card'],
+                    ['captain_tokens', 'Captain / workspace'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label key={key} className={row}>
+                    {label}
+                    <input
+                      type="number"
+                      min={0}
+                      max={1000000000}
+                      value={rem[key] ?? 0}
+                      className="float-right w-32 rounded border border-border bg-secondary px-2"
+                      onChange={(e) =>
+                        updateRem({
+                          [key]: Math.min(
+                            1000000000,
+                            Math.max(0, Math.floor(Number(e.target.value) || 0))
+                          ),
+                        })
+                      }
+                    />
+                  </label>
+                ))}
+              </div>
               <div className="space-y-3 py-3">
                 <h4 className={heading}>
                   {vi ? 'Khi Crew bế tắc' : 'Crew recovery'}

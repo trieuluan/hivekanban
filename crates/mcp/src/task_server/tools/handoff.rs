@@ -60,20 +60,68 @@ fn default_brief_severity() -> String {
     "medium".into()
 }
 
+#[derive(Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
+struct SetupChecks {
+    runtime: String,
+    target: String,
+    isolation: String,
+    cleanup: String,
+}
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct RecoveryProof {
+    /// Required for external environment_ready. Redacted observed facts, never plans.
+    checks: Option<SetupChecks>,
     test: String,
     result: String,
     error_code: Option<String>,
     approach: String,
 }
+
+#[derive(Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Resolution {
+    cause: String,
+    next_step: String,
+    wake_when: String,
+    service: Option<ServiceRestore>,
+}
+
+#[derive(Debug, serde::Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ServiceRestore {
+    container_id: String,
+    image: String,
+    started_at: String,
+    revision: String,
+    impact: String,
+    restore: String,
+    verify: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AwaitEvidence {
+    /// Original Crew session from context_status.
+    session_id: Uuid,
+    code: String,
+    review_version: i64,
+    /// setup, isolation or dependency.
+    cause: String,
+    /// Concrete safe alternative, in the Owner's language.
+    next_step: String,
+    /// Observable condition for resumption, in the Owner's language.
+    wake_when: String,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct Finding {
+    /// await_evidence after exhausted checks: cause setup, isolation or dependency. For new scope use permission or service_change. Service changes need exact local Docker identity, start, revision, impact and rollback proof.
+    resolution: Option<Resolution>,
     /// For preflight environment_ready or recovery=true. Redacted test name, result pass/fail/not_run, stable error code and approach tried.
     proof: Option<RecoveryProof>,
     /// Exact context_status version for preflight, local reviews and temporary external waits after a resume grant.
     review_version: Option<i64>,
-    /// After any completed resume grant, waiting_external defers a temporary external blocker without replay. Inspect context_status.environment for setup blockers, use waiting_external without a brief. After resume use scope_expansion with review_version and a brief only for new permissions, omit for PASS. For FIXABLE_BUG or EVIDENCE_GAP: Verified environment_ready, change_ready, test_advanced, blocked, quota, workspace_broken or waiting_external. Never repeat or fabricate progress.
+    /// After any completed resume grant, waiting_external defers a temporary external blocker without replay. Inspect context_status.environment for setup blockers, use setup_incomplete with not_run proof for incomplete checks. After resume use scope_expansion with review_version and a brief only for new permissions, omit for PASS. For FIXABLE_BUG or EVIDENCE_GAP: Verified environment_ready, change_ready, test_advanced, blocked, quota, workspace_broken or waiting_external. Never repeat or fabricate progress.
     milestone: Option<String>,
     session_id: Uuid,
     /// Stable lowercase root cause key, shared across all retries.
@@ -134,6 +182,42 @@ struct ReviewSnapshots(HashMap<(Uuid, Uuid, String), (i64, Instant)>);
 static REVIEWS: LazyLock<Mutex<ReviewSnapshots>> = LazyLock::new(Default::default);
 const REVIEW_TTL: Duration = Duration::from_secs(5 * 60);
 
+// Only deduplicate optional telemetry and routing hints. Always return the
+// current authorization, environment, evidence, version and available actions.
+#[derive(Default)]
+struct StatusDigests(HashMap<(Uuid, Uuid), (u64, Instant)>);
+
+static DIGESTS: LazyLock<Mutex<StatusDigests>> = LazyLock::new(Default::default);
+impl StatusDigests {
+    fn compact(&mut self, captain: Uuid, session: Uuid, status: &mut Value) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        status.hash(&mut h);
+        let digest = h.finish();
+        self.0
+            .retain(|_, (_, at)| at.elapsed() < Duration::from_secs(60));
+        if self
+            .0
+            .get(&(captain, session))
+            .is_some_and(|(previous, _)| *previous == digest)
+        {
+            if let Some(obj) = status.as_object_mut() {
+                for key in ["captain_policy", "phase_targets", "checkpoints"] {
+                    obj.remove(key);
+                }
+                obj.insert("unchanged".into(),json!("Routing and checkpoint details unchanged. Use context_policy or context_checkpoints for details."));
+            }
+            if let Some(obj) = status.get_mut("remediation").and_then(Value::as_object_mut) {
+                for key in ["history", "crew_usage", "captain_usage"] {
+                    obj.remove(key);
+                }
+            }
+        } else if self.0.len() < 512 {
+            self.0.insert((captain, session), (digest, Instant::now()));
+        }
+    }
+}
+
 impl ReviewSnapshots {
     fn observe(&mut self, captain: Uuid, session: Uuid, status: &Value) {
         self.0.retain(|(c, s, _), (_, at)| {
@@ -178,11 +262,25 @@ impl ReviewSnapshots {
     }
 
     fn complete_wait(&self, captain: Uuid, r: &mut Finding) {
-        if r.kind != "EXTERNAL_LIMIT"
-            || r.brief.is_some()
-            || r.proof.is_some()
-            || !matches!(r.milestone.as_deref(), None | Some("waiting_external"))
-        {
+        if r.kind != "EXTERNAL_LIMIT" || r.brief.is_some() {
+            return;
+        }
+        // Fill only non-executing reports using a recent read of this exact grant.
+        let inferred = match &r.proof {
+            Some(p)
+                if p.result == "not_run" && p.checks.is_none() && !p.approach.trim().is_empty() =>
+            {
+                match p.error_code.as_deref() {
+                    Some("EXTERNAL_DEPENDENCY") => "waiting_external",
+                    Some(code) if !code.trim().is_empty() => "setup_incomplete",
+                    _ => return,
+                }
+            }
+            None if r.resolution.is_some() => "await_evidence",
+            None => "waiting_external",
+            _ => return,
+        };
+        if r.milestone.as_deref().is_some_and(|m| m != inferred) {
             return;
         }
         if let Some(&(version, at)) = self.0.get(&(captain, r.session_id, r.code.clone()))
@@ -190,7 +288,7 @@ impl ReviewSnapshots {
             && r.review_version.is_none_or(|v| v == version)
         {
             r.review_version = Some(version);
-            r.milestone = Some("waiting_external".into());
+            r.milestone = Some(inferred.into());
         }
     }
 }
@@ -223,7 +321,7 @@ impl McpServer {
             .send_json::<Value>(self.client.post(url).json(&options))
             .await
         {
-            Ok(value) => {
+            Ok(mut value) => {
                 if op == "status"
                     && let Some(captain) = self.default_workspace_id
                 {
@@ -231,6 +329,10 @@ impl McpServer {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .observe(captain, id, &value);
+                    DIGESTS
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .compact(captain, id, &mut value);
                 }
                 Self::success_compact(&value)
             }
@@ -249,7 +351,25 @@ impl McpServer {
             .await
     }
     #[tool(
-        description = "Read context_status before reporting. During preflight use EXTERNAL_LIMIT, review_version, milestone environment_ready and passing setup proof before dispatch. For a temporary external wait after resume send EXTERNAL_LIMIT, review_version and milestone waiting_external without brief. Never retry a rejected payload unchanged. Report a finding or verified PASS. For a new in-scope technical uncertainty use CAPTAIN_REVIEW without brief, investigate read-only yourself and report a conclusion on the same code before dispatch. Never bypass owner holds or approved scope. Read context_status.brief_locale and use it for brief.locale and all text. Populate `brief` (plain-language title, severity, summary, and 2-3 options with action/pros/cons/risk/scope) when Owner judgment is needed. Returns card budget and owner holds. Only the owner can grant an extra attempt."
+        description = "Save a final synthesis for preflight_blocked or investigation_blocked using existing evidence only. Does not run Crew, change permissions, or mark a task complete."
+    )]
+    async fn remediation_await_evidence(
+        &self,
+        Parameters(r): Parameters<AwaitEvidence>,
+    ) -> ToolCallResult {
+        self.context_call(
+            r.session_id,
+            "report",
+            json!({
+                "code":r.code,"kind":"EXTERNAL_LIMIT","review_version":r.review_version,
+                "milestone":"await_evidence","evidence":r.wake_when,
+                "resolution":{"cause":r.cause,"next_step":r.next_step,"wake_when":r.wake_when}
+            }),
+        )
+        .await
+    }
+    #[tool(
+        description = "Read context_status before reporting. For await_evidence prefer remediation_await_evidence. Otherwise include resolution with cause, next_step and wake_when. During preflight use EXTERNAL_LIMIT, review_version, milestone environment_ready and proof.checks (runtime, target, isolation, cleanup) before dispatch. For incomplete local investigation use setup_incomplete with not_run proof, approach and error_code. For a temporary external wait after resume send EXTERNAL_LIMIT, review_version and milestone waiting_external with not_run proof and error_code EXTERNAL_DEPENDENCY. Never retry a rejected payload unchanged. Report a finding or verified PASS. For a new in-scope technical uncertainty use CAPTAIN_REVIEW without brief, investigate read-only yourself and report a conclusion on the same code before dispatch. Never bypass owner holds or approved scope. Read context_status.brief_locale and use it for brief.locale and all text. Populate `brief` (plain-language title, severity, summary, and 2-3 options with action/pros/cons/risk/scope) when Owner judgment is needed. Returns card budget and owner holds. Only the owner can grant an extra attempt."
     )]
     async fn remediation_report(&self, Parameters(r): Parameters<Finding>) -> ToolCallResult {
         let mut r = r;
@@ -263,8 +383,8 @@ impl McpServer {
             r.session_id,
             "report",
             json!({
-                "code": r.code,
-                "kind": r.kind,"proof":r.proof.map(|p| json!({"test":p.test,"result":p.result,"approach":p.approach,"error_code":p.error_code})),"review_version":r.review_version,"milestone":r.milestone,
+                "resolution":r.resolution,"code": r.code,
+                "kind": r.kind,"proof":r.proof.map(|p| json!({"checks":p.checks,"test":p.test,"result":p.result,"approach":p.approach,"error_code":p.error_code})),"review_version":r.review_version,"milestone":r.milestone,
                 "evidence": r.evidence,
                 "baseline": r.baseline.unwrap_or_default(),
                 "brief": r.brief
@@ -349,6 +469,24 @@ impl McpServer {
 mod review_tests {
     use super::*;
 
+    #[test]
+    fn repeated_status_keeps_authority_and_invalidates_on_change() {
+        let mut d = StatusDigests::default();
+        let a = Uuid::new_v4();
+        let s = Uuid::new_v4();
+        let mut v = json!({"captain_policy":{},"environment":["repo"],"remediation":{"history":[],"items":[{"version":3,"grant_once":false}]}});
+        d.compact(a, s, &mut v);
+        let mut dup = v.clone();
+        d.compact(a, s, &mut dup);
+        assert!(dup.get("captain_policy").is_none());
+        assert_eq!(dup["remediation"]["items"], v["remediation"]["items"]);
+        assert_eq!(dup["environment"], v["environment"]);
+        d.compact(Uuid::new_v4(), s, &mut v);
+        assert!(v.get("captain_policy").is_some());
+        v["remediation"]["items"][0]["version"] = json!(4);
+        d.compact(a, s, &mut v);
+        assert!(v.get("captain_policy").is_some());
+    }
     fn status(session: Uuid) -> Value {
         json!({"remediation":{"items":[{"phase":"reviewing","grant_session":session,
             "decision":"resume: check setup","paused":false,"grant_once":false,
@@ -379,11 +517,43 @@ mod review_tests {
             assert_eq!(r.review_version, Some(69));
             assert_eq!(r.milestone.as_deref(), Some("waiting_external"));
         }
+        let mut stopped = report(session);
+        stopped.resolution=Some(serde_json::from_value(json!({"cause":"setup","next_step":"Use new source","wake_when":"Checkout restored"})).unwrap());
+        snapshots.complete_wait(captain, &mut stopped);
+        assert_eq!(stopped.review_version, Some(69));
+        assert_eq!(stopped.milestone.as_deref(), Some("await_evidence"));
         let mut stale = report(session);
         stale.review_version = Some(68);
         snapshots.complete_wait(captain, &mut stale);
         assert_eq!(stale.review_version, Some(68));
         assert!(stale.milestone.is_none());
+    }
+
+    #[test]
+    fn infer_only_non_executing_structured_reports() {
+        let (captain, session) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut snapshots = ReviewSnapshots::default();
+        snapshots.observe(captain, session, &status(session));
+        for (code, expected) in [
+            ("UNVERIFIED_RUNTIME", "setup_incomplete"),
+            ("EXTERNAL_DEPENDENCY", "waiting_external"),
+        ] {
+            let mut r = report(session);
+            r.proof = Some(RecoveryProof {
+                checks: None,
+                result: "not_run".into(),
+                test: "runtime".into(),
+                approach: "inspect metadata".into(),
+                error_code: Some(code.into()),
+            });
+            snapshots.complete_wait(captain, &mut r);
+            assert_eq!(r.review_version, Some(69));
+            assert_eq!(r.milestone.as_deref(), Some(expected));
+            r.review_version = None;
+            r.milestone = Some("environment_ready".into());
+            snapshots.complete_wait(captain, &mut r);
+            assert!(r.review_version.is_none());
+        }
     }
 
     #[test]
@@ -487,6 +657,24 @@ mod review_tests {
         assert_eq!(body["milestone"], "waiting_external");
         assert!(body["brief"].is_null());
         assert!(rx.try_recv().is_err());
+        let saved = client()
+            .remediation_await_evidence(Parameters(AwaitEvidence {
+                session_id: session,
+                code: "setup".into(),
+                review_version: 69,
+                cause: "isolation".into(),
+                next_step: "Check independent ownership".into(),
+                wake_when: "Ownership is established".into(),
+            }))
+            .await
+            .unwrap();
+        assert_ne!(saved.is_error, Some(true));
+        let body = rx.try_recv().unwrap();
+        assert_eq!(body["resolution"]["cause"], "isolation");
+        assert_eq!(body["resolution"]["wake_when"], "Ownership is established");
+        assert_eq!(body["milestone"], "await_evidence");
+        assert_eq!(body["review_version"], 69);
+        assert!(body["brief"].is_null());
         server.abort();
     }
 }

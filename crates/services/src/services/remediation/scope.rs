@@ -35,6 +35,103 @@ fn expansion(f: &Finding, r: &Report, changed: bool) -> Result<String> {
     })
 }
 
+// Bind the observations to the linked checkout. Direct-folder sessions have no
+// linked tree and remain bound to their original session and expiry.
+pub(super) async fn checkout(pool: &SqlitePool, s: &Session) -> Result<Value> {
+    let repos =
+        db::models::workspace_repo::WorkspaceRepo::find_repos_for_workspace(pool, s.workspace_id)
+            .await?;
+    if repos.iter().all(|r| r.is_direct_folder()) {
+        return Ok(Value::Null);
+    }
+    Ok(json!(recovery::tree(pool, s).await?))
+}
+
+pub(super) fn validate_checks(checks: &SetupChecks) -> Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    for fact in [
+        &checks.runtime,
+        &checks.isolation,
+        &checks.target,
+        &checks.cleanup,
+    ] {
+        let clean = normalize(&sanitize_text(fact, 320)?);
+        ensure!(
+            clean.len() >= 8 && seen.insert(clean),
+            "Supply distinct runtime, isolation, target and cleanup observations"
+        );
+    }
+    Ok(())
+}
+
+// Bounded read-only investigation works on either side of dispatch. The
+// reservation bit is intentionally never touched, including on legacy waits.
+pub(super) async fn investigate(
+    pool: &SqlitePool,
+    session: &Session,
+    issue: Uuid,
+    f: &Finding,
+    r: &Report,
+) -> Result<Value> {
+    let spent = f.phase.as_deref() == Some("reviewing") && !f.grant_once;
+    ensure!(
+        f.kind == "EXTERNAL_LIMIT"
+            && (spent || (f.preflight() && f.phase.is_none()))
+            && !f.paused
+            && !f.recovery
+            && f.local_remaining.is_none()
+            && f.decision.starts_with("resume:")
+            && f.grant_session == Some(session.id)
+            && r.review_version == Some(f.version)
+            && r.kind == "EXTERNAL_LIMIT"
+            && r.brief.is_none(),
+        "Recheck the approved session and version"
+    );
+    let evidence = validate_report(r)?;
+    recovery::proof(r)?;
+    let p = r.proof.as_ref().context("Provide investigation evidence")?;
+    ensure!(
+        p.result == "not_run" && p.error_code.as_ref().is_some_and(|e| !e.trim().is_empty()),
+        "Describe the missing check and stable blocker code"
+    );
+    // Changing the error label does not make the same approach new.
+    let key = normalize(&p.approach);
+    let mut tx = pool.begin().await?;
+    let result=sqlx::query("INSERT OR IGNORE INTO remediation_investigations(issue,code,decision_id,approach)
+ SELECT issue,code,id,? FROM remediation_decisions WHERE issue=? AND code=? AND decision=? ORDER BY rowid DESC LIMIT 1")
+ .bind(key).bind(issue).bind(&f.code).bind(&f.decision).execute(&mut *tx).await?;
+    let stop = result.rows_affected() == 0 || f.stalls >= 2;
+    let strategy = match (spent, stop) {
+        (true, true) => "investigation_blocked",
+        (true, false) => "investigating",
+        (false, true) => "preflight_blocked",
+        (false, false) => "preflight",
+    };
+    let updated=sqlx::query("UPDATE remediation_findings SET evidence=?,strategy=?,stalls=stalls+1,version=version+1,notice_count=?,notified_at=NULL,retry_at=NULL WHERE issue=? AND code=? AND version=? AND grant_session=? AND paused=0 AND strategy NOT IN ('preflight_blocked','investigation_blocked')")
+ .bind(evidence).bind(strategy).bind(0).bind(issue).bind(&f.code).bind(f.version).bind(session.id).execute(&mut *tx).await?;
+    ensure!(
+        updated.rows_affected() == 1,
+        "Investigation stopped or changed. Supply a resolution instead of repeating."
+    );
+    if spent {
+        let n=sqlx::query("UPDATE remediation_runs SET finding_version=finding_version+1 WHERE issue=? AND code=? AND finding_version=? AND reserved_grant=1 AND review_session=? AND local_outcome IS NULL AND execution IN (SELECT id FROM execution_processes WHERE session_id=? AND status='completed')").bind(issue).bind(&f.code).bind(f.version).bind(session.id).bind(session.id).execute(&mut *tx).await?;
+        ensure!(n.rows_affected() == 1, "No matching completed reservation");
+    }
+    tx.commit().await?;
+    changed_card(issue);
+    status(pool, session.workspace_id).await
+}
+
+fn confirmed_dependency(r: &Report) -> Result<()> {
+    ensure!(
+        r.proof.as_ref().is_some_and(
+            |p| p.result == "not_run" && p.error_code.as_deref() == Some("EXTERNAL_DEPENDENCY")
+        ),
+        "Confirm external dependency with not_run proof and error_code EXTERNAL_DEPENDENCY. For unfinished checks use setup_incomplete with a distinct approach."
+    );
+    Ok(())
+}
+
 // Setup reports never reserve a process. Only an existing, unspent grant
 // can advance to dispatch. A change of scope cancels that grant.
 pub(super) async fn preflight(
@@ -57,6 +154,7 @@ pub(super) async fn preflight(
     );
     let evidence = validate_report(r)?;
     let changed = normalize(&evidence) != normalize(&f.evidence);
+    let mut receipt = String::new();
     let waiting = match r.milestone.as_deref() {
         Some("environment_ready") if r.brief.is_none() => {
             recovery::proof(r)?;
@@ -64,10 +162,20 @@ pub(super) async fn preflight(
                 changed && r.proof.as_ref().is_some_and(|p| p.result == "pass"),
                 "Provide new setup evidence and passing local check proof"
             );
+            let proof = r.proof.as_ref().context("Missing proof")?;
+            let checks=proof.checks.as_ref().context("Static review alone cannot release a turn. Provide proof.checks with observed runtime, target, isolation and cleanup, or report setup_incomplete.")?;
+
+            receipt = serde_json::to_string(
+                &json!({"checkout":checkout(pool,session).await?,"checks":checks,"expires":chrono::Utc::now().timestamp()+600}),
+            )?;
             false
         }
         Some("scope_expansion") => false,
-        Some("waiting_external") if r.brief.is_none() && r.proof.is_none() => true,
+        Some("waiting_external") if r.brief.is_none() => {
+            recovery::proof(r)?;
+            confirmed_dependency(r)?;
+            true
+        }
         _ => anyhow::bail!(
             "Use environment_ready with passing proof, waiting_external without a brief, or scope_expansion for new authority"
         ),
@@ -86,7 +194,12 @@ pub(super) async fn preflight(
     } else {
         ""
     };
-    let result=sqlx::query("UPDATE remediation_findings SET version=version+1,evidence=?,strategy=?,
+    let plan = if asking {
+        resolution::expansion(f, r).await?
+    } else {
+        String::new()
+    };
+    let result=sqlx::query("UPDATE remediation_findings SET resolution=?,version=version+1,evidence=?,strategy=?,preparation=?,
         retry_at=CASE WHEN ? THEN datetime('now',CASE checks WHEN 0 THEN '+15 minutes' ELSE '+1 hour' END) END,
         checks=CASE WHEN ? THEN min(checks+1,2) ELSE 0 END,notice_count=?,notified_at=NULL,
         brief=CASE WHEN ? THEN ? ELSE brief END,decision=CASE WHEN ? THEN '' ELSE decision END,
@@ -94,7 +207,7 @@ pub(super) async fn preflight(
         WHERE issue=? AND code=? AND version=? AND grant_session=? AND grant_once=1 AND paused=0
         AND (?=0 OR (strategy='preflight' AND (retry_at IS NULL OR retry_at<=datetime('now'))))
         AND NOT EXISTS(SELECT 1 FROM remediation_activity WHERE issue=?)")
-        .bind(evidence).bind(strategy).bind(waiting && !blocked).bind(waiting).bind(if blocked {2}else{0})
+        .bind(plan).bind(evidence).bind(strategy).bind(receipt).bind(waiting && !blocked).bind(waiting).bind(0)
         .bind(asking).bind(brief).bind(asking).bind(asking).bind(session.id)
         .bind(issue).bind(&f.code).bind(f.version).bind(session.id).bind(waiting).bind(issue).execute(pool).await?;
     if result.rows_affected() == 1 {
@@ -144,6 +257,11 @@ pub(super) async fn review(
     );
     let changed = normalize(evidence) != normalize(&f.evidence);
     let brief = expansion(f, r, requested && changed)?;
+    let plan = if !brief.is_empty() {
+        resolution::expansion(f, r).await?
+    } else {
+        String::new()
+    };
     let policy = Policy::read()?;
     let milestone = r.milestone.as_deref().unwrap_or("");
     let proof = recovery::proof(r)?;
@@ -168,7 +286,21 @@ pub(super) async fn review(
     {
         return status(pool, session.workspace_id).await;
     }
+    ensure!(
+        f.strategy != "investigation_blocked" || passed || !brief.is_empty(),
+        "Investigation stopped. Provide a resolution."
+    );
+    if milestone == "waiting_external" && f.kind == "EXTERNAL_LIMIT" && f.local_remaining.is_none()
+    {
+        confirmed_dependency(r)?;
+    }
     let tested = r.proof.as_ref().is_some_and(|p| p.result == "pass");
+    if passed && f.kind == "EXTERNAL_LIMIT" && f.local_remaining.is_none() {
+        ensure!(
+            tested && changed && r.proof.as_ref().is_some_and(|p| p.checks.is_none()),
+            "Require fresh acceptance proof, not setup or exit status"
+        );
+    }
     let early_resolution = f.strategy == "waiting_external"
         && f.local_remaining.is_none()
         && changed
@@ -292,11 +424,11 @@ pub(super) async fn review(
         AND reserved_grant=1 AND review_session=? AND local_outcome IS NULL")
         .bind(outcome).bind(proof).bind(after).bind(issue).bind(&f.code).bind(f.version).bind(session.id).execute(&mut *tx).await?;
     ensure!(run.rows_affected() == 1, "No matching completed local turn");
-    let updated=sqlx::query("UPDATE remediation_findings SET version=version+1, evidence=?,brief=?,kind=?,grant_once=?,paused=?,
+    let updated=sqlx::query("UPDATE remediation_findings SET resolution=?,version=version+1, evidence=?,brief=?,kind=?,grant_once=?,paused=?,
         local_stage=?,local_remaining=?,notice_count=0,notified_at=NULL,report_session=?,grant_session=?,strategy=?,stalls=?,retry_at=NULL,
         recovery=CASE WHEN ? THEN 0 ELSE recovery END,decision=CASE WHEN ? THEN '' ELSE decision END
         WHERE issue=? AND code=? AND version=? AND grant_session=? AND paused=0 AND grant_once=0")
-        .bind(evidence).bind(brief).bind(if terminal {&r.kind}else{&f.kind}).bind(next).bind(stopped)
+        .bind(plan).bind(evidence).bind(brief).bind(if terminal {&r.kind}else{&f.kind}).bind(next).bind(stopped)
         .bind(if progress {stage}else{f.local_stage}).bind(if terminal {None}else{f.local_remaining})
         .bind(worker).bind(worker).bind(strategy).bind(stalls).bind(terminal).bind(terminal).bind(issue).bind(&f.code).bind(f.version).bind(session.id).execute(&mut *tx).await?;
     ensure!(updated.rows_affected() == 1, "Local decision changed");
@@ -486,6 +618,201 @@ mod tests {
         (pool, s)
     }
     #[tokio::test]
+    async fn static_review_and_expired_setup_never_spend_a_turn() {
+        let (pool, s) = reserved().await;
+        let mut r = progress(2, "environment_ready");
+        r.kind = "EXTERNAL_LIMIT".into();
+        r.proof = Some(Proof {
+            result: "pass".into(),
+            error_code: None,
+            ..dependency()
+        });
+        assert!(report_for_session(&pool, &s, r).await.is_err());
+        super::super::tests::ready(&pool, &s).await.unwrap();
+        sqlx::query(
+            "UPDATE remediation_findings SET preparation=json_set(preparation,'$.expires',0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            prepare(&pool, &s, Uuid::new_v4(), &action("CODEX"), false)
+                .await
+                .is_err()
+        );
+        let f = open(&pool, s.id).await.unwrap().remove(0);
+        assert!(f.preflight() && f.grant_once);
+    }
+
+    fn dependency() -> Proof {
+        Proof {
+            result: "not_run".into(),
+            error_code: Some("EXTERNAL_DEPENDENCY".into()),
+            test: "check local service".into(),
+            approach: "inspect local mounts".into(),
+            checks: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_wait_accepts_read_only_investigation_without_replay() {
+        let (pool, s) = reserved().await;
+        super::super::tests::ready(&pool, &s).await.unwrap();
+        let exec = Uuid::new_v4();
+        prepare(&pool, &s, exec, &action("CODEX"), false)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO execution_processes(id,session_id,status,completed_at) VALUES(?,?,'completed',datetime('now'))").bind(exec).bind(s.id).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE remediation_runs SET finding_version=77, preparation=''")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE remediation_findings SET version=77, checks=2, preparation='',strategy='waiting_external',retry_at=datetime('now','+1 hour')").execute(&pool).await.unwrap();
+        let mut wait = progress(77, "waiting_external");
+        wait.kind = "EXTERNAL_LIMIT".into();
+        assert!(report_for_session(&pool, &s, wait).await.is_err());
+        let mut r = progress(77, "setup_incomplete");
+        r.kind = "EXTERNAL_LIMIT".into();
+        r.proof = Some(Proof {
+            error_code: Some("UNVERIFIED_RUNTIME".into()),
+            ..dependency()
+        });
+        let state = report_for_session(&pool, &s, r).await.unwrap();
+        let item = &state["items"][0];
+        assert_eq!(item["strategy"], "investigating");
+        assert_eq!(item["version"], 78);
+        assert_eq!(item["phase"], "reviewing");
+        assert_eq!(item["grant_once"], false);
+        assert!(item["retry_at"].is_null());
+        assert!(
+            prepare(&pool, &s, Uuid::new_v4(), &action("CODEX"), false)
+                .await
+                .is_err()
+        );
+    }
+    #[tokio::test]
+    async fn three_methods_park_until_new_setup_evidence() {
+        let (pool, s) = reserved().await;
+        for i in 0..3 {
+            let mut r = progress(i + 2, "setup_incomplete");
+            r.kind = "EXTERNAL_LIMIT".into();
+            r.proof = Some(Proof {
+                approach: format!("method {i}"),
+                error_code: Some("LOCAL".into()),
+                ..dependency()
+            });
+            let state = report_for_session(&pool, &s, r).await.unwrap();
+            let item = &state["items"][0];
+            assert_eq!(item["checks_remaining"], 2 - i);
+            assert_eq!(item["local_stopped"], i == 2);
+            assert_eq!(item["waiting"], false);
+        }
+        let state = super::super::tests::ready(&pool, &s).await.unwrap();
+        assert_eq!(state["items"][0]["strategy"], "");
+        assert_eq!(state["runs"], 0);
+    }
+
+    #[tokio::test]
+    async fn repeated_setup_investigation_stops_without_reissuing_grants() {
+        for spent in [false, true] {
+            let (pool, s) = reserved().await;
+            if spent {
+                super::super::tests::ready(&pool, &s).await.unwrap();
+                let exec = Uuid::new_v4();
+                prepare(&pool, &s, exec, &action("CODEX"), false)
+                    .await
+                    .unwrap();
+                sqlx::query("INSERT INTO execution_processes(id,session_id,status,completed_at) VALUES(?,?,'completed',datetime('now'))").bind(exec).bind(s.id).execute(&pool).await.unwrap();
+            }
+            for i in 0..2 {
+                let f = open(&pool, s.id).await.unwrap().remove(0);
+                let mut r = progress(f.version, "setup_incomplete");
+                r.kind = "EXTERNAL_LIMIT".into();
+                r.proof = Some(Proof {
+                    error_code: Some(format!("LOCAL_UNKNOWN_{i}")),
+                    ..dependency()
+                });
+                let state = report_for_session(&pool, &s, r).await.unwrap();
+                let item = &state["items"][0];
+                assert_eq!(item["grant_once"], !spent);
+                assert_eq!(item["tried_approaches"], json!(["inspect local mounts"]));
+                assert_eq!(item["checks_remaining"], if i == 0 { 2 } else { 0 });
+                assert_eq!(
+                    item["strategy"].as_str().unwrap().ends_with("_blocked"),
+                    i == 1
+                );
+                assert!(
+                    prepare(&pool, &s, Uuid::new_v4(), &action("CODEX"), false)
+                        .await
+                        .is_err()
+                );
+            }
+            let f = open(&pool, s.id).await.unwrap().remove(0);
+            let park = |v| {
+                let mut r = progress(v, "await_evidence");
+                r.kind = "EXTERNAL_LIMIT".into();
+                r.proof = None;
+                r.resolution=Some(serde_json::from_value(json!({"cause":"isolation","next_step":"Check original mount mapping","wake_when":"A verified restore source exists"})).unwrap());
+                r
+            };
+            assert!(
+                report_for_session(&pool, &s, park(f.version - 1))
+                    .await
+                    .is_err()
+            );
+            let mut final_report = park(f.version);
+            if spent {
+                let mut missing = park(f.version);
+                missing.resolution = None;
+                assert!(
+                    report_for_session(&pool, &s, missing)
+                        .await
+                        .unwrap_err()
+                        .to_string()
+                        .contains("remediation_await_evidence")
+                );
+                final_report.evidence =
+                    serde_json::to_string(&final_report.resolution.take().unwrap()).unwrap();
+            }
+            let state = report_for_session(&pool, &s, final_report).await.unwrap();
+            assert_eq!(state["items"][0]["resolution"]["cause"], "isolation");
+            assert_eq!(state["items"][0]["grant_once"], !spent);
+            assert!(
+                report_for_session(&pool, &s, park(f.version))
+                    .await
+                    .is_err()
+            );
+            assert!(
+                prepare(&pool, &s, Uuid::new_v4(), &action("CODEX"), false)
+                    .await
+                    .is_err()
+            );
+            let request = |scope: &str| {
+                let mut r = progress(f.version, "scope_expansion");
+                r.kind = "EXTERNAL_LIMIT".into();
+                r.evidence = "New permission needed for separate local fixture".into();
+                r.resolution=Some(serde_json::from_value(json!({"cause":"permission","next_step":"Use a separate fixture","wake_when":"Owner authorizes fixture creation"})).unwrap());
+                r.brief=Some(serde_json::from_value(json!({"locale":"en","title":"New boundary","options":[{"label":"Pause","action":"pause"},{"label":"Allow","action":"resume","scope":scope}]})).unwrap());
+                r
+            };
+            assert!(
+                report_for_session(&pool, &s, request("Restart runner"))
+                    .await
+                    .is_err()
+            );
+            let changed = report_for_session(&pool, &s, request("Create an isolated fixture"))
+                .await
+                .unwrap();
+            assert_eq!(changed["items"][0]["waiting"], true);
+            assert_eq!(changed["items"][0]["grant_once"], false);
+            assert!(
+                report_for_session(&pool, &s, request("Create an isolated fixture"))
+                    .await
+                    .is_err()
+            );
+        }
+    }
+    #[tokio::test]
     async fn preflight_preserves_one_dispatch_and_accepts_new_proof_early() {
         let (pool, s) = reserved().await;
         let mut r = progress(2, "environment_ready");
@@ -498,6 +825,10 @@ mod tests {
         );
         let mut wait = progress(2, "waiting_external");
         wait.kind = "EXTERNAL_LIMIT".into();
+        assert!(report_for_session(&pool, &s, wait).await.is_err());
+        let mut wait = progress(2, "waiting_external");
+        wait.kind = "EXTERNAL_LIMIT".into();
+        wait.proof = Some(dependency());
         let result = report_for_session(&pool, &s, wait).await.unwrap();
         assert_eq!(result["runs"], 0);
         assert_eq!(result["items"][0]["grant_once"], true);
@@ -520,12 +851,14 @@ mod tests {
         );
         sqlx::query("INSERT INTO execution_processes(id,session_id,status,completed_at) VALUES(?,?,'completed',datetime('now'))").bind(exec).bind(s.id).execute(&pool).await.unwrap();
         let mut wait = progress(5, "waiting_external");
+        wait.proof = Some(dependency());
         wait.kind = "EXTERNAL_LIMIT".into();
         report_for_session(&pool, &s, wait).await.unwrap();
         assert!(super::super::tests::ready(&pool, &s).await.is_err());
         let mut pass = finding("PASS");
         pass.review_version = Some(6);
         pass.proof = Some(Proof {
+            checks: None,
             test: "verified result".into(),
             result: "pass".into(),
             approach: "inspect existing evidence".into(),
@@ -557,6 +890,7 @@ mod tests {
         for v in 2..5 {
             let mut wait = progress(v, "waiting_external");
             wait.kind = "EXTERNAL_LIMIT".into();
+            wait.proof = Some(dependency());
             report_for_session(&pool, &s, wait).await.unwrap();
             sqlx::query("UPDATE remediation_findings SET retry_at=datetime('now','-1 second') WHERE retry_at IS NOT NULL").execute(&pool).await.unwrap();
         }
@@ -595,7 +929,11 @@ mod tests {
                 stale.review_version = Some(v - 1);
                 assert!(report_for_session(&pool, &s, stale).await.is_err());
                 r.milestone = None;
+                assert!(report_for_session(&pool, &s, r).await.is_err());
+                r = progress(v, "waiting_external");
+                r.kind = "EXTERNAL_LIMIT".into();
             }
+            r.proof = Some(dependency());
             let state = report_for_session(&pool, &s, r).await.unwrap();
             assert_eq!(state["items"][0]["local_stopped"], i == 2);
             assert_eq!(state["items"][0]["waiting"], false);
@@ -700,6 +1038,7 @@ mod tests {
     async fn repeated_proof_and_unverified_pass_do_not_advance() {
         let (pool, s) = adaptive().await;
         let proof = || Proof {
+            checks: None,
             test: "test_only".into(),
             result: "fail".into(),
             approach: "fixture".into(),

@@ -86,12 +86,17 @@ export function summarizePassiveInbox(
   if (!passive.length) {
     return { activeCount: 0, pausedCount: 0, label: null };
   }
+  const scheduled = passive.filter(
+    ({ finding: f }) => f.retry_at && !ownerPaused(f)
+  ).length;
   const pausedCount = passive.filter((r) => ownerPaused(r.finding)).length;
-  const activeCount = passive.length - pausedCount;
+  const activeCount = passive.length - pausedCount - scheduled;
   const parts: string[] = [];
   if (activeCount > 0) {
     parts.push(vi ? `${activeCount} đang xử lý` : `${activeCount} active`);
   }
+  if (scheduled > 0)
+    parts.push(vi ? `${scheduled} đã hẹn kiểm tra` : `${scheduled} scheduled`);
   if (pausedCount > 0) {
     parts.push(vi ? `${pausedCount} tạm dừng` : `${pausedCount} paused`);
   }
@@ -521,17 +526,24 @@ export const CaptainDecisions = forwardRef<DecisionCommands, { id: string }>(
                         {row.simple_id}
                       </strong>
                       <span
-                        className="min-w-0 flex-1 truncate text-2xs text-low"
+                        className={cn(
+                          'min-w-0 flex-1 text-2xs text-low',
+                          f.resolution ? 'break-words' : 'truncate'
+                        )}
                         title={summaryLine}
                       >
                         {summaryLine}
                       </span>
                       <span className="shrink-0 rounded-full border border-border bg-secondary px-2 py-0.5 text-micro font-medium text-normal">
-                        {f.retry_at
-                          ? t('Đã hẹn kiểm tra', 'Scheduled')
-                          : f.phase === 'reviewing'
-                            ? t('Đang chấm', 'Reviewing')
-                            : t('Đang chạy', 'Running')}
+                        {paused
+                          ? t('Tạm dừng', 'Paused')
+                          : f.strategy === 'investigating'
+                            ? t('Chỉ đọc', 'Read-only')
+                            : f.retry_at
+                              ? t('Đã hẹn kiểm tra', 'Scheduled')
+                              : f.phase === 'reviewing'
+                                ? t('Đang chấm', 'Reviewing')
+                                : t('Đang chạy', 'Running')}
                       </span>
                     </div>
                   );

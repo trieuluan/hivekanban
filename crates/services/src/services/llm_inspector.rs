@@ -20,6 +20,7 @@ pub struct ResponseUsageSnapshot {
     pub input_tokens: u32,
     pub output_tokens: u32,
     pub cache_read_tokens: u32,
+    pub cache_in_input: bool,
     pub cache_creation_tokens: u32,
     pub has_usage: bool,
     pub cost_usd: Option<f64>,
@@ -118,6 +119,7 @@ impl SseUsageExtractor {
                 .or_else(|| usage.pointer("/input_tokens_details/cached_tokens"))
                 .and_then(|v| v.as_u64())
             {
+                self.snapshot.cache_in_input = usage.get("cache_read_input_tokens").is_none();
                 self.snapshot.cache_read_tokens = n as u32;
                 self.snapshot.has_usage = true;
             }
@@ -152,6 +154,7 @@ impl SseUsageExtractor {
                 .pointer("/input_tokens_details/cached_tokens")
                 .and_then(|v| v.as_u64())
             {
+                self.snapshot.cache_in_input = true;
                 self.snapshot.cache_read_tokens = n as u32;
                 self.snapshot.has_usage = true;
             }
@@ -168,6 +171,7 @@ impl SseUsageExtractor {
                 self.snapshot.has_usage = true;
             }
             if let Some(n) = meta.get("cachedContentTokenCount").and_then(|v| v.as_u64()) {
+                self.snapshot.cache_in_input = true;
                 self.snapshot.cache_read_tokens = n as u32;
                 self.snapshot.has_usage = true;
             }

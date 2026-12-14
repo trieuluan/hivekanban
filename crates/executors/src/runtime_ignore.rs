@@ -232,6 +232,10 @@ pub fn prune_orphan_nested_worktrees(repo_or_worktree_dir: &Path) {
                 continue;
             }
 
+            if let Err(error) = workspace_utils::worktree_guard::check_sync(&entry_path) {
+                tracing::warn!(%error,path=%entry_path.display(),"Nested worktree retained");
+                continue;
+            }
             let Ok(status_out) = Command::new("git")
                 .args(["status", "--porcelain"])
                 .current_dir(&entry_path)
@@ -339,6 +343,10 @@ pub fn force_clean_nested_worktrees_in_dir(
                 continue;
             }
 
+            if let Err(error) = workspace_utils::worktree_guard::check_sync(&entry_path) {
+                tracing::warn!(%error,path=%entry_path.display(),"Nested worktree retained");
+                continue;
+            }
             if entry_path.join(".git").exists() {
                 if let Ok(branch_out) = Command::new("git")
                     .args(["symbolic-ref", "--quiet", "--short", "HEAD"])

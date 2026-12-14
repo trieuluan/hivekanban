@@ -602,6 +602,12 @@ pub enum CreateFromPrError {
 /// DB records are deleted synchronously (fast). Filesystem cleanup is spawned
 /// as a background task to avoid blocking the error response.
 async fn cleanup_failed_pr_workspace(pool: &sqlx::SqlitePool, workspace: &Workspace) {
+    if let Some(path) = workspace.container_ref.as_deref()
+        && let Err(error) = utils::worktree_guard::check(std::path::Path::new(path)).await
+    {
+        tracing::warn!(%error,"Keeping PR workspace");
+        return;
+    }
     let workspace_id = workspace.id;
 
     // Gather data needed for background filesystem cleanup before deleting DB records
@@ -614,17 +620,22 @@ async fn cleanup_failed_pr_workspace(pool: &sqlx::SqlitePool, workspace: &Worksp
                 workspace_id,
                 e
             );
-            vec![]
+            return;
         }
     };
 
     // Delete the workspace — FK CASCADE handles workspace_repos, sessions, merges, etc.
-    if let Err(e) = Workspace::delete(pool, workspace_id).await {
-        tracing::warn!(
-            "Failed to delete workspace {} during cleanup: {}",
-            workspace_id,
-            e
-        );
+    match Workspace::delete(pool, workspace_id).await {
+        Ok(0) => return,
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!(
+                "Failed to delete workspace {} during cleanup: {}",
+                workspace_id,
+                e
+            );
+            return;
+        }
     }
 
     // Spawn background cleanup for filesystem resources (worktrees, workspace dir)

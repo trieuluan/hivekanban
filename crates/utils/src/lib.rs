@@ -25,6 +25,7 @@ pub mod text;
 pub mod tokio;
 pub mod utf8_stream;
 pub mod version;
+pub mod worktree_guard;
 
 /// Cache for WSL2 detection result
 static WSL2_CACHE: OnceLock<bool> = OnceLock::new();

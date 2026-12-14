@@ -287,12 +287,22 @@ export function localStatus(
     | 'local_remaining'
     | 'local_stopped'
     | 'recovery_limit'
+    | 'resolution'
     | 'strategy'
     | 'retry_at'
   >,
   vi: boolean
 ) {
+  if (f.resolution && f.local_stopped)
+    return [
+      f.resolution.next_step,
+      (vi ? 'Tiếp tục khi ' : 'Resume when ') + f.resolution.wake_when,
+    ].join(' · ');
   const n = f.local_remaining;
+  if (f.strategy === 'investigation_blocked')
+    return vi ? 'Đã dừng kiểm tra lặp' : 'Repeated check stopped';
+  if (f.strategy === 'investigating')
+    return vi ? 'Captain kiểm tra chỉ đọc' : 'Captain investigating read-only';
   if (f.strategy === 'preflight' || f.strategy === 'preflight_blocked')
     return setupLabel(f.strategy, vi);
   if (f.strategy === 'external_blocked')
@@ -459,6 +469,10 @@ export function activeTurnLabel(
   >,
   vi: boolean
 ) {
+  if (f.strategy === 'investigation_blocked')
+    return vi ? 'Đã dừng kiểm tra lặp' : 'Repeated check stopped';
+  if (f.strategy === 'investigating')
+    return vi ? 'Captain kiểm tra chỉ đọc' : 'Captain investigating read-only';
   if (f.strategy === 'preflight' || f.strategy === 'preflight_blocked')
     return setupLabel(f.strategy, vi);
   if (f.retry_at) return recoveryLabel('waiting_external', vi);
@@ -525,9 +539,9 @@ export function RemediationActivity({
   const hasWaiting = state.items.some(
     (f) => !f.phase && !ownerPaused(f) && f.waiting
   );
-  const hasOwnerPaused = state.items.some((f) => !f.phase && ownerPaused(f));
-  const hasActivePhase = state.items.some((f) =>
-    Boolean(activeTurnLabel(f, vi))
+  const hasOwnerPaused = state.items.some(ownerPaused);
+  const hasActivePhase = state.items.some(
+    (f) => !ownerPaused(f) && !f.retry_at && Boolean(activeTurnLabel(f, vi))
   );
   const metrics: {
     key: string;
@@ -595,6 +609,8 @@ export function RemediationActivity({
             <span className="size-1.5 rounded-full bg-success" />
             {t('Đang xử lý', 'Active')}
           </span>
+        ) : state.items.some((f) => f.retry_at && !ownerPaused(f)) ? (
+          <span className="text-low">{t('Đã hẹn kiểm tra', 'Scheduled')}</span>
         ) : hasOwnerPaused ? (
           <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/35 bg-warning/10 px-2 py-0.5 text-2xs font-medium text-warning">
             <PauseCircleIcon size={11} weight="fill" />
@@ -607,6 +623,82 @@ export function RemediationActivity({
         )}
       </div>
 
+      {state.crew_usage && (
+        <details className="text-xs text-low space-y-1">
+          <summary className="cursor-pointer">
+            {t('Token và kiểm tra môi trường', 'Tokens and setup checks')}
+          </summary>
+          <p>
+            {t(
+              'Theo thẻ, chỉ tính lượt Captain gắn riêng với thẻ này.',
+              'Per card, including only Captain turns attributed to this card.'
+            )}
+          </p>
+          {(
+            [
+              ['Crew', state.crew_usage],
+              ['Captain', state.captain_usage],
+            ] as const
+          ).map(
+            ([name, m]) =>
+              m && (
+                <p key={name} className="tabular-nums">
+                  {name} ·{' '}
+                  {m.measured ? (
+                    <>
+                      {t('vào', 'in')} {formatCompactTokens(m.input)} ·{' '}
+                      {t('ra', 'out')} {formatCompactTokens(m.output)} · cache{' '}
+                      {t('đọc/ghi', 'read/write')}{' '}
+                      {formatCompactTokens(m.cache_read)} /{' '}
+                      {formatCompactTokens(m.cache_write)} ·{' '}
+                      {formatCompactCost(m.cost)}
+                      {m.executions != null && m.measured < m.executions && (
+                        <span className="text-warning">
+                          {' '}
+                          · {t('Đã đo', 'Measured')} {m.measured}/{m.executions}
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    t('Chưa có số liệu', 'Unmeasured')
+                  )}
+                </p>
+              )
+          )}
+          <p>
+            {t(
+              '24 giờ qua, loại trừ cache đọc. Captain tính toàn workspace.',
+              'Last 24h, excluding cache reads. Captain covers the entire workspace.'
+            )}
+          </p>
+          {Object.entries(state.budget ?? {}).map(([role, [used, limit]]) => (
+            <span
+              key={role}
+              className={
+                limit > 0 && used !== null && used >= limit
+                  ? 'text-warning mr-3'
+                  : 'mr-3'
+              }
+            >
+              {role} {formatCompactTokens(used)} /{' '}
+              {limit ? formatCompactTokens(limit) : '∞'}
+            </span>
+          ))}
+          {state.items.map(
+            (f) =>
+              f.setup_checks && (
+                <div key={f.code} className="break-words">
+                  {f.code}
+                  {Object.entries(f.setup_checks).map(([key, value]) => (
+                    <p key={key}>
+                      {key} · {value}
+                    </p>
+                  ))}
+                </div>
+              )
+          )}
+        </details>
+      )}
       {state.items.length > 0 && (
         <div className="space-y-1.5">
           {state.items.map((f) => {
@@ -641,6 +733,28 @@ export function RemediationActivity({
                     {kindLabel} ·{' '}
                     <span className="font-ibm-plex-mono">{f.code}</span>
                   </span>
+                  {f.resolution && f.local_stopped && (
+                    <span className="mt-1 block break-words text-xs text-normal">
+                      {localStatus(f, vi)}
+                    </span>
+                  )}
+                  {f.tried_approaches?.length &&
+                  (f.strategy === 'investigating' ||
+                    f.strategy?.startsWith('preflight') ||
+                    f.strategy === 'investigation_blocked') ? (
+                    <details className="mt-1 text-xs text-low">
+                      <summary className="cursor-pointer">
+                        {t('Cách đã thử', 'Methods tried')} ·{' '}
+                        {f.tried_approaches.length} ·{' '}
+                        {t('Còn lại', 'Remaining')} {f.checks_remaining}
+                      </summary>
+                      <ul className="list-disc pl-4 break-words">
+                        {f.tried_approaches.map((method) => (
+                          <li key={method}>{method}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
                   {f.retry_at ? (
                     <span className="mt-1 block text-2xs text-low">
                       {t('Kiểm tra lại từ', 'Recheck from')}{' '}
@@ -664,6 +778,7 @@ export function RemediationActivity({
                   {(f.captain_pending ||
                     f.phase === 'reviewing' ||
                     f.grant_once) &&
+                    !ownerPaused(f) &&
                     state.captain_loop === false && (
                       <p className="mt-1 text-2xs text-warning">
                         {t(
@@ -1607,6 +1722,33 @@ export function Decision({
                 {f.baseline ? ` · ${f.baseline.slice(0, 10)}` : ''}
               </span>
             </button>
+            {f.resolution && (
+              <div className="space-y-1 break-words text-xs text-normal">
+                <p>{f.resolution.next_step}</p>
+                <p>
+                  {t('Tiếp tục khi ', 'Resume when ')}
+                  {f.resolution.wake_when}
+                </p>
+                {f.resolution.service && (
+                  <>
+                    <p>
+                      {t('Phiên bản', 'Revision')} ·{' '}
+                      {f.resolution.service.revision}
+                    </p>
+                    <p>
+                      {t('Ảnh hưởng', 'Impact')} · {f.resolution.service.impact}
+                    </p>
+                    <p>
+                      {t('Khôi phục', 'Restore')} ·{' '}
+                      {f.resolution.service.restore}
+                    </p>
+                    <p>
+                      {t('Xác minh', 'Verify')} · {f.resolution.service.verify}
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
             {evidenceOpen && (
               <div className="space-y-2 border-t border-border px-3 py-2.5">
                 <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words font-ibm-plex-mono text-2xs leading-relaxed text-normal">

@@ -300,3 +300,34 @@ it('uses the approved budget and localizes recovery without requesting another d
     )
   ).toContain('Chờ điều kiện');
 });
+
+it('distinguishes read-only investigation from an exhausted investigation', () => {
+  expect(
+    activeTurnLabel(
+      { decision: 'resume: check', strategy: 'investigating' },
+      false
+    )
+  ).toBe('Captain investigating read-only');
+  expect(
+    activeTurnLabel(
+      { decision: 'resume: check', strategy: 'investigation_blocked' },
+      false
+    )
+  ).toBe('Repeated check stopped');
+});
+
+it('shows the bounded exit and wake condition for a stopped investigation', () => {
+  const stopped = {
+    local_stopped: true,
+    strategy: 'investigation_blocked',
+    resolution: {
+      cause: 'isolation',
+      next_step: 'Check mount',
+      wake_when: 'source restored',
+    },
+  };
+  expect(localStatus(stopped, true)).toBe(
+    'Check mount · Tiếp tục khi source restored'
+  );
+  expect(localStatus(stopped, false)).toContain('Resume when source restored');
+});
