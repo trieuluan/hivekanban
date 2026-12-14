@@ -1033,7 +1033,10 @@ mod tests {
             );
             if std::env::var_os("HD_PENDING_GOAL").is_some() {
                 assert_eq!(card, "BOTT-132");
-                let raw:String=sqlx::query_scalar("SELECT f.inspection_plan FROM issues i JOIN remediation_findings f ON i.id=f.issue WHERE i.simple_id=? AND f.version=? AND f.paused=0 AND f.grant_once=1")
+                let raw:String=sqlx::query_scalar("SELECT coalesce(nullif(f.inspection_plan,''), (SELECT json_object('version',f.version,'recipe',json(j.recipe))
+                    FROM captain_inspections j WHERE j.issue=f.issue AND j.session=f.grant_session
+                    AND j.state='observed' AND json_extract(j.recipe,'$.type')='catalog' ORDER BY j.version DESC LIMIT 1))
+                    FROM issues i JOIN remediation_findings f ON i.id=f.issue WHERE i.simple_id=? AND f.version=? AND f.paused=0 AND f.grant_once=1")
                     .bind(&card).bind(version).fetch_one(&src).await.unwrap();
                 let plan: Value = serde_json::from_str(&raw).unwrap();
                 assert_eq!(plan["recipe"]["type"], "catalog");
@@ -1062,7 +1065,36 @@ mod tests {
                     .execute(&p)
                     .await
                     .unwrap();
-                delegation::assign(&p, owner, "BOTT-132 kiểm tra schema local")
+                let router:crate::services::nine_router::NineRouterSettings=serde_json::from_value(json!({"port":std::env::var("HD_TEST_ROUTER_PORT").unwrap().parse::<u16>().unwrap(),"route_agents":true,"roles":{"fast":"fast"}})).unwrap();
+                for denied in [
+                    "Thẻ 132 có thể xem schema PostgreSQL local được không? Mình chỉ hỏi thôi.",
+                    "Đừng kiểm tra schema local cho 132.",
+                    "Ví dụ người khác nhắn 'xem cấu trúc PostgreSQL local cho 132' thì sao?",
+                    "132 xem schema local rồi migrate DB luôn.",
+                ] {
+                    let proposed = delegation::owner::tests::submit(&p, owner, denied, card).await;
+                    let error = delegation::owner::resolve(&p, owner, proposed, &router)
+                        .await
+                        .unwrap_err();
+                    assert!(!error.to_string().contains("unavailable"));
+                    assert!(delegation::current(&p, id).await.unwrap().is_none());
+                }
+                eprintln!("BOTT-132 denied four invalid schema proposals");
+                let message = "Bạn đối chiếu giúp mình cấu trúc PostgreSQL ở máy local cho thẻ 132 nhé, chỉ xem metadata thôi.";
+                let mut input = delegation::owner::tests::submit(&p, owner, message, card).await;
+                // Exercise proposal generation with a separate tool-free model call.
+                let system = format!(
+                    "{} Available task BOTT-132. Simulate delegate_task for this marked turn by returning only a JSON object with card (canonical key) and goal (enum schema, staging_test, demo_test or revoke).",
+                    delegation::OWNER_GUIDANCE
+                );
+                let proposal =
+                    crate::services::context_handoff::fast_completion(&router, &system, message)
+                        .await
+                        .unwrap();
+                let args: Value = serde_json::from_str(proposal.trim()).unwrap();
+                input.card = args["card"].as_str().unwrap().into();
+                input.goal = args["goal"].as_str().unwrap().into();
+                delegation::owner::resolve(&p, owner, input, &router)
                     .await
                     .unwrap();
                 inspection::resume_delegated(&p, Some(id)).await.unwrap();

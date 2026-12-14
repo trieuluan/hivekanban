@@ -242,14 +242,31 @@ pub(super) async fn revoke_inspection(
     Ok(ResponseJson(ApiResponse::success(v)))
 }
 
-pub(super) async fn delegate(
+pub(super) async fn owner_turn(
     State(deployment): State<DeploymentImpl>,
     Extension(session): Extension<Session>,
     Json(message): Json<String>,
 ) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    let result = remediation::delegation::assign(&deployment.db().pool, session.id, &message)
+    let result = remediation::delegation::owner::stage(&deployment.db().pool, session.id, &message)
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(json!({"marker":result}))))
+}
+
+pub(super) async fn delegate(
+    State(deployment): State<DeploymentImpl>,
+    Extension(session): Extension<Session>,
+    Json(proposal): Json<remediation::delegation::owner::Proposal>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let router = deployment.config().read().await.nine_router.clone();
+    let result = remediation::delegation::owner::resolve(
+        &deployment.db().pool,
+        session.id,
+        proposal,
+        &router,
+    )
+    .await
+    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     Ok(ResponseJson(ApiResponse::success(result)))
 }
 

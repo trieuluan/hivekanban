@@ -1,4 +1,4 @@
-import { taskMessage, delegateTask } from './taskDelegation';
+import { ownerPrompt } from './taskDelegation';
 import { CaptainDecisions, type DecisionCommands } from './CaptainDecisions';
 import { ContextDialog } from './ContextDialog';
 import { compactFocus, historyEvent, type ContextMode } from './contextActions';
@@ -317,7 +317,6 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
   const isCaptain =
     allWorkspaces.find((ws) => ws.id === workspaceId)?.kind === 'orchestrator';
 
-  const submittingGoal = useRef(false);
   const decisionCommands = useRef<DecisionCommands>(null);
   const [baseGuardUnlocked, setBaseGuardUnlocked] = useState(false);
   useEffect(() => {
@@ -1055,6 +1054,29 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     }
   }, [lastLearnedMemory, isUpdatingLearned, queryClient]);
 
+  const prepareOwnerPrompt = useCallback(
+    (prompt: string) => {
+      if (
+        !isCaptain ||
+        !sessionId ||
+        isNewSessionMode ||
+        localAttachments.length ||
+        reviewMarkdown ||
+        editContext.activeEdit
+      )
+        return prompt;
+      return ownerPrompt(sessionId, prompt);
+    },
+    [
+      isCaptain,
+      sessionId,
+      isNewSessionMode,
+      localAttachments.length,
+      reviewMarkdown,
+      editContext.activeEdit,
+    ]
+  );
+
   const sendMessage = useCallback(
     async (message: string, standalone = false) => {
       if (!standalone && (await tryHandleUniversalLearn(message))) {
@@ -1082,7 +1104,9 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
 
       onScrollToBottom('auto');
 
-      const success = await send(prompt);
+      const success = await send(
+        standalone || isSlashCommand ? prompt : await prepareOwnerPrompt(prompt)
+      );
       if (standalone) return success;
       if (success) {
         void refreshQueueStatus();
@@ -1113,6 +1137,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       onScrollToBottom,
       send,
       refreshQueueStatus,
+      prepareOwnerPrompt,
       reviewMarkdown,
       resetSentDraft,
       isNewSessionMode,
@@ -1275,7 +1300,10 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       reviewMarkdown,
     ]);
 
-    await queueMessage(prompt, executorConfig);
+    await queueMessage(
+      isSlashCommand ? prompt : await prepareOwnerPrompt(prompt),
+      executorConfig
+    );
 
     resetSentDraft();
     if (scratchData) {
@@ -1294,6 +1322,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     isIssuePlanFirstActive,
     effectiveExecutor,
     queueMessage,
+    prepareOwnerPrompt,
     resetSentDraft,
     scratchData,
     clearDraft,
@@ -2557,29 +2586,6 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         const review = decisionCommands.current?.review(localMessage);
         if (review === 'open') handleEditorChange('');
         if (review) return;
-        if (sessionId && !isNewSessionMode && taskMessage(localMessage)) {
-          if (submittingGoal.current) return;
-          submittingGoal.current = true;
-          void delegateTask(sessionId, localMessage)
-            .then((scope) => {
-              if (scope)
-                setContextNotice(
-                  scope.goal === 'revoke'
-                    ? i18n.language.startsWith('vi')
-                      ? 'Đã thu hồi ủy quyền'
-                      : 'Task delegation revoked'
-                    : i18n.language.startsWith('vi')
-                      ? 'Đã ghi nhận phạm vi cho thẻ'
-                      : 'Task scope recorded'
-                );
-              if (localMessageRef.current === localMessage) send();
-            })
-            .catch((error: Error) => setContextNotice(error.message))
-            .finally(() => {
-              submittingGoal.current = false;
-            });
-          return;
-        }
       }
       if (sessionId && compactFocus(localMessage) !== null) {
         setContextDialog({

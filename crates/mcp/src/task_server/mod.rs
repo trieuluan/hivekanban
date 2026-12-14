@@ -83,7 +83,11 @@ impl McpServer {
         Self {
             client: reqwest::Client::new(),
             base_url: base_url.to_string(),
-            tool_router: Self::global_mode_router(),
+            tool_router: if default_workspace_id.is_some() {
+                Self::global_mode_router() + Self::delegation_router()
+            } else {
+                Self::global_mode_router()
+            },
             context: None,
             default_workspace_id,
             mode: McpMode::Global,

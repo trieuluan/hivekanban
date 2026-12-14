@@ -1,3 +1,4 @@
+import { stripOwnerReceipt } from './ownerReceipt';
 /**
  * Conversation Row Model
  *
@@ -268,7 +269,7 @@ export function estimateSizeForRow(
     row.rowFamily === 'user_message' &&
     row.entry.type === 'NORMALIZED_ENTRY'
   ) {
-    const rawContent = row.entry.content.content ?? '';
+    const rawContent = stripOwnerReceipt(row.entry.content.content ?? '');
     if (
       isAutoTickMessage(rawContent) ||
       isScheduledWakeupMessage(rawContent) ||

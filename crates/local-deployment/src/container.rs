@@ -5389,6 +5389,7 @@ fn build_captain_on_demand_section() -> String {
     }
     section.push_str(&services::services::captain_policy::Policy::current().instructions());
     section.push_str("\n");
+    section.push_str(services::services::remediation::delegation::OWNER_GUIDANCE);
     section.push_str(services::services::remediation::delegation::GUIDANCE);
     section
 }

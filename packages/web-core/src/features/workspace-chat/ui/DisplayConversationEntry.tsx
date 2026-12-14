@@ -1,3 +1,4 @@
+import { stripOwnerReceipt } from '../model/ownerReceipt';
 import {
   useContext,
   useEffect,
@@ -1446,7 +1447,7 @@ function GenericToolApprovalEntry({
  * User message entry with expandable content
  */
 function UserMessageEntry({
-  content,
+  content: rawContent,
   timestamp,
   expansionKey,
   workspaceId,
@@ -1466,6 +1467,7 @@ function UserMessageEntry({
   resetAction: UseResetProcessResult;
   isSteeredMidTurn?: boolean;
 }) {
+  const content = stripOwnerReceipt(rawContent);
   const [expanded, toggle] = usePersistedExpanded(`user:${expansionKey}`, true);
   const { startEdit, isEntryGreyed, isInEditMode } = useMessageEditContext();
   const { t } = useTranslation('common');

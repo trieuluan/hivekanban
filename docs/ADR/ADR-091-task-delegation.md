@@ -1,6 +1,6 @@
 # ADR-091 Task delegation for Captain and Crew
 
-**Status** Accepted
+**Status** Accepted. ADR-092 supersedes the message matching and submission rules.
 
 **Date** 2026-12-15
 
