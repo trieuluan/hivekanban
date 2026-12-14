@@ -1,0 +1,752 @@
+//! Bounded local observations for reserved external work. No probes run from a status read.
+use super::*;
+use crate::services::verification::git;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(sqlx::FromRow)]
+struct Work {
+    issue: Uuid,
+    project: Uuid,
+    session: Uuid,
+    code: String,
+    decision_id: Uuid,
+    decision: String,
+    goal: String,
+    project_name: String,
+    version: i64,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+struct Container {
+    id: String,
+    service: String,
+    root: PathBuf,
+    image: String,
+    started: String,
+    networks: std::collections::BTreeMap<String, String>,
+    mounts: usize,
+}
+fn slug(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 100
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+}
+fn hex(s: &str, n: usize) -> bool {
+    s.len() == n
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+fn tokens(s: &str) -> impl Iterator<Item = &str> {
+    s.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+}
+fn ports(decision: &str) -> Vec<u16> {
+    // A hint for an approval, never a port reservation.
+    let Some((_, tail)) = decision.split_once("127.0.0.1:") else {
+        return vec![];
+    };
+    let mut ports = BTreeSet::new();
+    for part in tail.split(':').take(5) {
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        let Ok(p) = digits.parse::<u16>() else { break };
+        if p < 1024 {
+            return vec![];
+        }
+        ports.insert(p);
+        if part[digits.len()..].contains(['\n', '.', '/', ';']) {
+            break;
+        }
+    }
+    if ports.len() > 4 {
+        return vec![];
+    }
+    ports.into_iter().collect()
+}
+
+async fn inventory(project: &str) -> Result<Vec<Container>> {
+    ensure!(slug(project), "Invalid Compose project");
+    let docker = offline::Docker(tempfile::tempdir()?);
+    let label = format!("label=com.docker.compose.project={project}");
+    let raw = docker
+        .call(
+            &[
+                "ps",
+                "--no-trunc",
+                "--filter",
+                &label,
+                "--format",
+                "{{.ID}}",
+            ],
+            3,
+        )
+        .await?;
+    let ids: Vec<_> = raw.lines().collect();
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    ensure!(
+        ids.len() <= 32 && ids.iter().all(|id| hex(id, 64)),
+        "Unexpected container list"
+    );
+    let mut args = vec![
+        "container",
+        "inspect",
+        "--format",
+        r#"{"id":{{json .Id}},"service":{{json (index .Config.Labels "com.docker.compose.service")}},"root":{{json (index .Config.Labels "com.docker.compose.project.working_dir")}},"image":{{json .Image}},"started":{{json .State.StartedAt}},"mounts":{{len .Mounts}},"networks":{ {{range $k,$v := .NetworkSettings.Networks}}{{json $k}}:{{json $v.NetworkID}},{{end}}"":""},"running":{{json .State.Running}}}"#,
+    ];
+    args.extend(&ids);
+    let raw = docker.call(&args, 4).await?;
+    ensure!(raw.len() < 256 * 1024, "Inventory too large");
+    let mut rows = Vec::new();
+    for line in raw.lines() {
+        let v: Value = serde_json::from_str(line)?;
+        if v["running"] != true {
+            continue;
+        }
+        let mut c: Container = serde_json::from_value(v)?;
+        c.networks.remove("");
+        ensure!(
+            ids.contains(&c.id.as_str())
+                && slug(&c.service)
+                && c.root.is_absolute()
+                && c.image.strip_prefix("sha256:").is_some_and(|s| hex(s, 64))
+                && c.networks.values().all(|s| hex(s, 64)),
+            "Invalid runtime identity"
+        );
+        rows.push(c);
+    }
+    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(rows)
+}
+
+#[derive(Deserialize)]
+struct Manifest {
+    git_sha: String,
+    image_ids: std::collections::BTreeMap<String, String>,
+}
+async fn release(root: &Path, repo: &Path) -> Option<Manifest> {
+    // Only a fixed file in a direct child of the owner's ops directory.
+    let ops = dirs::home_dir()?.join("ops").canonicalize().ok()?;
+    if root.parent() != Some(ops.as_path()) || root.canonicalize().ok()? != root {
+        return None;
+    }
+    let file = root.join("release-manifest.json");
+    let meta = file.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.len() > 65536 {
+        return None;
+    }
+    let m: Manifest = serde_json::from_slice(&tokio::fs::read(file).await.ok()?).ok()?;
+    if !hex(&m.git_sha, 40) && !hex(&m.git_sha, 64) {
+        return None;
+    }
+    let actual = git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("{}^{{commit}}", m.git_sha),
+        ],
+    )
+    .await
+    .ok()?;
+    (actual.trim() == m.git_sha).then_some(m)
+}
+
+fn resolve(work: &Work, rows: &[Container], release: Option<&Manifest>) -> Value {
+    let d = work.decision.to_ascii_lowercase();
+    let g = work
+        .goal
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let named = |s: &str| tokens(&d).any(|x| x == s);
+    let workers: Vec<_> = rows
+        .iter()
+        .filter(|c| !c.service.starts_with("postgres"))
+        .collect();
+    let mut selected: Vec<_> = workers
+        .iter()
+        .copied()
+        .filter(|c| named(&c.service))
+        .collect();
+    if selected.is_empty() || !ports(&d).is_empty() {
+        selected = workers
+            .iter()
+            .copied()
+            .filter(|c| tokens(&g).any(|x| x == c.service))
+            .collect()
+    }
+    if selected.is_empty() && workers.len() == 1 {
+        selected = workers
+    }
+    let [worker] = selected.as_slice() else {
+        return json!({"state":"ambiguous_service","matches":selected.len()});
+    };
+    if release.is_some_and(|m| {
+        !m.image_ids.iter().any(|(key, image)| {
+            !key.starts_with("rollback")
+                && !key.starts_with("old_")
+                && !key.ends_with("snapshot")
+                && image == &worker.image
+        })
+    }) {
+        return json!({"state":"image_mismatch"});
+    }
+    let topology = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&worker.networks).unwrap_or_default())
+    );
+    let mut facts = json!({"topology":topology,"state":"identified","service":worker.service,"container":worker.id,
+        "started":worker.started,"image":worker.image,"mounts":worker.mounts,"networks":worker.networks.len(),
+        "runtime_revision":release.map(|m|&m.git_sha),"suggestion":{"type":"container","container":worker.id}});
+    let ports = ports(&d);
+    if !ports.is_empty() {
+        facts["suggestion"] = json!({"type":"image","image":worker.image,"ports":ports});
+    }
+    if d.contains("postgres") {
+        let candidates: Vec<_> = rows
+            .iter()
+            .filter(|c| {
+                c.service.starts_with("postgres")
+                    && c.root == worker.root
+                    && c.networks
+                        .values()
+                        .any(|id| worker.networks.values().any(|v| v == id))
+            })
+            .collect();
+        facts["database"] = match candidates.as_slice() {
+            [db] if db
+                .networks
+                .values()
+                .filter(|id| worker.networks.values().any(|v| v == *id))
+                .count()
+                == 1 =>
+            {
+                json!({"state":"candidate_only","database_container":db.id,"service":db.service,"image":db.image,"started":db.started,"connection_verified":false})
+            }
+            _ => json!({"state":"ambiguous_or_unreachable","matches":candidates.len()}),
+        };
+    }
+    facts
+}
+
+// Only direct edges within this project. Never copy prompts, secrets, grants,
+// free-form reports or PASS across cards.
+async fn related(pool: &SqlitePool, w: &Work, tree: &str, profile: &Value) -> Result<Vec<Value>> {
+    let rows:Vec<(String,bool,Option<String>,Option<String>)>=sqlx::query_as(
+        "SELECT i.simple_id,ps.is_terminal,
+        (SELECT j.observed FROM captain_inspections j JOIN remediation_findings f
+         ON f.issue=j.issue AND f.code=j.code AND f.version=j.version
+         WHERE j.issue=i.id AND j.state='observed' AND j.started>unixepoch()-600
+         AND json_extract(j.observed,'$.checkout')=?3 ORDER BY j.started DESC LIMIT 1),
+        (SELECT json_extract(h.offline_setup,'$.revision') FROM remediation_scope_history h
+         WHERE h.issue=i.id AND h.offline_setup!='' AND json_extract(h.offline_setup,'$.state')='verified'
+         ORDER BY h.version DESC LIMIT 1)
+        FROM issues i JOIN project_statuses ps ON ps.id=i.status_id
+        WHERE i.project_id=?1 AND i.id<>?2 AND (i.parent_issue_id=?2 OR i.id=(SELECT parent_issue_id FROM issues WHERE id=?2)
+        OR EXISTS(SELECT 1 FROM issue_relationships r WHERE r.relationship_type='blocking'
+        AND ((r.issue_id=i.id AND r.related_issue_id=?2) OR (r.issue_id=?2 AND r.related_issue_id=i.id))))
+        ORDER BY i.simple_id LIMIT 12")
+        .bind(w.project).bind(w.issue).bind(tree).fetch_all(pool).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(card, terminal, raw, revision)| {
+            let mut v = json!({"card":card,"terminal":terminal});
+            if let Some(rev) = revision.filter(|s| hex(s, 40) || hex(s, 64)) {
+                v["historical_offline_revision"] = json!(rev)
+            }
+            if let Some(record) = raw.and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+                let facts = &record["facts"];
+                // Same immutable image is reusable. Availability, ownership and
+                // readiness must always be checked again.
+                if facts["image"].is_string() && facts["image"] == profile["image"] {
+                    v["observed_image"] = facts["image"].clone();
+                    if facts["started"].is_string() && facts["started"] == profile["started"] {
+                        v["matching_start"] = facts["started"].clone();
+                    }
+                }
+            }
+            v
+        })
+        .collect())
+}
+
+async fn scan(pool: &SqlitePool, w: &Work) -> Result<Value> {
+    let session = Session::find_by_id(pool, w.session)
+        .await?
+        .context("Session missing")?;
+    let hints = environment::hints(pool, session.workspace_id).await;
+    // A missing second checkout cannot turn a multi-repository task into a unique match.
+    let links =
+        db::models::workspace_repo::WorkspaceRepo::find_by_workspace_id(pool, session.workspace_id)
+            .await?;
+    if links.len() != 1 {
+        return Ok(
+            json!({"state":"ambiguous_checkout","related":related(pool,w,"",&Value::Null).await?}),
+        );
+    }
+    let linked: Vec<_> = hints
+        .iter()
+        .filter(|v| v["git"]["linked"] == true && v["repo_id"] == json!(links[0].repo_id))
+        .collect();
+    let [hint] = linked.as_slice() else {
+        return Ok(
+            json!({"state":"ambiguous_checkout","related":related(pool,w,"",&Value::Null).await?}),
+        );
+    };
+    let repo = Path::new(hint["repository"].as_str().context("No repository")?);
+    let checkout = Path::new(hint["checkout"].as_str().context("No checkout")?);
+    let tree = recovery::tree(pool, &session).await?;
+    let mut tools = Vec::new();
+    for tool in ["docker", "node", "pnpm", "python3", "cargo", "git"] {
+        if which::which(tool).is_ok() {
+            tools.push(tool)
+        }
+    }
+    let mut profile = json!({"state":"no_matching_runtime"});
+    let name = repo.file_name().and_then(|v| v.to_str()).unwrap_or("");
+    if slug(name)
+        && (tokens(&w.decision.to_ascii_lowercase()).any(|v| v == "docker")
+            || w.decision.contains("127.0.0.1:"))
+    {
+        let mut names = BTreeSet::from([name.to_lowercase()]);
+        if slug(&w.project_name) {
+            names.insert(w.project_name.to_lowercase());
+        }
+        let mut groups = Vec::new();
+        for name in names {
+            let Ok(rows) = inventory(&name).await else {
+                profile = json!({"state":"docker_unavailable"});
+                groups.clear();
+                break;
+            };
+            let roots: BTreeSet<_> = rows.iter().map(|c| &c.root).collect();
+            for root in roots {
+                let manifest = if root == repo || root == checkout {
+                    None
+                } else {
+                    let Some(m) = release(root, repo).await else {
+                        continue;
+                    };
+                    Some(m)
+                };
+                let group: Vec<_> = rows.iter().filter(|c| &c.root == root).cloned().collect();
+                let mut item = resolve(w, &group, manifest.as_ref());
+                if item["state"] == "identified" {
+                    item["compose_project"] = json!(name);
+                    groups.push(item);
+                } else {
+                    profile = item
+                }
+            }
+        }
+        if groups.len() == 1 {
+            profile = groups.remove(0)
+        } else if groups.len() > 1 {
+            profile = json!({"state":"ambiguous_deployment"})
+        }
+    }
+    profile["tools"] = json!(tools);
+    profile["checkout_revision"] = hint["git"]["checkout_head"].clone();
+    profile["checkout_digest"] = json!(tree);
+    profile["related"] = json!(related(pool, w, &tree, &profile).await?);
+    Ok(profile)
+}
+
+// A user can approve much later. Never retarget a previously proposed check.
+fn matches_runtime(profile: &Value, rows: &[Container]) -> bool {
+    let Some(worker) = rows.iter().find(|c| profile["container"] == c.id) else {
+        return false;
+    };
+    let topology = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&worker.networks).unwrap_or_default())
+    );
+    worker.started == profile["started"]
+        && worker.image == profile["image"]
+        && topology == profile["topology"]
+        && profile["database"]["database_container"]
+            .as_str()
+            .is_none_or(|db| {
+                rows.iter().any(|c| {
+                    c.id == db
+                        && profile["database"]["started"] == c.started
+                        && profile["database"]["image"] == c.image
+                })
+            })
+}
+
+pub(super) async fn recheck(
+    pool: &SqlitePool,
+    decision: Uuid,
+    session: Uuid,
+    version: i64,
+    recipe: &inspection::Recipe,
+    tree: &Value,
+) -> Result<()> {
+    // Proposal and claim each advance the finding by one version.
+    let raw:Option<String>=sqlx::query_scalar("SELECT snapshot FROM captain_runtime WHERE decision_id=? AND session=? AND version=? AND snapshot IS NOT NULL")
+       .bind(decision).bind(session).bind(version-2).fetch_optional(pool).await?;
+    let Some(raw) = raw else { return Ok(()) };
+    let p: Value = serde_json::from_str(&raw)?;
+    if p["state"] != "identified" {
+        return Ok(());
+    }
+    let tied = match recipe {
+        inspection::Recipe::Image { image, .. } => p["image"] == *image,
+        inspection::Recipe::Container { container } => p["container"] == *container,
+        inspection::Recipe::Postgres {
+            container,
+            database_container,
+            ..
+        } => {
+            p["container"] == *container
+                || p["database"]["database_container"] == *database_container
+        }
+    };
+    if tied {
+        ensure!(p["checkout_digest"] == *tree, "runtime_changed");
+        let rows = inventory(p["compose_project"].as_str().context("runtime_changed")?).await?;
+        ensure!(matches_runtime(&p, &rows), "runtime_changed");
+    }
+    Ok(())
+}
+
+async fn reserve(
+    pool: &SqlitePool,
+    project: Option<Uuid>,
+    lease: Uuid,
+    only: Option<(Uuid, &str, i64)>,
+) -> Result<Option<Work>> {
+    let (session, code, version) = only
+        .map(|(s, c, v)| (Some(s), Some(c), Some(v)))
+        .unwrap_or_default();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let row=sqlx::query_as::<_,Work>("SELECT v.* FROM captain_discoverable v
+        LEFT JOIN captain_runtime r ON r.decision_id=v.decision_id
+        WHERE (?1 IS NULL OR v.project=?1) AND (?2 IS NULL OR (v.session=?2 AND v.code=?3 AND v.version=?4)) AND coalesce(r.next_check,0)<=unixepoch()
+        ORDER BY coalesce(r.checked,0),v.issue LIMIT 1")
+        .bind(project).bind(session).bind(code).bind(version).fetch_optional(&mut *tx).await?;
+    if let Some(w) = &row {
+        sqlx::query(
+            "INSERT INTO captain_runtime(decision_id,session,version,next_check,lease)
+            VALUES(?,?,?,unixepoch()+45,?) ON CONFLICT(decision_id) DO UPDATE SET
+            lease=excluded.lease,next_check=excluded.next_check",
+        )
+        .bind(w.decision_id)
+        .bind(w.session)
+        .bind(w.version)
+        .bind(lease)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(row)
+}
+
+async fn publish(pool: &SqlitePool, w: &Work, lease: Uuid, profile: Value) -> Result<bool> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let raw = profile.to_string();
+    let fingerprint = format!("{:x}", Sha256::digest(raw.as_bytes()));
+    let n = sqlx::query(
+        "UPDATE captain_runtime SET session=?1,version=?2,checked=unixepoch(),
+        next_check=unixepoch()+90,lease=NULL,snapshot=?3
+        WHERE decision_id=?4 AND lease=?5 AND EXISTS(SELECT 1 FROM captain_discoverable v
+        WHERE v.session=?1 AND v.version=?2 AND v.decision_id=?4 AND v.issue=?6 AND v.code=?7)",
+    )
+    .bind(w.session)
+    .bind(w.version)
+    .bind(raw)
+    .bind(w.decision_id)
+    .bind(lease)
+    .bind(w.issue)
+    .bind(&w.code)
+    .execute(&mut *tx)
+    .await?;
+    if n.rows_affected() == 0 {
+        return Ok(false);
+    }
+    let useful = profile["state"] == "identified"
+        || profile["related"].as_array().is_some_and(|a| {
+            a.iter()
+                .any(|v| v["terminal"] == true || v["observed_image"].is_string())
+        });
+    let mut wake = false;
+    if useful {
+        let added = sqlx::query(
+            "INSERT OR IGNORE INTO captain_runtime_events(decision_id,fingerprint)
+            SELECT decision_id,? FROM captain_runtime WHERE decision_id=? AND wakes<3",
+        )
+        .bind(fingerprint)
+        .bind(w.decision_id)
+        .execute(&mut *tx)
+        .await?;
+        if added.rows_affected() == 1 {
+            // No grant, strategy, budget or execution changes. Only reopen the
+            // notification path for new evidence after a parked preflight.
+            wake=sqlx::query("UPDATE remediation_findings SET notice_count=0,notified_at=NULL,notice_execution=NULL
+                WHERE issue=? AND code=? AND version=? AND grant_once=1 AND paused=0
+                AND (strategy='preflight_blocked' OR (strategy='preflight' AND notice_count>=2))")
+                .bind(w.issue).bind(&w.code).bind(w.version).execute(&mut *tx).await?.rows_affected()==1;
+            if wake {
+                sqlx::query("UPDATE captain_runtime SET wakes=wakes+1 WHERE decision_id=?")
+                    .bind(w.decision_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+    }
+    tx.commit().await?;
+    if wake {
+        changed_card(w.issue)
+    }
+    Ok(wake)
+}
+
+pub async fn refresh(pool: &SqlitePool, project: Option<Uuid>) -> Result<()> {
+    refresh_one(pool, project, None).await
+}
+pub async fn discover(pool: &SqlitePool, s: &Session, code: &str, version: i64) -> Result<Value> {
+    refresh_one(pool, None, Some((s.id, code, version))).await?;
+    status(pool, s.workspace_id).await
+}
+async fn refresh_one(
+    pool: &SqlitePool,
+    project: Option<Uuid>,
+    only: Option<(Uuid, &str, i64)>,
+) -> Result<()> {
+    if !Policy::current().remediation.enabled {
+        return Ok(());
+    }
+    let lease = Uuid::new_v4();
+    let Some(w) = reserve(pool, project, lease, only).await? else {
+        return Ok(());
+    };
+    let profile = match tokio::time::timeout(Duration::from_secs(20), scan(pool, &w)).await {
+        Ok(Ok(v)) => v,
+        _ => json!({"state":"discovery_unavailable"}),
+    };
+    if Policy::current().remediation.enabled {
+        publish(pool, &w, lease, profile).await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{finding, fixture};
+    use super::*;
+
+    async fn blocked() -> (SqlitePool, Uuid) {
+        let (p, id) = fixture().await;
+        let s = Session::find_by_id(&p, id).await.unwrap().unwrap();
+        report_for_session(&p, &s, finding("EXTERNAL_LIMIT"))
+            .await
+            .unwrap();
+        decide(&p,id,serde_json::from_value(json!({"action":"resume","code":"missing-quote","version":1,"note":"inspect local Docker runner PostgreSQL metadata","remember":false})).unwrap()).await.unwrap();
+        sqlx::query("UPDATE remediation_findings SET notice_count=2,strategy='preflight_blocked',resolution='{}'").execute(&p).await.unwrap();
+        (p, id)
+    }
+    async fn take(p: &SqlitePool) -> (Work, Uuid) {
+        sqlx::query("UPDATE captain_runtime SET next_check=0")
+            .execute(p)
+            .await
+            .unwrap();
+        let l = Uuid::new_v4();
+        (reserve(p, None, l, None).await.unwrap().unwrap(), l)
+    }
+    #[tokio::test]
+    async fn new_evidence_wakes_once_without_grant_or_version_changes() {
+        let (p, id) = blocked().await;
+        for (v, expected) in [
+            (1, true),
+            (1, false),
+            (2, true),
+            (1, false),
+            (3, true),
+            (4, false),
+        ] {
+            let (w, l) = take(&p).await;
+            assert!(
+                reserve(&p, None, Uuid::new_v4(), None)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                publish(&p, &w, l, json!({"state":"identified","image":v}))
+                    .await
+                    .unwrap(),
+                expected
+            );
+            let state = status(&p, id).await.unwrap();
+            let item = &state["items"][0];
+            assert_eq!(item["version"], 2);
+            assert_eq!(item["grant_once"], true);
+            assert_eq!(item["runtime_profile"]["image"], v);
+            assert_eq!(item["notice_count"], if expected { 0 } else { 2 });
+            sqlx::query("UPDATE remediation_findings SET notice_count=2")
+                .execute(&p)
+                .await
+                .unwrap();
+        }
+    }
+    #[tokio::test]
+    async fn pause_and_replaced_lease_discard_late_discovery() {
+        let (p, id) = blocked().await;
+        let (w, l) = take(&p).await;
+        let (_, other) = take(&p).await;
+        let profile = json!({"state":"identified"});
+        assert!(!publish(&p, &w, l, profile.clone()).await.unwrap());
+        decide(&p,id,serde_json::from_value(json!({"action":"pause","code":"missing-quote","version":2,"note":"stop","remember":false})).unwrap()).await.unwrap();
+        assert!(!publish(&p, &w, other, profile).await.unwrap());
+        assert!(status(&p, id).await.unwrap()["items"][0]["runtime_profile"].is_null());
+    }
+    #[tokio::test]
+    async fn database_needs_unique_deployment_and_network() {
+        let (p, _) = blocked().await;
+        let (w, _) = take(&p).await;
+        let c = |name: &str, net: &str| Container {
+            service: name.into(),
+            root: "/repo".into(),
+            id: "a".repeat(64),
+            started: "test".into(),
+            mounts: 0,
+            image: "test".into(),
+            networks: [("bridge".into(), net.into())].into(),
+        };
+        let mut rows = vec![
+            c("runner", "internal"),
+            c("postgres-old", "default"),
+            c("postgres-new", "internal"),
+        ];
+        let v = resolve(&w, &rows, None);
+        assert_eq!(v["database"]["service"], "postgres-new");
+        assert_eq!(v["database"]["connection_verified"], false);
+        let mut changed = rows.clone();
+        changed[0].started = "restarted".into();
+        assert!(!matches_runtime(&v, &changed));
+        changed[0].started = "test".into();
+        changed[0].networks.clear();
+        assert!(!matches_runtime(&v, &changed));
+        assert!(matches_runtime(&v, &rows));
+        rows.push(c("postgres-other", "internal"));
+        assert_eq!(resolve(&w, &rows, None)["database"]["matches"], 2);
+        rows.push(c("runner", "internal"));
+        assert_eq!(resolve(&w, &rows, None)["state"], "ambiguous_service");
+        assert_eq!(
+            ports("test 127.0.0.1:18080 and :18081 if available."),
+            [18080, 18081]
+        );
+        assert!(ports("remote:443").is_empty());
+    }
+    #[tokio::test]
+    async fn related_evidence_respects_project_edge_and_checkout() {
+        let (p, id) = blocked().await;
+        let (w, _) = take(&p).await;
+        let child = Uuid::new_v4();
+        sqlx::query("INSERT INTO issues(id,project_id,issue_number,simple_id,status_id,title,parent_issue_id) VALUES(?1,?2,2,'REM-2',?2,'related',?2)").bind(child).bind(id).execute(&p).await.unwrap();
+        sqlx::query("INSERT INTO remediation_findings(issue,code,kind,evidence,baseline,version) VALUES(?,'child','PASS','private','old',1)").bind(child).execute(&p).await.unwrap();
+        sqlx::query("INSERT INTO captain_inspections(id,issue,code,version,session,decision_id,state,observed) VALUES(?,?,'child',1,?,?,'observed',?)")
+      .bind(Uuid::new_v4()).bind(child).bind(id).bind(w.decision_id).bind(json!({"checkout":"tree","facts":{"image":"im","other":"private"}}).to_string()).execute(&p).await.unwrap();
+        let profile = json!({"image":"im"});
+        let a = related(&p, &w, "tree", &profile).await.unwrap();
+        assert_eq!(a[0]["observed_image"], "im");
+        assert!(!a[0].to_string().contains("private"));
+        assert!(
+            related(&p, &w, "different", &profile).await.unwrap()[0]["observed_image"].is_null()
+        );
+        sqlx::query("UPDATE issues SET parent_issue_id=NULL")
+            .execute(&p)
+            .await
+            .unwrap();
+        assert!(related(&p, &w, "tree", &profile).await.unwrap().is_empty());
+    }
+    #[tokio::test]
+    #[ignore = "Read-only metadata on an explicitly selected local Compose fixture"]
+    async fn local_compose_rehearsal() {
+        let path = std::env::var("HD_DISCOVERY_FIXTURE").unwrap();
+        let src = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(path)
+                    .read_only(true),
+            )
+            .await
+            .unwrap();
+        for card in std::env::var("HD_DISCOVERY_CARDS").unwrap().split(',') {
+            let (root,repo,path,project,decision,goal,version):(String,String,String,String,String,String,i64)=sqlx::query_as(
+            "SELECT w.container_ref,r.name,r.path,p.name,f.decision,f.goal,f.version FROM issues i JOIN projects p ON p.id=i.project_id
+            JOIN remediation_findings f ON f.issue=i.id JOIN sessions s ON s.id=f.grant_session JOIN workspaces w ON w.id=s.workspace_id
+            JOIN workspace_repos wr ON wr.workspace_id=w.id JOIN repos r ON r.id=wr.repo_id
+            WHERE i.simple_id=? AND f.strategy='preflight_blocked' AND f.notice_count=2 AND f.grant_once=1 AND f.paused=0")
+            .bind(card).fetch_one(&src).await.unwrap();
+            let (p, id) = blocked().await;
+            sqlx::query("UPDATE workspaces SET container_ref=?")
+                .bind(root)
+                .execute(&p)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE projects SET name=?")
+                .bind(project)
+                .execute(&p)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO repos(id,path,name,display_name) VALUES(?1,?2,?3,?3)")
+                .bind(id)
+                .bind(path)
+                .bind(repo)
+                .execute(&p)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO workspace_repos(id,workspace_id,repo_id,target_branch) VALUES(?1,?1,?1,'main')").bind(id).execute(&p).await.unwrap();
+            sqlx::query("UPDATE remediation_decisions SET decision=?")
+                .bind(&decision)
+                .execute(&p)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE remediation_findings SET decision=?,goal=?,version=?")
+                .bind(decision)
+                .bind(goal)
+                .bind(version)
+                .execute(&p)
+                .await
+                .unwrap();
+            refresh(&p, None).await.unwrap();
+            let result = status(&p, id).await.unwrap();
+            let item = &result["items"][0];
+            let v = &item["runtime_profile"];
+            eprintln!(
+                "{} state={} service={} database={} suggested={} ports={} related={} retained={} notices={}",
+                card,
+                v["state"],
+                v["service"],
+                v["database"]["service"],
+                v["suggestion"]["type"],
+                v["suggestion"]["ports"],
+                v["related"],
+                item["grant_once"],
+                item["notice_count"]
+            );
+            assert_eq!(v["state"], "identified");
+            assert_eq!(item["notice_count"], 0);
+            assert_eq!(item["version"], version);
+            assert_eq!(item["grant_once"], true);
+            let (w, l) = take(&p).await;
+            assert!(
+                !publish(&p, &w, l, scan(&p, &w).await.unwrap())
+                    .await
+                    .unwrap()
+            );
+        }
+    }
+}

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DecisionBrief } from './contextActions';
 import {
   activeTurnLabel,
+  scopeProposalDraft,
   canRenewOffline,
   offlineImageValid,
   grantLabel,
@@ -439,4 +440,50 @@ it('distinguishes a closed local turn from a new scope awaiting approval', () =>
       false
     )
   ).toBe('');
+});
+
+it('distinguishes external alternatives, unavailable tools and actual launches', () => {
+  expect(
+    localStatus(
+      {
+        local_stopped: true,
+        can_propose_scope: true,
+        strategy: 'external_blocked',
+      },
+      true
+    )
+  ).toContain('Chờ điều kiện ngoài');
+  expect(
+    localStatus({ coordination: 'missing_tool', local_stopped: true }, true)
+  ).toContain('Thiếu công cụ');
+  expect(
+    activeTurnLabel(
+      {
+        decision: 'resume: test',
+        coordination: 'dispatching',
+        phase: 'running',
+      },
+      true
+    )
+  ).toBe('Đang giao Crew');
+  expect(
+    activeTurnLabel(
+      {
+        decision: 'resume: test',
+        coordination: 'dispatched',
+        phase: 'running',
+      },
+      true
+    )
+  ).toBe('Đã giao Crew');
+});
+
+it('drafts a versioned proposal with no execution', () => {
+  for (const vi of [true, false]) {
+    const draft = scopeProposalDraft('BOTT-130', 8, vi);
+    expect(draft).toContain('BOTT-130 v8');
+    expect(draft).toContain('can_propose_scope=true');
+    expect(draft).toContain('waiting=true');
+    expect(draft).toContain(vi ? 'Không thực thi' : 'Do not execute');
+  }
 });

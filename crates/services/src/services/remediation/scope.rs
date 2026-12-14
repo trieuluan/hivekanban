@@ -8,7 +8,7 @@ fn normalize(text: &str) -> String {
         .to_lowercase()
 }
 
-async fn expansion(
+pub(super) async fn expansion(
     pool: &SqlitePool,
     issue: Uuid,
     f: &Finding,
@@ -79,7 +79,7 @@ pub(super) async fn propose_after_stop(
             && r.review_version == Some(f.version)
             && r.milestone.as_deref() == Some("scope_expansion")
             && matches!(r.kind.as_str(), "EXTERNAL_LIMIT" | "DESIGN_DECISION"),
-        "Local turn closed. Read context_status. Only can_propose_scope allows a new scope_expansion on the original session and current version."
+        "Turn closed. Read context_status. Only can_propose_scope allows a new scope_expansion on the original session and current version."
     );
     let evidence = validate_report(r)?;
     ensure!(
@@ -119,7 +119,7 @@ pub(super) async fn propose_after_stop(
     // expansion as external so even a design report cannot skip preflight.
     let changed = sqlx::query(
         "UPDATE remediation_findings SET kind='EXTERNAL_LIMIT', version=version+1,
-         evidence=?, brief=?, resolution=?, decision='', paused=0, local_remaining=NULL,
+         evidence=?, brief=?, resolution=?, decision='', strategy='', paused=0, local_remaining=NULL,
          recovery=0, local_stage=0, stalls=0, permitted_targets='[]', notice_count=0,
          notified_at=NULL, preparation='', offline_setup='', checks=0
          WHERE issue=? AND code=? AND version=? AND grant_session=?
@@ -205,11 +205,13 @@ pub(super) async fn investigate(
     );
     // Changing the error label does not make the same approach new.
     let key = normalize(&p.approach);
+    let missing_tool = p.error_code.as_deref() == Some("TOOL_UNAVAILABLE");
     let mut tx = pool.begin().await?;
-    let result=sqlx::query("INSERT OR IGNORE INTO remediation_investigations(issue,code,decision_id,approach)
- SELECT issue,code,id,? FROM remediation_decisions WHERE issue=? AND code=? AND decision=? ORDER BY rowid DESC LIMIT 1")
- .bind(key).bind(issue).bind(&f.code).bind(&f.decision).execute(&mut *tx).await?;
-    let stop = result.rows_affected() == 0 || f.stalls >= 2;
+    let result=sqlx::query("INSERT INTO remediation_investigations(issue,code,decision_id,approach,missing_tool)
+ SELECT issue,code,id,?,? FROM remediation_decisions WHERE issue=? AND code=? AND decision=? ORDER BY rowid DESC LIMIT 1
+ ON CONFLICT(decision_id,approach) DO UPDATE SET missing_tool=1 WHERE excluded.missing_tool=1")
+ .bind(key).bind(missing_tool).bind(issue).bind(&f.code).bind(&f.decision).execute(&mut *tx).await?;
+    let stop = missing_tool || result.rows_affected() == 0 || f.stalls >= 2;
     let strategy = match (spent, stop) {
         (true, true) => "investigation_blocked",
         (true, false) => "investigating",
@@ -275,12 +277,25 @@ pub(super) async fn preflight(
             let checks=proof.checks.as_ref().context("Static review alone cannot release a turn. Provide proof.checks with observed runtime, target, isolation and cleanup, or report setup_incomplete.")?;
 
             let tree = checkout(pool, session).await?;
-            let expires = offline::expiry(
+            let mut expires = offline::expiry(
                 &f.offline_setup,
                 &proof.test,
                 &tree,
                 chrono::Utc::now().timestamp(),
             )?;
+            if proof.test == "runtime-inspection" || f.inspection.is_some() {
+                let observation: Value =
+                    serde_json::from_str(f.inspection.as_deref().context("Missing inspection")?)?;
+                let until = observation["started"].as_i64().unwrap_or_default() + 600;
+                ensure!(
+                    proof.test == "runtime-inspection"
+                        && observation["state"] == "observed"
+                        && observation["data"]["checkout"] == tree
+                        && until > chrono::Utc::now().timestamp(),
+                    "Inspection failed, stale or changed. Supply new observations."
+                );
+                expires = expires.min(until);
+            }
             receipt =
                 serde_json::to_string(&json!({"checkout":tree,"checks":checks,"expires":expires}))?;
             false
@@ -1291,6 +1306,108 @@ mod tests {
                 .is_err()
         );
     }
+    #[tokio::test]
+    async fn external_stop_allows_only_distinct_owner_proposal() {
+        let (pool, id) = fixture().await;
+        let s = Session::find_by_id(&pool, id).await.unwrap().unwrap();
+        report_for_session(&pool, &s, finding("DESIGN_DECISION"))
+            .await
+            .unwrap();
+        decide(&pool,id,serde_json::from_value(json!({"action":"resume","code":"missing-quote","note":"Only bridge","remember":false,"version":1})).unwrap()).await.unwrap();
+        assert_eq!(
+            status(&pool, id).await.unwrap()["items"][0]["coordination"],
+            "dispatch"
+        );
+        let exec = Uuid::new_v4();
+        prepare(&pool, &s, exec, &action("CODEX"), false)
+            .await
+            .unwrap();
+        assert_eq!(
+            status(&pool, id).await.unwrap()["items"][0]["coordination"],
+            "dispatching"
+        );
+        sqlx::query("INSERT INTO execution_processes(id,session_id,status) VALUES(?,?,'running')")
+            .bind(exec)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            status(&pool, id).await.unwrap()["items"][0]["coordination"],
+            "dispatched"
+        );
+        sqlx::query("UPDATE execution_processes SET status='completed',completed_at=datetime('now') WHERE id=?").bind(exec).execute(&pool).await.unwrap();
+        assert_eq!(
+            status(&pool, id).await.unwrap()["items"][0]["coordination"],
+            "review"
+        );
+        for i in 0..3 {
+            let v = open(&pool, id).await.unwrap()[0].version;
+            let mut r = progress(v, "waiting_external");
+            r.kind = "EXTERNAL_LIMIT".into();
+            r.proof = Some(dependency());
+            let state = report_for_session(&pool, &s, r).await.unwrap();
+            let item = &state["items"][0];
+            assert_eq!(item["can_propose_scope"], i == 2);
+            assert_eq!(
+                item["coordination"],
+                if i == 2 {
+                    "external_blocked"
+                } else {
+                    "scheduled"
+                }
+            );
+            sqlx::query("UPDATE remediation_findings SET retry_at=datetime('now','-1 second') WHERE retry_at IS NOT NULL").execute(&pool).await.unwrap();
+        }
+        let v = open(&pool, id).await.unwrap()[0].version;
+        let scope = "Inspect an isolated loopback relay";
+        for invalid in [request(v - 1, scope), request(v, "Only bridge")] {
+            assert!(report_for_session(&pool, &s, invalid).await.is_err());
+        }
+        let state = report_for_session(&pool, &s, request(v, scope))
+            .await
+            .unwrap();
+        let item = &state["items"][0];
+        assert_eq!(item["coordination"], "awaiting_owner");
+        assert_eq!(item["waiting"], true);
+        assert_eq!(item["grant_once"], false);
+        assert!(
+            prepare(&pool, &s, Uuid::new_v4(), &action("CODEX"), false)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn unavailable_tool_parks_reserved_grant_even_on_repeated_method() {
+        for repeated in [false, true] {
+            let (pool, s) = reserved().await;
+            for v in if repeated { 2..=3 } else { 2..=2 } {
+                let mut r = progress(v, "setup_incomplete");
+                r.kind = "EXTERNAL_LIMIT".into();
+                let missing = !repeated || v == 3;
+                r.proof = Some(Proof {
+                    error_code: Some(if missing { "TOOL_UNAVAILABLE" } else { "LOCAL" }.into()),
+                    ..dependency()
+                });
+                let state = report_for_session(&pool, &s, r).await.unwrap();
+                let item = &state["items"][0];
+                assert_eq!(
+                    item["coordination"],
+                    if missing { "missing_tool" } else { "preflight" }
+                );
+                assert_eq!(item["grant_once"], true);
+                assert_eq!(item["waiting"], false);
+                assert_eq!(item["can_propose_scope"], false);
+            }
+            assert!(
+                prepare(&pool, &s, Uuid::new_v4(), &action("CODEX"), false)
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
     #[tokio::test]
     async fn temporary_external_limit_defers_even_a_single_grant_without_replay() {
         let (pool, id) = fixture().await;

@@ -53,6 +53,45 @@ export type Finding = {
   local_remaining?: number | null;
   local_stopped?: boolean;
   can_renew_offline?: boolean;
+  can_inspect?: boolean;
+  runtime_profile?: {
+    state: string;
+    service?: string;
+    observed_at: number;
+    checkout_revision?: string;
+    runtime_revision?: string;
+    database?: { service?: string; state: string };
+    related?: { card: string; terminal: boolean; observed_image?: string }[];
+  };
+  inspection_plan?:
+    | ({ type: 'image' | 'container' | 'postgres' } & Record<string, unknown>)
+    | null;
+  auto_inspect?: boolean;
+  action_missing?: boolean;
+  inspection?: {
+    id: string;
+    started: number;
+    state: 'running' | 'observed' | 'failed' | 'interrupted';
+    data?: {
+      facts?: Record<string, unknown>;
+      error?: string;
+    };
+  } | null;
+  coordination?:
+    | 'owner_paused'
+    | 'awaiting_owner'
+    | 'dispatching'
+    | 'dispatched'
+    | 'scheduled'
+    | 'external_blocked'
+    | 'local_stopped'
+    | 'missing_tool'
+    | 'awaiting_evidence'
+    | 'preflight'
+    | 'review'
+    | 'dispatch'
+    | 'inspecting'
+    | 'ungranted';
   can_propose_scope?: boolean;
   previous_offline_setup?: {
     historical_only: true;

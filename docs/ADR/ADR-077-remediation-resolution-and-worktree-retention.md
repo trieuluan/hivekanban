@@ -28,6 +28,12 @@ When you request a different permission boundary after a local review closes, Ca
 
 HiveDeck archives the prior evidence and offline receipt, preserves the completed run and presents a new Owner decision. A proposal grants no turn. Approving the external scope starts fresh preflight. Historical offline checks remain visible for comparison and cannot authorize work under the new scope.
 
+### Coordination after an external wait
+
+A reviewed one-time turn can also support a proposal when its last outcome was `waiting_external` and its scheduled checks ended in `external_blocked`. The same session, version, evidence and approval checks apply. Pending checks and explicit Owner pauses remain ineligible.
+
+Captain reads `coordination` and `next_action` from the current finding. A reservation becomes `dispatched` only when a running Crew process is recorded. The launch path still checks the queue and scope. During investigation, a structured `TOOL_UNAVAILABLE` result stops further automatic probes on that decision immediately. A reserved grant stays reserved. Captain records the missing observation and resume condition once. Older findings retain their recorded state.
+
 ## Consequences
 
 These probes observe the selected local Docker endpoint and processes visible to the caller. They do not lock out new users of the directory. A missing CLI, offline daemon, unavailable lsof or slow scan can defer cleanup. Windows has Docker checks only. Some manual removals still use background cleanup after a database deletion, so a late failure can leave an orphaned directory. A retained tree is preferable to losing a runtime dependency.

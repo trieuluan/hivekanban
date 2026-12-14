@@ -41,6 +41,21 @@ function makeRow(
 }
 
 describe('CaptainDecisions inbox helpers', () => {
+  it('counts an inspection proposal as pending only once and outside paused work', () => {
+    const row = makeRow(
+      'BOTT-130',
+      {
+        code: 'probe',
+        version: 3,
+        waiting: false,
+        can_inspect: true,
+        inspection_plan: { type: 'image' },
+      },
+      'i1'
+    );
+    expect(inboxWaitingKeys([row])).toEqual(['i1:probe:3']);
+    expect(summarizePassiveInbox([row], true, true).label).toBeNull();
+  });
   it('tracks waiting keys and only auto-expands when an unseen version arrives', () => {
     const waiting1 = [
       makeRow('BOTT-128', { waiting: true, code: 'a', version: 1 }, 'i1'),
@@ -137,4 +152,16 @@ it('does not count scheduled or parked reviews as running', () => {
     pausedCount: 1,
     label: '1 đã hẹn kiểm tra · 1 tạm dừng',
   });
+});
+
+it('counts only confirmed Crew processes as dispatched', () => {
+  const rows = ['dispatch', 'dispatching', 'dispatched', 'preflight'].map(
+    (coordination, i) =>
+      makeRow('TASK-' + i, {
+        coordination: coordination as Finding['coordination'],
+      })
+  );
+  expect(summarizePassiveInbox(rows, false, true).label).toBe(
+    '1 đã giao Crew · 3 đang xử lý'
+  );
 });

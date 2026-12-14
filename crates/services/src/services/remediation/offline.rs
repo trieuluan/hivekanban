@@ -84,7 +84,7 @@ async fn snapshot(pool: &SqlitePool, s: &Session) -> Result<(String, String)> {
 }
 
 // No client-provided command, tag, environment, path, daemon address or Docker context.
-struct Docker(tempfile::TempDir);
+pub(super) struct Docker(pub(super) tempfile::TempDir);
 impl Docker {
     fn command(&self, args: &[&str]) -> tokio::process::Command {
         let mut command = tokio::process::Command::new("docker");
@@ -101,7 +101,7 @@ impl Docker {
             .kill_on_drop(true);
         command
     }
-    async fn call(&self, args: &[&str], seconds: u64) -> Result<String> {
+    pub(super) async fn call(&self, args: &[&str], seconds: u64) -> Result<String> {
         let out = tokio::time::timeout(Duration::from_secs(seconds), self.command(args).output())
             .await??;
         ensure!(out.status.success(), "Local Docker operation failed");
@@ -224,6 +224,7 @@ fn create_args<'a>(name: &'a str, image: &'a str, revision: &'a str) -> Vec<&'a 
 async fn claim(pool: &SqlitePool, issue: Uuid, s: &Session, r: &Request) -> Result<i64> {
     let result=sqlx::query("UPDATE remediation_findings SET version=version+1,offline_setup=?,strategy='preflight_blocked',notice_count=2,notified_at=NULL
         WHERE issue=? AND code=? AND version=? AND grant_session=? AND grant_once=1 AND paused=0 AND offline_setup=''
+        AND NOT EXISTS(SELECT 1 FROM captain_inspections j WHERE j.issue=remediation_findings.issue AND j.code=remediation_findings.code AND j.version=remediation_findings.version AND j.state='running' AND j.started>unixepoch()-60)
         AND kind='EXTERNAL_LIMIT' AND decision LIKE 'resume:%' AND strategy IN ('preflight','preflight_blocked') AND retry_at IS NULL
         AND local_remaining IS NULL AND recovery=0 AND NOT EXISTS(SELECT 1 FROM remediation_activity WHERE issue=?)
         AND NOT EXISTS(SELECT 1 FROM remediation_findings WHERE issue=? AND captain_pending=1)

@@ -189,6 +189,63 @@ pub async fn history(pool: &SqlitePool, workspace: Uuid) -> Result<Vec<serde_jso
         .collect()
 }
 
+// Latest session execution only. Keep raw commands, logs and previous attempts out of MCP.
+pub(super) async fn review_summary(
+    pool: &SqlitePool,
+    session: Uuid,
+    hints: &[serde_json::Value],
+) -> serde_json::Value {
+    let row=sqlx::query_as::<_,(Uuid,String,Option<String>)>(
+        "SELECT e.id,e.status,v.report FROM execution_processes e JOIN sessions s ON s.id=e.session_id
+        LEFT JOIN verification_reports v ON v.execution_id=e.id AND v.workspace_id=s.workspace_id
+        WHERE e.session_id=? AND e.dropped=0 AND e.run_reason='codingagent'
+        ORDER BY e.created_at DESC,e.rowid DESC LIMIT 1")
+        .bind(session).fetch_optional(pool).await;
+    let Ok(Some((id, status, Some(raw)))) = row else {
+        return serde_json::Value::Null;
+    };
+    let Ok(report) = serde_json::from_str::<Report>(&raw) else {
+        return serde_json::Value::Null;
+    };
+    let current = status == "completed" && same_revision(&report.revision, hints);
+    serde_json::json!({"execution":id,"revision_matches":current,
+        "state":if current {&report.state} else {"unverified"},
+        "checks":report.checks.len(),"passed":if current {Some(report.checks.iter().filter(|c|c.state=="passed").count())}else{None}})
+}
+
+fn same_revision(revision: &[String], hints: &[serde_json::Value]) -> bool {
+    !hints.is_empty()
+        && revision.len() == hints.len()
+        && hints.iter().all(|v| {
+            let g = &v["git"];
+            let (Some(id), Some(head), Some(base)) = (
+                v["repo_id"].as_str(),
+                g["checkout_head"].as_str(),
+                g["merge_base"].as_str(),
+            ) else {
+                return false;
+            };
+            g["linked"] == true
+                && g["checkout_dirty"] == false
+                && g["target_head"] == base
+                && revision.contains(&format!("{id} {head} {base}"))
+        })
+}
+#[test]
+fn captain_rejects_stale_verification() {
+    let revision = ["repo head base".to_string()];
+    let mut hints = [
+        serde_json::json!({"repo_id":"repo","git":{"linked":true,"checkout_head":"head","merge_base":"base","target_head":"base","checkout_dirty":false}}),
+    ];
+    assert!(same_revision(&revision, &hints));
+    hints[0]["git"]["checkout_dirty"] = true.into();
+    assert!(!same_revision(&revision, &hints));
+    hints[0]["git"]["checkout_dirty"] = false.into();
+    hints[0]["git"]["target_head"] = "new".into();
+    assert!(!same_revision(&revision, &hints));
+    assert!(!same_revision(&[], &[]));
+}
+
 pub(super) async fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = timeout(
         Duration::from_secs(10),

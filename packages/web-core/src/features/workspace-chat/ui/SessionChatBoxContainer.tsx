@@ -2617,6 +2617,9 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
           <CaptainDecisions
             key={sessionId}
             ref={decisionCommands}
+            onDraftScope={
+              isBaseLocked || localMessage ? undefined : handleEditorChange
+            }
             id={sessionId}
           />
         )}

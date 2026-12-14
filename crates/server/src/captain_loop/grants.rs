@@ -15,6 +15,7 @@ pub(super) struct Grant {
     review: bool,
     preflight: bool,
     synthesis: bool,
+    automatic: bool,
 }
 
 pub(super) async fn pending(
@@ -42,7 +43,8 @@ pub(super) async fn pending(
            WHERE r.review_session IS NOT NULL AND (e.status='completed' OR (f.recovery=1 AND e.status='failed'))
            AND (f.retry_at IS NULL OR f.retry_at<=datetime('now'))
          )
-         SELECT f.issue,f.code,f.version,f.notice_count,s.id AS session_id,work.review, f.strategy='preflight' AS preflight, f.strategy IN ('preflight_blocked','investigation_blocked') AS synthesis,
+         SELECT f.issue,f.code,f.version,f.notice_count,s.id AS session_id,work.review,
+            EXISTS(SELECT 1 FROM captain_auto_inspection v WHERE v.issue=f.issue AND v.code=f.code AND v.version=f.version AND v.recipe IS NOT NULL) AS automatic, (f.strategy='preflight' OR wake.decision_id IS NOT NULL) AS preflight, (f.strategy IN ('preflight_blocked','investigation_blocked') AND wake.decision_id IS NULL) AS synthesis,
             (SELECT id FROM workspaces WHERE kind='orchestrator' AND archived=0
              AND captain_project_id=i.project_id ORDER BY created_at DESC LIMIT 1) AS project_captain
          FROM work JOIN remediation_findings f USING(issue,code) JOIN issues i ON i.id=f.issue
@@ -52,7 +54,11 @@ pub(super) async fn pending(
              WHERE r.issue=f.issue AND r.code=f.code ORDER BY r.rowid DESC LIMIT 1))
          JOIN issue_workspaces iw ON iw.workspace_id=s.workspace_id AND iw.issue_id=f.issue
          JOIN workspaces w ON w.id=s.workspace_id
-         WHERE f.paused=0 AND f.kind!='PASS' AND (f.strategy NOT IN ('preflight_blocked','investigation_blocked') OR (f.notice_count=0 AND f.resolution='' AND f.kind='EXTERNAL_LIMIT' AND f.decision LIKE 'resume:%'))
+         LEFT JOIN (SELECT d.issue,d.code,d.decision_id,d.version FROM captain_discoverable d
+             JOIN captain_runtime r ON r.decision_id=d.decision_id AND r.session=d.session AND r.version=d.version
+             WHERE r.checked>unixepoch()-180 AND r.wakes>0 AND d.strategy='preflight_blocked') wake
+          ON wake.issue=f.issue AND wake.code=f.code AND wake.version=f.version
+         WHERE f.paused=0 AND f.kind!='PASS' AND (wake.decision_id IS NOT NULL OR f.strategy NOT IN ('preflight_blocked','investigation_blocked') OR (f.notice_count=0 AND f.resolution='' AND f.kind='EXTERNAL_LIMIT' AND f.decision LIKE 'resume:%'))
            AND ps.is_terminal=0 AND ps.hidden=0 AND w.archived=0
            AND (?1 IS NULL OR i.project_id=?1)
            AND (f.notice_count=0 OR (f.notice_count=1 AND julianday(f.notified_at)<=julianday('now','-2 minutes')))
@@ -88,6 +94,37 @@ pub(super) async fn pending(
     Ok(rows)
 }
 
+// This is a bounded, fixed inspection worker, never an unrestricted Crew session.
+pub(super) async fn inspect_due(pool: &SqlitePool, grants: &[Grant]) -> bool {
+    if !services::services::captain_policy::Policy::current()
+        .remediation
+        .enabled
+    {
+        return false;
+    }
+    let Some(g) = grants.iter().find(|g| g.automatic) else {
+        return false;
+    };
+    let Ok(Some(s)) = db::models::session::Session::find_by_id(pool, g.session_id).await else {
+        return false;
+    };
+    match services::services::remediation::inspection::run(
+        pool,
+        &s,
+        g.code.clone(),
+        g.version,
+        None,
+    )
+    .await
+    {
+        Ok(_) => true,
+        Err(_) => {
+            tracing::warn!(issue=%g.issue,"Inspection not applied. Recheck the reservation before dispatch.");
+            false
+        }
+    }
+}
+
 pub(super) fn prompt(base: &str, grants: &[Grant]) -> String {
     if grants.is_empty() {
         return base.to_owned();
@@ -111,7 +148,7 @@ pub(super) fn prompt(base: &str, grants: &[Grant]) -> String {
         ));
     }
     if grants.iter().any(|g| g.preflight) {
-        body.push_str("\n[Captain preflight] Read context_status. Only if this exact grant is still in preflight, investigate setup yourself read-only. Compare repository and checkout, verify an approved isolation plan and configuration path. No external actions or secrets. Do not dispatch Crew during preflight. Report EXTERNAL_LIMIT with review_version, environment_ready and proof (test, result pass, approach, checks with distinct runtime, target, isolation, cleanup observations) for verified setup, setup_incomplete with not_run proof and error_code if unfinished, waiting_external with not_run proof and error_code EXTERNAL_DEPENDENCY for a confirmed outside dependency, or scope_expansion with changed evidence and a brief only for new authority. Recheck status before dispatch.\n");
+        body.push_str("\n[Captain preflight] Read context_status. For this reserved preflight or newly awakened blocked preflight, first review runtime_profile, related evidence, inspection and next_action. A candidate alone never proves a connection or readiness. If auto_inspect use runtime_preflight once. Otherwise if can_inspect and no observations or plan, submit a runtime_preflight proposal based on verified local targets. Wait for approval without requesting technical input. If observed, evaluate actual facts and use proof.test=runtime-inspection for a verified setup. Otherwise investigate only with available read-only tools. Compare repository and checkout, verify an approved isolation plan and configuration path. No external actions or secrets. Do not dispatch Crew during preflight. If the inspection tool is missing, report setup_incomplete once with not_run and error_code TOOL_UNAVAILABLE. Do not retry or substitute historical evidence. Report EXTERNAL_LIMIT with review_version, environment_ready and proof (test, result pass, approach, checks with distinct runtime, target, isolation, cleanup observations) for verified setup, setup_incomplete with not_run proof and error_code if unfinished, waiting_external with not_run proof and error_code EXTERNAL_DEPENDENCY for a confirmed outside dependency, or scope_expansion with changed evidence and a brief only for new authority. Recheck status before dispatch.\n");
         for g in grants.iter().filter(|g| g.preflight) {
             body.push_str(&format!(
                 "session_id={} code={} version={}\n",
@@ -120,7 +157,7 @@ pub(super) fn prompt(base: &str, grants: &[Grant]) -> String {
         }
     }
     if grants.iter().any(|g| !g.synthesis && g.review) {
-        body.push_str("\n[Captain review, no grant] Recheck context_status. If captain_pending, investigate this in-scope technical question yourself read-only. If phase=reviewing, review the completed run. When local_remaining is non-null supply review_version and verified milestone (environment_ready, change_ready, test_advanced or blocked) with FIXABLE_BUG or EVIDENCE_GAP. Check context_status.environment before escalation. A missing checkout file is not a missing project configuration. Keep the approved boundary and do not require a new account or workspace by default. After a spent external turn, finish permitted read-only checks yourself. Report EXTERNAL_LIMIT and review_version with setup_incomplete and not_run proof (test, approach, error_code) if unfinished. Skip methods listed in tried_approaches. Stop at zero checks_remaining. Use waiting_external only for confirmed external dependencies with not_run proof and error_code EXTERNAL_DEPENDENCY. If recovery=true include proof (test, result pass/fail/not_run, approach, error_code). Use blocked for a stall, quota for unavailable executor, workspace_broken only for checkout failure or waiting_external for a transient dependency. On a scheduled recheck inspect only already permitted evidence. Never replay external actions. For verified PASS include fresh passing acceptance proof, omit milestone. Process exit alone is insufficient. For genuinely expanded scope use milestone scope_expansion with new evidence and an Owner brief. Leave local_stopped silent during automated reviews. A new explicit Owner request may use can_propose_scope and next_action to request approval only. Report the conclusion via remediation_report on this same code now. Ignore stale notices. Do not launch Crew or assume Owner permission.\n");
+        body.push_str("\n[Captain review, no grant] Recheck context_status. For captain_pending, investigate this in-scope technical question yourself read-only. If phase=reviewing, review the completed run. When local_remaining is non-null supply review_version and verified milestone (environment_ready, change_ready, test_advanced or blocked) with FIXABLE_BUG or EVIDENCE_GAP. Check context_status.environment before escalation. A missing checkout file is not a missing project configuration. Keep the approved boundary and do not require a new account or workspace by default. After a spent external turn, finish permitted read-only checks yourself. Report EXTERNAL_LIMIT and review_version with setup_incomplete and not_run proof (test, approach, error_code) if unfinished. Skip methods listed in tried_approaches. Stop at zero checks_remaining. Use waiting_external only for confirmed external dependencies with not_run proof and error_code EXTERNAL_DEPENDENCY. If recovery=true include proof (test, result pass/fail/not_run, approach, error_code). Use blocked for a stall, quota for unavailable executor, workspace_broken only for checkout failure or waiting_external for a transient dependency. On a scheduled recheck inspect only already permitted evidence. Never replay external actions. For verified PASS include fresh passing acceptance proof, omit milestone. Process exit alone is insufficient. For genuinely expanded scope use milestone scope_expansion with new evidence and an Owner brief. Leave local_stopped silent during automated reviews. A new explicit Owner request may use can_propose_scope and next_action to request approval only. Report the conclusion via remediation_report on this same code now. Ignore stale notices. Do not launch Crew or assume Owner permission.\n");
         for g in grants.iter().filter(|g| !g.synthesis && g.review) {
             body.push_str(&format!(
                 "session_id={} code={} version={}\n",
@@ -131,14 +168,26 @@ pub(super) fn prompt(base: &str, grants: &[Grant]) -> String {
     for g in grants.iter().filter(|g| g.synthesis) {
         body.push_str(&format!("\n[Final synthesis only] session_id={} code={} version={}. Read context_status once. If still stopped with no resolution, follow next_action now. Use existing facts only. State the cause, safest concrete alternative and exact evidence needed. No new probes, retries, Crew, service changes or renewed approval for the same scope. Use remediation_await_evidence (flat fields, see next_action) unless a proven alternative or genuinely new authority applies.\n",g.session_id,g.code,g.version));
     }
+    for g in grants.iter().filter(|g| g.notice_count == 1) {
+        body.push_str(&format!("\n[Final correction] session_id={} code={} version={} has no recorded transition after the prior notice. Re-read context_status. Take its authorized next_action and verify the receipt or give the exact blocker. Do not repeat a plan or an external effect.\n",g.session_id,g.code,g.version));
+    }
     body
 }
 
-pub(super) async fn sent(pool: &SqlitePool, grants: &[Grant]) -> Result<(), sqlx::Error> {
+#[cfg(test)]
+async fn sent(pool: &SqlitePool, grants: &[Grant]) -> Result<(), sqlx::Error> {
+    record_notice(pool, grants, None).await
+}
+
+pub(super) async fn record_notice(
+    pool: &SqlitePool,
+    grants: &[Grant],
+    execution: Option<Uuid>,
+) -> Result<(), sqlx::Error> {
     for g in grants {
-        let result=sqlx::query("UPDATE remediation_findings SET notice_count=notice_count+1,notified_at=datetime('now')
+        let result=sqlx::query("UPDATE remediation_findings SET notice_count=notice_count+1,notified_at=datetime('now'),notice_execution=?
            WHERE issue=? AND code=? AND version=? AND notice_count=?")
-            .bind(g.issue).bind(&g.code).bind(g.version).bind(g.notice_count).execute(pool).await?;
+            .bind(execution).bind(g.issue).bind(&g.code).bind(g.version).bind(g.notice_count).execute(pool).await?;
         if result.rows_affected() == 1 {
             changed_card(g.issue);
         }
@@ -286,7 +335,18 @@ mod tests {
             .unwrap();
         let reminder = pending(&pool, None).await.unwrap();
         assert_eq!(reminder.len(), 1);
-        sent(&pool, &reminder).await.unwrap();
+        assert!(prompt("tick", &reminder).contains("Final correction"));
+        let tick = Uuid::new_v4();
+        sqlx::query("INSERT INTO execution_processes(id,session_id,status,completed_at) VALUES(?,?,'completed',datetime('now'))").bind(tick).bind(session).execute(&pool).await.unwrap();
+        record_notice(&pool, &reminder, Some(tick)).await.unwrap();
+        let st = remediation::status(&pool, crew.workspace_id).await.unwrap();
+        assert!(
+            st["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["action_missing"] == true && v["grant_once"] == true)
+        );
         sqlx::query("UPDATE remediation_findings SET notified_at=datetime('now','-3 minutes')")
             .execute(&pool)
             .await
@@ -319,6 +379,16 @@ mod tests {
             .await
             .unwrap();
         assert!(pending(&pool, None).await.unwrap().is_empty());
+        // New scoped metadata wakes a blocked reservation despite its previous stop resolution.
+        sqlx::query("UPDATE remediation_findings SET resolution='{}',notice_count=0,notified_at=NULL WHERE grant_once=1").execute(&pool).await.unwrap();
+        assert!(pending(&pool, None).await.unwrap().is_empty());
+        sqlx::query("INSERT INTO captain_runtime(decision_id,session,version,checked,wakes,snapshot) SELECT decision_id,session,version,unixepoch(),1,'{}' FROM captain_discoverable").execute(&pool).await.unwrap();
+        let awakened = pending(&pool, Some(id)).await.unwrap();
+        assert_eq!(awakened.len(), 1);
+        assert!(awakened[0].preflight && !awakened[0].synthesis && !awakened[0].automatic);
+        assert!(prompt("tick", &awakened).contains("runtime_profile"));
+        sent(&pool, &awakened).await.unwrap();
+        assert!(pending(&pool, Some(id)).await.unwrap().is_empty());
         sqlx::query("UPDATE remediation_findings SET strategy='preflight',notice_count=0 WHERE grant_once=1").execute(&pool).await.unwrap();
         sqlx::query("UPDATE remediation_findings SET retry_at=datetime('now','+10 minutes') WHERE grant_once=1").execute(&pool).await.unwrap();
         assert!(pending(&pool, None).await.unwrap().is_empty());

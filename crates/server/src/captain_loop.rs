@@ -13,6 +13,7 @@
 //! them, and spawning again restarts them.
 
 mod grants;
+mod reviews;
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
@@ -322,7 +323,13 @@ async fn step(
     let finished = latest.completed_at.unwrap_or(latest.started_at);
     let since = Utc::now() - finished;
     let project_id = Workspace::captain_project_id(pool, workspace.id).await?;
+    if let Err(err) = services::services::remediation::discovery::refresh(pool, project_id).await {
+        tracing::warn!(%err,"Runtime discovery skipped");
+    }
     let grants = grants::pending(pool, project_id).await?;
+    if grants::inspect_due(pool, &grants).await {
+        return Ok(Step::Wait);
+    }
     if grants.is_empty() && since < chrono::Duration::from_std(DEBOUNCE)? {
         return Ok(Step::Wait);
     }
@@ -330,7 +337,11 @@ async fn step(
     // Owner messages don't wait for ticks; they run at once.
     let board = watch_state(deployment, project_id).await?;
     let changed = last_board.as_ref().map(|b| b.signature) != Some(board.signature);
-    if !changed && grants.is_empty() {
+    let reviews = match project_id {
+        Some(project) => reviews::due(pool, project).await?,
+        None => vec![],
+    };
+    if !changed && grants.is_empty() && reviews.is_empty() {
         return Ok(Step::Wait);
     }
     let budget = services::services::captain_policy::Policy::current()
@@ -362,6 +373,8 @@ async fn step(
     }
     targets.extend(grants.iter().map(|g| g.issue));
     let mut message = grants::prompt(tick_prompt, &grants);
+    targets.extend(reviews.iter().map(|r| r.issue));
+    reviews::append(&mut message, &reviews);
     if !targets.is_empty() && targets.len() <= 8 {
         message.push_str(&format!("\nFocus on changed or due issues {targets:?}. Skip unrelated history and unchanged checks."));
     }
@@ -401,7 +414,8 @@ async fn step(
         *failures = 0;
     }
     *last_board = Some(board);
-    grants::sent(pool, &grants).await?;
+    grants::record_notice(pool, &grants, Some(turn.execution_process.id)).await?;
+    reviews::delivered(pool, &reviews).await?;
     Ok(Step::Ticked)
 }
 

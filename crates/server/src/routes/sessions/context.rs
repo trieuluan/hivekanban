@@ -224,6 +224,75 @@ pub(super) async fn activity(
     Ok(ResponseJson(ApiResponse::success(result)))
 }
 
+pub(super) async fn inspection_rules(
+    State(deployment): State<DeploymentImpl>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let v = remediation::inspection::rules(&deployment.db().pool)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(v)))
+}
+pub(super) async fn revoke_inspection(
+    State(deployment): State<DeploymentImpl>,
+    Json(id): Json<Uuid>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let v = remediation::inspection::revoke(&deployment.db().pool, id)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(v)))
+}
+
+pub(super) async fn inspect(
+    State(deployment): State<DeploymentImpl>,
+    Extension(session): Extension<Session>,
+    Json(request): Json<remediation::inspection::Request>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let result = if request.discover {
+        if request.proposal.is_some() {
+            return Err(ApiError::BadRequest(
+                "Discovery cannot propose or run checks".into(),
+            ));
+        }
+        remediation::discovery::discover(
+            &deployment.db().pool,
+            &session,
+            &request.code,
+            request.version,
+        )
+        .await
+    } else if let Some(recipe) = request.proposal {
+        remediation::inspection::propose(
+            &deployment.db().pool,
+            &session,
+            request.code,
+            request.version,
+            recipe,
+        )
+        .await
+    } else {
+        remediation::inspection::run(
+            &deployment.db().pool,
+            &session,
+            request.code,
+            request.version,
+            None,
+        )
+        .await
+    }
+    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(result)))
+}
+pub(super) async fn owner_inspection(
+    State(deployment): State<DeploymentImpl>,
+    Extension(session): Extension<Session>,
+    Json(request): Json<remediation::inspection::OwnerAction>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let result = remediation::inspection::owner(&deployment.db().pool, &session, request)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(result)))
+}
+
 pub(super) async fn offline_setup(
     State(deployment): State<DeploymentImpl>,
     Extension(session): Extension<Session>,

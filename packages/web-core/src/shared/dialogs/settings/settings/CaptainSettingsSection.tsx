@@ -1,3 +1,4 @@
+import { CaptainInspectionRules } from './CaptainInspectionRules';
 import { CaptainPromptWarning } from './CaptainPromptWarning';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -458,6 +459,7 @@ export function CaptainSettingsSection() {
           data-panel="repair"
           className="space-y-3"
         >
+          {tab === 'repair' && <CaptainInspectionRules vi={vi} />}
           <h3 className={heading}>{t('efficiency')}</h3>
           <section className={card}>
             {remToggle('enabled')}

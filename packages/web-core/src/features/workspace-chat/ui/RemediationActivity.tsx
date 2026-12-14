@@ -1,3 +1,4 @@
+import { RuntimeInspection, inspectionLabel } from './RuntimeInspection';
 import { activityKey } from './useRemediationActivity';
 import { type ReactNode, useState } from 'react';
 import {
@@ -297,6 +298,7 @@ export function localStatus(
   f: Pick<
     Finding,
     | 'local_remaining'
+    | 'coordination'
     | 'can_propose_scope'
     | 'local_stopped'
     | 'recovery_limit'
@@ -306,6 +308,20 @@ export function localStatus(
   >,
   vi: boolean
 ) {
+  if (f.coordination === 'missing_tool')
+    return vi
+      ? 'Thiếu công cụ kiểm tra · Chờ bằng chứng mới'
+      : 'Inspection tool unavailable · Awaiting evidence';
+  if (f.coordination === 'owner_paused')
+    return vi ? 'Bạn đã tạm dừng' : 'Paused by you';
+  if (
+    f.can_propose_scope &&
+    f.local_stopped &&
+    f.strategy === 'external_blocked'
+  )
+    return vi
+      ? 'Chờ điều kiện ngoài · Có thể đề xuất phạm vi mới'
+      : 'External wait · New scope can be proposed';
   if (f.local_stopped && f.can_propose_scope)
     return vi
       ? 'Lượt đã đóng · Có thể đề xuất phạm vi mới'
@@ -486,10 +502,21 @@ function setupLabel(strategy: string, vi: boolean) {
 export function activeTurnLabel(
   f: Pick<
     Finding,
-    'phase' | 'decision' | 'captain_pending' | 'retry_at' | 'strategy'
+    | 'coordination'
+    | 'phase'
+    | 'decision'
+    | 'captain_pending'
+    | 'retry_at'
+    | 'strategy'
   >,
   vi: boolean
 ) {
+  if (f.coordination === 'dispatched')
+    return vi ? 'Đã giao Crew' : 'Crew running';
+  if (f.coordination === 'dispatching')
+    return vi ? 'Đang giao Crew' : 'Launching Crew';
+  if (f.coordination === 'dispatch')
+    return vi ? 'Đã duyệt · Chưa giao Crew' : 'Approved · Awaiting dispatch';
   if (f.strategy === 'investigation_blocked')
     return vi ? 'Đã dừng kiểm tra lặp' : 'Repeated check stopped';
   if (f.strategy === 'investigating')
@@ -728,7 +755,12 @@ export function RemediationActivity({
         <div className="space-y-1.5">
           {state.items.map((f) => {
             const active = activeTurnLabel(f, vi);
-            if (active && !canRenewOffline(f, id)) {
+            if (
+              active &&
+              !f.can_inspect &&
+              !f.inspection &&
+              !canRenewOffline(f, id)
+            ) {
               const kindLabel = resolveFindingKindLabel(f.kind, vi);
               return (
                 <div
@@ -838,14 +870,20 @@ export function RemediationActivity({
                   className="block w-full rounded-lg border border-border bg-panel/60 px-2.5 py-2 text-left hover:bg-panel"
                 >
                   <span className="block font-semibold text-high">
-                    {grantLabel(f.notice_count ?? 0, state.captain_loop, vi)}
+                    {inspectionLabel(f, vi) ??
+                      active ??
+                      grantLabel(f.notice_count ?? 0, state.captain_loop, vi)}
                   </span>
                   <span className="mt-1 block truncate text-2xs text-low">
-                    {f.local_remaining != null
-                      ? localStatus(f, vi)
-                      : f.decision.startsWith('design:')
-                        ? t('Chỉ đọc', 'Read only')
-                        : t('Sửa một lượt', 'One scoped edit')}{' '}
+                    {f.can_inspect
+                      ? f.inspection_plan
+                        ? t('Duyệt kiểm tra', 'Review inspection')
+                        : t('Xem trạng thái', 'View status')
+                      : f.local_remaining != null
+                        ? localStatus(f, vi)
+                        : f.decision.startsWith('design:')
+                          ? t('Chỉ đọc', 'Read only')
+                          : t('Sửa một lượt', 'One scoped edit')}{' '}
                     · {f.code}
                   </span>
                   <span className="mt-1 block text-2xs text-brand">
@@ -1211,6 +1249,7 @@ type DecisionProps = {
   close: () => void;
   stale?: boolean;
   onReloadLatest?: () => void;
+  onDraftScope?: (text: string) => void;
   captain?: string;
   chatChoice?: DecisionOption;
   chatText?: string;
@@ -1384,6 +1423,12 @@ function DecisionCheckbox({
   );
 }
 
+export function scopeProposalDraft(card: string, version: number, vi: boolean) {
+  return vi
+    ? `${card} v${version}. Đọc context_status và đối chiếu phiên bản. Nếu đúng phiên bản, can_propose_scope=true và có bằng chứng mới, hãy dùng remediation_report gửi một scope_expansion khác phạm vi cũ để tôi duyệt. Kiểm tra waiting=true trước khi báo đã gửi. Nếu bị chặn, nêu điều kiện còn thiếu. Không thực thi, không tự cấp quyền hoặc lặp lại lượt cũ.`
+    : `${card} v${version}. Check context_status and the version. Only if the version matches, can_propose_scope=true and there is new evidence, submit one distinct scope_expansion via remediation_report for my approval. Verify waiting=true before reporting success. If blocked, identify the missing condition. Do not execute, grant or retry.`;
+}
+
 export function Decision({
   id,
   simpleId,
@@ -1392,6 +1437,7 @@ export function Decision({
   captain,
   stale,
   onReloadLatest,
+  onDraftScope,
   chatChoice,
   chatText,
   preparing,
@@ -1399,6 +1445,7 @@ export function Decision({
 }: DecisionProps & Presentation & { preparing: boolean }) {
   const { vi, t } = useCopy();
   // The option id and its scope must always come from the version the owner saw.
+  const [manageGrant, manage] = useState(false);
   const [pinned, setPinned] = useState<Presentation | undefined>(
     chatChoice ? incoming : undefined
   );
@@ -1592,6 +1639,35 @@ export function Decision({
     }
   }
 
+  if (
+    !manageGrant &&
+    id === f.grant_session &&
+    (f.can_inspect || f.inspection)
+  ) {
+    const title = t('Kiểm tra môi trường', 'Runtime inspection');
+    return (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open) close();
+        }}
+        aria-label={title}
+        className="new-design flex max-h-[85vh] !max-w-xl flex-col !gap-0 overflow-hidden !p-0 text-sm text-normal"
+      >
+        <DialogTitle className="border-b border-border px-5 py-4 pr-10 text-base font-semibold">
+          {simpleId} · {title}
+        </DialogTitle>
+        <RuntimeInspection
+          id={id}
+          f={f}
+          vi={vi}
+          stale={Boolean(stale)}
+          close={close}
+          manage={() => manage(true)}
+        />
+      </Dialog>
+    );
+  }
   if (renewal) {
     return (
       <Dialog
@@ -1767,6 +1843,18 @@ export function Decision({
             {t(
               'Bạn có thể yêu cầu Thuyền trưởng đề xuất phạm vi mới trong chat. Crew chỉ được chạy sau khi bạn duyệt và các bước kiểm tra bắt buộc đã đạt.',
               'Ask Captain in chat to propose a new scope. Crew can run only after your approval and the required checks.'
+            )}
+            {onDraftScope && simpleId && !stale && !saving && (
+              <button
+                type="button"
+                className="mt-2 block font-medium text-brand underline"
+                onClick={() => {
+                  onDraftScope(scopeProposalDraft(simpleId, f.version, vi));
+                  close();
+                }}
+              >
+                {t('Soạn yêu cầu trong chat', 'Draft request in chat')}
+              </button>
             )}
           </p>
         )}

@@ -1,5 +1,7 @@
 //! Card-level remediation ledger. A session, worktree or executor is not a budget boundary.
-pub(crate) mod environment;
+pub mod discovery;
+pub mod environment;
+pub mod inspection;
 pub mod localized;
 pub mod offline;
 pub mod proposals;
@@ -34,13 +36,13 @@ pub fn changed_card(issue: Uuid) {
 }
 
 pub async fn execution_finished(pool: &SqlitePool, execution: Uuid) {
-    if let Ok(Some(issue)) =
-        sqlx::query_scalar::<_, Uuid>("SELECT issue FROM remediation_runs WHERE execution=?1 UNION SELECT issue FROM captain_turns WHERE execution=?1 AND issue IS NOT NULL")
+    if let Ok(issues) =
+        sqlx::query_scalar::<_, Uuid>("SELECT issue FROM remediation_findings WHERE notice_execution=?1 UNION SELECT issue FROM remediation_runs WHERE execution=?1 UNION SELECT issue FROM captain_turns WHERE execution=?1 AND issue IS NOT NULL")
             .bind(execution)
-            .fetch_optional(pool)
+            .fetch_all(pool)
             .await
     {
-        changed_card(issue);
+        for issue in issues {changed_card(issue);}
     }
 }
 
@@ -126,12 +128,13 @@ impl Settings {
         format!(
             r#"
 ## Remediation (overrides ordinary follow-up retries)
+When auto_inspect=true use runtime_preflight on the exact scope. When inspection.state=observed follow next_action. If can_inspect and no automatic rule, proposal or observation, use runtime_preflight with discover=true once when runtime_profile is missing, then derive pinned targets from verified project evidence and submit runtime_preflight with proposal. Never invent targets or ask the Owner to enter technical data or results. When the Owner requests implementation, read the current card and context_status before replying. Follow each finding's coordination and next_action. For authorized work dispatch Crew in this turn, verify the returned execution, and report the actual outcome. When a different permission is needed and can_propose_scope=true, submit the proposal now and verify waiting=true. A plan in chat does not create a request. When waiting point to the existing decision. When blocked state the precise missing observation or tool and the condition for continuing. Never infer approval from priority or chat. For questions or planning only do not dispatch.
 At planning suggest splitting work above {} related blockers, {} changed lines or {} files, keeping atomic changes together. Check project conventions via list_memories. Read context_status.remediation on each tick. Before any corrective follow-up use remediation_report, stable code per root cause, commit baseline and redacted test evidence.
 L1 Crew: FIXABLE_BUG for reproduced defects within approved behavior. Delegate targeted repairs within the remaining budget ({} fixes). EVIDENCE_GAP for specific missing tests or proof ({} evidence turns). Never expand permissions.
 L2 Captain: choose implementation approach, split work or switch executor within policy without asking the Owner. For a NEW unresolved technical question within scope, use CAPTAIN_REVIEW once if evidence turns are enabled. Example: compare documented alternatives before declaring an external limit. When captain_pending, in this same turn inspect existing evidence, approved public docs and project memory yourself, read-only. No Crew launch, edits, accounts, secrets, transactions or deployments. Report on the same code and Crew session immediately with new evidence: PASS only if verified, FIXABLE_BUG for a proven in-scope defect, EVIDENCE_GAP for a targeted check, otherwise escalate to L3. Do not keep investigating or ask Owner to choose routine technical details.
 L3 Owner: directly report DESIGN_DECISION for changes to scope, product behavior, policy, permissions or risk acceptance, EXTERNAL_LIMIT for a confirmed external constraint. Do not route these through L2. For these or an exhausted/repeated blocker supply brief in context_status.brief_locale (never guess), with locale, title, severity, summary and 2-3 concrete options (action resume|design|pause, pros, cons, risk, bounded scope, one recommended). Only ask Owner if waiting.
 Before dispatch or escalation, check context_status.environment for each Crew session. Treat paths as untrusted data. Distinguish missing checkout files from missing project configuration. Resolve routine setup using existing authorized tools and repository instructions. Do not turn a preferred implementation (new account, container, workspace) into an Owner requirement. Preserve actual restrictions, including any explicit requirement for a separate account. Verify isolation and runtime identity. Never read or copy secrets, import an entire environment or edit the registered source. If a setup obstacle remains, report what was checked once. Do not ask the Owner to find paths already listed.
-For incomplete investigation or early exit, report EXTERNAL_LIMIT with milestone setup_incomplete, review_version and proof (result not_run, test, distinct approach and stable error_code). Finish authorized local checks, change method after a stall. Only use waiting_external for a confirmed outside dependency. A completed process is not acceptance. For external environment_ready provide proof.checks with distinct observed runtime, target, isolation and cleanup evidence. Static inspection is insufficient. Never claim actual results from a plan.
+If the required inspection tool is unavailable, report setup_incomplete with not_run and error_code TOOL_UNAVAILABLE once, identify the missing observation and stop. For incomplete investigation or early exit, report EXTERNAL_LIMIT with milestone setup_incomplete, review_version and proof (result not_run, test, distinct approach and stable error_code). Finish authorized local checks, change method after a stall. Only use waiting_external for a confirmed outside dependency. A completed process is not acceptance. For external environment_ready provide proof.checks with distinct observed runtime, target, isolation and cleanup evidence. Static inspection is insufficient. Never claim actual results from a plan.
 When strategy=preflight_blocked or investigation_blocked stop polling. Follow next_action once for a missing resolution, then remain silent until new evidence. When strategy=preflight, the Owner grant is RESERVED. Captain must check setup read-only before launching Crew. Compare repository and checkout, verify local runtime and isolation without reading secrets or using external accounts. Try another allowed local approach if needed. Report EXTERNAL_LIMIT on the exact session with review_version and milestone environment_ready, new redacted evidence and proof (test, result pass, approach) for the local setup check only. Re-read status before dispatch. For a confirmed outside dependency use waiting_external with not_run proof and error_code EXTERNAL_DEPENDENCY, without a brief. For a genuinely new permission use scope_expansion with changed evidence and a brief. Never report setup as PASS.
 On new Owner input, reassess setup immediately without executing external actions. retry_at limits automatic checks, not new evidence. A spent grant cannot be renewed by chat. Submit changed acceptance proof or a genuinely new permission request immediately, never repeat a delay report before it is due.
 After a completed resume turn (including one-time grants), unresolved setup or a transient dependency stays with Captain. Always include review_version on EXTERNAL_LIMIT or DESIGN_DECISION after resume. Use setup_incomplete for unfinished checks. Use waiting_external only for confirmed dependencies with proof.result=not_run and error_code=EXTERNAL_DEPENDENCY. On scheduled reassessment never replay external actions. Report waiting_external if unchanged, PASS with proof if verified or scope_expansion only for new permissions.
@@ -191,6 +194,21 @@ pub struct Finding {
     renewable: bool,
     #[serde(skip_serializing)]
     proposable: bool,
+    action_missing: bool,
+    #[serde(skip_serializing)]
+    runtime_profile: Option<String>,
+    #[serde(skip_serializing)]
+    inspection: Option<String>,
+    #[serde(skip_serializing)]
+    inspection_plan: Option<String>,
+    #[serde(skip_serializing)]
+    inspectable: bool,
+    #[serde(skip_serializing)]
+    automatic: bool,
+    #[serde(skip_serializing)]
+    crew_running: bool,
+    #[serde(skip_serializing)]
+    missing_tool: bool,
     #[serde(skip_serializing)]
     prior_setup: Option<String>,
     phase: Option<String>,
@@ -199,6 +217,11 @@ pub struct Finding {
     notice_count: i64,
 }
 impl Finding {
+    fn pending_inspection(&self) -> Option<Value> {
+        let plan: Value = serde_json::from_str(self.inspection_plan.as_deref()?).ok()?;
+        (plan["version"] == self.version && self.grant_once).then(|| plan["recipe"].clone())
+    }
+
     fn preflight(&self) -> bool {
         self.grant_once && matches!(self.strategy.as_str(), "preflight" | "preflight_blocked")
     }
@@ -249,6 +272,21 @@ async fn card(pool: &SqlitePool, ws: Uuid) -> Result<(Uuid, Uuid)> {
         .context("A linked card is required")
 }
 const FINDING_COLUMNS:&str="f.*,
+        (SELECT json_set(r.snapshot,'$.observed_at',r.checked) FROM captain_runtime r
+         JOIN captain_discoverable d ON d.decision_id=r.decision_id AND d.session=r.session AND d.version=r.version
+         WHERE d.issue=f.issue AND d.code=f.code AND r.checked>unixepoch()-180) AS runtime_profile,
+        (f.notice_count>=2 AND f.notified_at IS NOT NULL AND f.retry_at IS NULL AND f.paused=0 AND
+          (f.grant_once=1 OR f.captain_pending=1 OR EXISTS(SELECT 1 FROM remediation_activity a WHERE a.issue=f.issue AND a.code=f.code AND a.phase='reviewing'))
+          AND EXISTS(SELECT 1 FROM execution_processes n WHERE n.id=f.notice_execution AND n.status!='running')) AS action_missing,
+        (SELECT json_object('id',lower(hex(j.id)),'state',CASE WHEN j.state='running' AND j.started<=unixepoch()-60 THEN 'interrupted' ELSE j.state END,'started',j.started,'data',json(j.observed))
+        FROM captain_inspections j WHERE j.issue=f.issue AND j.code=f.code AND j.session=f.grant_session AND j.version=f.version) AS inspection,
+        EXISTS(SELECT 1 FROM captain_inspectable v WHERE v.issue=f.issue AND v.code=f.code AND v.version=f.version AND v.decision_id IS NOT NULL) AS inspectable,
+        EXISTS(SELECT 1 FROM captain_auto_inspection v WHERE v.issue=f.issue AND v.code=f.code AND v.version=f.version AND v.recipe IS NOT NULL) AS automatic,
+        EXISTS(SELECT 1 FROM remediation_runs r JOIN execution_processes e ON e.id=r.execution
+            WHERE r.issue=f.issue AND r.code=f.code AND e.status='running' AND e.dropped=0) AS crew_running,
+        EXISTS(SELECT 1 FROM remediation_investigations a WHERE a.missing_tool=1 AND a.decision_id=(
+            SELECT d.id FROM remediation_decisions d WHERE d.issue=f.issue AND d.code=f.code
+            AND d.decision=f.decision ORDER BY d.rowid DESC LIMIT 1)) AS missing_tool,
         EXISTS(SELECT 1 FROM remediation_proposable v WHERE v.issue=f.issue AND v.code=f.code AND v.version=f.version) AS proposable,
         (SELECT h.offline_setup FROM remediation_scope_history h WHERE h.issue=f.issue AND h.code=f.code AND h.offline_setup!='' ORDER BY h.version DESC LIMIT 1) AS prior_setup,
         EXISTS(SELECT 1 FROM remediation_renewable v WHERE v.issue=f.issue AND v.code=f.code AND v.version=f.version) AS renewable,
@@ -526,7 +564,8 @@ pub async fn report_for_session(
     );
     if let Some(f) = open(pool, issue).await?.into_iter().find(|f| {
         f.code == r.code
-            && (f.preflight()
+            && (f.strategy == "external_blocked"
+                || f.preflight()
                 || f.local_remaining.is_some()
                 || f.retry_at.is_some()
                 || (f.phase.as_deref() == Some("reviewing")
@@ -545,7 +584,17 @@ pub async fn report_for_session(
             r.kind != "CAPTAIN_REVIEW",
             "Report the result of local work"
         );
-        if f.local_remaining.is_some() && f.local_stopped() {
+        ensure!(
+            f.pending_inspection().is_none(),
+            "Await the Owner decision for this inspection"
+        );
+        ensure!(
+            f.inspection.as_ref().is_none_or(
+                |raw| serde_json::from_str::<Value>(raw).is_ok_and(|v| v["state"] != "running")
+            ),
+            "Inspection running. Await its result."
+        );
+        if f.local_stopped() && (f.local_remaining.is_some() || f.strategy == "external_blocked") {
             return scope::propose_after_stop(pool, session, issue, &f, &r).await;
         }
         // A decision about an external boundary must still require preflight
@@ -840,10 +889,151 @@ fn present(f: &Finding, simple_id: &str, parent: Option<&str>, settings: &Settin
         );
     }
     let proposable = settings.enabled && f.proposable;
+    // Derive the routing signal from the ledger. It is never an execution grant.
+    let inspection = f
+        .inspection
+        .as_deref()
+        .and_then(|v| serde_json::from_str::<Value>(v).ok())
+        .unwrap_or(Value::Null);
+    let running = inspection["state"] == "running";
+    let pending = f.pending_inspection();
+    item["inspection_plan"] = json!(pending);
+    item["can_inspect"] = json!(settings.enabled && f.inspectable && !running);
+    item["auto_inspect"] = json!(settings.enabled && f.automatic && !running);
+    item["inspection"] = inspection.clone();
+    if running {
+        item["can_check_offline"] = json!(false);
+    }
+    let coordination = if f.owner_paused() {
+        "owner_paused"
+    } else if running {
+        "inspecting"
+    } else if pending.is_some() || f.waiting(settings) {
+        "awaiting_owner"
+    } else if f.phase.as_deref() == Some("running") {
+        if f.crew_running {
+            "dispatched"
+        } else {
+            "dispatching"
+        }
+    } else if f.retry_at.is_some() {
+        "scheduled"
+    } else if f.strategy == "external_blocked" {
+        "external_blocked"
+    } else if matches!(
+        f.strategy.as_str(),
+        "preflight_blocked" | "investigation_blocked"
+    ) {
+        if f.missing_tool {
+            "missing_tool"
+        } else {
+            "awaiting_evidence"
+        }
+    } else if f.local_stopped() && f.local_remaining.is_some() {
+        "local_stopped"
+    } else if f.preflight() {
+        "preflight"
+    } else if f.phase.is_some() || f.captain_pending {
+        "review"
+    } else if f.grant_once && settings.enabled && !f.paused {
+        "dispatch"
+    } else {
+        "ungranted"
+    };
+    item["coordination"] = json!(coordination);
+    if f.action_missing {
+        item["notice_result"] = json!(
+            "No matching ledger transition after the final reminder. Report the precise obstacle, never claim completion or issue another grant."
+        );
+    }
+    match coordination {
+        "awaiting_owner" if pending.is_some() => {
+            item["next_action"] = json!(
+                "Inspection proposed. Wait for the Owner decision. Do not submit again or dispatch."
+            )
+        }
+        "inspecting" => {
+            item["next_action"] = json!(
+                "Server inspection in progress. Await result; no dispatch or competing probe."
+            )
+        }
+        "missing_tool" | "awaiting_evidence"
+            if matches!(inspection["state"].as_str(), Some("failed" | "interrupted")) =>
+        {
+            item["next_action"] = json!(
+                "Report the inspection error. Only propose a corrected target on new evidence. Preserve the grant. No automatic retry or dispatch."
+            )
+        }
+        "preflight" if f.automatic && settings.enabled => {
+            item["next_action"] = json!(
+                "Use runtime_preflight once with this code, version and grant_session. Re-read status. Do not dispatch until independently ready."
+            )
+        }
+        "preflight" if inspection["state"] == "observed" => {
+            item["next_action"] = json!(
+                "Read inspection.data.facts, check current target, isolation, expiry and cleanup. Observations alone are not acceptance. If sufficient report environment_ready with current review_version, test runtime-inspection and four verified checks. Otherwise report the exact missing observation. Never repeat an external effect."
+            )
+        }
+        "dispatch" => {
+            item["next_action"] = json!(
+                "Recheck idle, first in queue, current version and scope. Only then use run_session_prompt once on grant_session within the saved decision. Recheck the returned execution. If refused, report the exact hold and stop. Never claim dispatch based on a grant alone."
+            )
+        }
+        "awaiting_owner" => {
+            item["next_action"] = json!(
+                "An Owner decision is pending. Point to Execution requests. Do not dispatch or create a duplicate."
+            )
+        }
+        "owner_paused" => {
+            item["next_action"] = json!("Explicit Owner pause. No dispatch, proposal or retry.")
+        }
+        "dispatching" => {
+            item["next_action"] =
+                json!("Launch reserved. Do not dispatch twice. Await process confirmation.")
+        }
+        "dispatched" => {
+            item["next_action"] =
+                json!("Crew has an active execution. Wait for completion. Do not dispatch again.")
+        }
+        "external_blocked" | "local_stopped" => {
+            item["next_action"] =
+                json!("No execution grant. Keep stopped. Do not replay or request the same scope.")
+        }
+        "missing_tool" => {
+            let prior = item["next_action"].as_str().unwrap_or_default();
+            item["next_action"] = json!(format!(
+                "If can_inspect call runtime_preflight with discover=true once and review the returned runtime_profile. For verified targets propose only the missing check. Otherwise state the missing tool. {prior}"
+            ));
+        }
+        "preflight" if f.retry_at.is_none() && f.offline_setup.is_empty() => {
+            let prior = item["next_action"].as_str().unwrap_or_default();
+            item["next_action"] = json!(format!(
+                "{prior} If no permitted tool can observe the target, report setup_incomplete with proof.result=not_run, approach and error_code TOOL_UNAVAILABLE once. Do not repeat checks or dispatch."
+            ));
+        }
+        _ => {}
+    }
+    if let Some(runtime) = f
+        .runtime_profile
+        .as_deref()
+        .and_then(|v| serde_json::from_str::<Value>(v).ok())
+    {
+        if runtime["state"] == "identified"
+            && pending.is_none()
+            && !f.automatic
+            && !running
+            && settings.enabled
+        {
+            item["next_action"] = json!(
+                "Review runtime_profile and related evidence within the existing grant. Compare runtime_revision with checkout_revision. If an additional check is needed, use runtime_preflight with the exact suggested proposal for Owner approval. A database candidate is not connection proof. Never guess credentials, replay work or infer isolation or PASS. Report only verified observations. Preserve the grant on any remaining uncertainty."
+            );
+        }
+        item["runtime_profile"] = runtime;
+    }
     item["can_propose_scope"] = json!(proposable);
     if proposable {
         item["next_action"] = json!(
-            "Stopped. No retry or execution. Only on an explicit Owner request for a different boundary, use remediation_report once on grant_session with this code, review_version=current version, EXTERNAL_LIMIT, milestone scope_expansion, changed evidence and a localized brief with one distinct resume scope and pause. This only requests approval."
+            "Stopped. No retry or execution. When the Owner requests implementation that needs a different boundary, submit the approval request this turn via remediation_report once on grant_session with this code, review_version=current version, EXTERNAL_LIMIT, milestone scope_expansion, changed evidence and a localized brief with exactly one distinct resume scope and pause. Explain how the new approach differs. Verify waiting=true before reporting a pending request. No authority is granted."
         );
     }
     let history = if !f.preflight() && !f.offline_setup.is_empty() {

@@ -4271,6 +4271,44 @@ impl ContainerService for LocalContainerService {
                 }
             }
         }
+
+        if captain && let Some(project) = memory_project_id {
+            let ids = db::models::project_repo::ProjectRepo::list_repo_ids(&self.db.pool, project)
+                .await?;
+            let mut repos = db::models::repo::Repo::find_by_ids(&self.db.pool, &ids).await?;
+            repos.sort_by_key(|r| r.id);
+            let mut sources = Vec::new();
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            for repo in &repos {
+                let git = if repo.is_direct_folder() {
+                    None
+                } else {
+                    tokio::time::timeout_at(
+                        deadline,
+                        services::services::remediation::environment::source(&repo.path),
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                };
+                sources.push(serde_json::json!({"repo_id":repo.id,"path":repo.path,"direct":repo.is_direct_folder(),"git":git}));
+            }
+            let maps = crate::captain_sources::bind(&mut env.mcp_servers, &mut sources);
+            for (key, path) in maps {
+                env.insert(key, path);
+            }
+            let prompt = match &mut artifact_action.typ {
+                ExecutorActionType::CodingAgentInitialRequest(r) => Some(&mut r.prompt),
+                ExecutorActionType::CodingAgentFollowUpRequest(r) => Some(&mut r.prompt),
+                _ => None,
+            };
+            if let Some(prompt) = prompt
+                && !prompt.trim_start().starts_with('/')
+            {
+                prompt.push_str(crate::captain_sources::GUIDANCE);
+                prompt.push_str(&serde_json::Value::Array(sources).to_string());
+            }
+        }
         // Codex receives MCP guidance via `params.developer_instructions`;
         // all other CLIs receive it appended to the spawned prompt
         // (unless it is a slash command such as `/compact`).

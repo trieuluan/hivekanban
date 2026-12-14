@@ -28,6 +28,7 @@ use workspace_manager::WorkspaceManager;
 use worktree_manager::WorktreeManager;
 
 use crate::{container::LocalContainerService, pty::PtyService};
+mod captain_sources;
 mod command;
 pub mod container;
 mod copy;

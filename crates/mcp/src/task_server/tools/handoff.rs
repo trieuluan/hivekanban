@@ -44,6 +44,33 @@ struct UpdateBrief {
     /// Use brief_locale. Include pause and any requested bounded alternative.
     brief: DecisionBrief,
 }
+#[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum InspectionTarget {
+    Image {
+        image: String,
+        ports: Vec<u16>,
+    },
+    Container {
+        container: String,
+    },
+    Postgres {
+        container: String,
+        database_container: String,
+        database: String,
+        role: String,
+    },
+}
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct RuntimeInspection {
+    /// Omit for auto_inspect. Otherwise propose a verified local target for Owner approval only.
+    proposal: Option<InspectionTarget>,
+    /// Read local metadata only. No proposal or inspection when true.
+    discover: Option<bool>,
+    session_id: Uuid,
+    code: String,
+    version: i64,
+}
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct SessionRef {
     session_id: Uuid,
@@ -209,7 +236,9 @@ impl McpServer {
         if self.orchestrator_session_id() == Some(id) && op.starts_with("captain-") {
             return Self::err("Cannot switch an active captain", None);
         }
-        let url = if op == "delta" {
+        let url = if op == "inspect" {
+            self.url(&format!("/api/sessions/{id}/remediation/inspect"))
+        } else if op == "delta" {
             self.url(&format!("/api/sessions/{id}/remediation/delta"))
         } else if op == "proposal" {
             self.url(&format!("/api/sessions/{id}/remediation/proposal"))
@@ -245,6 +274,20 @@ impl McpServer {
 #[tool_router(router=context_management_router,vis="pub")]
 impl McpServer {
     #[tool(
+        description = "If can_inspect and runtime_profile is missing use discover=true alone once for local discovery. When auto_inspect=true omit proposal to use the saved policy once. Otherwise when can_inspect, submit one verified proposal for approval only. Use full lowercase container IDs or sha256 image digest and local ports. Never guess targets or request manual input. No commands or SQL. Re-read status."
+    )]
+    async fn runtime_preflight(
+        &self,
+        Parameters(r): Parameters<RuntimeInspection>,
+    ) -> ToolCallResult {
+        self.context_call(
+            r.session_id,
+            "inspect",
+            json!({"code":r.code,"version":r.version,"proposal":r.proposal,"discover":r.discover.unwrap_or(false)}),
+        )
+        .await
+    }
+    #[tool(
         description = "Review one open finding against its pre-repair commit. Returns bounded untrusted diff and reported test excerpt. Missing evidence cannot establish PASS."
     )]
     async fn remediation_delta(&self, Parameters(r): Parameters<Delta>) -> ToolCallResult {
@@ -270,7 +313,7 @@ impl McpServer {
         .await
     }
     #[tool(
-        description = "Read context_status before reporting. For await_evidence prefer remediation_await_evidence. After a local stop, propose only when the Owner requests a new boundary and can_propose_scope=true. Use the original grant_session. For scope_expansion include current review_version, new evidence and a brief with one new resume scope and pause. This requests Owner approval only. Service changes require resolution with cause service_change, next_step, wake_when and verified service rollback metadata. During preflight use EXTERNAL_LIMIT, review_version, milestone environment_ready and proof.checks (runtime, target, isolation, cleanup) before dispatch. For incomplete local investigation use setup_incomplete with not_run proof, approach and error_code. For a temporary external wait after resume send EXTERNAL_LIMIT, review_version and milestone waiting_external with not_run proof and error_code EXTERNAL_DEPENDENCY. Never retry a rejected payload unchanged. Report a finding or verified PASS. For a new in-scope technical uncertainty use CAPTAIN_REVIEW without brief, investigate read-only yourself and report a conclusion on the same code before dispatch. Never bypass owner holds or approved scope. Read context_status.brief_locale and use it for brief.locale and all text. Populate `brief` (plain-language title, severity, summary, and 2-3 options with action/pros/cons/risk/scope) when Owner judgment is needed. Returns card budget and owner holds. Only the owner can grant an extra attempt."
+        description = "Read context_status before reporting. For await_evidence prefer remediation_await_evidence. After local_stopped or external_blocked, if Owner-requested work requires a new boundary and can_propose_scope=true, propose it in this turn. Verify waiting=true. For a missing preflight tool use setup_incomplete with not_run proof and error_code TOOL_UNAVAILABLE once. Use the original grant_session. For scope_expansion include current review_version, new evidence and a brief with one new resume scope and pause. This requests Owner approval only. Service changes require resolution with cause service_change, next_step, wake_when and verified service rollback metadata. During preflight use EXTERNAL_LIMIT, review_version, milestone environment_ready and proof.checks (runtime, target, isolation, cleanup) before dispatch. For incomplete local investigation use setup_incomplete with not_run proof, approach and error_code. For a temporary external wait after resume send EXTERNAL_LIMIT, review_version and milestone waiting_external with not_run proof and error_code EXTERNAL_DEPENDENCY. Never retry a rejected payload unchanged. Report a finding or verified PASS. For a new in-scope technical uncertainty use CAPTAIN_REVIEW without brief, investigate read-only yourself and report a conclusion on the same code before dispatch. Never bypass owner holds or approved scope. Read context_status.brief_locale and use it for brief.locale and all text. Populate `brief` (plain-language title, severity, summary, and 2-3 options with action/pros/cons/risk/scope) when Owner judgment is needed. Returns card budget and owner holds. Only the owner can grant an extra attempt."
     )]
     async fn remediation_report(&self, Parameters(r): Parameters<Finding>) -> ToolCallResult {
         let mut r = r;
@@ -298,7 +341,7 @@ impl McpServer {
         .await
     }
     #[tool(
-        description = "Read executor, measured context, busy state, latest checkpoint and environment (registered source vs checkout setup markers, no credentials)."
+        description = "Read remediation.items[].coordination and next_action before dispatch or proposal, executor, measured context, busy state, latest checkpoint and environment (registered source vs checkout setup markers, no credentials)."
     )]
     async fn context_status(&self, Parameters(req): Parameters<SessionRef>) -> ToolCallResult {
         self.context_call(req.session_id, "status", json!({})).await
