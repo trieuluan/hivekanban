@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Finding } from './contextActions';
 import {
   inboxWaitingKeys,
+  visibleInCaptainChat,
   shortcutExampleForWaiting,
   shouldAutoExpandInbox,
   summarizePassiveInbox,
@@ -164,4 +165,64 @@ it('counts only confirmed Crew processes as dispatched', () => {
   expect(summarizePassiveInbox(rows, false, true).label).toBe(
     '1 đã giao Crew · 3 đang xử lý'
   );
+});
+
+describe('Captain chat visibility', () => {
+  const pause: Partial<Finding> = {
+    kind: 'EXTERNAL_LIMIT',
+    paused: true,
+    decision: 'pause: separate review',
+    owner_paused: true,
+    coordination: 'owner_paused',
+  };
+  it('hides an explicit Owner pause, including older servers, but keeps system stops', () => {
+    expect(visibleInCaptainChat(makeRow('BOTT-132', pause))).toBe(false);
+    expect(
+      visibleInCaptainChat(
+        makeRow('A', { paused: true, decision: 'pause: later' })
+      )
+    ).toBe(false);
+    expect(
+      visibleInCaptainChat(makeRow('B', { paused: true, local_stopped: true }))
+    ).toBe(true);
+    expect(
+      visibleInCaptainChat(makeRow('C', { ...pause, owner_paused: false }))
+    ).toBe(true);
+  });
+  it.each<Partial<Finding>>([
+    { waiting: true, paused: true },
+    { coordination: 'awaiting_owner' },
+    { can_inspect: true, inspection_plan: { type: 'postgres' } },
+    { can_inspect: false, inspection_plan: { type: 'image' } },
+    {
+      waiting: true,
+      can_inspect: true,
+      inspection_plan: { type: 'container' },
+    },
+  ])(
+    'shows and expands an Owner request even with a pause flag %o',
+    (flags) => {
+      const rows = [
+        makeRow('BOTT-132', pause),
+        makeRow('BOTT-128', { ...pause, ...flags }, 'b'),
+      ].filter(visibleInCaptainChat);
+      expect(rows.map((row) => row.simple_id)).toEqual(['BOTT-128']);
+      const keys = inboxWaitingKeys(rows);
+      expect(keys).toHaveLength(1);
+      expect(shouldAutoExpandInbox([], keys)).toBe(true);
+      expect(summarizePassiveInbox(rows, true, true).label).toBeNull();
+    }
+  );
+  it.each<Partial<Finding>>([
+    { phase: 'running' },
+    { grant_once: true },
+    { retry_at: 'later' },
+    { captain_pending: true },
+    { can_renew_offline: true },
+    { inspection: { id: 'a', started: 0, state: 'running' } },
+  ])('keeps activity visible without creating approval rights %o', (flags) => {
+    const row = makeRow('A', { ...pause, ...flags });
+    expect(visibleInCaptainChat(row)).toBe(true);
+    expect(inboxWaitingKeys([row])).toEqual([]);
+  });
 });

@@ -1,3 +1,5 @@
+import { CaptainInboxContext } from '@/shared/providers/CaptainInboxContext';
+import { CaptainManagementInbox } from '@/features/workspace-chat/ui/CaptainManagementInbox';
 import { type ReactNode } from 'react';
 import { createFileRoute, useParams } from '@tanstack/react-router';
 import { Provider as NiceModalProvider } from '@ebay/nice-modal-react';
@@ -52,7 +54,9 @@ function AppRouteProviders({ children }: { children: ReactNode }) {
               {/* NiceModal renders dialogs as siblings of children at the
                   Provider level, so it must be inside all providers that
                   dialogs depend on (Workspace, Actions, etc.). */}
-              <NiceModalProvider>{children}</NiceModalProvider>
+              <CaptainInboxContext.Provider value={CaptainManagementInbox}>
+                <NiceModalProvider>{children}</NiceModalProvider>
+              </CaptainInboxContext.Provider>
             </ActionsProvider>
           </LogsPanelProvider>
         </ExecutionProcessesProviderWrapper>

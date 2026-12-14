@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  useContext,
   useEffect,
   useImperativeHandle,
   useRef,
@@ -18,6 +19,7 @@ import {
   WarningCircleIcon,
   XIcon,
 } from '@phosphor-icons/react';
+import { CaptainInboxContext } from '@/shared/providers/CaptainInboxContext';
 import { cn } from '@/shared/lib/utils';
 import type { Finding, DecisionOption } from './contextActions';
 import {
@@ -63,12 +65,35 @@ const key = (row: Pick<RequestRow, 'issue' | 'finding'>) =>
 const needsInspectionApproval = (f: Finding) =>
   Boolean(f.can_inspect && f.inspection_plan);
 
+// Visibility is conservative. Only the original action checks may enable a decision.
+const needsAttention = (f: Finding) =>
+  f.waiting || !!f.inspection_plan || f.coordination === 'awaiting_owner';
+
+export function visibleInCaptainChat({ finding: f }: RequestRow): boolean {
+  // local_stopped and repeated evidence can also set pause indicators.
+  const explicitPause =
+    f.owner_paused ?? (f.paused && f.decision.startsWith('pause:'));
+  return (
+    !explicitPause ||
+    needsAttention(f) ||
+    !!(f.coordination && f.coordination !== 'owner_paused') ||
+    !!(
+      f.grant_once ||
+      f.phase ||
+      f.captain_pending ||
+      f.retry_at ||
+      f.can_renew_offline ||
+      f.inspection?.state === 'running'
+    )
+  );
+}
+
 /** Stable sorted version keys for all waiting requests in the inbox. */
 export function inboxWaitingKeys(
   rows: Pick<RequestRow, 'issue' | 'finding'>[]
 ): string[] {
   return rows
-    .filter((r) => r.finding.waiting || needsInspectionApproval(r.finding))
+    .filter((r) => needsAttention(r.finding))
     .map((r) => `${r.issue}:${r.finding.code}:${r.finding.version}`)
     .sort();
 }
@@ -87,9 +112,7 @@ export function summarizePassiveInbox(
   hasWaiting: boolean,
   vi: boolean
 ): { activeCount: number; pausedCount: number; label: string | null } {
-  const passive = rows.filter(
-    (r) => !r.finding.waiting && !needsInspectionApproval(r.finding)
-  );
+  const passive = rows.filter((r) => !needsAttention(r.finding));
   if (!passive.length) {
     return { activeCount: 0, pausedCount: 0, label: null };
   }
@@ -140,15 +163,16 @@ export function shortcutExampleForWaiting(
 
 export const CaptainDecisions = forwardRef<
   DecisionCommands,
-  { id: string; onDraftScope?: (text: string) => void }
->(function CaptainDecisions({ id, onDraftScope }, ref) {
+  { id: string; management?: boolean; onDraftScope?: (text: string) => void }
+>(function CaptainDecisions({ id, management = false, onDraftScope }, ref) {
   const { i18n } = useTranslation();
   const vi = (i18n.resolvedLanguage ?? i18n.language).startsWith('vi');
   const t = (v: string, en: string) => (vi ? v : en);
-  const [expanded, setExpanded] = useState(false);
+  const managementAvailable = useContext(CaptainInboxContext) !== null;
+  const [expanded, setExpanded] = useState(management);
   const [selected, select] = useState<OpenRow>();
   const [hint, setHint] = useState('');
-  useDecisionEvents(id, true);
+  useDecisionEvents(management ? '' : id, true);
 
   const query = useQuery({
     queryKey: inboxKey(id),
@@ -167,17 +191,22 @@ export const CaptainDecisions = forwardRef<
     },
   });
 
-  const rows = query.data ?? [];
+  const allRows = query.data ?? [];
+  const rows =
+    management || !managementAvailable
+      ? allRows
+      : allRows.filter(visibleInCaptainChat);
   const waiting = rows.filter(
     (r) => r.finding.waiting && !needsInspectionApproval(r.finding)
   );
-  const proposals = rows.filter((r) => needsInspectionApproval(r.finding));
-  const totalWaiting = waiting.length + proposals.length;
+  const attentionRows = rows.filter(
+    ({ finding: f }) =>
+      needsAttention(f) && (!f.waiting || needsInspectionApproval(f))
+  );
+  const totalWaiting = waiting.length + attentionRows.length;
   const passive = [
-    ...proposals,
-    ...rows.filter(
-      (r) => !r.finding.waiting && !needsInspectionApproval(r.finding)
-    ),
+    ...attentionRows,
+    ...rows.filter((r) => !needsAttention(r.finding)),
   ];
   const pending = waiting.filter((r) => needsBrief(r.finding, vi));
   const queries = useQueries({
@@ -199,16 +228,17 @@ export const CaptainDecisions = forwardRef<
     } else if (
       seenWaitingRef.current.length > 0 &&
       nextKeys.length === 0 &&
+      !management &&
       !hint
     ) {
       setExpanded(false);
     }
     seenWaitingRef.current = nextKeys;
-  }, [waitingKeysSignature, hint]);
+  }, [waitingKeysSignature, hint, management]);
 
   const current =
     selected &&
-    rows.find(
+    allRows.find(
       (r) =>
         key(r) === key(selected.row) &&
         r.id === selected.row.id &&
@@ -217,7 +247,7 @@ export const CaptainDecisions = forwardRef<
     );
   const latestRow =
     selected &&
-    rows.find(
+    allRows.find(
       (r) =>
         key(r) === key(selected.row) &&
         r.id === selected.row.id &&
@@ -230,16 +260,13 @@ export const CaptainDecisions = forwardRef<
       const intent = decisionIntent(text);
       if (!intent) return false;
       if (
-        proposals.some(
+        attentionRows.some(
           (r) => !intent.card || intent.card === r.simple_id.toUpperCase()
         )
       ) {
         setExpanded(true);
         setHint(
-          t(
-            'Xem phạm vi và duyệt kiểm tra trên thẻ.',
-            'Review and approve the inspection on the card.'
-          )
+          t('Xem chi tiết yêu cầu trên thẻ.', 'Review the request on the card.')
         );
         return 'ambiguous';
       }
@@ -298,13 +325,16 @@ export const CaptainDecisions = forwardRef<
 
   const hasWaiting = totalWaiting > 0;
   const passiveSummary = summarizePassiveInbox(rows, hasWaiting, vi);
-  const isExpanded = expanded || (query.isError && rows.length === 0);
+  const isExpanded = expanded || query.isError;
+  const compact = !management && !hasWaiting && !isExpanded;
 
   return (
     <>
       <section
+        hidden={!rows.length && !query.isError}
         className={cn(
           'overflow-hidden rounded-xl border text-xs text-normal transition-colors',
+          compact && 'w-fit max-w-full self-start rounded-full',
           hasWaiting
             ? 'border-brand/35 bg-panel'
             : 'border-border/90 bg-panel/75'
@@ -316,14 +346,14 @@ export const CaptainDecisions = forwardRef<
           onClick={() => setExpanded((v) => !v)}
           className={cn(
             'flex w-full items-center gap-2 px-3 text-left font-semibold transition-colors hover:bg-secondary/75',
-            isExpanded || hasWaiting ? 'py-2' : 'py-1.5 bg-primary/45'
+            compact ? 'px-2 py-1' : 'py-2'
           )}
         >
           <ClipboardTextIcon
             className={cn('shrink-0', hasWaiting ? 'text-brand' : 'text-low')}
             size={15}
           />
-          <span className="truncate text-high">
+          <span className={compact ? 'sr-only' : 'truncate text-high'}>
             {t('Yêu cầu thực thi', 'Execution requests')}
           </span>
 
@@ -341,7 +371,7 @@ export const CaptainDecisions = forwardRef<
             </>
           ) : (
             passiveSummary.label && (
-              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-secondary px-2 py-0.5 text-2xs font-medium tabular-nums text-low">
+              <span className="inline-flex min-w-0 items-center gap-1.5 text-2xs font-medium tabular-nums text-low">
                 <span
                   className={cn(
                     'size-1.5 rounded-full',
@@ -416,7 +446,7 @@ export const CaptainDecisions = forwardRef<
               const recIndex = v.brief.options.findIndex((o) => o.recommended);
               const shortcut = shortcutExampleForWaiting(
                 row.simple_id,
-                waiting.length === 1,
+                totalWaiting === 1,
                 recIndex,
                 vi
               );
@@ -497,7 +527,7 @@ export const CaptainDecisions = forwardRef<
                     />
                   )}
 
-                  {!v.preparing && v.source !== 'local' && (
+                  {!management && !v.preparing && v.source !== 'local' && (
                     <span className="mt-1.5 flex items-center gap-1.5 text-micro text-low">
                       <CommandIcon size={11} className="shrink-0" />
                       <span className="truncate">

@@ -1,4 +1,5 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { CaptainInboxContext } from '@/shared/providers/CaptainInboxContext';
+import { useContext, useState, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BaseCodingAgent } from 'shared/types';
@@ -61,6 +62,7 @@ export const orchestratorExecutorsKey = ['orchestrator', 'executors'] as const;
 const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
   ({ projectId, projectName }) => {
     const modal = useModal();
+    const Inbox = useContext(CaptainInboxContext);
     const appNavigation = useAppNavigation();
     const { t } = useTranslation('tasks');
     const queryClient = useQueryClient();
@@ -254,6 +256,12 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
           </DialogHeader>
 
           <div className="space-y-4 py-4">
+            {modal.visible && Inbox && status?.workspace_id && (
+              <Inbox
+                key={status.workspace_id}
+                workspaceId={status.workspace_id}
+              />
+            )}
             {resumeFallback && (
               <p role="alert" className="text-sm text-destructive">
                 {t('spawnOrchestrator.resumeFallback')}
