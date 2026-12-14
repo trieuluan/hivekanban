@@ -6,12 +6,30 @@ fn nullable_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::
     Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
+/// Structured effect of a proposed action. Omission on older clients never grants authority.
+#[derive(Debug, schemars::JsonSchema, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    Worktree,
+    LocalRead,
+    DatabaseWrite,
+    Deployment,
+    External,
+    Demo,
+    LiveTrade,
+    Destructive,
+    PolicyOverride,
+}
+
 #[derive(Debug, schemars::JsonSchema, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DecisionOption {
     /// Stable option slug. Omit for server numbering.
     #[serde(default, deserialize_with = "nullable_string")]
     pub id: String,
     pub label: String,
+    /// Declare the strongest effect. Live trading, destructive actions and policy overrides are forbidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<Effect>,
     /// resume (one bounded turn), design (read-only), or pause.
     pub action: String,
     #[serde(default)]
@@ -70,6 +88,9 @@ pub struct Proof {
 #[derive(Debug, schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
+    /// Strongest proposed effect. Omit on historical observations. Local claims cannot override a hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<Effect>,
     /// await_evidence needs setup, isolation or dependency. For scope_expansion use permission or service_change. Service changes require verified service metadata and rollback.
     pub resolution: Option<Resolution>,
     pub proof: Option<Proof>,

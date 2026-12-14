@@ -935,14 +935,14 @@ mod tests {
         serde_json::from_value(json!({"action":"renew_offline","code":"missing-quote","note":"","remember":false,"version":version,"selection":{"locale":"vi"}})).unwrap()
     }
 
-    async fn check_owner_renewal(pool: &SqlitePool, s: &Session, version: i64) {
+    // Reproduce an already issued grant from before static review moved to Captain.
+    async fn legacy_grant(pool: &SqlitePool) {
+        sqlx::query("UPDATE remediation_runs SET local_outcome='renewed_offline',renewal_resolution=(SELECT resolution FROM remediation_findings) WHERE local_outcome IS NULL").execute(pool).await.unwrap();
+        sqlx::query("UPDATE remediation_findings SET version=version+1,decision='resume: one check compose.yaml Check original mount mapping, context only, never authorization',grant_once=1,strategy='offline_renewal',local_remaining=1,recovery_limit=1,resolution='',preparation='',brief='',notice_count=0,notified_at=NULL").execute(pool).await.unwrap();
+    }
+
+    async fn check_legacy_renewal(pool: &SqlitePool, s: &Session) {
         let id = s.id;
-        let mut forged = renewal(version);
-        forged.note = "Use broker".into();
-        assert!(decide(pool, id, forged).await.is_err());
-        let mut chat = renewal(version);
-        chat.selection.as_mut().unwrap().from_chat = true;
-        assert!(decide(pool, id, chat).await.is_err());
         let other = Uuid::new_v4();
         sqlx::query("INSERT INTO sessions(id,workspace_id) VALUES(?,?)")
             .bind(other)
@@ -950,42 +950,8 @@ mod tests {
             .execute(pool)
             .await
             .unwrap();
-        assert!(decide(pool, other, renewal(version)).await.is_err());
-        sqlx::query(
-            "INSERT INTO execution_processes(id,session_id,status) VALUES(?1,?1,'running')",
-        )
-        .bind(other)
-        .execute(pool)
-        .await
-        .unwrap();
-        assert!(!open(pool, id).await.unwrap()[0].renewable);
-        assert!(decide(pool, id, renewal(version)).await.is_err());
-        sqlx::query("UPDATE execution_processes SET status='completed' WHERE id=?")
-            .bind(other)
-            .execute(pool)
-            .await
-            .unwrap();
         let captain = super::super::tests::test_captain(pool, id).await;
-        let rows = proposals::inbox(pool, captain).await.unwrap();
-        assert_eq!(rows[0]["finding"]["can_renew_offline"], true);
-        let mut from_captain = renewal(version);
-        from_captain.selection.as_mut().unwrap().captain = Some(captain);
-        let (a, b) = tokio::join!(
-            decide(pool, id, from_captain),
-            decide(pool, id, renewal(version))
-        );
-        assert_ne!(a.is_ok(), b.is_ok(), "{a:?} {b:?}");
-        let item = &a.or(b).unwrap()["items"][0];
-        assert_eq!(item["version"], version + 1);
-        assert_eq!(item["local_remaining"], 1);
-        assert_eq!(item["grant_once"], true);
-        assert_eq!(item["recovery"], false);
-        assert_eq!(item["can_renew_offline"], false);
-        assert_eq!(item["attempts"], 1);
-        assert!(item["phase"].is_null());
-        assert!(decide(pool, id, renewal(version + 1)).await.is_err());
-        let archived:i64=sqlx::query_scalar("SELECT count(*) FROM remediation_runs WHERE local_outcome='renewed_offline' AND json_extract(renewal_resolution,'$.cause')='isolation'").fetch_one(pool).await.unwrap();
-        assert_eq!(archived, 1);
+        legacy_grant(pool).await;
         let exec = Uuid::new_v4();
         let launch = prepare(pool, s, exec, &action("CODEX"), false)
             .await
@@ -1005,7 +971,7 @@ mod tests {
         sqlx::query("INSERT INTO execution_processes(id,session_id,status,completed_at) VALUES(?,?,'completed',datetime('now'))").bind(exec).bind(id).execute(pool).await.unwrap();
         let current = open(pool, id).await.unwrap().remove(0);
         assert_eq!(current.local_remaining, Some(0));
-        assert!(!current.grant_once && !current.renewable);
+        assert!(!current.grant_once);
         assert!(
             prepare(pool, s, Uuid::new_v4(), &action("CODEX"), false)
                 .await
@@ -1211,7 +1177,6 @@ mod tests {
                 );
             }
             let f = open(&pool, s.id).await.unwrap().remove(0);
-            assert!(!f.renewable);
             assert!(decide(&pool, s.id, renewal(f.version)).await.is_err());
             let _source = if renew {
                 Some(review_source(&pool, s.id).await)
@@ -1265,21 +1230,13 @@ mod tests {
                     .await
                     .is_err()
             );
-            assert_eq!(state["items"][0]["can_renew_offline"], renew);
-            if spent && !renew {
+            assert!(state["items"][0].get("can_renew_offline").is_none());
+            if spent {
                 assert_eq!(state["items"][0]["offline_hold"], "AWAITING_NEW_EVIDENCE");
                 assert!(decide(&pool, s.id, renewal(f.version)).await.is_err());
             }
             if renew && legacy {
-                // An already-consumed source cannot be reissued with a reworded question.
-                sqlx::query("UPDATE remediation_runs SET renewal_resolution=(SELECT resolution FROM remediation_findings)").execute(&pool).await.unwrap();
-                assert!(!open(&pool, s.id).await.unwrap()[0].renewable);
-                assert!(decide(&pool, s.id, renewal(f.version)).await.is_err());
-                sqlx::query("UPDATE remediation_runs SET renewal_resolution=NULL")
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-                decide(&pool, s.id, renewal(f.version)).await.unwrap();
+                legacy_grant(&pool).await;
                 // Simulate a checkout disappearing between approval and launch.
                 drop(_source);
                 assert!(
@@ -1294,7 +1251,7 @@ mod tests {
                 continue;
             }
             if renew {
-                check_owner_renewal(&pool, &s, f.version).await;
+                check_legacy_renewal(&pool, &s).await;
                 continue;
             }
             let request = |scope: &str| {

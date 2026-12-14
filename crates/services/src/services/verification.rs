@@ -575,6 +575,7 @@ pub async fn verify(
             fix = None;
         } else if let Some(msg) = &fix {
             let report = super::remediation::Report {
+                effect: Some(api_types::remediation::Effect::Worktree),
                 code: "verification-gate".into(),
                 kind: "FIXABLE_BUG".into(),
                 evidence: msg.chars().take(650).collect(),

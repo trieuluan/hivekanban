@@ -60,6 +60,9 @@ pub(super) async fn pending(
           ON wake.issue=f.issue AND wake.code=f.code AND wake.version=f.version
          WHERE f.paused=0 AND f.kind!='PASS' AND (wake.decision_id IS NOT NULL OR f.strategy NOT IN ('preflight_blocked','investigation_blocked') OR (f.notice_count=0 AND f.resolution='' AND f.kind='EXTERNAL_LIMIT' AND f.decision LIKE 'resume:%'))
            AND ps.is_terminal=0 AND ps.hidden=0 AND w.archived=0
+           AND coalesce(json_extract(f.inspection_plan,'$.version'),-1)!=f.version
+           AND NOT EXISTS(SELECT 1 FROM captain_inspections j WHERE j.issue=f.issue AND j.code=f.code
+               AND j.version=f.version AND j.state='running' AND j.started>unixepoch()-60)
            AND (?1 IS NULL OR i.project_id=?1)
            AND (f.notice_count=0 OR (f.notice_count=1 AND julianday(f.notified_at)<=julianday('now','-2 minutes')))
            AND NOT EXISTS(SELECT 1 FROM execution_processes e JOIN sessions t ON t.id=e.session_id
@@ -148,7 +151,7 @@ pub(super) fn prompt(base: &str, grants: &[Grant]) -> String {
         ));
     }
     if grants.iter().any(|g| g.preflight) {
-        body.push_str("\n[Captain preflight] Read context_status. For this reserved preflight or newly awakened blocked preflight, first review runtime_profile, related evidence, inspection and next_action. A candidate alone never proves a connection or readiness. If auto_inspect use runtime_preflight once. If can_propose_inspection, compare inspection_history by exact target and expiry. Submit runtime_preflight for a missing verified target this turn even after another observation. A container check never proves a database connection. Never repeat a covered check. Wait for approval without requesting technical input. If observed, evaluate actual facts and use proof.test=runtime-inspection for a verified setup. Otherwise investigate only with available read-only tools. Compare repository and checkout, verify an approved isolation plan and configuration path. No external actions or secrets. Do not dispatch Crew during preflight. If the inspection tool is missing, report setup_incomplete once with not_run and error_code TOOL_UNAVAILABLE. Do not retry or substitute historical evidence. Report EXTERNAL_LIMIT with review_version, environment_ready and proof (test, result pass, approach, checks with distinct runtime, target, isolation, cleanup observations) for verified setup, setup_incomplete with not_run proof and error_code if unfinished, waiting_external with not_run proof and error_code EXTERNAL_DEPENDENCY for a confirmed outside dependency, or scope_expansion with changed evidence and a brief only for new authority. Recheck status before dispatch.\n");
+        body.push_str("\n[Captain preflight] Read context_status. For this reserved preflight or newly awakened blocked preflight, first review runtime_profile, related evidence, inspection and next_action. A candidate alone never proves a connection or readiness. If auto_inspect use runtime_preflight once. If can_propose_inspection, compare inspection_history by exact target and expiry. Submit runtime_preflight for a missing verified target this turn even after another observation. A container check never proves a database connection. Never repeat a covered check. Read the returned state. Only wait for approval when authority=owner. Never ask for technical input. If observed, evaluate actual facts and use proof.test=runtime-inspection for a verified setup. Otherwise investigate only with available read-only tools. Compare repository and checkout, verify an approved isolation plan and configuration path. No external actions or secrets. Do not dispatch Crew during preflight. If the inspection tool is missing, report setup_incomplete once with not_run and error_code TOOL_UNAVAILABLE. Do not retry or substitute historical evidence. Report EXTERNAL_LIMIT with review_version, environment_ready and proof (test, result pass, approach, checks with distinct runtime, target, isolation, cleanup observations) for verified setup, setup_incomplete with not_run proof and error_code if unfinished, waiting_external with not_run proof and error_code EXTERNAL_DEPENDENCY for a confirmed outside dependency, or scope_expansion with changed evidence and a brief only for new authority. Recheck status before dispatch.\n");
         for g in grants.iter().filter(|g| g.preflight) {
             body.push_str(&format!(
                 "session_id={} code={} version={}\n",
@@ -230,6 +233,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let review = |kind: &str, evidence: &str| Report {
+            effect: None,
             code: "triage".into(),
             kind: kind.into(),
             baseline: String::new(),
@@ -285,6 +289,7 @@ mod tests {
             &pool,
             id,
             Report {
+                effect: None,
                 code: "demo".into(),
                 kind: "EXTERNAL_LIMIT".into(),
                 baseline: "abc1234".into(),
@@ -370,6 +375,14 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+        // A live probe is silent. An expired probe gets a single synthesis, never dispatch.
+        sqlx::query("INSERT INTO captain_inspections(id,issue,code,version,session,decision_id,state)
+            SELECT randomblob(16),issue,code,version,session,decision_id,'running' FROM captain_inspectable").execute(&pool).await.unwrap();
+        assert!(pending(&pool, None).await.unwrap().is_empty());
+        sqlx::query("UPDATE captain_inspections SET started=unixepoch()-61")
+            .execute(&pool)
+            .await
+            .unwrap();
         let final_list = pending(&pool, None).await.unwrap();
         let text = prompt("tick", &final_list);
         assert!(text.contains("Final synthesis only") && !text.contains("run_session_prompt"));

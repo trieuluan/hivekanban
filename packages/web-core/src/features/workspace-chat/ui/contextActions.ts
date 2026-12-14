@@ -16,6 +16,13 @@ export type DecisionOption = {
   id: string;
   label: string;
   action: DecisionAction;
+  effect?:
+    | 'worktree'
+    | 'local_read'
+    | 'database_write'
+    | 'deployment'
+    | 'external'
+    | 'demo';
   recommended: boolean;
   summary: string;
   pros: string;
@@ -52,7 +59,8 @@ export type Finding = {
   owner_paused?: boolean;
   local_remaining?: number | null;
   local_stopped?: boolean;
-  can_renew_offline?: boolean;
+  authority?: 'automatic' | 'owner' | 'forbidden';
+  can_update_brief?: boolean;
   offline_hold?: 'AWAITING_NEW_EVIDENCE';
   can_inspect?: boolean;
   can_propose_inspection?: boolean;
@@ -101,6 +109,7 @@ export type Finding = {
     | 'review'
     | 'dispatch'
     | 'inspecting'
+    | 'automatic'
     | 'ungranted';
   can_propose_scope?: boolean;
   previous_offline_setup?: {

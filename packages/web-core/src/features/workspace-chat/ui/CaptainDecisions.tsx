@@ -26,7 +26,6 @@ import {
   BriefOptionPreview,
   Decision,
   activeTurnLabel,
-  canRenewOffline,
   briefQuery,
   decisionView,
   grantLabel,
@@ -67,7 +66,10 @@ const needsInspectionApproval = (f: Finding) =>
 
 // Visibility is conservative. Only the original action checks may enable a decision.
 const needsAttention = (f: Finding) =>
-  f.waiting || !!f.inspection_plan || f.coordination === 'awaiting_owner';
+  f.waiting ||
+  f.authority === 'owner' ||
+  !!f.inspection_plan ||
+  f.coordination === 'awaiting_owner';
 
 export function visibleInCaptainChat({ finding: f }: RequestRow): boolean {
   // local_stopped and repeated evidence can also set pause indicators.
@@ -82,7 +84,6 @@ export function visibleInCaptainChat({ finding: f }: RequestRow): boolean {
       f.phase ||
       f.captain_pending ||
       f.retry_at ||
-      f.can_renew_offline ||
       f.inspection?.state === 'running'
     )
   );
@@ -243,7 +244,7 @@ export const CaptainDecisions = forwardRef<
         key(r) === key(selected.row) &&
         r.id === selected.row.id &&
         r.finding.version === selected.row.finding.version &&
-        (!r.finding.phase || canRenewOffline(r.finding, r.id))
+        !r.finding.phase
     );
   const latestRow =
     selected &&
@@ -251,7 +252,7 @@ export const CaptainDecisions = forwardRef<
       (r) =>
         key(r) === key(selected.row) &&
         r.id === selected.row.id &&
-        (!r.finding.phase || canRenewOffline(r.finding, r.id)) &&
+        !r.finding.phase &&
         r.finding.version !== selected.row.finding.version
     );
 
@@ -575,7 +576,7 @@ export const CaptainDecisions = forwardRef<
                         : titleText;
 
               const summaryLine = inspectionLabel(f, vi) ?? fallbackLine;
-              if (f.phase && !canRenewOffline(f, row.id)) {
+              if (f.phase) {
                 return (
                   <div
                     key={key(row)}
@@ -664,11 +665,9 @@ export const CaptainDecisions = forwardRef<
                         : t('Xem trạng thái', 'View status')
                       : f.can_propose_scope && f.local_stopped
                         ? t('Xem cách đề xuất', 'Proposal help')
-                        : canRenewOffline(f, row.id)
-                          ? t('Gia hạn offline', 'Renew offline')
-                          : f.captain_pending
-                            ? t('Can thiệp', 'Intervene')
-                            : t('Thay đổi', 'Change')}
+                        : f.captain_pending
+                          ? t('Can thiệp', 'Intervene')
+                          : t('Thay đổi', 'Change')}
                   </span>
                 </button>
               );
@@ -691,8 +690,7 @@ export const CaptainDecisions = forwardRef<
           stale={
             !current ||
             query.isError ||
-            (!canRenewOffline(selected.row.finding, selected.row.id) &&
-              selected.view.brief.locale !== (vi ? 'vi' : 'en'))
+            selected.view.brief.locale !== (vi ? 'vi' : 'en')
           }
           onReloadLatest={
             latestRow

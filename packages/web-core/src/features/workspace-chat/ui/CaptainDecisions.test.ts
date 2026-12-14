@@ -192,6 +192,7 @@ describe('Captain chat visibility', () => {
   it.each<Partial<Finding>>([
     { waiting: true, paused: true },
     { coordination: 'awaiting_owner' },
+    { authority: 'owner' },
     { can_inspect: true, inspection_plan: { type: 'postgres' } },
     { can_inspect: false, inspection_plan: { type: 'image' } },
     {
@@ -218,7 +219,6 @@ describe('Captain chat visibility', () => {
     { grant_once: true },
     { retry_at: 'later' },
     { captain_pending: true },
-    { can_renew_offline: true },
     { inspection: { id: 'a', started: 0, state: 'running' } },
   ])('keeps activity visible without creating approval rights %o', (flags) => {
     const row = makeRow('A', { ...pause, ...flags });

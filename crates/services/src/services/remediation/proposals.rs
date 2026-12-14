@@ -84,14 +84,15 @@ pub async fn inbox(pool: &SqlitePool, captain: Uuid) -> Result<Value> {
 
 pub async fn replace(pool: &SqlitePool, session: &Session, input: Proposal) -> Result<Value> {
     let (issue, _) = card(pool, session.workspace_id).await?;
-    let settings = Policy::current().remediation;
+    let settings = Policy::read()?.remediation;
+    ensure!(settings.enabled, "Remediation disabled");
     let f = open(pool, issue)
         .await?
         .into_iter()
         .find(|f| {
             f.code == input.code
                 && f.version == input.version
-                && f.waiting(&settings)
+                && (f.waiting(&settings) || f.can_revise_pause(&settings))
                 && !f.grant_once
         })
         .context("Decision changed or not waiting for Owner. Read context_status.")?;
@@ -106,18 +107,24 @@ pub async fn replace(pool: &SqlitePool, session: &Session, input: Proposal) -> R
         resolution::guard(&f, "restart service").await?;
     }
     let body = serde_json::to_string(&brief)?;
-    if f.brief == body {
-        return Ok(json!({"version":f.version,"updated":false}));
+    if f.brief == body && f.waiting(&settings) {
+        return Ok(json!({"version":f.version,"updated":false,"waiting":true}));
     }
     let mut tx = pool.begin().await?;
     let update = format!(
-        "UPDATE remediation_findings AS f SET brief=?,version=version+1
+        "UPDATE remediation_findings AS f SET brief=?,version=version+1,report_session=coalesce(report_session,?)
       WHERE {TARGET}=?
+      AND EXISTS(SELECT 1 FROM sessions s JOIN workspaces w ON w.id=s.workspace_id
+        JOIN issue_workspaces iw ON iw.workspace_id=w.id AND iw.issue_id=f.issue
+        JOIN issues i ON i.id=f.issue JOIN project_statuses ps ON ps.id=i.status_id
+        WHERE s.id=? AND w.archived=0 AND w.kind IS NULL AND ps.hidden=0 AND ps.is_terminal=0)
       AND issue=? AND code=? AND version=? AND kind!='PASS' AND grant_once=0 AND captain_pending=0
       AND NOT EXISTS(SELECT 1 FROM remediation_activity WHERE issue=?)"
     );
     let n = sqlx::query(sqlx::AssertSqlSafe(update))
         .bind(&body)
+        .bind(session.id)
+        .bind(session.id)
         .bind(session.id)
         .bind(issue)
         .bind(&f.code)
@@ -191,6 +198,12 @@ pub(super) async fn validate_selection<'a>(
             .iter()
             .find(|o| o.id == option)
             .context("Unknown option")?;
+        if let Some(effect) = opt.effect {
+            ensure!(
+                !selection.local_scope || effect == api_types::remediation::Effect::Worktree,
+                "Only a worktree edit can use offline recovery"
+            );
+        }
         let scope = if opt.scope.trim().is_empty() {
             &opt.label
         } else {

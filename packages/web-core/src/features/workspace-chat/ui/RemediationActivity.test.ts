@@ -3,7 +3,6 @@ import type { DecisionBrief } from './contextActions';
 import {
   activeTurnLabel,
   scopeProposalDraft,
-  canRenewOffline,
   offlineImageValid,
   grantLabel,
   localStatus,
@@ -391,56 +390,11 @@ it('resolves offline setup status badges and expiry cleanly in vi and en', () =>
   ).toMatchObject({ stateKey: 'claimed', badgeLabel: 'Slot claimed' });
 });
 
-it('only offers renewal for a resolved investigation in the bound session', () => {
-  const f = {
-    can_renew_offline: true,
-    phase: 'reviewing' as const,
-    strategy: 'investigation_blocked',
-    grant_session: 'crew',
-    grant_once: false,
-    waiting: false,
-    paused: false,
-    kind: 'EXTERNAL_LIMIT',
-    decision: 'resume: fixture',
-    baseline: '',
-    code: 'fixture',
-    evidence: 'done',
-    attempts: 1,
-    limit: 1,
-    version: 10,
-    resolution: {
-      cause: 'setup',
-      next_step: 'wait for workers',
-      wake_when: 'worker count verified',
-      offline_review: {
-        path: 'compose.yaml',
-        question: 'Check mount declaration',
-        blob: 'a'.repeat(40),
-      },
-    },
-  };
-  expect(canRenewOffline(f, 'crew')).toBe(true);
-  expect(canRenewOffline(f, 'other')).toBe(false);
-  expect(canRenewOffline({ ...f, paused: true }, 'crew')).toBe(false);
-  expect(
-    canRenewOffline(
-      { ...f, resolution: { ...f.resolution, offline_review: null } },
-      'crew'
-    )
-  ).toBe(false);
-  expect(
-    localStatus({ ...f, offline_hold: 'AWAITING_NEW_EVIDENCE' }, true)
-  ).toContain('worker count verified');
-  for (const patch of [
-    { can_renew_offline: false },
-    { grant_once: true },
-    { phase: 'running' as const },
-    { captain_pending: true },
-    { strategy: 'preflight_blocked' },
-    { resolution: undefined },
-  ]) {
-    expect(canRenewOffline({ ...f, ...patch }, 'crew')).toBe(false);
-  }
+it('shows a revised request while keeping the explicit hold in the ledger', () => {
+  const f = { paused: true, owner_paused: true, decision: 'pause: later' };
+  expect(ownerPaused(f)).toBe(true);
+  expect(ownerPaused({ ...f, waiting: true })).toBe(false);
+  expect(ownerPaused({ ...f, authority: 'owner' })).toBe(false);
 });
 
 it('distinguishes a closed local turn from a new scope awaiting approval', () => {

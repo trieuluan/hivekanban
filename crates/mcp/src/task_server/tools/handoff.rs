@@ -38,7 +38,7 @@ struct Finding {
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct UpdateBrief {
-    /// The Crew session for the waiting finding, never the Captain session.
+    /// The Crew session for the waiting or paused finding, never the Captain session.
     session_id: Uuid,
     code: String,
     /// Exact finding version from context_status.
@@ -329,7 +329,7 @@ impl McpServer {
             .await
     }
     #[tool(
-        description = "Replace options for an Owner decision only after a requested change in chat. Read context_status first. Supply 2-3 choices including pause, explicit limits and risks in brief_locale. This updates Captain and Crew without granting any permission. Do not retry stale versions or change holds."
+        description = "On direct Owner request to continue or revise, present options for a waiting or paused finding when can_update_brief=true. Read context_status first. Supply 2-3 choices including pause, explicit limits and risks in brief_locale. This updates Captain and Crew without granting any permission. The execution pause remains binding. Verify waiting=true. Never retry stale versions."
     )]
     async fn remediation_update_brief(
         &self,
@@ -343,7 +343,7 @@ impl McpServer {
         .await
     }
     #[tool(
-        description = "Read remediation.items[].coordination and next_action before dispatch or proposal, executor, measured context, busy state, latest checkpoint and environment (registered source vs checkout setup markers, no credentials)."
+        description = "Read remediation.items[].authority, coordination and next_action before dispatch or proposal, executor, measured context, busy state, latest checkpoint and environment (registered source vs checkout setup markers, no credentials)."
     )]
     async fn context_status(&self, Parameters(req): Parameters<SessionRef>) -> ToolCallResult {
         self.context_call(req.session_id, "status", json!({})).await
