@@ -927,6 +927,19 @@ fn present(f: &Finding, simple_id: &str, parent: Option<&str>, settings: &Settin
     if running {
         item["can_check_offline"] = json!(false);
     }
+    let runtime = f
+        .runtime_profile
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .unwrap_or(Value::Null);
+    let discovered = settings.enabled
+        && f.inspectable
+        && !f.automatic
+        && runtime["state"] == "identified"
+        && inspection.is_null()
+        && pending.is_none()
+        && f.notice_count < 2;
+    item["runtime_profile"] = runtime;
     let coordination = if f.owner_paused() && !f.waiting(settings) {
         "owner_paused"
     } else if running {
@@ -941,6 +954,9 @@ fn present(f: &Finding, simple_id: &str, parent: Option<&str>, settings: &Settin
         }
     } else if f.retry_at.is_some() {
         "scheduled"
+    } else if discovered && f.strategy == "preflight_blocked" {
+        // New project metadata reopens setup only, never Crew dispatch.
+        "preflight"
     } else if f.strategy == "external_blocked" {
         "external_blocked"
     } else if matches!(
@@ -988,6 +1004,11 @@ fn present(f: &Finding, simple_id: &str, parent: Option<&str>, settings: &Settin
             item["next_action"] = json!(
                 "Report the inspection error once. If no resolution exists, use remediation_await_evidence with the missing evidence and wake condition. Only propose a corrected target on new evidence. Preserve the grant. No automatic retry or dispatch."
             )
+        }
+        "preflight" if discovered => {
+            item["next_action"] = json!(
+                "Use the identified project runtime within scope now. A different runtime_revision describes the running deployment, never acceptance of checkout_revision. Use existing metadata directly. If needed, propose only the missing check via runtime_preflight. A DB candidate is not proof of connection. Never guess a database or role. Wait for approval only if authority=owner. Do not dispatch during setup."
+            );
         }
         "preflight" if f.automatic && settings.enabled => {
             item["next_action"] = json!(
@@ -1039,24 +1060,6 @@ fn present(f: &Finding, simple_id: &str, parent: Option<&str>, settings: &Settin
             ));
         }
         _ => {}
-    }
-    if let Some(runtime) = f
-        .runtime_profile
-        .as_deref()
-        .and_then(|v| serde_json::from_str::<Value>(v).ok())
-    {
-        if runtime["state"] == "identified"
-            && inspection.is_null()
-            && pending.is_none()
-            && !f.automatic
-            && !running
-            && settings.enabled
-        {
-            item["next_action"] = json!(
-                "Review runtime_profile and related evidence within the existing grant. Compare runtime_revision with checkout_revision. If an additional check is needed, use runtime_preflight with the exact suggested proposal for Owner approval. A database candidate is not connection proof. Never guess credentials, replay work or infer isolation or PASS. Report only verified observations. Preserve the grant on any remaining uncertainty."
-            );
-        }
-        item["runtime_profile"] = runtime;
     }
     let can_propose =
         settings.enabled && f.inspectable && !running && !f.automatic && pending.is_none();

@@ -167,28 +167,31 @@ fn resolve(work: &Work, rows: &[Container], release: Option<&Manifest>) -> Value
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let named = |s: &str| tokens(&d).any(|x| x == s);
+    let ports = ports(&d);
     let workers: Vec<_> = rows
         .iter()
         .filter(|c| !c.service.starts_with("postgres"))
         .collect();
-    let mut selected: Vec<_> = workers
-        .iter()
-        .copied()
-        .filter(|c| named(&c.service))
-        .collect();
-    if selected.is_empty() || !ports(&d).is_empty() {
-        selected = workers
+    // Text only ranks service hints. It cannot enable a probe or expand a grant.
+    let named = |text: &str| {
+        workers
             .iter()
             .copied()
-            .filter(|c| tokens(&g).any(|x| x == c.service))
-            .collect()
+            .filter(|c| tokens(text).any(|x| x == c.service))
+            .collect::<Vec<_>>()
+    };
+    let mut selected = named(&d);
+    if selected.is_empty() || !ports.is_empty() {
+        let by_title = named(&g);
+        if !by_title.is_empty() {
+            selected = by_title;
+        }
     }
     if selected.is_empty() && workers.len() == 1 {
-        selected = workers
+        selected.push(workers[0]);
     }
     let [worker] = selected.as_slice() else {
-        return json!({"state":"ambiguous_service","matches":selected.len()});
+        return json!({"state":"ambiguous_service","matches":selected.len(), "services":workers.iter().map(|c| &c.service).collect::<BTreeSet<_>>()});
     };
     if release.is_some_and(|m| {
         !m.image_ids.iter().any(|(key, image)| {
@@ -207,35 +210,36 @@ fn resolve(work: &Work, rows: &[Container], release: Option<&Manifest>) -> Value
     let mut facts = json!({"topology":topology,"state":"identified","service":worker.service,"container":worker.id,
         "started":worker.started,"image":worker.image,"mounts":worker.mounts,"networks":worker.networks.len(),
         "runtime_revision":release.map(|m|&m.git_sha),"suggestion":{"type":"container","container":worker.id}});
-    let ports = ports(&d);
     if !ports.is_empty() {
         facts["suggestion"] = json!({"type":"image","image":worker.image,"ports":ports});
     }
-    if d.contains("postgres") {
-        let candidates: Vec<_> = rows
-            .iter()
-            .filter(|c| {
-                c.service.starts_with("postgres")
-                    && c.root == worker.root
-                    && c.networks
-                        .values()
-                        .any(|id| worker.networks.values().any(|v| v == id))
-            })
-            .collect();
-        facts["database"] = match candidates.as_slice() {
-            [db] if db
-                .networks
-                .values()
-                .filter(|id| worker.networks.values().any(|v| v == *id))
-                .count()
-                == 1 =>
-            {
-                json!({"state":"candidate_only","database_container":db.id,"service":db.service,"image":db.image,"started":db.started,"connection_verified":false})
-            }
-            _ => json!({"state":"ambiguous_or_unreachable","matches":candidates.len()}),
-        };
-    }
+    facts["database"] = database_candidate(worker, rows);
     facts
+}
+
+fn database_candidate(worker: &Container, rows: &[Container]) -> Value {
+    let candidates: Vec<_> = rows
+        .iter()
+        .filter(|c| {
+            c.service.starts_with("postgres")
+                && c.root == worker.root
+                && c.networks
+                    .values()
+                    .any(|id| worker.networks.values().any(|v| v == id))
+        })
+        .collect();
+    match candidates.as_slice() {
+        [db] if db
+            .networks
+            .values()
+            .filter(|id| worker.networks.values().any(|v| v == *id))
+            .count()
+            == 1 =>
+        {
+            json!({"state":"candidate_only","database_container":db.id,"service":db.service,"image":db.image,"started":db.started,"connection_verified":false})
+        }
+        _ => json!({"state":"ambiguous_or_unreachable","matches":candidates.len()}),
+    }
 }
 
 // Only direct edges within this project. Never copy prompts, secrets, grants,
@@ -279,6 +283,65 @@ async fn related(pool: &SqlitePool, w: &Work, tree: &str, profile: &Value) -> Re
         .collect())
 }
 
+// Share only short-lived Compose metadata. Each workspace resolves its own
+// checkout, scope, manifest and evidence. Probes always use live inventory.
+async fn project_inventory(project: Uuid, repo: &Path, name: &str) -> Result<Vec<Container>> {
+    use moka::future::Cache;
+    use std::sync::LazyLock;
+    type Inventory = Cache<(Uuid, PathBuf, String), Vec<Container>>;
+    static CACHE: LazyLock<Inventory> = LazyLock::new(|| {
+        Cache::builder()
+            .max_capacity(32)
+            .time_to_live(Duration::from_secs(15))
+            .build()
+    });
+    CACHE
+        .try_get_with((project, repo.to_owned(), name.to_owned()), inventory(name))
+        .await
+        .map_err(|_| anyhow::anyhow!("Local inventory unavailable"))
+}
+
+async fn project_runtime(w: &Work, repo: &Path, checkout: &Path) -> Value {
+    let mut names = BTreeSet::new();
+    for name in [
+        repo.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+        &w.project_name,
+    ] {
+        if slug(name) {
+            names.insert(name.to_ascii_lowercase());
+        }
+    }
+    let mut found = None;
+    let mut unresolved = json!({"state":"no_matching_runtime"});
+    for name in names {
+        let Ok(rows) = project_inventory(w.project, repo, &name).await else {
+            return json!({"state":"docker_unavailable"});
+        };
+        for root in rows.iter().map(|c| &c.root).collect::<BTreeSet<_>>() {
+            let manifest = if root == repo || root == checkout {
+                None
+            } else {
+                let Some(m) = release(root, repo).await else {
+                    continue;
+                };
+                Some(m)
+            };
+            let group: Vec<_> = rows.iter().filter(|c| &c.root == root).cloned().collect();
+            let mut item = resolve(w, &group, manifest.as_ref());
+            if item["state"] != "identified" {
+                unresolved = item;
+                continue;
+            }
+            if found.is_some() {
+                return json!({"state":"ambiguous_deployment"});
+            }
+            item["compose_project"] = json!(name);
+            found = Some(item);
+        }
+    }
+    found.unwrap_or(unresolved)
+}
+
 async fn scan(pool: &SqlitePool, w: &Work) -> Result<Value> {
     let session = Session::find_by_id(pool, w.session)
         .await?
@@ -311,48 +374,10 @@ async fn scan(pool: &SqlitePool, w: &Work) -> Result<Value> {
             tools.push(tool)
         }
     }
-    let mut profile = json!({"state":"no_matching_runtime"});
-    let name = repo.file_name().and_then(|v| v.to_str()).unwrap_or("");
-    if slug(name)
-        && (tokens(&w.decision.to_ascii_lowercase()).any(|v| v == "docker")
-            || w.decision.contains("127.0.0.1:"))
-    {
-        let mut names = BTreeSet::from([name.to_lowercase()]);
-        if slug(&w.project_name) {
-            names.insert(w.project_name.to_lowercase());
-        }
-        let mut groups = Vec::new();
-        for name in names {
-            let Ok(rows) = inventory(&name).await else {
-                profile = json!({"state":"docker_unavailable"});
-                groups.clear();
-                break;
-            };
-            let roots: BTreeSet<_> = rows.iter().map(|c| &c.root).collect();
-            for root in roots {
-                let manifest = if root == repo || root == checkout {
-                    None
-                } else {
-                    let Some(m) = release(root, repo).await else {
-                        continue;
-                    };
-                    Some(m)
-                };
-                let group: Vec<_> = rows.iter().filter(|c| &c.root == root).cloned().collect();
-                let mut item = resolve(w, &group, manifest.as_ref());
-                if item["state"] == "identified" {
-                    item["compose_project"] = json!(name);
-                    groups.push(item);
-                } else {
-                    profile = item
-                }
-            }
-        }
-        if groups.len() == 1 {
-            profile = groups.remove(0)
-        } else if groups.len() > 1 {
-            profile = json!({"state":"ambiguous_deployment"})
-        }
+    let mut profile = project_runtime(w, repo, checkout).await;
+    let head = &hint["git"]["checkout_head"];
+    if profile["runtime_revision"].is_string() && head.is_string() {
+        profile["same_revision"] = json!(profile["runtime_revision"] == *head);
     }
     profile["tools"] = json!(tools);
     profile["checkout_revision"] = hint["git"]["checkout_head"].clone();
@@ -362,7 +387,7 @@ async fn scan(pool: &SqlitePool, w: &Work) -> Result<Value> {
 }
 
 // A user can approve much later. Never retarget a previously proposed check.
-fn matches_runtime(profile: &Value, rows: &[Container]) -> bool {
+fn matches_runtime(profile: &Value, rows: &[Container], bind_db: bool) -> bool {
     let Some(worker) = rows.iter().find(|c| profile["container"] == c.id) else {
         return false;
     };
@@ -373,15 +398,7 @@ fn matches_runtime(profile: &Value, rows: &[Container]) -> bool {
     worker.started == profile["started"]
         && worker.image == profile["image"]
         && topology == profile["topology"]
-        && profile["database"]["database_container"]
-            .as_str()
-            .is_none_or(|db| {
-                rows.iter().any(|c| {
-                    c.id == db
-                        && profile["database"]["started"] == c.started
-                        && profile["database"]["image"] == c.image
-                })
-            })
+        && (!bind_db || database_candidate(worker, rows) == profile["database"])
 }
 
 pub(super) async fn recheck(
@@ -402,33 +419,19 @@ pub(super) async fn recheck(
     if p["state"] != "identified" {
         return Ok(Value::Null);
     }
-    let tied = match recipe {
-        inspection::Recipe::Image { image, .. } => p["image"] == *image,
-        inspection::Recipe::Container { container } => p["container"] == *container,
-        inspection::Recipe::Postgres {
-            container,
-            database_container,
-            ..
-        } => {
-            p["container"] == *container
-                || p["database"]["database_container"] == *database_container
-        }
-    };
-    if tied {
+    // An unrelated DB restart must not invalidate a container-only check.
+    let worker = matches!(recipe, inspection::Recipe::Container{container}
+        | inspection::Recipe::Postgres{container,..} if p["container"]==*container);
+    let image = matches!(recipe, inspection::Recipe::Image{image,..} if p["image"]==*image);
+    let database = matches!(recipe, inspection::Recipe::Postgres{database_container,..}
+        if p["database"]["database_container"]==*database_container);
+    if worker || image || database {
         ensure!(p["checkout_digest"] == *tree, "runtime_changed");
         let rows = inventory(p["compose_project"].as_str().context("runtime_changed")?).await?;
-        ensure!(matches_runtime(&p, &rows), "runtime_changed");
-        // Bind only targets selected by discovery. Explicitly pinned independent
-        // targets must not be invalidated by another service's snapshot.
-        return Ok(json!({
-            "worker":match recipe {
-                inspection::Recipe::Container{container}|inspection::Recipe::Postgres{container,..}=>p["container"]==*container,
-                _=>false
-            },
-            "image":matches!(recipe,inspection::Recipe::Image{..}),
-            "database":matches!(recipe,inspection::Recipe::Postgres{database_container,..} if p["database"]["database_container"]==*database_container),
-            "topology":p["topology"]
-        }));
+        ensure!(matches_runtime(&p, &rows, database), "runtime_changed");
+        return Ok(
+            json!({"worker":worker,"image":image,"database":database,"topology":p["topology"]}),
+        );
     }
     Ok(Value::Null)
 }
@@ -445,7 +448,7 @@ async fn reserve(
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let row=sqlx::query_as::<_,Work>("SELECT v.* FROM captain_discoverable v
         LEFT JOIN captain_runtime r ON r.decision_id=v.decision_id
-        WHERE (?1 IS NULL OR v.project=?1) AND (?2 IS NULL OR (v.session=?2 AND v.code=?3 AND v.version=?4)) AND coalesce(r.next_check,0)<=unixepoch()
+        WHERE (?1 IS NULL OR v.project=?1) AND (?2 IS NULL OR (v.session=?2 AND v.code=?3 AND v.version=?4)) AND (coalesce(r.next_check,0)<=unixepoch() OR (r.lease IS NULL AND (r.version<>v.version OR r.session<>v.session)))
         ORDER BY coalesce(r.checked,0),v.issue LIMIT 1")
         .bind(project).bind(session).bind(code).bind(version).fetch_optional(&mut *tx).await?;
     if let Some(w) = &row {
@@ -606,6 +609,14 @@ mod tests {
             assert_eq!(item["grant_once"], true);
             assert_eq!(item["runtime_profile"]["image"], v);
             assert_eq!(item["notice_count"], if expected { 0 } else { 2 });
+            assert_eq!(
+                item["coordination"],
+                if expected {
+                    "preflight"
+                } else {
+                    "awaiting_evidence"
+                }
+            );
             sqlx::query("UPDATE remediation_findings SET notice_count=2")
                 .execute(&p)
                 .await
@@ -624,13 +635,44 @@ mod tests {
         assert!(status(&p, id).await.unwrap()["items"][0]["runtime_profile"].is_null());
     }
     #[tokio::test]
+    async fn new_version_discovers_without_waiting_for_previous_ttl() {
+        let (p, _) = blocked().await;
+        let (w, l) = take(&p).await;
+        publish(&p, &w, l, json!({"state":"no_matching_runtime"}))
+            .await
+            .unwrap();
+        assert!(
+            reserve(&p, None, Uuid::new_v4(), None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        sqlx::query("UPDATE remediation_findings SET version=version+1")
+            .execute(&p)
+            .await
+            .unwrap();
+        let fresh = reserve(&p, None, Uuid::new_v4(), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fresh.version, w.version + 1);
+        assert!(
+            reserve(&p, None, Uuid::new_v4(), None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
     async fn database_needs_unique_deployment_and_network() {
         let (p, _) = blocked().await;
-        let (w, _) = take(&p).await;
+        let (mut w, _) = take(&p).await;
+        w.decision = "resume: Đọc metadata image, runner và cô lập. Kiểm tra DB local.".into();
         let c = |name: &str, net: &str| Container {
             service: name.into(),
             root: "/repo".into(),
-            id: "a".repeat(64),
+            id: format!("{:x}", Sha256::digest(name.as_bytes())),
             started: "test".into(),
             mounts: 0,
             image: "test".into(),
@@ -641,17 +683,33 @@ mod tests {
             c("postgres-old", "default"),
             c("postgres-new", "internal"),
         ];
+        let mut legacy = c("postgres", "internal");
+        legacy.root = "/other-worktree".into();
+        rows.extend([legacy, c("api", "internal")]);
         let v = resolve(&w, &rows, None);
+        assert_eq!(v["service"], "runner");
+        w.decision = "resume: Đọc thông tin môi trường local".into();
+        w.goal = "Kiểm tra runner".into();
+        assert_eq!(resolve(&w, &rows, None), v);
+        w.goal = "Kiểm tra môi trường".into();
+        assert_eq!(resolve(&w, &rows, None)["state"], "ambiguous_service");
+        assert_eq!(resolve(&w, &[], None)["state"], "ambiguous_service");
+        w.decision = "resume: runner".into();
         assert_eq!(v["database"]["service"], "postgres-new");
         assert_eq!(v["database"]["connection_verified"], false);
         let mut changed = rows.clone();
         changed[0].started = "restarted".into();
-        assert!(!matches_runtime(&v, &changed));
+        assert!(!matches_runtime(&v, &changed, true));
         changed[0].started = "test".into();
         changed[0].networks.clear();
-        assert!(!matches_runtime(&v, &changed));
-        assert!(matches_runtime(&v, &rows));
+        assert!(!matches_runtime(&v, &changed, true));
+        assert!(matches_runtime(&v, &rows, true));
+        let mut moved = rows.clone();
+        moved[2].networks.clear();
+        assert!(!matches_runtime(&v, &moved, true));
+        assert!(matches_runtime(&v, &moved, false));
         rows.push(c("postgres-other", "internal"));
+        assert!(!matches_runtime(&v, &rows, true));
         assert_eq!(resolve(&w, &rows, None)["database"]["matches"], 2);
         rows.push(c("runner", "internal"));
         assert_eq!(resolve(&w, &rows, None)["state"], "ambiguous_service");
@@ -739,18 +797,29 @@ mod tests {
             let item = &result["items"][0];
             let v = &item["runtime_profile"];
             eprintln!(
-                "{} state={} service={} database={} suggested={} ports={} related={} retained={} notices={}",
+                "{} state={} service={} database={} suggested={} same_revision={} ports={} related={} retained={} notices={}",
                 card,
                 v["state"],
                 v["service"],
                 v["database"]["service"],
                 v["suggestion"]["type"],
+                v["same_revision"],
                 v["suggestion"]["ports"],
                 v["related"],
                 item["grant_once"],
                 item["notice_count"]
             );
             assert_eq!(v["state"], "identified");
+            assert_eq!(item["coordination"], "preflight");
+            if v["database"]["state"] == "candidate_only" {
+                assert_eq!(v["database"]["connection_verified"], false);
+            }
+            if v["runtime_revision"].is_string() {
+                assert_eq!(
+                    v["same_revision"],
+                    v["runtime_revision"] == v["checkout_revision"]
+                );
+            }
             assert_eq!(item["notice_count"], 0);
             assert_eq!(item["version"], version);
             assert_eq!(item["grant_once"], true);
