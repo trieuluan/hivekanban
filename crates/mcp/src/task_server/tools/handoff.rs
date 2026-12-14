@@ -25,6 +25,8 @@ struct AwaitEvidence {
     next_step: String,
     /// Observable condition for resumption, in the Owner's language.
     wake_when: String,
+    /// Only for a distinct question answerable by reading one tracked local file. Omit for runtime, worker, database, broker or external evidence.
+    offline_review: Option<api_types::remediation::OfflineReview>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -307,7 +309,7 @@ impl McpServer {
             json!({
                 "code":r.code,"kind":"EXTERNAL_LIMIT","review_version":r.review_version,
                 "milestone":"await_evidence","evidence":r.wake_when,
-                "resolution":{"cause":r.cause,"next_step":r.next_step,"wake_when":r.wake_when}
+                "resolution":{"cause":r.cause,"next_step":r.next_step,"wake_when":r.wake_when,"offline_review":r.offline_review}
             }),
         )
         .await
@@ -624,6 +626,7 @@ mod review_tests {
                 cause: "isolation".into(),
                 next_step: "Check independent ownership".into(),
                 wake_when: "Ownership is established".into(),
+                offline_review: None,
             }))
             .await
             .unwrap();

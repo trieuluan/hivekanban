@@ -262,7 +262,9 @@ export function canRenewOffline(f: Finding, id: string) {
     f.grant_session === id &&
     !f.grant_once &&
     !f.captain_pending &&
-    !!f.resolution
+    !f.paused &&
+    !f.offline_hold &&
+    !!f.resolution?.offline_review?.blob
   );
 }
 
@@ -302,12 +304,18 @@ export function localStatus(
     | 'can_propose_scope'
     | 'local_stopped'
     | 'recovery_limit'
+    | 'offline_hold'
     | 'resolution'
     | 'strategy'
     | 'retry_at'
   >,
   vi: boolean
 ) {
+  if (f.offline_hold && f.resolution)
+    return (
+      (vi ? 'Chờ bằng chứng mới · ' : 'Awaiting new evidence · ') +
+      f.resolution.wake_when
+    );
   if (f.coordination === 'missing_tool')
     return vi
       ? 'Thiếu công cụ kiểm tra · Chờ bằng chứng mới'
@@ -469,7 +477,7 @@ function PausedFinding({
           className="group -mr-1 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-semibold text-brand transition-colors hover:bg-brand/10 hover:text-brand-hover"
         >
           <span>
-            {f.can_renew_offline
+            {f.can_renew_offline && f.resolution?.offline_review?.blob
               ? t('Gia hạn offline', 'Renew offline')
               : t('Thay đổi quyết định', 'Change decision')}
           </span>
@@ -790,7 +798,7 @@ export function RemediationActivity({
                     {kindLabel} ·{' '}
                     <span className="font-ibm-plex-mono">{f.code}</span>
                   </span>
-                  {f.resolution && f.local_stopped && (
+                  {f.resolution && (f.local_stopped || f.offline_hold) && (
                     <span className="mt-1 block break-words text-xs text-normal">
                       {localStatus(f, vi)}
                     </span>
@@ -1698,7 +1706,11 @@ export function Decision({
             <h3 className="mb-1 font-medium">
               {t('Việc còn lại', 'Remaining work')}
             </h3>
-            {f.resolution?.next_step}
+            {f.resolution?.offline_review?.question}
+            <code className="block break-all">
+              {f.resolution?.offline_review?.path} ·{' '}
+              {f.resolution?.offline_review?.blob.slice(0, 12)}
+            </code>
           </div>
           <div>
             <h3 className="mb-1 font-medium">
@@ -1708,8 +1720,8 @@ export function Decision({
           </div>
           <DialogDescription className="rounded-md border border-border bg-secondary p-3 text-xs">
             {t(
-              'Crew nhận mục “Việc còn lại” ở trên. Tin nhắn mới của Captain không thay thế mục này. Chỉ gia hạn nếu có thể làm trong phạm vi offline cũ. Cấm truy cập dữ liệu chung, kể cả đọc DB dùng chung trên máy. Không dùng mạng, tài khoản, thông tin đăng nhập, triển khai hay tự gia hạn.',
-              'Crew receives the remaining work shown above. New Captain instructions cannot replace it. Renew only if it fits the existing offline scope. Shared data is excluded, including read-only access to a shared local database. No network, accounts, credentials, deployment or automatic renewal.'
+              'Crew chỉ đọc phiên bản tệp trên để trả lời câu hỏi đã duyệt. Không sửa mã, chạy test hay suy ra trạng thái runtime. Cấm truy cập dữ liệu chung, kể cả đọc DB dùng chung trên máy. Không dùng mạng, tài khoản, thông tin đăng nhập, triển khai hay tự gia hạn.',
+              'Crew reads the pinned file to answer the approved question. No edits, tests or runtime conclusions. Shared data is excluded, including read-only access to a shared local database. No network, accounts, credentials, deployment or automatic renewal.'
             )}
           </DialogDescription>
           {(stale || error) && (

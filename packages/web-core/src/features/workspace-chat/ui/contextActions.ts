@@ -53,6 +53,7 @@ export type Finding = {
   local_remaining?: number | null;
   local_stopped?: boolean;
   can_renew_offline?: boolean;
+  offline_hold?: 'AWAITING_NEW_EVIDENCE';
   can_inspect?: boolean;
   can_propose_inspection?: boolean;
   inspection_reason?: string | null;
@@ -116,6 +117,7 @@ export type Finding = {
   resolution?: {
     cause: string;
     next_step: string;
+    offline_review?: { path: string; question: string; blob: string } | null;
     wake_when: string;
     service?: {
       impact: string;

@@ -397,6 +397,10 @@ pub(super) async fn review(
     );
     let passed = r.kind == "PASS";
     ensure!(
+        !passed || f.strategy != "offline_renewal",
+        "A static review cannot establish runtime acceptance. Report blocked with remaining evidence or request a distinct scope."
+    );
+    ensure!(
         !passed || r.milestone.is_none(),
         "PASS requires a verified result, not a milestone"
     );
@@ -860,6 +864,73 @@ mod tests {
         assert_eq!(state["runs"], 0);
     }
 
+    async fn review_source(pool: &SqlitePool, id: Uuid) -> tempfile::TempDir {
+        use crate::services::verification::git;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        git(dir, &["init", "-b", "main"]).await.unwrap();
+        std::fs::write(dir.join("compose.yaml"), "services: {}").unwrap();
+        git(dir, &["add", "compose.yaml"]).await.unwrap();
+        git(
+            dir,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "fixture",
+            ],
+        )
+        .await
+        .unwrap();
+        git(dir, &["worktree", "add", "-b", "worker", "crew"])
+            .await
+            .unwrap();
+        sqlx::query("UPDATE workspaces SET container_ref=? WHERE id=?")
+            .bind(dir.to_str())
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO repos(id,name,path,display_name) VALUES(?,'crew',?,'repo')")
+            .bind(id)
+            .bind(dir.to_str())
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO workspace_repos(id,repo_id,workspace_id,target_branch) VALUES(?1,?1,?1,'main')").bind(id).execute(pool).await.unwrap();
+        temp
+    }
+    #[tokio::test]
+    async fn source_review_rejects_missing_unsafe_and_untracked_paths() {
+        let (pool, s) = reserved().await;
+        let tmp = review_source(&pool, s.id).await;
+        std::fs::write(tmp.path().join("crew/untracked.md"), "private").unwrap();
+        for path in [
+            "../compose.yaml",
+            "/absolute.rs",
+            "*.yaml",
+            ".env",
+            "untracked.md",
+            "unknown.md",
+            "--help.rs",
+        ] {
+            assert!(
+                resolution::source_blob(&pool, s.workspace_id, path)
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(
+            resolution::source_blob(&pool, s.workspace_id, "compose.yaml")
+                .await
+                .is_ok()
+        );
+    }
     fn renewal(version: i64) -> Decision {
         serde_json::from_value(json!({"action":"renew_offline","code":"missing-quote","note":"","remember":false,"version":version,"selection":{"locale":"vi"}})).unwrap()
     }
@@ -925,6 +996,8 @@ mod tests {
         };
         assert!(req.prompt.contains("LOCAL ONLY") && req.prompt.contains("one check"));
         assert!(req.prompt.contains("Check original mount mapping"));
+        assert!(req.prompt.contains("compose.yaml"));
+        assert!(!req.prompt.contains("Wait for worker"));
         assert!(req.prompt.contains("never authorization"));
         assert!(req.prompt.contains("shared data"));
         assert!(!req.prompt.contains("A verified restore source exists"));
@@ -1103,6 +1176,7 @@ mod tests {
             (false, true, false),
             (true, true, false),
             (true, false, true),
+            (true, true, true),
         ] {
             let (pool, s) = reserved().await;
             if spent {
@@ -1139,11 +1213,17 @@ mod tests {
             let f = open(&pool, s.id).await.unwrap().remove(0);
             assert!(!f.renewable);
             assert!(decide(&pool, s.id, renewal(f.version)).await.is_err());
+            let _source = if renew {
+                Some(review_source(&pool, s.id).await)
+            } else {
+                None
+            };
             let park = |v| {
                 let mut r = progress(v, "await_evidence");
                 r.kind = "EXTERNAL_LIMIT".into();
                 r.proof = None;
-                r.resolution=Some(serde_json::from_value(json!({"cause":"isolation","next_step":"Check original mount mapping","wake_when":"A verified restore source exists"})).unwrap());
+                r.resolution=Some(serde_json::from_value(json!({"cause":"isolation","next_step":"Wait for worker and PostgreSQL aggregates","wake_when":"A verified restore source exists",
+                "offline_review":renew.then(||json!({"question":"Check original mount mapping","path":"compose.yaml"}))})).unwrap());
                 r
             };
             assert!(
@@ -1185,7 +1265,34 @@ mod tests {
                     .await
                     .is_err()
             );
-            assert_eq!(state["items"][0]["can_renew_offline"], spent);
+            assert_eq!(state["items"][0]["can_renew_offline"], renew);
+            if spent && !renew {
+                assert_eq!(state["items"][0]["offline_hold"], "AWAITING_NEW_EVIDENCE");
+                assert!(decide(&pool, s.id, renewal(f.version)).await.is_err());
+            }
+            if renew && legacy {
+                // An already-consumed source cannot be reissued with a reworded question.
+                sqlx::query("UPDATE remediation_runs SET renewal_resolution=(SELECT resolution FROM remediation_findings)").execute(&pool).await.unwrap();
+                assert!(!open(&pool, s.id).await.unwrap()[0].renewable);
+                assert!(decide(&pool, s.id, renewal(f.version)).await.is_err());
+                sqlx::query("UPDATE remediation_runs SET renewal_resolution=NULL")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                decide(&pool, s.id, renewal(f.version)).await.unwrap();
+                // Simulate a checkout disappearing between approval and launch.
+                drop(_source);
+                assert!(
+                    prepare(&pool, &s, Uuid::new_v4(), &action("CODEX"), false)
+                        .await
+                        .unwrap_err()
+                        .to_string()
+                        .contains("TARGET_CHANGED")
+                );
+                let current = open(&pool, s.id).await.unwrap().remove(0);
+                assert!(current.paused && !current.grant_once && current.attempts == 1);
+                continue;
+            }
             if renew {
                 check_owner_renewal(&pool, &s, f.version).await;
                 continue;

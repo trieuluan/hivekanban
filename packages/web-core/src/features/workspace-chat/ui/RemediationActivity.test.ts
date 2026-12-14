@@ -408,10 +408,29 @@ it('only offers renewal for a resolved investigation in the bound session', () =
     attempts: 1,
     limit: 1,
     version: 10,
-    resolution: { cause: 'setup', next_step: 'test', wake_when: 'proof' },
+    resolution: {
+      cause: 'setup',
+      next_step: 'wait for workers',
+      wake_when: 'worker count verified',
+      offline_review: {
+        path: 'compose.yaml',
+        question: 'Check mount declaration',
+        blob: 'a'.repeat(40),
+      },
+    },
   };
   expect(canRenewOffline(f, 'crew')).toBe(true);
   expect(canRenewOffline(f, 'other')).toBe(false);
+  expect(canRenewOffline({ ...f, paused: true }, 'crew')).toBe(false);
+  expect(
+    canRenewOffline(
+      { ...f, resolution: { ...f.resolution, offline_review: null } },
+      'crew'
+    )
+  ).toBe(false);
+  expect(
+    localStatus({ ...f, offline_hold: 'AWAITING_NEW_EVIDENCE' }, true)
+  ).toContain('worker count verified');
   for (const patch of [
     { can_renew_offline: false },
     { grant_once: true },

@@ -90,7 +90,21 @@ pub struct Report {
 
 #[derive(Debug, schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct OfflineReview {
+    /// Tracked source or fixture path relative to the Crew repository.
+    pub path: String,
+    /// A distinct question answerable from this file alone.
+    pub question: String,
+    /// Assigned by the server. Omit on input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<String>,
+}
+
+#[derive(Debug, schemars::JsonSchema, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Resolution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_review: Option<OfflineReview>,
     pub cause: String,
     pub next_step: String,
     pub wake_when: String,

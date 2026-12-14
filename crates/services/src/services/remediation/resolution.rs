@@ -36,6 +36,76 @@ pub(super) fn interruption(text: &str) -> bool {
     })
 }
 
+// Resolve only a tracked regular file in the linked Crew checkout. Do not read
+// its contents or let a proposal supply a Git revision, pathspec or command.
+pub(super) async fn source_blob(pool: &SqlitePool, ws: Uuid, path: &str) -> Result<String> {
+    use db::models::{workspace::Workspace, workspace_repo::WorkspaceRepo};
+    use std::path::Path;
+    ensure!(
+        path.len() <= 240
+            && path.split('/').all(|part| !part.is_empty()
+                && !part.starts_with(['.', '-'])
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)))
+            && matches!(
+                path.rsplit_once('.').map(|(_, ext)| ext),
+                Some(
+                    "rs" | "ts"
+                        | "tsx"
+                        | "js"
+                        | "go"
+                        | "py"
+                        | "java"
+                        | "kt"
+                        | "swift"
+                        | "md"
+                        | "sql"
+                        | "yaml"
+                        | "yml"
+                        | "toml"
+                        | "json"
+                        | "dart"
+                        | "cs"
+                        | "cpp"
+                        | "c"
+                        | "h"
+                        | "rb"
+                        | "php"
+                )
+            ),
+        "Expected a relative tracked source or fixture path"
+    );
+    let repos = WorkspaceRepo::find_repos_for_workspace(pool, ws).await?;
+    let [repo] = repos.as_slice() else {
+        anyhow::bail!("Expected one linked checkout")
+    };
+    let workspace = Workspace::find_by_id(pool, ws)
+        .await?
+        .context("Missing workspace")?;
+    let root = Path::new(
+        workspace
+            .container_ref
+            .as_deref()
+            .context("Missing checkout")?,
+    )
+    .canonicalize()?;
+    let dir = root.join(&repo.name).canonicalize()?;
+    ensure!(
+        dir.parent() == Some(root.as_path()) && dir.join(".git").is_file(),
+        "Expected an isolated worktree"
+    );
+    let (_, head) = environment::linked_heads(&repo.path, &dir).await?;
+    let line = crate::services::verification::git(&dir, &["ls-tree", &head, "--", path]).await?;
+    let (meta, name) = line.split_once('\t').context("Missing tracked source")?;
+    let fields: Vec<_> = meta.split_whitespace().collect();
+    ensure!(
+        name == path && matches!(fields.as_slice(), ["100644" | "100755", "blob", _]),
+        "Expected a regular tracked file"
+    );
+    Ok(fields[2].into())
+}
+
 async fn check(plan: &Resolution, asking: bool) -> Result<()> {
     ensure!(
         matches!(
@@ -63,6 +133,15 @@ async fn check(plan: &Resolution, asking: bool) -> Result<()> {
     };
     fact(&plan.next_step)?;
     fact(&plan.wake_when)?;
+    if let Some(review) = &plan.offline_review {
+        ensure!(
+            !asking
+                && matches!(plan.cause.as_str(), "setup" | "isolation")
+                && review.blob.is_none(),
+            "Offline review requires a separate source question. Omit server fields."
+        );
+        fact(&review.question)?;
+    }
     if let Some(plan) = &plan.service {
         for value in [&plan.impact, &plan.restore, &plan.verify, &plan.started_at] {
             fact(value)?;
@@ -152,6 +231,7 @@ pub(super) async fn expansion(f: &Finding, r: &Report, sanitized: &str) -> Resul
         )
     };
     let plan = Resolution {
+        offline_review: None,
         cause: "permission".into(),
         next_step,
         wake_when,
@@ -196,8 +276,19 @@ pub(super) async fn park(
         &legacy
     };
     check(plan, false).await?;
+    let mut saved = serde_json::to_value(plan)?;
+    if let Some(review) = &plan.offline_review {
+        ensure!(
+            f.strategy == "investigation_blocked",
+            "Keep reserved preflight. Omit offline_review."
+        );
+        let blob = source_blob(pool, s.workspace_id, &review.path)
+            .await
+            .context("Source unavailable. Park without offline_review.")?;
+        saved["offline_review"]["blob"] = json!(blob);
+    }
     let update=sqlx::query("UPDATE remediation_findings SET resolution=?, notice_count=2 WHERE issue=? AND code=? AND version=? AND grant_session=? AND strategy=? AND paused=0 AND resolution=''")
-    .bind(serde_json::to_string(plan)?).bind(issue).bind(&f.code).bind(f.version).bind(s.id).bind(&f.strategy).execute(pool).await?;
+    .bind(saved.to_string()).bind(issue).bind(&f.code).bind(f.version).bind(s.id).bind(&f.strategy).execute(pool).await?;
     ensure!(
         update.rows_affected() == 1,
         "Resolution already recorded or stale"
