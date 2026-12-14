@@ -52,6 +52,7 @@ export type Finding = {
   owner_paused?: boolean;
   local_remaining?: number | null;
   local_stopped?: boolean;
+  can_renew_offline?: boolean;
   recovery?: boolean;
   recovery_limit?: number;
   recovery_budget?: number;

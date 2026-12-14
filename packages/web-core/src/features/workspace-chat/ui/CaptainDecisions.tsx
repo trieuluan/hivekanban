@@ -24,6 +24,7 @@ import {
   BriefOptionPreview,
   Decision,
   activeTurnLabel,
+  canRenewOffline,
   briefQuery,
   decisionView,
   grantLabel,
@@ -188,7 +189,7 @@ export const CaptainDecisions = forwardRef<DecisionCommands, { id: string }>(
           key(r) === key(selected.row) &&
           r.id === selected.row.id &&
           r.finding.version === selected.row.finding.version &&
-          !r.finding.phase
+          (!r.finding.phase || canRenewOffline(r.finding, r.id))
       );
     const latestRow =
       selected &&
@@ -196,7 +197,7 @@ export const CaptainDecisions = forwardRef<DecisionCommands, { id: string }>(
         (r) =>
           key(r) === key(selected.row) &&
           r.id === selected.row.id &&
-          !r.finding.phase &&
+          (!r.finding.phase || canRenewOffline(r.finding, r.id)) &&
           r.finding.version !== selected.row.finding.version
       );
 
@@ -507,7 +508,7 @@ export const CaptainDecisions = forwardRef<DecisionCommands, { id: string }>(
                         ? `${status} · ${titleText}`
                         : titleText;
 
-                if (f.phase) {
+                if (f.phase && !canRenewOffline(f, row.id)) {
                   return (
                     <div
                       key={key(row)}
@@ -587,9 +588,11 @@ export const CaptainDecisions = forwardRef<DecisionCommands, { id: string }>(
                       {summaryLine}
                     </span>
                     <span className="shrink-0 rounded-md border border-border bg-secondary px-2 py-0.5 text-2xs font-medium text-normal">
-                      {f.captain_pending
-                        ? t('Can thiệp', 'Intervene')
-                        : t('Thay đổi', 'Change')}
+                      {canRenewOffline(f, row.id)
+                        ? t('Gia hạn offline', 'Renew offline')
+                        : f.captain_pending
+                          ? t('Can thiệp', 'Intervene')
+                          : t('Thay đổi', 'Change')}
                     </span>
                   </button>
                 );
@@ -611,7 +614,8 @@ export const CaptainDecisions = forwardRef<DecisionCommands, { id: string }>(
             stale={
               !current ||
               query.isError ||
-              selected.view.brief.locale !== (vi ? 'vi' : 'en')
+              (!canRenewOffline(selected.row.finding, selected.row.id) &&
+                selected.view.brief.locale !== (vi ? 'vi' : 'en'))
             }
             onReloadLatest={
               latestRow

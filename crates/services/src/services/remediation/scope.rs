@@ -310,7 +310,10 @@ pub(super) async fn review(
         confirmed_dependency(r)?;
     }
     let tested = r.proof.as_ref().is_some_and(|p| p.result == "pass");
-    if passed && f.kind == "EXTERNAL_LIMIT" && f.local_remaining.is_none() {
+    if passed
+        && f.kind == "EXTERNAL_LIMIT"
+        && (f.local_remaining.is_none() || f.strategy == "offline_renewal")
+    {
         ensure!(
             tested && changed && r.proof.as_ref().is_some_and(|p| p.checks.is_none()),
             "Require fresh acceptance proof, not setup or exit status"
@@ -727,9 +730,98 @@ mod tests {
         assert_eq!(state["runs"], 0);
     }
 
+    fn renewal(version: i64) -> Decision {
+        serde_json::from_value(json!({"action":"renew_offline","code":"missing-quote","note":"","remember":false,"version":version,"selection":{"locale":"vi"}})).unwrap()
+    }
+
+    async fn check_owner_renewal(pool: &SqlitePool, s: &Session, version: i64) {
+        let id = s.id;
+        let mut forged = renewal(version);
+        forged.note = "Use broker".into();
+        assert!(decide(pool, id, forged).await.is_err());
+        let mut chat = renewal(version);
+        chat.selection.as_mut().unwrap().from_chat = true;
+        assert!(decide(pool, id, chat).await.is_err());
+        let other = Uuid::new_v4();
+        sqlx::query("INSERT INTO sessions(id,workspace_id) VALUES(?,?)")
+            .bind(other)
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(decide(pool, other, renewal(version)).await.is_err());
+        sqlx::query(
+            "INSERT INTO execution_processes(id,session_id,status) VALUES(?1,?1,'running')",
+        )
+        .bind(other)
+        .execute(pool)
+        .await
+        .unwrap();
+        assert!(!open(pool, id).await.unwrap()[0].renewable);
+        assert!(decide(pool, id, renewal(version)).await.is_err());
+        sqlx::query("UPDATE execution_processes SET status='completed' WHERE id=?")
+            .bind(other)
+            .execute(pool)
+            .await
+            .unwrap();
+        let captain = super::super::tests::test_captain(pool, id).await;
+        let rows = proposals::inbox(pool, captain).await.unwrap();
+        assert_eq!(rows[0]["finding"]["can_renew_offline"], true);
+        let mut from_captain = renewal(version);
+        from_captain.selection.as_mut().unwrap().captain = Some(captain);
+        let (a, b) = tokio::join!(
+            decide(pool, id, from_captain),
+            decide(pool, id, renewal(version))
+        );
+        assert_ne!(a.is_ok(), b.is_ok(), "{a:?} {b:?}");
+        let item = &a.or(b).unwrap()["items"][0];
+        assert_eq!(item["version"], version + 1);
+        assert_eq!(item["local_remaining"], 1);
+        assert_eq!(item["grant_once"], true);
+        assert_eq!(item["recovery"], false);
+        assert_eq!(item["can_renew_offline"], false);
+        assert_eq!(item["attempts"], 1);
+        assert!(item["phase"].is_null());
+        assert!(decide(pool, id, renewal(version + 1)).await.is_err());
+        let archived:i64=sqlx::query_scalar("SELECT count(*) FROM remediation_runs WHERE local_outcome='renewed_offline' AND json_extract(renewal_resolution,'$.cause')='isolation'").fetch_one(pool).await.unwrap();
+        assert_eq!(archived, 1);
+        let exec = Uuid::new_v4();
+        let launch = prepare(pool, s, exec, &action("CODEX"), false)
+            .await
+            .unwrap()
+            .unwrap();
+        let ExecutorActionType::CodingAgentFollowUpRequest(req) = launch.typ else {
+            panic!()
+        };
+        assert!(req.prompt.contains("LOCAL ONLY") && req.prompt.contains("one check"));
+        assert!(req.prompt.contains("Check original mount mapping"));
+        assert!(req.prompt.contains("never authorization"));
+        assert!(req.prompt.contains("shared data"));
+        assert!(!req.prompt.contains("A verified restore source exists"));
+        assert!(!req.prompt.starts_with("repair"));
+        sqlx::query("INSERT INTO execution_processes(id,session_id,status,completed_at) VALUES(?,?,'completed',datetime('now'))").bind(exec).bind(id).execute(pool).await.unwrap();
+        let current = open(pool, id).await.unwrap().remove(0);
+        assert_eq!(current.local_remaining, Some(0));
+        assert!(!current.grant_once && !current.renewable);
+        assert!(
+            prepare(pool, s, Uuid::new_v4(), &action("CODEX"), false)
+                .await
+                .is_err()
+        );
+        let mut pass = finding("PASS");
+        pass.review_version = Some(current.version);
+        assert!(report_for_session(pool, s, pass).await.is_err());
+    }
+
     #[tokio::test]
     async fn repeated_setup_investigation_stops_without_reissuing_grants() {
-        for (spent, legacy) in [(false, false), (true, false), (false, true), (true, true)] {
+        for (spent, legacy, renew) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
             let (pool, s) = reserved().await;
             if spent {
                 super::super::tests::ready(&pool, &s).await.unwrap();
@@ -763,6 +855,8 @@ mod tests {
                 );
             }
             let f = open(&pool, s.id).await.unwrap().remove(0);
+            assert!(!f.renewable);
+            assert!(decide(&pool, s.id, renewal(f.version)).await.is_err());
             let park = |v| {
                 let mut r = progress(v, "await_evidence");
                 r.kind = "EXTERNAL_LIMIT".into();
@@ -809,6 +903,11 @@ mod tests {
                     .await
                     .is_err()
             );
+            assert_eq!(state["items"][0]["can_renew_offline"], spent);
+            if renew {
+                check_owner_renewal(&pool, &s, f.version).await;
+                continue;
+            }
             let request = |scope: &str| {
                 let mut r = progress(f.version, "scope_expansion");
                 r.kind = "EXTERNAL_LIMIT".into();

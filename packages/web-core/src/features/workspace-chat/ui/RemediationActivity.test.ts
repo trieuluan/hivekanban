@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DecisionBrief } from './contextActions';
 import {
   activeTurnLabel,
+  canRenewOffline,
   offlineImageValid,
   grantLabel,
   localStatus,
@@ -387,4 +388,37 @@ it('resolves offline setup status badges and expiry cleanly in vi and en', () =>
   expect(
     resolveOfflineSetupStatus({ ...base, state: 'claimed' }, 1500, false)
   ).toMatchObject({ stateKey: 'claimed', badgeLabel: 'Slot claimed' });
+});
+
+it('only offers renewal for a resolved investigation in the bound session', () => {
+  const f = {
+    can_renew_offline: true,
+    phase: 'reviewing' as const,
+    strategy: 'investigation_blocked',
+    grant_session: 'crew',
+    grant_once: false,
+    waiting: false,
+    paused: false,
+    kind: 'EXTERNAL_LIMIT',
+    decision: 'resume: fixture',
+    baseline: '',
+    code: 'fixture',
+    evidence: 'done',
+    attempts: 1,
+    limit: 1,
+    version: 10,
+    resolution: { cause: 'setup', next_step: 'test', wake_when: 'proof' },
+  };
+  expect(canRenewOffline(f, 'crew')).toBe(true);
+  expect(canRenewOffline(f, 'other')).toBe(false);
+  for (const patch of [
+    { can_renew_offline: false },
+    { grant_once: true },
+    { phase: 'running' as const },
+    { captain_pending: true },
+    { strategy: 'preflight_blocked' },
+    { resolution: undefined },
+  ]) {
+    expect(canRenewOffline({ ...f, ...patch }, 'crew')).toBe(false);
+  }
 });

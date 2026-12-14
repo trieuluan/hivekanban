@@ -253,6 +253,18 @@ export function parseSavedDecision(
   return { mode, modeLabel, note };
 }
 
+export function canRenewOffline(f: Finding, id: string) {
+  return (
+    f.can_renew_offline === true &&
+    f.phase === 'reviewing' &&
+    f.strategy === 'investigation_blocked' &&
+    f.grant_session === id &&
+    !f.grant_once &&
+    !f.captain_pending &&
+    !!f.resolution
+  );
+}
+
 export function ownerPaused(
   f: Pick<Finding, 'owner_paused' | 'paused' | 'decision' | 'local_stopped'>
 ) {
@@ -435,7 +447,11 @@ function PausedFinding({
           onClick={change}
           className="group -mr-1 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-semibold text-brand transition-colors hover:bg-brand/10 hover:text-brand-hover"
         >
-          <span>{t('Thay đổi quyết định', 'Change decision')}</span>
+          <span>
+            {f.can_renew_offline
+              ? t('Gia hạn offline', 'Renew offline')
+              : t('Thay đổi quyết định', 'Change decision')}
+          </span>
           <ArrowRightIcon
             size={12}
             className="shrink-0 transition-transform group-hover:translate-x-0.5"
@@ -526,12 +542,16 @@ export function RemediationActivity({
   const [selected, select] = useState<Finding>();
   const current = state.items.find(
     (f) =>
-      !f.phase && f.code === selected?.code && f.version === selected.version
+      (!f.phase || canRenewOffline(f, id)) &&
+      f.code === selected?.code &&
+      f.version === selected.version
   );
   const latestSameCode = selected
     ? state.items.find(
         (f) =>
-          !f.phase && f.code === selected.code && f.version !== selected.version
+          (!f.phase || canRenewOffline(f, id)) &&
+          f.code === selected.code &&
+          f.version !== selected.version
       )
     : undefined;
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -703,7 +723,7 @@ export function RemediationActivity({
         <div className="space-y-1.5">
           {state.items.map((f) => {
             const active = activeTurnLabel(f, vi);
-            if (active) {
+            if (active && !canRenewOffline(f, id)) {
               const kindLabel = resolveFindingKindLabel(f.kind, vi);
               return (
                 <div
@@ -1491,8 +1511,9 @@ export function Decision({
     }
   }
 
+  const renewal = canRenewOffline(f, id);
   async function save(remind = false) {
-    if (saving || stale || (!remind && !canConfirm)) return;
+    if (saving || stale || (!remind && !renewal && !canConfirm)) return;
     setSaving(true);
     setError('');
     try {
@@ -1505,38 +1526,47 @@ export function Decision({
           method: remind ? 'POST' : 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(
-            remind
-              ? { code: f.code, version: f.version }
-              : {
+            renewal
+              ? {
                   code: f.code,
                   version: f.version,
-                  action: submission.action,
-                  note: submission.note,
-                  selection: {
-                    captain,
-                    locale: vi ? 'vi' : 'en',
-                    local_scope: submission.action === 'resume' && localScope,
-                    recovery: submission.action === 'resume' && localScope,
-                    recovery_policy:
-                      submission.action === 'resume' && localScope
-                        ? {
-                            turns: f.recovery_budget,
-                            fallback: f.fallback,
-                            clean_workspace: f.clean_workspace,
-                          }
-                        : undefined,
-                    option_id:
-                      !isCustomEdited && source !== 'local'
-                        ? selectedOptionId
-                        : null,
-                    from_chat: Boolean(
-                      chatChoice &&
-                        chatChoice.id === selectedOptionId &&
-                        !isCustomEdited
-                    ),
-                  },
-                  remember,
+                  action: 'renew_offline',
+                  note: '',
+                  remember: false,
+                  selection: { captain, locale: vi ? 'vi' : 'en' },
                 }
+              : remind
+                ? { code: f.code, version: f.version }
+                : {
+                    code: f.code,
+                    version: f.version,
+                    action: submission.action,
+                    note: submission.note,
+                    selection: {
+                      captain,
+                      locale: vi ? 'vi' : 'en',
+                      local_scope: submission.action === 'resume' && localScope,
+                      recovery: submission.action === 'resume' && localScope,
+                      recovery_policy:
+                        submission.action === 'resume' && localScope
+                          ? {
+                              turns: f.recovery_budget,
+                              fallback: f.fallback,
+                              clean_workspace: f.clean_workspace,
+                            }
+                          : undefined,
+                      option_id:
+                        !isCustomEdited && source !== 'local'
+                          ? selectedOptionId
+                          : null,
+                      from_chat: Boolean(
+                        chatChoice &&
+                          chatChoice.id === selectedOptionId &&
+                          !isCustomEdited
+                      ),
+                    },
+                    remember,
+                  }
           ),
         }
       );
@@ -1555,6 +1585,83 @@ export function Decision({
       void client.invalidateQueries({ queryKey: ['captain-decisions'] });
       void client.invalidateQueries({ queryKey: ['session-context'] });
     }
+  }
+
+  if (renewal) {
+    return (
+      <Dialog
+        open
+        uncloseable={saving}
+        onOpenChange={(open) => {
+          if (!open && !saving) close();
+        }}
+        aria-label={t('Gia hạn offline', 'Offline renewal')}
+        className="new-design flex max-h-[85vh] !max-w-xl flex-col !gap-0 overflow-hidden !p-0 text-sm text-normal"
+      >
+        <div className="border-b border-border px-5 py-4 pr-10">
+          <div className="font-ibm-plex-mono text-xs text-low">
+            {simpleId} · {t('Đã dừng điều tra', 'Investigation stopped')}
+          </div>
+          <DialogTitle className="mt-1 text-base font-semibold">
+            {t('Cấp thêm một lượt offline?', 'Allow one more offline turn?')}
+          </DialogTitle>
+        </div>
+        <div className="min-h-0 space-y-4 overflow-y-auto break-words px-5 py-4">
+          <div>
+            <h3 className="mb-1 font-medium">
+              {t('Kết quả lượt trước', 'Last result')}
+            </h3>
+            {f.evidence}
+          </div>
+          <div>
+            <h3 className="mb-1 font-medium">
+              {t('Việc còn lại', 'Remaining work')}
+            </h3>
+            {f.resolution?.next_step}
+          </div>
+          <div>
+            <h3 className="mb-1 font-medium">
+              {t('Phạm vi đã duyệt trước đây', 'Previously approved scope')}
+            </h3>
+            {parseSavedDecision(f.decision, vi).note}
+          </div>
+          <DialogDescription className="rounded-md border border-border bg-secondary p-3 text-xs">
+            {t(
+              'Crew nhận mục “Việc còn lại” ở trên. Tin nhắn mới của Captain không thay thế mục này. Chỉ gia hạn nếu có thể làm trong phạm vi offline cũ. Cấm truy cập dữ liệu chung, kể cả đọc DB dùng chung trên máy. Không dùng mạng, tài khoản, thông tin đăng nhập, triển khai hay tự gia hạn.',
+              'Crew receives the remaining work shown above. New Captain instructions cannot replace it. Renew only if it fits the existing offline scope. Shared data is excluded, including read-only access to a shared local database. No network, accounts, credentials, deployment or automatic renewal.'
+            )}
+          </DialogDescription>
+          {(stale || error) && (
+            <p role="alert" className="text-warning">
+              {stale
+                ? t(
+                    'Trạng thái đã đổi. Đóng và mở lại yêu cầu.',
+                    'Status changed. Close and reopen this request.'
+                  )
+                : error}
+            </p>
+          )}
+        </div>
+        <DialogFooter className="shrink-0 gap-2 border-t border-border px-5 py-3">
+          <button
+            type="button"
+            className="rounded-md border border-border px-3 py-2 text-xs"
+            disabled={saving}
+            onClick={close}
+          >
+            {t('Giữ tạm dừng', 'Keep paused')}
+          </button>
+          <button
+            type="button"
+            className="rounded-md bg-brand px-3 py-2 text-xs font-semibold text-on-brand disabled:opacity-50"
+            disabled={saving || stale}
+            onClick={() => void save()}
+          >
+            {t('Duyệt 1 lượt offline', 'Approve 1 offline turn')}
+          </button>
+        </DialogFooter>
+      </Dialog>
+    );
   }
 
   const sev = resolveSeverityMeta(brief.severity, vi);
