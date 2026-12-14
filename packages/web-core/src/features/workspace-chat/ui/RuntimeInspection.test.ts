@@ -66,3 +66,17 @@ it('distinguishes discovery from a successful probe or an approval', () => {
     )
   ).toContain('Docker unavailable');
 });
+
+it('distinguishes old receipts from a new approval', () => {
+  const row: Finding = {
+    ...f,
+    inspection: { id: '1', started: 1, state: 'observed' },
+    inspection_reason: 'EVIDENCE_EXPIRED',
+    can_propose_inspection: true,
+  };
+  expect(inspectionLabel(row, false)).toBe('Observation expired');
+  expect(
+    inspectionLabel({ ...row, inspection_reason: 'TARGET_CHANGED' }, false)
+  ).toBe('Runtime changed');
+  expect(inspectionRequest(row, 'once')).toBeNull();
+});

@@ -33,6 +33,10 @@ export function inspectionLabel(f: Finding, vi: boolean) {
     case 'interrupted':
       return t('Kiểm tra bị gián đoạn', 'Inspection interrupted');
     case 'observed':
+      if (f.inspection_reason === 'TARGET_CHANGED')
+        return t('Môi trường đã thay đổi', 'Runtime changed');
+      if (f.inspection_reason === 'EVIDENCE_EXPIRED')
+        return t('Kết quả đã hết hạn', 'Observation expired');
       return t(
         'Đã có số liệu · Chờ xác minh',
         'Observations ready · Awaiting verification'
@@ -147,7 +151,7 @@ export function RuntimeInspection({
           {f.runtime_profile.database && (
             <p className="text-warning">
               {f.runtime_profile.database.service ?? 'PostgreSQL'} ·{' '}
-              {t('Chưa xác minh kết nối', 'Connection unverified')}
+              {t('Ứng viên từ Docker', 'Docker candidate')}
             </p>
           )}
           {f.runtime_profile.related?.map((link) => (
@@ -162,6 +166,31 @@ export function RuntimeInspection({
           ))}
         </div>
       )}
+      {f.inspection_history?.map((entry) => (
+        <details key={entry.id} className="break-words text-sm">
+          <summary className="cursor-pointer">
+            {entry.recipe?.type ??
+              t('Kiểm tra trước đây', 'Previous inspection')}{' '}
+            ·{' '}
+            {entry.reason === 'TARGET_CHANGED'
+              ? t('Mục tiêu đã đổi', 'Target changed')
+              : entry.reason === 'HISTORICAL'
+                ? t('Lịch sử', 'History')
+                : entry.reason === 'EVIDENCE_EXPIRED' ||
+                    entry.expires * 1000 <= Date.now()
+                  ? t('Đã hết hạn', 'Expired')
+                  : t('Hết hạn lúc', 'Expires at')}{' '}
+            {new Date(entry.expires * 1000).toLocaleString()}
+          </summary>
+          <pre className="whitespace-pre-wrap break-all">
+            {JSON.stringify(
+              { ...entry.recipe, facts: entry.data?.facts },
+              null,
+              2
+            )}
+          </pre>
+        </details>
+      ))}
       {f.inspection && (
         <div
           role="status"
@@ -181,7 +210,7 @@ export function RuntimeInspection({
               )}
             </p>
           )}
-          {f.inspection.data?.facts && (
+          {f.inspection.data?.facts && !f.inspection_history?.length && (
             <pre className="whitespace-pre-wrap break-all">
               {JSON.stringify(f.inspection.data.facts, null, 2)}
             </pre>
@@ -212,6 +241,7 @@ export function RuntimeInspection({
       {f.can_inspect &&
         !f.inspection_plan &&
         !f.inspection &&
+        !f.inspection_history?.length &&
         f.runtime_profile?.state !== 'identified' && (
           <p>
             {t(

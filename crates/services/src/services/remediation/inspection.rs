@@ -1,5 +1,6 @@
 //! Captain proposes typed targets. Only an Owner decision or a saved rule can run a check.
 use super::*;
+use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
 use std::{net::Ipv4Addr, time::Duration};
 
@@ -76,6 +77,13 @@ fn is_id(s: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 impl Recipe {
+    fn canonical(mut self) -> Self {
+        if let Self::Image { ports, .. } = &mut self {
+            ports.sort_unstable();
+        }
+        self
+    }
+
     fn validate(&self) -> Result<()> {
         match self {
             Self::Image { image, ports } => {
@@ -125,7 +133,11 @@ struct Metadata {
 }
 impl Metadata {
     fn facts(&self) -> Value {
-        json!({"image":self.image,"started":self.started,"mounts":self.mounts,"networks":self.networks.len(),"running":self.running})
+        let network_digest = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&self.networks).expect("string map"))
+        );
+        json!({"image":self.image,"started":self.started,"mounts":self.mounts,"networks":self.networks.len(),"running":self.running,"network_digest":network_digest})
     }
 }
 async fn metadata(d: &offline::Docker, id: &str) -> Result<Metadata> {
@@ -232,8 +244,8 @@ async fn observe(recipe: &Recipe) -> Result<Value> {
             let after = metadata(&docker, container).await?;
             let dest = metadata(&docker, database_container).await?;
             ensure!(
-                worker.started == after.started
-                    && db.started == dest.started
+                worker.facts() == after.facts()
+                    && db.facts() == dest.facts()
                     && ip == source_ip(&after, &dest)?,
                 "Runtime changed"
             );
@@ -268,6 +280,82 @@ pub struct Request {
     pub discover: bool,
 }
 
+// Revalidate identity only. Never replay a SQL check or bind a port on a status read.
+pub(super) async fn verify_identity(entry: &Value) -> Result<()> {
+    if entry["recipe"].is_null() {
+        return Ok(());
+    }
+    let recipe: Recipe = serde_json::from_value(entry["recipe"].clone())?;
+    recipe.validate()?;
+    let facts = &entry["data"]["facts"];
+    let docker = offline::Docker(tempfile::tempdir()?);
+    match recipe {
+        Recipe::Image { .. } => {}
+        Recipe::Container { container } => ensure!(
+            metadata(&docker, &container).await?.facts() == *facts,
+            "TARGET_CHANGED"
+        ),
+        Recipe::Postgres {
+            container,
+            database_container,
+            ..
+        } => {
+            let worker = metadata(&docker, &container).await?;
+            let db = metadata(&docker, &database_container).await?;
+            source_ip(&worker, &db)?;
+            ensure!(
+                worker.facts() == facts["worker"] && db.facts() == facts["db"],
+                "TARGET_CHANGED"
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn reason(entry: &Value, profile: &Value) -> &'static str {
+    let r = &entry["recipe"];
+    let data = &entry["data"];
+    if r.is_null() {
+        return "HISTORICAL";
+    }
+    if entry["expires"].as_i64().unwrap_or_default() <= chrono::Utc::now().timestamp() {
+        return "EVIDENCE_EXPIRED";
+    }
+    if profile
+        .get("checkout_digest")
+        .is_some_and(|v| v != &data["checkout"])
+    {
+        return "TARGET_CHANGED";
+    }
+    if profile["state"] == "identified" {
+        let worker = if r["type"] == "postgres" {
+            &data["facts"]["worker"]
+        } else {
+            &data["facts"]
+        };
+        let binding = &data["binding"];
+        let same_worker = r["container"].is_string() && r["container"] == profile["container"];
+        let same_db = r["database_container"].is_string()
+            && r["database_container"] == profile["database"]["database_container"];
+        if (binding["image"] == true && r["image"] != profile["image"])
+            || (binding["worker"] == true
+                && (!same_worker || binding["topology"] != profile["topology"]))
+            || (binding["database"] == true && !same_db)
+            || (same_worker
+                && (worker["started"] != profile["started"]
+                    || worker["image"] != profile["image"]
+                    || worker["mounts"] != profile["mounts"]
+                    || worker["networks"] != profile["networks"]))
+            || (same_db
+                && (data["facts"]["db"]["started"] != profile["database"]["started"]
+                    || data["facts"]["db"]["image"] != profile["database"]["image"]))
+        {
+            return "TARGET_CHANGED";
+        }
+    }
+    "EVIDENCE_AVAILABLE"
+}
+
 pub async fn propose(
     pool: &SqlitePool,
     s: &Session,
@@ -276,19 +364,77 @@ pub async fn propose(
     recipe: Recipe,
 ) -> Result<Value> {
     ensure!(Policy::read()?.remediation.enabled, "Remediation disabled");
+    let recipe = recipe.canonical();
     recipe.validate()?;
+    // A checkout lookup needs a separate connection. Never hold a write lock across Git.
+    let key = serde_json::to_string(&recipe)?;
+    let candidate: Option<(Uuid,String)>=sqlx::query_as("SELECT j.id,j.observed FROM captain_inspectable v JOIN captain_inspections j ON j.decision_id=v.decision_id AND j.session=v.session
+        WHERE v.session=? AND v.code=? AND v.version=? AND j.recipe=? AND j.state='observed' AND j.started>unixepoch()-600
+        AND EXISTS(SELECT 1 FROM captain_inspections active WHERE active.decision_id=v.decision_id AND active.session=v.session
+          AND active.version=v.version AND active.state='observed' AND active.started>unixepoch()-600)
+        ORDER BY j.version DESC LIMIT 1")
+        .bind(s.id).bind(&code).bind(version).bind(&key).fetch_optional(pool).await?;
+    let cached = if let Some((id, raw)) = candidate {
+        let data: Value = serde_json::from_str(&raw)?;
+        (data.get("checkout") == Some(&scope::checkout(pool, s).await?)).then_some(id)
+    } else {
+        None
+    };
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    // Identical concurrent proposals share the immutable plan. Never write with a stale version.
+    let existing:Option<(Option<String>,Option<String>)>=sqlx::query_as("SELECT json_extract(f.inspection_plan,'$.recipe'),j.recipe
+        FROM captain_inspectable v JOIN remediation_findings f ON v.issue=f.issue AND v.code=f.code
+        LEFT JOIN captain_inspections j ON j.decision_id=v.decision_id AND j.session=v.session AND j.version=v.version AND j.state='running' AND j.started>unixepoch()-60
+        WHERE v.session=? AND v.code=? AND v.version IN (?,?+1) AND v.decision_id IS NOT NULL
+        AND (json_extract(f.inspection_plan,'$.version')=v.version OR j.id IS NOT NULL)")
+        .bind(s.id).bind(&code).bind(version).bind(version).fetch_optional(&mut *tx).await?;
+    if let Some((plan, running)) = existing {
+        let same = running
+            .as_ref()
+            .or(plan.as_ref())
+            .is_some_and(|raw| serde_json::from_str::<Value>(raw).ok() == Some(json!(recipe)));
+        ensure!(
+            same,
+            "{}: another target is pending. Read context_status.",
+            if running.is_some() {
+                "INSPECTION_RUNNING"
+            } else {
+                "APPROVAL_REQUIRED"
+            }
+        );
+        tx.commit().await?;
+        return status(pool, s.workspace_id).await;
+    }
     let t = target(&mut tx, s.id, &code, version).await?;
+    if let Some(id) = cached {
+        let snapshot:Option<(String,i64,Option<String>)>=sqlx::query_as("SELECT j.observed,j.started+600,r.snapshot FROM captain_inspections j
+           LEFT JOIN captain_runtime r ON r.decision_id=j.decision_id AND r.version=? AND r.session=j.session AND r.checked>unixepoch()-180
+           WHERE j.id=? AND j.decision_id=? AND j.session=? AND j.state='observed'")
+           .bind(version).bind(id).bind(t.decision_id).bind(s.id).fetch_optional(&mut *tx).await?;
+        if let Some((raw, expires, profile)) = snapshot {
+            let entry = json!({"id":id.simple().to_string(),"recipe":recipe,"data":serde_json::from_str::<Value>(&raw)?,"expires":expires});
+            let profile = profile
+                .map(|v| serde_json::from_str::<Value>(&v))
+                .transpose()?
+                .unwrap_or_default();
+            if reason(&entry, &profile) == "EVIDENCE_AVAILABLE" {
+                tx.commit().await?;
+                let mut result = status(pool, s.workspace_id).await?;
+                result["proposal_result"] =
+                    json!({"reason":"EVIDENCE_AVAILABLE","observation":entry});
+                return Ok(result);
+            }
+        }
+    }
     let plan = json!({"version":version+1,"recipe":recipe});
     let n=sqlx::query("UPDATE remediation_findings SET inspection_plan=?, version=version+1,
         strategy='preflight_blocked',notice_count=2,notified_at=NULL
         WHERE issue=? AND code=? AND version=? AND coalesce(json_extract(inspection_plan,'$.version'),-1)!=version
-        AND NOT EXISTS(SELECT 1 FROM captain_auto_inspection WHERE issue=? AND code=? AND recipe IS NOT NULL)
-        AND NOT EXISTS(SELECT 1 FROM captain_inspections WHERE decision_id=? AND state='observed' AND started>unixepoch()-600)")
-        .bind(plan.to_string()).bind(t.issue).bind(&code).bind(version).bind(t.issue).bind(&code).bind(t.decision_id).execute(&mut *tx).await?;
+        AND NOT EXISTS(SELECT 1 FROM captain_auto_inspection WHERE issue=? AND code=? AND recipe IS NOT NULL)")
+        .bind(plan.to_string()).bind(t.issue).bind(&code).bind(version).bind(t.issue).bind(&code).execute(&mut *tx).await?;
     ensure!(
         n.rows_affected() == 1,
-        "Existing proposal, policy or observation. Re-read status."
+        "AUTO_INSPECTION_AVAILABLE: use the saved policy without proposal."
     );
     tx.commit().await?;
     changed_card(t.issue);
@@ -337,8 +483,8 @@ async fn claim(
     recipe.validate()?;
     let id = Uuid::new_v4();
     t.version += 1;
-    sqlx::query("INSERT INTO captain_inspections(id,issue,code,version,session,decision_id,state) VALUES(?,?,?,?,?,?,'running')")
- .bind(id).bind(t.issue).bind(&t.code).bind(t.version).bind(t.session).bind(t.decision_id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO captain_inspections(id,issue,code,version,session,decision_id,state,recipe) VALUES(?,?,?,?,?,?,'running',?)")
+ .bind(id).bind(t.issue).bind(&t.code).bind(t.version).bind(t.session).bind(t.decision_id).bind(serde_json::to_string(&recipe.clone().canonical())?).execute(&mut *tx).await?;
     let n=sqlx::query("UPDATE remediation_findings SET inspection_plan=NULL,version=version+1,strategy='preflight_blocked',notice_count=2,notified_at=NULL WHERE issue=? AND code=? AND version=?")
  .bind(t.issue).bind(&t.code).bind(version).execute(&mut *tx).await?;
     ensure!(n.rows_affected() == 1, "Stale reservation");
@@ -414,12 +560,14 @@ pub async fn run(
             let tree = scope::checkout(&pool, &s).await?;
             discovery::recheck(&pool, t.decision_id, t.session, t.version, &recipe, &tree).await?;
             let facts = observe(&recipe).await?;
-            discovery::recheck(&pool, t.decision_id, t.session, t.version, &recipe, &tree).await?;
+            let binding =
+                discovery::recheck(&pool, t.decision_id, t.session, t.version, &recipe, &tree)
+                    .await?;
             ensure!(
                 tree == scope::checkout(&pool, &s).await?,
                 "Checkout changed"
             );
-            Ok::<_, anyhow::Error>(json!({"facts":facts,"checkout":tree}))
+            Ok::<_, anyhow::Error>(json!({"facts":facts,"checkout":tree,"binding":binding}))
         })
         .await
         .map_err(anyhow::Error::from)
@@ -611,6 +759,202 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn container_then_postgres_shares_plan_across_concurrent_requests() {
+        let (p, s) = reserved().await;
+        let worker = "a".repeat(64);
+        let (t, id, _) = claim(
+            &p,
+            &s,
+            CODE.into(),
+            2,
+            Some((
+                Recipe::Container {
+                    container: worker.clone(),
+                },
+                DurationScope::Once,
+            )),
+        )
+        .await
+        .unwrap();
+        finish(
+            &p,
+            &t,
+            id,
+            Ok(json!({"checkout":null,"facts":{"started":"today","image":"a"}})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM captain_discoverable")
+                .fetch_one(&p)
+                .await
+                .unwrap(),
+            1
+        );
+        let db = Recipe::Postgres {
+            container: worker,
+            database_container: "b".repeat(64),
+            database: "trading".into(),
+            role: "trading".into(),
+        };
+        let (a, b) = tokio::join!(
+            propose(&p, &s, CODE.into(), 4, db.clone()),
+            propose(&p, &s, CODE.into(), 4, db.clone())
+        );
+        for result in [a, b] {
+            let row = &result.unwrap()["items"][0];
+            assert_eq!(row["version"], 5);
+            assert_eq!(row["inspection_plan"], json!(db));
+            assert_eq!(row["can_propose_inspection"], false);
+            assert_eq!(row["can_inspect"], true);
+            assert_eq!(row["inspection_history"][0]["recipe"]["type"], "container");
+            assert_eq!(row["inspection_reason"], "APPROVAL_REQUIRED");
+            assert_eq!(row["grant_once"], true);
+        }
+        assert!(propose(&p, &s, CODE.into(), 5, recipe()).await.is_err());
+        let (t, id, _) = claim(
+            &p,
+            &s,
+            CODE.into(),
+            5,
+            Some((db.clone(), DurationScope::Once)),
+        )
+        .await
+        .unwrap();
+        finish(
+            &p,
+            &t,
+            id,
+            Ok(json!({"checkout":null,"facts":{"matching_connections":1}})),
+        )
+        .await
+        .unwrap();
+        let row = &status(&p, s.id).await.unwrap()["items"][0];
+        assert_eq!(row["inspection_history"].as_array().unwrap().len(), 2);
+        assert_eq!(row["inspection_history"][0]["recipe"]["type"], "postgres");
+        let mut other = db;
+        if let Recipe::Postgres { role, .. } = &mut other {
+            *role = "another".into();
+        }
+        assert_eq!(
+            propose(&p, &s, CODE.into(), 7, other).await.unwrap()["items"][0]["version"],
+            8
+        );
+    }
+    #[tokio::test]
+    async fn port_order_reuses_receipt_until_expiry() {
+        let (p, s) = reserved().await;
+        let (t, id, _) = claim(
+            &p,
+            &s,
+            CODE.into(),
+            2,
+            Some((recipe(), DurationScope::Once)),
+        )
+        .await
+        .unwrap();
+        finish(
+            &p,
+            &t,
+            id,
+            Ok(json!({"checkout":null,"facts":{"released":true}})),
+        )
+        .await
+        .unwrap();
+        let mut reversed = recipe();
+        if let Recipe::Image { ports, .. } = &mut reversed {
+            ports.reverse();
+        }
+        let v = propose(&p, &s, CODE.into(), 4, reversed).await.unwrap();
+        assert_eq!(v["proposal_result"]["reason"], "EVIDENCE_AVAILABLE");
+        assert_eq!(v["items"][0]["version"], 4);
+        sqlx::query("UPDATE captain_inspections SET started=unixepoch()-600")
+            .execute(&p)
+            .await
+            .unwrap();
+        assert_eq!(
+            status(&p, s.id).await.unwrap()["items"][0]["inspection_reason"],
+            "EVIDENCE_EXPIRED"
+        );
+        assert_eq!(
+            propose(&p, &s, CODE.into(), 4, recipe()).await.unwrap()["items"][0]["version"],
+            5
+        );
+    }
+    #[tokio::test]
+    async fn prior_version_without_active_receipt_cannot_block_a_new_plan() {
+        let (p, s) = reserved().await;
+        let (t, id, _) = claim(
+            &p,
+            &s,
+            CODE.into(),
+            2,
+            Some((recipe(), DurationScope::Once)),
+        )
+        .await
+        .unwrap();
+        finish(
+            &p,
+            &t,
+            id,
+            Ok(json!({"checkout":null,"facts":{"released":true}})),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE remediation_findings SET version=version+1,strategy='preflight_blocked'",
+        )
+        .execute(&p)
+        .await
+        .unwrap();
+        let state = status(&p, s.id).await.unwrap();
+        let item = &state["items"][0];
+        assert!(item["inspection"].is_null());
+        assert_eq!(item["inspection_history"][0]["version"], 4);
+        assert_eq!(item["can_propose_inspection"], true);
+        assert_eq!(
+            propose(&p, &s, CODE.into(), 5, recipe()).await.unwrap()["items"][0]["version"],
+            6
+        );
+    }
+    #[test]
+    fn network_change_with_same_count_invalidates_identity_without_exposing_addresses() {
+        let mut m = Metadata {
+            id: "worker".into(),
+            image: "image".into(),
+            running: true,
+            started: "today".into(),
+            mounts: 0,
+            networks: std::collections::BTreeMap::from([("local".into(), "172.16.0.2".into())]),
+        };
+        let original = m.facts();
+        assert!(!original.to_string().contains("172.16."));
+        m.networks.insert("local".into(), "172.16.0.3".into());
+        assert_ne!(original, m.facts());
+    }
+
+    #[test]
+    fn changed_runtime_and_legacy_are_not_current() {
+        let mut entry = json!({"recipe":{"type":"container","container":"a"},"expires":i64::MAX,"data":{"checkout":"abc","facts":{"started":"yesterday","image":"a"}}});
+        assert_eq!(
+            reason(
+                &entry,
+                &json!({"state":"identified","container":"a","started":"today","image":"a"})
+            ),
+            "TARGET_CHANGED"
+        );
+        assert_eq!(
+            reason(&entry, &json!({"checkout_digest":"def"})),
+            "TARGET_CHANGED"
+        );
+        let unrelated = json!({"state":"identified","container":"other"});
+        assert_eq!(reason(&entry, &unrelated), "EVIDENCE_AVAILABLE");
+        entry["data"]["binding"] = json!({"worker":true});
+        assert_eq!(reason(&entry, &unrelated), "TARGET_CHANGED");
+        entry["recipe"] = Value::Null;
+        assert_eq!(reason(&entry, &Value::Null), "HISTORICAL");
+    }
+    #[tokio::test]
     async fn inspection_is_exclusive_and_does_not_spend_the_grant() {
         let (p, s) = reserved().await;
         assert!(claim(&p, &s, CODE.into(), 2, None).await.is_err());
@@ -634,7 +978,10 @@ mod tests {
             .await
             .is_err()
         );
-        assert!(propose(&p, &s, CODE.into(), 3, recipe()).await.is_err());
+        assert_eq!(
+            propose(&p, &s, CODE.into(), 3, recipe()).await.unwrap()["items"][0]["version"],
+            3
+        );
         assert_eq!(
             status(&p, s.id).await.unwrap()["items"][0]["coordination"],
             "inspecting"
@@ -707,7 +1054,10 @@ mod tests {
         assert_eq!(f["coordination"], "awaiting_owner");
         assert_eq!(f["grant_once"], true);
         assert!(owner(&p, &s, approve(2)).await.is_err());
-        assert!(propose(&p, &s, CODE.into(), 3, recipe()).await.is_err());
+        assert_eq!(
+            propose(&p, &s, CODE.into(), 3, recipe()).await.unwrap()["items"][0]["version"],
+            3
+        );
         assert!(claim(&p, &s, CODE.into(), 3, None).await.is_err());
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM captain_inspections")

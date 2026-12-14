@@ -128,7 +128,7 @@ impl Settings {
         format!(
             r#"
 ## Remediation (overrides ordinary follow-up retries)
-When auto_inspect=true use runtime_preflight on the exact scope. When inspection.state=observed follow next_action. If can_inspect and no automatic rule, proposal or observation, use runtime_preflight with discover=true once when runtime_profile is missing, then derive pinned targets from verified project evidence and submit runtime_preflight with proposal. Never invent targets or ask the Owner to enter technical data or results. When the Owner requests implementation, read the current card and context_status before replying. Follow each finding's coordination and next_action. For authorized work dispatch Crew in this turn, verify the returned execution, and report the actual outcome. When a different permission is needed and can_propose_scope=true, submit the proposal now and verify waiting=true. A plan in chat does not create a request. When waiting point to the existing decision. When blocked state the precise missing observation or tool and the condition for continuing. Never infer approval from priority or chat. For questions or planning only do not dispatch.
+When auto_inspect=true use runtime_preflight on the exact scope. When inspection.state=observed follow next_action. If can_propose_inspection and a distinct check is missing, use runtime_preflight with discover=true once when runtime_profile is missing, then derive pinned targets from verified project evidence and submit runtime_preflight with proposal. Never invent targets or ask the Owner to enter technical data or results. When the Owner requests implementation, read the current card and context_status before replying. Follow each finding's coordination and next_action. For authorized work dispatch Crew in this turn, verify the returned execution, and report the actual outcome. When a different permission is needed and can_propose_scope=true, submit the proposal now and verify waiting=true. A plan in chat does not create a request. When waiting point to the existing decision. When blocked state the precise missing observation or tool and the condition for continuing. Never infer approval from priority or chat. For questions or planning only do not dispatch.
 At planning suggest splitting work above {} related blockers, {} changed lines or {} files, keeping atomic changes together. Check project conventions via list_memories. Read context_status.remediation on each tick. Before any corrective follow-up use remediation_report, stable code per root cause, commit baseline and redacted test evidence.
 L1 Crew: FIXABLE_BUG for reproduced defects within approved behavior. Delegate targeted repairs within the remaining budget ({} fixes). EVIDENCE_GAP for specific missing tests or proof ({} evidence turns). Never expand permissions.
 L2 Captain: choose implementation approach, split work or switch executor within policy without asking the Owner. For a NEW unresolved technical question within scope, use CAPTAIN_REVIEW once if evidence turns are enabled. Example: compare documented alternatives before declaring an external limit. When captain_pending, in this same turn inspect existing evidence, approved public docs and project memory yourself, read-only. No Crew launch, edits, accounts, secrets, transactions or deployments. Report on the same code and Crew session immediately with new evidence: PASS only if verified, FIXABLE_BUG for a proven in-scope defect, EVIDENCE_GAP for a targeted check, otherwise escalate to L3. Do not keep investigating or ask Owner to choose routine technical details.
@@ -197,6 +197,8 @@ pub struct Finding {
     action_missing: bool,
     #[serde(skip_serializing)]
     runtime_profile: Option<String>,
+    #[serde(skip_serializing)]
+    history_json: String,
     #[serde(skip_serializing)]
     inspection: Option<String>,
     #[serde(skip_serializing)]
@@ -278,7 +280,15 @@ const FINDING_COLUMNS:&str="f.*,
         (f.notice_count>=2 AND f.notified_at IS NOT NULL AND f.retry_at IS NULL AND f.paused=0 AND
           (f.grant_once=1 OR f.captain_pending=1 OR EXISTS(SELECT 1 FROM remediation_activity a WHERE a.issue=f.issue AND a.code=f.code AND a.phase='reviewing'))
           AND EXISTS(SELECT 1 FROM execution_processes n WHERE n.id=f.notice_execution AND n.status!='running')) AS action_missing,
-        (SELECT json_object('id',lower(hex(j.id)),'state',CASE WHEN j.state='running' AND j.started<=unixepoch()-60 THEN 'interrupted' ELSE j.state END,'started',j.started,'data',json(j.observed))
+        (SELECT json_group_array(json(h.entry)) FROM (
+            SELECT json_object('id',lower(hex(j.id)),'version',j.version,'recipe',json(j.recipe),
+                'expires',j.started+600,'data',json(j.observed)) entry
+            FROM captain_inspections j WHERE j.session=f.grant_session AND j.issue=f.issue AND j.code=f.code
+              AND j.state='observed' AND j.version<=f.version AND j.decision_id=(
+                SELECT d.id FROM remediation_decisions d WHERE d.issue=f.issue AND d.code=f.code
+                AND d.decision=f.decision ORDER BY d.rowid DESC LIMIT 1)
+            ORDER BY j.version DESC LIMIT 12) h) AS history_json,
+        (SELECT json_object('id',lower(hex(j.id)),'recipe',json(j.recipe),'state',CASE WHEN j.state='running' AND j.started<=unixepoch()-60 THEN 'interrupted' ELSE j.state END,'started',j.started,'data',json(j.observed))
         FROM captain_inspections j WHERE j.issue=f.issue AND j.code=f.code AND j.session=f.grant_session AND j.version=f.version) AS inspection,
         EXISTS(SELECT 1 FROM captain_inspectable v WHERE v.issue=f.issue AND v.code=f.code AND v.version=f.version AND v.decision_id IS NOT NULL) AS inspectable,
         EXISTS(SELECT 1 FROM captain_auto_inspection v WHERE v.issue=f.issue AND v.code=f.code AND v.version=f.version AND v.recipe IS NOT NULL) AS automatic,
@@ -971,7 +981,7 @@ fn present(f: &Finding, simple_id: &str, parent: Option<&str>, settings: &Settin
         }
         "preflight" if inspection["state"] == "observed" => {
             item["next_action"] = json!(
-                "Read inspection.data.facts, check current target, isolation, expiry and cleanup. Observations alone are not acceptance. If sufficient report environment_ready with current review_version, test runtime-inspection and four verified checks. Otherwise report the exact missing observation. Never repeat an external effect."
+                "Read inspection.data.facts, check current target, isolation, expiry and cleanup. Observations alone are not acceptance. If sufficient report environment_ready with current review_version, test runtime-inspection and four verified checks. Otherwise use can_propose_inspection to request the missing target only. Never repeat an external effect."
             )
         }
         "dispatch" => {
@@ -1002,7 +1012,7 @@ fn present(f: &Finding, simple_id: &str, parent: Option<&str>, settings: &Settin
         "missing_tool" => {
             let prior = item["next_action"].as_str().unwrap_or_default();
             item["next_action"] = json!(format!(
-                "If can_inspect call runtime_preflight with discover=true once and review the returned runtime_profile. For verified targets propose only the missing check. Otherwise state the missing tool. {prior}"
+                "If can_propose_inspection call runtime_preflight with discover=true once and review the returned runtime_profile. For verified targets propose only the missing check. Otherwise state the missing tool. {prior}"
             ));
         }
         "preflight" if f.retry_at.is_none() && f.offline_setup.is_empty() => {
@@ -1019,6 +1029,7 @@ fn present(f: &Finding, simple_id: &str, parent: Option<&str>, settings: &Settin
         .and_then(|v| serde_json::from_str::<Value>(v).ok())
     {
         if runtime["state"] == "identified"
+            && inspection.is_null()
             && pending.is_none()
             && !f.automatic
             && !running
@@ -1030,6 +1041,40 @@ fn present(f: &Finding, simple_id: &str, parent: Option<&str>, settings: &Settin
         }
         item["runtime_profile"] = runtime;
     }
+    let can_propose =
+        settings.enabled && f.inspectable && !running && !f.automatic && pending.is_none();
+    item["can_propose_inspection"] = json!(can_propose);
+    let mut history: Vec<Value> = serde_json::from_str(&f.history_json).unwrap_or_default();
+    for entry in &mut history {
+        let reason = inspection::reason(entry, &item["runtime_profile"]);
+        entry["reason"] = json!(if reason == "EVIDENCE_AVAILABLE"
+            && inspection["state"] != "observed"
+        {
+            "HISTORICAL"
+        } else {
+            reason
+        });
+    }
+    let reason = match coordination {
+        "dispatch" => Some("READY_TO_DISPATCH"),
+        "inspecting" => Some("INSPECTION_RUNNING"),
+        "awaiting_owner" => Some("APPROVAL_REQUIRED"),
+        _ if can_propose && inspection["state"] == "observed" && !history.is_empty() => {
+            history[0]["reason"].as_str()
+        }
+        "missing_tool" => Some("MISSING_CAPABILITY"),
+        _ => None,
+    };
+    if can_propose
+        && !history.is_empty()
+        && !matches!(inspection["state"].as_str(), Some("failed" | "interrupted"))
+    {
+        item["next_action"] = json!(
+            "Review inspection_history by exact recipe. Use runtime_preflight with a verified proposal for a missing, historical-only, changed or expired target now, even after another observation. Discover once if needed. Never guess a database or role. Only current observed inspection with verified runtime, target, isolation and cleanup can support environment_ready with test runtime-inspection. History alone cannot authorize dispatch. Preserve the grant."
+        );
+    }
+    item["inspection_reason"] = json!(reason);
+    item["inspection_history"] = json!(history);
     item["can_propose_scope"] = json!(proposable);
     if proposable {
         item["next_action"] = json!(
@@ -1479,7 +1524,10 @@ pub async fn prepare(
         };
         let current = scope::checkout(pool, session).await;
         if current.as_ref().ok() != Some(&receipt["checkout"])
-            || receipt["expires"].as_i64().unwrap_or_default() < chrono::Utc::now().timestamp()
+            || receipt["expires"].as_i64().unwrap_or_default() <= chrono::Utc::now().timestamp()
+            || inspection::verify_identity(&receipt["inspection"])
+                .await
+                .is_err()
         {
             sqlx::query(
                 "UPDATE remediation_findings SET version=version+1,

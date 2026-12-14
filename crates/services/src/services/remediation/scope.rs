@@ -283,6 +283,7 @@ pub(super) async fn preflight(
                 &tree,
                 chrono::Utc::now().timestamp(),
             )?;
+            let mut identity = Value::Null;
             if proof.test == "runtime-inspection" || f.inspection.is_some() {
                 let observation: Value =
                     serde_json::from_str(f.inspection.as_deref().context("Missing inspection")?)?;
@@ -294,10 +295,24 @@ pub(super) async fn preflight(
                         && until > chrono::Utc::now().timestamp(),
                     "Inspection failed, stale or changed. Supply new observations."
                 );
+                if let Some(raw) = f.runtime_profile.as_deref() {
+                    let profile: Value = serde_json::from_str(raw)?;
+                    let mut entry = observation.clone();
+                    entry["expires"] = json!(until);
+                    ensure!(
+                        inspection::reason(&entry, &profile) != "TARGET_CHANGED",
+                        "TARGET_CHANGED: review the new discovery snapshot"
+                    );
+                }
+                inspection::verify_identity(&observation)
+                    .await
+                    .context("TARGET_CHANGED: refresh runtime discovery")?;
+                identity = observation;
                 expires = expires.min(until);
             }
-            receipt =
-                serde_json::to_string(&json!({"checkout":tree,"checks":checks,"expires":expires}))?;
+            receipt = serde_json::to_string(
+                &json!({"checkout":tree,"checks":checks,"expires":expires,"inspection":identity}),
+            )?;
             false
         }
         Some("scope_expansion") => false,

@@ -391,14 +391,16 @@ pub(super) async fn recheck(
     version: i64,
     recipe: &inspection::Recipe,
     tree: &Value,
-) -> Result<()> {
+) -> Result<Value> {
     // Proposal and claim each advance the finding by one version.
     let raw:Option<String>=sqlx::query_scalar("SELECT snapshot FROM captain_runtime WHERE decision_id=? AND session=? AND version=? AND snapshot IS NOT NULL")
        .bind(decision).bind(session).bind(version-2).fetch_optional(pool).await?;
-    let Some(raw) = raw else { return Ok(()) };
+    let Some(raw) = raw else {
+        return Ok(Value::Null);
+    };
     let p: Value = serde_json::from_str(&raw)?;
     if p["state"] != "identified" {
-        return Ok(());
+        return Ok(Value::Null);
     }
     let tied = match recipe {
         inspection::Recipe::Image { image, .. } => p["image"] == *image,
@@ -416,8 +418,19 @@ pub(super) async fn recheck(
         ensure!(p["checkout_digest"] == *tree, "runtime_changed");
         let rows = inventory(p["compose_project"].as_str().context("runtime_changed")?).await?;
         ensure!(matches_runtime(&p, &rows), "runtime_changed");
+        // Bind only targets selected by discovery. Explicitly pinned independent
+        // targets must not be invalidated by another service's snapshot.
+        return Ok(json!({
+            "worker":match recipe {
+                inspection::Recipe::Container{container}|inspection::Recipe::Postgres{container,..}=>p["container"]==*container,
+                _=>false
+            },
+            "image":matches!(recipe,inspection::Recipe::Image{..}),
+            "database":matches!(recipe,inspection::Recipe::Postgres{database_container,..} if p["database"]["database_container"]==*database_container),
+            "topology":p["topology"]
+        }));
     }
-    Ok(())
+    Ok(Value::Null)
 }
 
 async fn reserve(

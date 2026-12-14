@@ -54,6 +54,15 @@ export type Finding = {
   local_stopped?: boolean;
   can_renew_offline?: boolean;
   can_inspect?: boolean;
+  can_propose_inspection?: boolean;
+  inspection_reason?: string | null;
+  inspection_history?: {
+    id: string;
+    recipe: Finding['inspection_plan'];
+    expires: number;
+    reason: string;
+    data: { facts?: Record<string, unknown> };
+  }[];
   runtime_profile?: {
     state: string;
     service?: string;
