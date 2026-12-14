@@ -1,3 +1,5 @@
+import { TaskOriginLinks } from '@/shared/components/TaskOriginLinks';
+import { indexTaskLinks, workspaceTaskLinks } from '@/shared/lib/taskOrigin';
 import {
   useCallback,
   useEffect,
@@ -164,7 +166,8 @@ export function WorkspaceSessionPanel({
 }: WorkspaceSessionPanelProps) {
   const { t } = useTranslation();
   const appNavigation = useAppNavigation();
-  const { projectId, getIssue } = useProjectContext();
+  const { projectId, getIssue, issues } = useProjectContext();
+  const taskLinks = useMemo(() => indexTaskLinks(issues), [issues]);
   const routeState = useCurrentKanbanRouteState();
   const { workspaces: remoteWorkspaces } = useWorkspacesContext();
   const { activeWorkspaces, archivedWorkspaces } = useWorkspaceContext();
@@ -466,6 +469,16 @@ export function WorkspaceSessionPanel({
               </div>
             </div>
 
+            {projectId && linkedIssueId && (
+              <TaskOriginLinks
+                surface="workspace"
+                links={workspaceTaskLinks(
+                  taskLinks.get(linkedIssueId),
+                  workspaceId
+                )}
+                onOpen={(id) => appNavigation.goToProjectIssue(projectId, id)}
+              />
+            )}
             <HeadedSessionIds workspace={workspaceWithSession} />
 
             {agentBrowserNotice && (

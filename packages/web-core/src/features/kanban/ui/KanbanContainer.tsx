@@ -1,3 +1,5 @@
+import { TaskOriginLinks } from '@/shared/components/TaskOriginLinks';
+import { indexTaskLinks, isRedundantRelated } from '@/shared/lib/taskOrigin';
 import {
   useMemo,
   useCallback,
@@ -84,7 +86,7 @@ import { getPlanWorkflowMeta } from '@/shared/lib/planWorkflow';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import { workspaceSummaryKeys } from '@/shared/hooks/workspaceSummaryKeys';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useArtifacts } from '@/pages/kanban/IssueArtifacts';
+import { useArtifacts } from '@/shared/hooks/useArtifacts';
 import { memoriesApi, workspacesApi } from '@/shared/lib/api';
 import { isDirectFolderBranch } from '@/shared/lib/directFolder';
 import { useProjectWorkspaceLineage } from '@/shared/hooks/useWorkspaceLineage';
@@ -276,6 +278,7 @@ export function KanbanContainer() {
   // board is filtered to show only the children of the parent issue. The
   // regular KanbanContainer UI (columns, drag-and-drop, etc.) is reused —
   // only the candidate issue set is narrowed.
+  const taskLinks = useMemo(() => indexTaskLinks(issues), [issues]);
   const parentIssueId = routeState.parentIssueId;
   const boardIssues = useMemo(
     () =>
@@ -955,7 +958,7 @@ export function KanbanContainer() {
         });
       }
     },
-    [queryClient, t, projectId, localWorkspacesById, activeWorkspaces]
+    [queryClient, t, localWorkspacesById, activeWorkspaces]
   );
 
   const handleLinkIssueWorkspace = useCallback(
@@ -1875,6 +1878,7 @@ export function KanbanContainer() {
                       {issueIds.map((issueId) => {
                         const issue = issueMap[issueId];
                         if (!issue) return null;
+                        const links = taskLinks.get(issue.id);
                         const issueWorkspaces =
                           workspacesByIssueId.get(issue.id) ?? [];
                         const archivedWorkspaceItems =
@@ -2071,6 +2075,7 @@ export function KanbanContainer() {
                                 issuesById
                               ).filter(
                                 (rel) =>
+                                  !isRedundantRelated(links, rel) &&
                                   !(
                                     (rel.displayType === 'blocked_by' ||
                                       rel.displayType === 'blocks') &&
@@ -2166,6 +2171,21 @@ export function KanbanContainer() {
                                 ),
                               }}
                             />
+                            {links && (
+                              <div className="mt-1.5">
+                                <TaskOriginLinks
+                                  links={links}
+                                  onOpen={(id) =>
+                                    parentIssueId
+                                      ? appNavigation.goToProjectIssue(
+                                          projectId,
+                                          id
+                                        )
+                                      : openIssue(id)
+                                  }
+                                />
+                              </div>
+                            )}
                             {/* Inline sub-issues (expanded). Rendered under the
                                 parent card with live workspace telemetry & diff. */}
                             {isSubIssuesExpanded &&
@@ -2518,7 +2538,12 @@ export function KanbanContainer() {
                                       showOwner={false}
                                       showStatusBadge={false}
                                       showNoPrText={false}
-                                      showBasePill={issueWorkspaces.length >= 2}
+                                      showBasePill={
+                                        issueWorkspaces.length >= 2 ||
+                                        !!workspace.targetBranch?.startsWith(
+                                          'hivedeck/verify/'
+                                        )
+                                      }
                                       parentLabel={
                                         workspace.parentWorkspaceId
                                           ? (() => {

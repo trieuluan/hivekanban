@@ -1,3 +1,7 @@
+import {
+  artifactKey as key,
+  type ArtifactSummary,
+} from '@/shared/hooks/useArtifacts';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -27,33 +31,13 @@ import { cn } from '@/shared/lib/utils';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import { getDesktopBridge, isDesktopMac } from '@vibe/ui/lib/platform';
 
-export type Artifact = {
-  path: string;
-  name: string;
-  mime: string;
-  size: number;
+export type Artifact = ArtifactSummary & {
   execution_id: string;
   created_at: string;
 };
 
-const key = ['artifacts'];
 const artifactPageSize = 60;
 const previewLimit = 2 * 1024 * 1024;
-
-export function useArtifacts() {
-  return useQuery({
-    queryKey: key,
-    queryFn: async (): Promise<Record<string, Artifact[]>> => {
-      const response = await fetch('/api/artifacts');
-      if (!response.ok) throw new Error('Could not load artifacts');
-      const body = await response.json();
-      if (!body.success)
-        throw new Error(body.message || 'Could not load artifacts');
-      return body.data;
-    },
-    refetchInterval: 5000,
-  });
-}
 
 export function fileUrl(issueId: string, path: string) {
   return `/api/issues/${issueId}/artifacts/file?${new URLSearchParams({ path })}`;

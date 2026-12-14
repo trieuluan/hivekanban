@@ -1,3 +1,5 @@
+import { TaskOriginLinks } from '@/shared/components/TaskOriginLinks';
+import { indexTaskLinks, workspaceTaskLinks } from '@/shared/lib/taskOrigin';
 import { useCallback, useEffect, useMemo } from 'react';
 import {
   ProjectCrewSwitcherBar,
@@ -38,7 +40,7 @@ export function ProjectCrewSwitcherContainer({
   const { data: projectIssues = [] } = useShape(
     PROJECT_ISSUES_SHAPE,
     { project_id: projectId ?? '' },
-    { enabled: Boolean(shouldRender && projectId) }
+    { enabled: Boolean(projectId && (shouldRender || linkedIssueId)) }
   );
 
   const issueById = useMemo(() => {
@@ -150,32 +152,47 @@ export function ProjectCrewSwitcherContainer({
     appNavigation,
   ]);
 
-  if (!shouldRender || !projectId) {
+  const taskLinks = useMemo(
+    () => indexTaskLinks(projectIssues),
+    [projectIssues]
+  );
+  if (!projectId) {
     return null;
   }
 
   return (
-    <ProjectCrewSwitcherBar
-      projectName={project?.name ?? 'Project'}
-      onBackToBoard={handleBackToBoard}
-      issueLabel={activeIssue?.simple_id ?? null}
-      onOpenIssue={linkedIssueId ? handleOpenIssue : undefined}
-      captain={
-        captain
-          ? {
-              workspaceId: captain.workspaceId,
-              state: captain.state,
-              isActive: isCaptainWorkspace,
-            }
-          : {
-              workspaceId: null,
-              state: 'stopped',
-              isActive: false,
-            }
-      }
-      onSelectCaptain={handleSelectCaptain}
-      crews={crewItems}
-      onSelectCrew={handleSelectCrew}
-    />
+    <>
+      {shouldRender && (
+        <ProjectCrewSwitcherBar
+          projectName={project?.name ?? 'Project'}
+          onBackToBoard={handleBackToBoard}
+          issueLabel={activeIssue?.simple_id ?? null}
+          onOpenIssue={linkedIssueId ? handleOpenIssue : undefined}
+          captain={
+            captain
+              ? {
+                  workspaceId: captain.workspaceId,
+                  state: captain.state,
+                  isActive: isCaptainWorkspace,
+                }
+              : {
+                  workspaceId: null,
+                  state: 'stopped',
+                  isActive: false,
+                }
+          }
+          onSelectCaptain={handleSelectCaptain}
+          crews={crewItems}
+          onSelectCrew={handleSelectCrew}
+        />
+      )}
+      {linkedIssueId && workspaceId && (
+        <TaskOriginLinks
+          surface="workspace"
+          links={workspaceTaskLinks(taskLinks.get(linkedIssueId), workspaceId)}
+          onOpen={(id) => appNavigation.goToProjectIssue(projectId, id)}
+        />
+      )}
+    </>
   );
 }

@@ -1,3 +1,4 @@
+import { Fragment, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   IssueWorkspaceCard,
@@ -10,6 +11,7 @@ import {
 
 export interface IssueWorkspacesSectionProps {
   workspaces: WorkspaceWithStats[];
+  renderOrigin?: (workspace: WorkspaceWithStats) => ReactNode;
   isLoading?: boolean;
   actions?: SectionAction[];
   onWorkspaceClick?: (localWorkspaceId: string | null) => void;
@@ -26,6 +28,7 @@ export interface IssueWorkspacesSectionProps {
  */
 export function IssueWorkspacesSection({
   workspaces,
+  renderOrigin,
   isLoading,
   actions = [],
   onWorkspaceClick,
@@ -76,32 +79,34 @@ export function IssueWorkspacesSection({
           sortedWorkspaces.map((workspace) => {
             const { localWorkspaceId } = workspace;
             return (
-              <IssueWorkspaceCard
-                key={workspace.id}
-                workspace={workspace}
-                showNoPrText={false}
-                flat
-                onClick={
-                  onWorkspaceClick && localWorkspaceId
-                    ? () => onWorkspaceClick(localWorkspaceId)
-                    : undefined
-                }
-                onRunIssue={
-                  onRunIssue && localWorkspaceId
-                    ? () => onRunIssue(localWorkspaceId)
-                    : undefined
-                }
-                onUnlink={
-                  onUnlinkWorkspace && localWorkspaceId
-                    ? () => onUnlinkWorkspace(localWorkspaceId)
-                    : undefined
-                }
-                onDelete={
-                  onDeleteWorkspace && localWorkspaceId
-                    ? () => onDeleteWorkspace(localWorkspaceId)
-                    : undefined
-                }
-              />
+              <Fragment key={workspace.id}>
+                <IssueWorkspaceCard
+                  workspace={workspace}
+                  showNoPrText={false}
+                  flat
+                  onClick={
+                    onWorkspaceClick && localWorkspaceId
+                      ? () => onWorkspaceClick(localWorkspaceId)
+                      : undefined
+                  }
+                  onRunIssue={
+                    onRunIssue && localWorkspaceId
+                      ? () => onRunIssue(localWorkspaceId)
+                      : undefined
+                  }
+                  onUnlink={
+                    onUnlinkWorkspace && localWorkspaceId
+                      ? () => onUnlinkWorkspace(localWorkspaceId)
+                      : undefined
+                  }
+                  onDelete={
+                    onDeleteWorkspace && localWorkspaceId
+                      ? () => onDeleteWorkspace(localWorkspaceId)
+                      : undefined
+                  }
+                />
+                {renderOrigin?.(workspace)}
+              </Fragment>
             );
           })
         )}

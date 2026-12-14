@@ -1,3 +1,5 @@
+import { TaskOriginLinks } from '@/shared/components/TaskOriginLinks';
+import { indexTaskLinks, workspaceTaskLinks } from '@/shared/lib/taskOrigin';
 import { useMemo, useCallback } from 'react';
 import { useParams } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
@@ -119,6 +121,10 @@ export function IssueWorkspacesSectionContainer({
     });
   }, [issueId, getWorkspacesForIssue, pullRequests, localWorkspacesById]);
 
+  const links = useMemo(
+    () => indexTaskLinks(issues).get(issueId),
+    [issues, issueId]
+  );
   const isLoading = projectLoading;
   const shouldAnimateCreateButton = useMemo(() => {
     if (issues.length !== 1) {
@@ -364,6 +370,17 @@ export function IssueWorkspacesSectionContainer({
   return (
     <IssueWorkspacesSection
       workspaces={workspacesWithStats}
+      renderOrigin={
+        projectId && links
+          ? (ws) => (
+              <TaskOriginLinks
+                surface="workspace"
+                links={workspaceTaskLinks(links, ws.localWorkspaceId ?? ws.id)}
+                onOpen={(id) => appNavigation.goToProjectIssue(projectId, id)}
+              />
+            )
+          : undefined
+      }
       isLoading={isLoading}
       actions={actions}
       onWorkspaceClick={handleWorkspaceClick}

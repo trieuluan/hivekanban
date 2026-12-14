@@ -1,3 +1,4 @@
+import { isRedundantRelated, type TaskLink } from '@/shared/lib/taskOrigin';
 import { useTranslation } from 'react-i18next';
 import { useMemo, useCallback } from 'react';
 import { useParams } from '@tanstack/react-router';
@@ -22,6 +23,7 @@ import {
 
 interface IssueRelationshipsSectionContainerProps {
   issueId: string;
+  visibleLinks?: TaskLink[];
   /** Overrides the route projectId (for contexts without route params, e.g. the Create Issue modal). */
   projectId?: string;
 }
@@ -29,6 +31,7 @@ interface IssueRelationshipsSectionContainerProps {
 export function IssueRelationshipsSectionContainer({
   issueId,
   projectId: projectIdProp,
+  visibleLinks,
 }: IssueRelationshipsSectionContainerProps) {
   const { t } = useTranslation();
   const { projectId: routeProjectId } = useParams({ strict: false });
@@ -50,14 +53,16 @@ export function IssueRelationshipsSectionContainer({
         issueId,
         getRelationshipsForIssue(issueId),
         issuesById
-      ).map((relationship) => ({
-        ...relationship,
-        relatedIssueTitle: issuesById.get(relationship.relatedIssueId)?.title,
-        relatedIssueStatus: statusesById.get(
-          issuesById.get(relationship.relatedIssueId)?.status_id ?? ''
-        )?.name,
-      })),
-    [issueId, getRelationshipsForIssue, issuesById, statusesById]
+      )
+        .filter((rel) => !isRedundantRelated(visibleLinks, rel))
+        .map((relationship) => ({
+          ...relationship,
+          relatedIssueTitle: issuesById.get(relationship.relatedIssueId)?.title,
+          relatedIssueStatus: statusesById.get(
+            issuesById.get(relationship.relatedIssueId)?.status_id ?? ''
+          )?.name,
+        })),
+    [issueId, getRelationshipsForIssue, issuesById, statusesById, visibleLinks]
   );
 
   const handleRelationshipClick = useCallback(

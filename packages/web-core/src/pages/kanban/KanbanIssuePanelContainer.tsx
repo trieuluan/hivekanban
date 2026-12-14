@@ -1,4 +1,5 @@
-import { readTaskOrigin } from '@/shared/lib/taskOrigin';
+import { TaskOriginLinks } from '@/shared/components/TaskOriginLinks';
+import { indexTaskLinks } from '@/shared/lib/taskOrigin';
 import {
   useState,
   useCallback,
@@ -21,7 +22,8 @@ import { IssueSubIssuesSectionContainer } from './IssueSubIssuesSectionContainer
 import { IssueRelationshipsSectionContainer } from './IssueRelationshipsSectionContainer';
 import { IssueWorkspacesSectionContainer } from './IssueWorkspacesSectionContainer';
 import { IssueDocumentsSection } from './IssueDocumentsSection';
-import { IssueArtifacts, useArtifacts } from './IssueArtifacts';
+import { IssueArtifacts } from './IssueArtifacts';
+import { useArtifacts } from '@/shared/hooks/useArtifacts';
 import { IssueIntakeSection } from './IssueIntakeSection';
 import {
   PipelineSection,
@@ -310,7 +312,8 @@ export function KanbanIssuePanelContainer({
     return issues.find((i) => i.id === selectedKanbanIssueId) ?? null;
   }, [issues, selectedKanbanIssueId, kanbanCreateMode]);
 
-  const origin = readTaskOrigin(selectedIssue?.extension_metadata);
+  const taskLinks = useMemo(() => indexTaskLinks(issues), [issues]);
+  const links = selectedIssue ? taskLinks.get(selectedIssue.id) : undefined;
   const { data: issueLineage = [] } = useProjectWorkspaceLineage(projectId);
 
   // Find parent issue if current issue has one
@@ -1368,7 +1371,9 @@ export function KanbanIssuePanelContainer({
         reviewLocalWorkspaceId ? handleOpenPlanReview : undefined
       }
       issueId={selectedKanbanIssueId}
-      origin={origin && { ...origin, open: () => openIssue(origin.id) }}
+      originLinks={
+        <TaskOriginLinks links={links} onOpen={openIssue} surface="detail" />
+      }
       parentIssue={parentIssue}
       onParentIssueClick={handleParentIssueClick}
       onRemoveParentIssue={handleRemoveParentIssue}
@@ -1473,7 +1478,10 @@ export function KanbanIssuePanelContainer({
         </>
       )}
       renderRelationshipsSection={(issueId) => (
-        <IssueRelationshipsSectionContainer issueId={issueId} />
+        <IssueRelationshipsSectionContainer
+          issueId={issueId}
+          visibleLinks={taskLinks.get(issueId)}
+        />
       )}
       renderSubIssuesSection={(issueId) => (
         <IssueSubIssuesSectionContainer issueId={issueId} />
