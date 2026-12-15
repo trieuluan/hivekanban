@@ -469,7 +469,7 @@
     "sortAscending": "Tăng dần",
     "sortDescending": "Giảm dần",
     "priority": "Độ ưu tiên",
-    "subIssuesFilterHint": "Hiện tất cả issue con. Khi tắt, vẫn hiện thẻ chờ duyệt và thẻ khớp tìm kiếm.",
+    "subIssuesFilterHint": "Hiện tất cả issue con thành thẻ riêng. Khi tắt, thẻ con nằm gọn trong thẻ cha và tự bung khi cần duyệt.",
     "subIssuesFilterLabel": "Issue con",
     "workspacesFilterLabel": "Chi tiết WS",
     "onlyWithWorkspaceFilterLabel": "Chỉ thẻ có WS",

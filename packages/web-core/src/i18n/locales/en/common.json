@@ -466,7 +466,7 @@
     "sortAscending": "Ascending",
     "sortDescending": "Descending",
     "priority": "Priority",
-    "subIssuesFilterHint": "Show all sub-issues. Pending approvals and matching search results remain visible when off.",
+    "subIssuesFilterHint": "Show all sub-issues as standalone cards. When off, sub-issues stay nested in their parent and auto-expand when awaiting review.",
     "subIssuesFilterLabel": "Sub-issues",
     "workspacesFilterLabel": "WS details",
     "onlyWithWorkspaceFilterLabel": "Has WS only",

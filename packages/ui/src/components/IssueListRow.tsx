@@ -1,6 +1,6 @@
 'use client';
 
-import type { MouseEvent } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 import { cn } from '../lib/cn';
 import { Draggable } from '@hello-pangea/dnd';
 import { DotsSixVerticalIcon } from '@phosphor-icons/react';
@@ -11,6 +11,7 @@ import {
   RelationshipBadge,
   type RelationshipDisplayType,
 } from './RelationshipBadge';
+import type { RelationPreviewData } from './RelationPreviewTooltip';
 import { Checkbox } from './Checkbox';
 
 /**
@@ -54,8 +55,12 @@ export interface IssueListRowTag {
 
 export interface IssueListRowRelationship {
   relationshipId: string;
+  relatedIssueId?: string;
   displayType: RelationshipDisplayType;
   relatedIssueDisplayId: string;
+  relatedIssueStatusName?: string;
+  isResolved?: boolean;
+  preview?: RelationPreviewData | null;
 }
 
 export interface IssueListRowProps {
@@ -64,6 +69,9 @@ export interface IssueListRowProps {
   statusColor: string;
   tags: IssueListRowTag[];
   relationships?: IssueListRowRelationship[];
+  onRelationshipClick?: (relatedIssueId: string) => void;
+  extraBadges?: ReactNode;
+  subIssueToggle?: ReactNode;
   onClick: (e: MouseEvent) => void;
   isSelected: boolean;
   isMultiSelectActive?: boolean;
@@ -78,6 +86,9 @@ export function IssueListRow({
   statusColor,
   tags,
   relationships = [],
+  onRelationshipClick,
+  extraBadges,
+  subIssueToggle,
   onClick,
   isSelected,
   isMultiSelectActive = false,
@@ -151,10 +162,12 @@ export function IssueListRow({
             </span>
             <StatusDot color={statusColor} />
             <span className="text-base text-high truncate">{issue.title}</span>
+            {subIssueToggle}
           </div>
 
-          {/* Right side: Tags, Relationships, Age */}
+          {/* Right side: Extra badges, Tags, Relationships, Age */}
           <div className="flex items-center gap-base shrink-0">
+            {extraBadges}
             {visibleTags.length > 0 && (
               <div className="flex items-center gap-half">
                 {visibleTags.map((tag) => (
@@ -169,6 +182,14 @@ export function IssueListRow({
                     key={rel.relationshipId}
                     displayType={rel.displayType}
                     relatedIssueDisplayId={rel.relatedIssueDisplayId}
+                    relatedIssueStatusName={rel.relatedIssueStatusName}
+                    isResolved={rel.isResolved}
+                    preview={rel.preview}
+                    onClick={
+                      onRelationshipClick && rel.relatedIssueId
+                        ? () => onRelationshipClick(rel.relatedIssueId!)
+                        : undefined
+                    }
                     compact
                   />
                 ))}

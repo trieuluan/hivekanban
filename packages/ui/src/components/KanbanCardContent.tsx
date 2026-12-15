@@ -21,6 +21,7 @@ import {
   RelationshipBadge,
   type RelationshipDisplayType,
 } from './RelationshipBadge';
+import type { RelationPreviewData } from './RelationPreviewTooltip';
 
 export interface KanbanTag {
   id: string;
@@ -30,8 +31,30 @@ export interface KanbanTag {
 
 export interface KanbanRelationship {
   relationshipId: string;
+  relatedIssueId?: string;
   displayType: RelationshipDisplayType;
   relatedIssueDisplayId: string;
+  relatedIssueStatusName?: string;
+  isResolved?: boolean;
+  preview?: RelationPreviewData | null;
+}
+
+export type KanbanSpotlightTone =
+  | 'focus'
+  | 'blocking'
+  | 'verification'
+  | 'follow_up'
+  | 'hierarchy';
+
+export interface KanbanSpotlightRole {
+  label: string;
+  tone: KanbanSpotlightTone;
+}
+
+export interface KanbanParentIssue {
+  displayId: string;
+  title?: string;
+  onClick?: () => void;
 }
 
 export interface KanbanPullRequest {
@@ -136,7 +159,10 @@ export type KanbanCardContentProps<TTag extends KanbanTag = KanbanTag> = {
   tags: KanbanTag[];
   pullRequests?: KanbanPullRequest[];
   relationships?: KanbanRelationship[];
+  onRelationshipClick?: (relatedIssueId: string) => void;
   isSubIssue?: boolean;
+  parentIssue?: KanbanParentIssue | null;
+  spotlightRole?: KanbanSpotlightRole | null;
   /** Number of sub-issues this card has. When > 0, an expandable "↳ N"
    *  badge renders on the card; expanding reveals the children inline
    *  (rendered by the container). */
@@ -146,6 +172,8 @@ export type KanbanCardContentProps<TTag extends KanbanTag = KanbanTag> = {
     doneCount: number;
     runningCount: number;
     reviewCount: number;
+    urgentCount?: number;
+    segments?: Array<'done' | 'urgent' | 'running' | 'idle'>;
   } | null;
   /** Whether this card's sub-issues are currently expanded. */
   isSubIssuesExpanded?: boolean;
@@ -178,6 +206,36 @@ export type KanbanCardContentProps<TTag extends KanbanTag = KanbanTag> = {
   pendingWakeupReason?: string | null;
 };
 
+function getSpotlightRoleClass(tone: KanbanSpotlightTone): string {
+  switch (tone) {
+    case 'focus':
+      return 'border-brand/45 bg-brand/15 text-brand';
+    case 'blocking':
+      return 'border-error/45 bg-error/15 text-error';
+    case 'verification':
+      return 'border-sky-500/45 bg-sky-500/15 text-sky-300';
+    case 'follow_up':
+      return 'border-violet-500/45 bg-violet-500/15 text-violet-300';
+    case 'hierarchy':
+      return 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300';
+  }
+}
+
+function getSubIssueSegmentClass(
+  segment: 'done' | 'urgent' | 'running' | 'idle'
+): string {
+  switch (segment) {
+    case 'done':
+      return 'bg-emerald-400';
+    case 'urgent':
+      return 'bg-amber-400';
+    case 'running':
+      return 'bg-sky-400';
+    case 'idle':
+      return 'bg-border';
+  }
+}
+
 export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
   displayId,
   title,
@@ -187,7 +245,10 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
   tags,
   pullRequests = [],
   relationships = [],
+  onRelationshipClick,
   isSubIssue,
+  parentIssue,
+  spotlightRole,
   subIssueCount,
   subIssueSummary,
   isSubIssuesExpanded,
@@ -269,14 +330,59 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
     <div className={cn('flex flex-col gap-2.5 min-w-0', className)}>
       <div className="flex items-start justify-between gap-2 min-w-0">
         <div className="min-w-0 flex-1">
-          {isSubIssue && (
-            <span className="text-xs text-low mr-1">
-              {t('kanban.subIssueIndicator')}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {isSubIssue &&
+              (parentIssue ? (
+                parentIssue.onClick ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      parentIssue.onClick?.();
+                    }}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.stopPropagation();
+                      }
+                    }}
+                    title={
+                      parentIssue.title
+                        ? `${parentIssue.displayId} · ${parentIssue.title}`
+                        : parentIssue.displayId
+                    }
+                    className="inline-flex items-center gap-0.5 rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 font-ibm-plex-mono text-[11px] font-medium text-sky-300 hover:bg-sky-500/20 transition-colors"
+                  >
+                    <span>
+                      {t('kanban.subIssueIndicator')} {parentIssue.displayId}
+                    </span>
+                    <CaretRightIcon className="size-2.5" weight="bold" />
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-0.5 rounded border border-border bg-secondary px-1.5 py-0.5 font-ibm-plex-mono text-[11px] font-medium text-low">
+                    {t('kanban.subIssueIndicator')} {parentIssue.displayId}
+                  </span>
+                )
+              ) : (
+                <span className="text-xs text-low">
+                  {t('kanban.subIssueIndicator')}
+                </span>
+              ))}
+            <span className="font-ibm-plex-mono text-xs font-medium text-low">
+              {displayId}
             </span>
-          )}
-          <span className="font-ibm-plex-mono text-xs font-medium text-low">
-            {displayId}
-          </span>
+            {spotlightRole && (
+              <span
+                className={cn(
+                  'inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold',
+                  getSpotlightRoleClass(spotlightRole.tone)
+                )}
+              >
+                {spotlightRole.label}
+              </span>
+            )}
+          </div>
           <span
             className={cn(
               'mt-1 block text-lg font-semibold leading-snug line-clamp-2 break-words',
@@ -463,6 +569,14 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
               key={rel.relationshipId}
               displayType={rel.displayType}
               relatedIssueDisplayId={rel.relatedIssueDisplayId}
+              relatedIssueStatusName={rel.relatedIssueStatusName}
+              isResolved={rel.isResolved}
+              preview={rel.preview}
+              onClick={
+                onRelationshipClick && rel.relatedIssueId
+                  ? () => onRelationshipClick(rel.relatedIssueId!)
+                  : undefined
+              }
               compact
             />
           ))}
@@ -542,13 +656,38 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
                     ? `${subIssueSummary.doneCount}/${subIssueCount} issue con`
                     : t('kanban.subIssuesCount', { count: subIssueCount })}
                 </span>
-                {subIssueSummary && subIssueSummary.runningCount > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-                    <span className="size-1.5 rounded-full bg-sky-400 animate-pulse" />
-                    {subIssueSummary.runningCount} chạy
+                {subIssueSummary?.segments &&
+                  subIssueSummary.segments.length > 0 && (
+                    <span
+                      className="flex w-10 items-center gap-0.5 shrink-0"
+                      aria-hidden="true"
+                    >
+                      {subIssueSummary.segments.slice(0, 6).map((seg, idx) => (
+                        <span
+                          key={idx}
+                          className={cn(
+                            'h-1 flex-1 rounded-full',
+                            getSubIssueSegmentClass(seg)
+                          )}
+                        />
+                      ))}
+                    </span>
+                  )}
+                {subIssueSummary && (subIssueSummary.urgentCount ?? 0) > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                    ⏱ {subIssueSummary.urgentCount} chờ duyệt
                   </span>
                 )}
                 {subIssueSummary &&
+                  (subIssueSummary.urgentCount ?? 0) === 0 &&
+                  subIssueSummary.runningCount > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                      <span className="size-1.5 rounded-full bg-sky-400 animate-pulse" />
+                      {subIssueSummary.runningCount} chạy
+                    </span>
+                  )}
+                {subIssueSummary &&
+                  (subIssueSummary.urgentCount ?? 0) === 0 &&
                   subIssueSummary.runningCount === 0 &&
                   subIssueSummary.reviewCount > 0 && (
                     <span className="inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">

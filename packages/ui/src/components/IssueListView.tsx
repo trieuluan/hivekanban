@@ -1,9 +1,10 @@
 'use client';
 
-import type { MouseEvent } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 import { cn } from '../lib/cn';
 import {
   IssueListSection,
+  type IssueListChildItem,
   type IssueListSectionStatus,
 } from './IssueListSection';
 import type {
@@ -20,6 +21,9 @@ export interface IssueListViewProps {
   getResolvedRelationshipsForIssue?: (
     issueId: string
   ) => IssueListRowRelationship[];
+  getSubIssuesForIssue?: (parentId: string) => IssueListChildItem[];
+  renderIssueExtraBadges?: (issueId: string) => ReactNode;
+  onRelationshipClick?: (relatedIssueId: string) => void;
   onIssueClick: (issueId: string, e: MouseEvent) => void;
   selectedIssueId: string | null;
   selectedIssueIds?: Set<string>;
@@ -34,6 +38,9 @@ export function IssueListView({
   issueMap,
   getTagObjectsForIssue,
   getResolvedRelationshipsForIssue,
+  getSubIssuesForIssue,
+  renderIssueExtraBadges,
+  onRelationshipClick,
   onIssueClick,
   selectedIssueId,
   selectedIssueIds,
@@ -51,6 +58,9 @@ export function IssueListView({
           issueMap={issueMap}
           getTagObjectsForIssue={getTagObjectsForIssue}
           getResolvedRelationshipsForIssue={getResolvedRelationshipsForIssue}
+          getSubIssuesForIssue={getSubIssuesForIssue}
+          renderIssueExtraBadges={renderIssueExtraBadges}
+          onRelationshipClick={onRelationshipClick}
           onIssueClick={onIssueClick}
           selectedIssueId={selectedIssueId}
           selectedIssueIds={selectedIssueIds}

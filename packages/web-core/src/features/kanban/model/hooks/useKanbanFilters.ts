@@ -33,6 +33,25 @@ export const PRIORITY_ORDER: Record<IssuePriority, number> = {
   low: 3,
 };
 
+export function doesSubIssueNeedAttention(
+  issue: Issue,
+  opts: {
+    doneStatusIds: ReadonlySet<string>;
+    reviewStatusId: string | null;
+    ownerRequests: ReadonlySet<string>;
+  }
+): boolean {
+  if (!issue.parent_issue_id) return false;
+  if (opts.doneStatusIds.has(issue.status_id)) return false;
+  return (
+    issue.status_id === opts.reviewStatusId ||
+    getPlanWorkflowMeta(issue.extension_metadata)?.status ===
+      'awaiting_approval' ||
+    revisionProposal(issue) !== null ||
+    opts.ownerRequests.has(issue.id)
+  );
+}
+
 export function useKanbanFilters({
   issues,
   issueTags,
@@ -63,16 +82,18 @@ export function useKanbanFilters({
     // Search all candidates in this board, even when children are collapsed.
     const query = filters.searchQuery.trim().toLowerCase();
     if (!query && !showSubIssues) {
-      result = result.filter(
-        (issue) =>
-          !issue.parent_issue_id ||
-          (!doneStatusIds.has(issue.status_id) &&
-            (issue.status_id === reviewStatusId ||
-              getPlanWorkflowMeta(issue.extension_metadata)?.status ===
-                'awaiting_approval' ||
-              revisionProposal(issue) !== null ||
-              ownerRequests.has(issue.id)))
-      );
+      result = result.filter((issue) => {
+        if (!issue.parent_issue_id) return true;
+        // Keep sub-issues nested inside their parent card when the parent is
+        // present on the board (parent auto-expands urgent children inline).
+        // Only surface an urgent orphan if its parent is missing from the map.
+        if (issuesById.has(issue.parent_issue_id)) return false;
+        return doesSubIssueNeedAttention(issue, {
+          doneStatusIds,
+          reviewStatusId,
+          ownerRequests,
+        });
+      });
     }
     if (query) {
       result = result.filter((issue) => {

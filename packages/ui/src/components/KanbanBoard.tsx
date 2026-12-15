@@ -1,28 +1,28 @@
-"use client";
+'use client';
 
-import { Card } from "./Card";
+import { Card } from './Card';
 import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
-} from "./RadixTooltip";
-import { cn } from "../lib/cn";
+} from './RadixTooltip';
+import { cn } from '../lib/cn';
 import {
   useDragActive,
   useDragCandidate,
   useDragCandidateIndex,
   useDragSourceIssueId,
-} from "./outliner/dragState";
-import { useDraggable, useDropTarget } from "./dnd";
-import { SOURCE_DATA_ATTRS } from "./dnd";
-import type { DragSource } from "./dnd";
+} from './outliner/dragState';
+import { useDraggable, useDropTarget } from './dnd';
+import { SOURCE_DATA_ATTRS } from './dnd';
+import type { DragSource } from './dnd';
 
 /** Source shape specific to kanban card drags; narrows `DragSource` for
  * the props below so card-only code reaches `.issueId` without a runtime
  * guard. Project-row drags are bound via the same `DragSource` union but
  * flow through a separate tree-node renderer (see `treeNodes.tsx`). */
-type IssueMoveSource = Extract<DragSource, { kind: "issue-move" }>;
+type IssueMoveSource = Extract<DragSource, { kind: 'issue-move' }>;
 import {
   Children,
   type KeyboardEvent,
@@ -32,16 +32,16 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-} from "react";
-import { useTranslation } from "react-i18next";
-import { DotsSixVerticalIcon, PlusIcon } from "@phosphor-icons/react";
-import { Button } from "./Button";
+} from 'react';
+import { useTranslation } from 'react-i18next';
+import { DotsSixVerticalIcon, PlusIcon } from '@phosphor-icons/react';
+import { Button } from './Button';
 
 // Re-exported so existing imports keep compiling — the list-view adapter in
 // `KanbanContainer` retains hello-pangea for its own `DragDropContext` and
 // imports `DropResult` from here. The cross-surface path (this file) no
 // longer depends on the hello-pangea runtime types.
-export type { DropResult } from "@hello-pangea/dnd";
+export type { DropResult } from '@hello-pangea/dnd';
 
 export type Status = {
   id: string;
@@ -68,7 +68,7 @@ export type KanbanBoardProps = {
 
 export const KanbanBoard = ({ children, className }: KanbanBoardProps) => {
   return (
-    <div className={cn("flex flex-col h-full min-h-0", className)}>
+    <div className={cn('flex flex-col h-full min-h-0', className)}>
       {children}
     </div>
   );
@@ -83,6 +83,8 @@ export type KanbanCardProps = {
   children?: ReactNode;
   className?: string;
   onClick?: (e: MouseEvent<HTMLDivElement>) => void;
+  onMouseEnter?: (e: MouseEvent<HTMLDivElement>) => void;
+  onMouseLeave?: (e: MouseEvent<HTMLDivElement>) => void;
   tabIndex?: number;
   onKeyDown?: (e: KeyboardEvent) => void;
   isOpen?: boolean;
@@ -97,6 +99,8 @@ export const KanbanCard = ({
   children,
   className,
   onClick,
+  onMouseEnter,
+  onMouseLeave,
   tabIndex,
   onKeyDown,
   isOpen,
@@ -117,7 +121,7 @@ export const KanbanCard = ({
   // the issue's id (resolver → issue-swap) and the status it sits in
   // (controller → same-column filter).
   const dropTargetAttrs = useDropTarget(source.issueId, source.projectId, {
-    acceptKinds: ["issue-move"],
+    acceptKinds: ['issue-move'],
     statusId: source.statusId,
   });
   // P4-E1: on mobile, the drag binding lives on the handle
@@ -127,32 +131,35 @@ export const KanbanCard = ({
   // conflict, larger drag target helps accessibility).
   const cardPointerProps =
     !isMobile && onPointerDown
-      ? { onPointerDown, style: { touchAction: "none" as const } }
+      ? { onPointerDown, style: { touchAction: 'none' as const } }
       : {};
   const handlePointerProps =
     isMobile && onPointerDown
-      ? { onPointerDown, style: { touchAction: "none" as const } }
+      ? { onPointerDown, style: { touchAction: 'none' as const } }
       : {};
   return (
     <Card
       className={cn(
-        "p-base outline-none flex-col rounded-lg border border-border/70 bg-surface cursor-pointer",
-        "transition-[box-shadow,border-color,transform] duration-150 ease-out motion-reduce:transition-none",
-        "hover:border-border hover:shadow-[0_2px_10px_rgba(0,0,0,0.25)] hover:-translate-y-px",
-        (isSelected || isOpen) && "relative z-10",
+        'p-base outline-none flex-col rounded-lg border border-border/70 bg-surface cursor-pointer',
+        'transition-[box-shadow,border-color,transform] duration-150 ease-out motion-reduce:transition-none',
+        'hover:border-border hover:shadow-[0_2px_10px_rgba(0,0,0,0.25)] hover:-translate-y-px',
+        (isSelected || isOpen) && 'relative z-10',
         isSelected
-          ? "ring-2 ring-accent ring-inset bg-accent/5"
-          : isOpen && "ring-2 ring-brand ring-inset",
+          ? 'ring-2 ring-accent ring-inset bg-accent/5'
+          : isOpen && 'ring-2 ring-brand ring-inset',
         isDraggedSource &&
-          "opacity-50 border-dashed border-brand/60 bg-primary/40 shadow-none transition-opacity",
-        className,
+          'opacity-50 border-dashed border-brand/60 bg-primary/40 shadow-none transition-opacity',
+        className
       )}
       {...cardPointerProps}
       {...dropTargetAttrs}
       data-dnd-card=""
       data-dnd-card-issue-id={source.issueId}
+      data-kanban-issue-node={source.issueId}
       tabIndex={tabIndex}
       onClick={onClick}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
       onKeyDown={onKeyDown}
     >
       {isMobile ? (
@@ -223,7 +230,7 @@ export const KanbanCards = ({
     candidateId !== null &&
     candidateId !== id;
   const isMovePreview = positionalReorderEnabled && isColumnCandidate;
-  const dropTargetAttrs = useDropTarget(id, activeProjectId ?? "");
+  const dropTargetAttrs = useDropTarget(id, activeProjectId ?? '');
   const columnRef = useRef<HTMLDivElement | null>(null);
   const previewRef = useRef<HTMLElement | null>(null);
   // Cross-column move preview: create a crisp dashed drop-slot
@@ -243,21 +250,21 @@ export const KanbanCards = ({
     if (!preview) {
       // Issue ids are bare UUIDs (safe selector chars — no CSS escaping needed).
       const sourceEl = document.querySelector<HTMLElement>(
-        `[data-dnd-card-issue-id="${sourceIssueId}"]`,
+        `[data-dnd-card-issue-id="${sourceIssueId}"]`
       );
       const measuredHeight = sourceEl?.getBoundingClientRect().height ?? 0;
       const slotHeight = measuredHeight > 0 ? Math.round(measuredHeight) : 92;
-      preview = document.createElement("div");
-      preview.setAttribute("data-dnd-drop-placeholder", "");
-      preview.style.opacity = "0.5";
-      preview.style.pointerEvents = "none";
+      preview = document.createElement('div');
+      preview.setAttribute('data-dnd-drop-placeholder', '');
+      preview.style.opacity = '0.5';
+      preview.style.pointerEvents = 'none';
       preview.style.minHeight = `${slotHeight}px`;
       preview.style.height = `${slotHeight}px`;
-      preview.style.flexShrink = "0";
-      preview.style.borderRadius = "0.5rem";
-      preview.style.border = "2px dashed rgba(245, 158, 11, 0.9)";
-      preview.style.backgroundColor = "rgba(245, 158, 11, 0.18)";
-      preview.style.boxSizing = "border-box";
+      preview.style.flexShrink = '0';
+      preview.style.borderRadius = '0.5rem';
+      preview.style.border = '2px dashed rgba(245, 158, 11, 0.9)';
+      preview.style.backgroundColor = 'rgba(245, 158, 11, 0.18)';
+      preview.style.boxSizing = 'border-box';
       // P5-E3: strip every source data attribute via the shared
       // `SOURCE_DATA_ATTRS` list (see `dnd/sourceAttrs.ts`).
       for (const attr of SOURCE_DATA_ATTRS) {
@@ -272,7 +279,7 @@ export const KanbanCards = ({
     const cardKids = Array.from(col.children).filter(
       (child) =>
         child !== preview &&
-        (child as HTMLElement).hasAttribute("data-dnd-card"),
+        (child as HTMLElement).hasAttribute('data-dnd-card')
     );
     if (cardKids.length === 0) {
       col.insertBefore(preview, col.firstElementChild);
@@ -296,18 +303,18 @@ export const KanbanCards = ({
       // so we can resolve source/target indices directly without
       // depending on React's internal `.$` key prefix.
       srcIdx = issueIds.indexOf(sourceIssueId);
-      dstIdx = issueIds.indexOf(candidateId ?? "");
+      dstIdx = issueIds.indexOf(candidateId ?? '');
     } else {
-      const stripKeyPrefix = (k: string): string => k.replace(/^\.\$/, "");
+      const stripKeyPrefix = (k: string): string => k.replace(/^\.\$/, '');
       srcIdx = arr.findIndex(
         (c) =>
-          stripKeyPrefix(String((c as { key?: string | null }).key ?? "")) ===
-          sourceIssueId,
+          stripKeyPrefix(String((c as { key?: string | null }).key ?? '')) ===
+          sourceIssueId
       );
       dstIdx = arr.findIndex(
         (c) =>
-          stripKeyPrefix(String((c as { key?: string | null }).key ?? "")) ===
-          candidateId,
+          stripKeyPrefix(String((c as { key?: string | null }).key ?? '')) ===
+          candidateId
       );
     }
     if (srcIdx === -1 || dstIdx === -1 || srcIdx === dstIdx) return children;
@@ -322,10 +329,10 @@ export const KanbanCards = ({
     <div
       ref={columnRef}
       className={cn(
-        "flex flex-1 min-h-0 flex-col gap-1.5 p-1.5 overflow-y-auto transition-colors",
+        'flex flex-1 min-h-0 flex-col gap-1.5 p-1.5 overflow-y-auto transition-colors',
         isColumnCandidate &&
-          "ring-1 ring-inset ring-brand/45 rounded-b-lg [&_[data-kanban-empty-state]]:hidden",
-        className,
+          'ring-1 ring-inset ring-brand/45 rounded-b-lg [&_[data-kanban-empty-state]]:hidden',
+        className
       )}
       {...dropTargetAttrs}
     >
@@ -351,25 +358,25 @@ export type KanbanHeaderProps =
       children: ReactNode;
     }
   | {
-      name: Status["name"];
-      color: Status["color"];
+      name: Status['name'];
+      color: Status['color'];
       className?: string;
       onAddTask?: () => void;
     };
 
 export const KanbanHeader = (props: KanbanHeaderProps) => {
-  const { t } = useTranslation("tasks");
+  const { t } = useTranslation('tasks');
 
-  if ("children" in props) {
+  if ('children' in props) {
     return props.children;
   }
 
   return (
     <Card
       className={cn(
-        "sticky top-0 z-20 flex shrink-0 items-center gap-base p-base flex gap-base",
-        "bg-background",
-        props.className,
+        'sticky top-0 z-20 flex shrink-0 items-center gap-base p-base flex gap-base',
+        'bg-background',
+        props.className
       )}
       style={{
         backgroundImage: `linear-gradient(hsl(var(${props.color}) / 0.03), hsl(var(${props.color}) / 0.03))`,
@@ -390,12 +397,12 @@ export const KanbanHeader = (props: KanbanHeaderProps) => {
               variant="ghost"
               className="m-0 p-0 h-0 text-foreground/50 hover:text-foreground"
               onClick={props.onAddTask}
-              aria-label={t("actions.addTask")}
+              aria-label={t('actions.addTask')}
             >
               <PlusIcon className="h-4 w-4" />
             </Button>
           </TooltipTrigger>
-          <TooltipContent side="top">{t("actions.addTask")}</TooltipContent>
+          <TooltipContent side="top">{t('actions.addTask')}</TooltipContent>
         </Tooltip>
       </TooltipProvider>
     </Card>
@@ -426,8 +433,8 @@ export const KanbanProvider = ({
     <div
       style={style}
       className={cn(
-        "inline-grid grid-flow-col auto-cols-[minmax(200px,400px)] divide-x border-x items-stretch h-full min-h-0",
-        className,
+        'inline-grid grid-flow-col auto-cols-[minmax(200px,400px)] divide-x border-x items-stretch h-full min-h-0',
+        className
       )}
     >
       {children}

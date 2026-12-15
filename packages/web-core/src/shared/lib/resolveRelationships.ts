@@ -12,15 +12,24 @@ export interface ResolvedRelationship {
   displayType: RelationshipDisplayType;
   relatedIssueId: string;
   relatedIssueDisplayId: string;
+  relatedIssueTitle?: string;
+  relatedIssueStatusName?: string;
+  isResolved?: boolean;
+}
+
+export interface ResolveRelationshipsOptions {
+  statusNameById?: ReadonlyMap<string, string>;
+  doneStatusIds?: ReadonlySet<string>;
 }
 
 export function resolveRelationshipsForIssue(
   issueId: string,
   relationships: IssueRelationship[],
-  issuesById: Map<string, Issue>
+  issuesById: Map<string, Issue>,
+  options?: ResolveRelationshipsOptions
 ): ResolvedRelationship[] {
   return relationships
-    .map((r) => {
+    .map((r): ResolvedRelationship | null => {
       const isSource = r.issue_id === issueId;
       const otherIssueId = isSource ? r.related_issue_id : r.issue_id;
       const otherIssue = issuesById.get(otherIssueId);
@@ -40,6 +49,11 @@ export function resolveRelationshipsForIssue(
         displayType,
         relatedIssueId: otherIssueId,
         relatedIssueDisplayId: otherIssue.simple_id,
+        relatedIssueTitle: otherIssue.title,
+        relatedIssueStatusName: options?.statusNameById?.get(
+          otherIssue.status_id
+        ),
+        isResolved: options?.doneStatusIds?.has(otherIssue.status_id) ?? false,
       };
     })
     .filter((r): r is ResolvedRelationship => r !== null);

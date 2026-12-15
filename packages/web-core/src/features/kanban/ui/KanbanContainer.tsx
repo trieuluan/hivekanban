@@ -1,6 +1,11 @@
 import { useOwnerRequests } from '../model/hooks/useOwnerRequests';
 import { TaskOriginLinks } from '@/shared/components/TaskOriginLinks';
-import { indexTaskLinks, isRedundantRelated } from '@/shared/lib/taskOrigin';
+import {
+  indexTaskLinks,
+  isRedundantRelated,
+  type TaskLink,
+} from '@/shared/lib/taskOrigin';
+import { stripRedundantIssuePrefix } from '@/shared/lib/stripRedundantIssuePrefix';
 import {
   useMemo,
   useCallback,
@@ -27,10 +32,17 @@ import {
   type KanbanFilterState,
   type KanbanSortField,
 } from '@/shared/stores/useUiPreferencesStore';
+import { openInWorkbench } from '@/shared/stores/useWorkbenchInspectorStore';
 import {
+  doesSubIssueNeedAttention,
   useKanbanFilters,
   PRIORITY_ORDER,
 } from '../model/hooks/useKanbanFilters';
+import {
+  computeKanbanSpotlight,
+  type SpotlightTone,
+} from '../model/kanbanSpotlight';
+import { KanbanSpotlightOverlay } from './KanbanSpotlightOverlay';
 import { type BulkUpdateIssueItem } from '@/shared/lib/remoteApi';
 import { persistIssues, persistIssueSwap } from '@/shared/lib/persistIssues';
 import {
@@ -39,6 +51,7 @@ import {
   BrainIcon,
   CheckIcon,
   ClipboardTextIcon,
+  FlashlightIcon,
   HandIcon,
   LockSimpleIcon,
   PlusIcon,
@@ -83,7 +96,10 @@ import { KanbanCardContent } from '@vibe/ui/components/KanbanCardContent';
 import { PriorityIcon } from '@vibe/ui/components/PriorityIcon';
 import { KanbanWorkspaceDispatch } from '@vibe/ui/components/KanbanWorkspaceDispatch';
 import { handleApiResponse } from '@/shared/lib/api';
-import { getPlanWorkflowMeta } from '@/shared/lib/planWorkflow';
+import {
+  getPlanWorkflowMeta,
+  isPlanArtifactPath,
+} from '@/shared/lib/planWorkflow';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import { workspaceSummaryKeys } from '@/shared/hooks/workspaceSummaryKeys';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -98,10 +114,16 @@ import {
   type WorkspacePr,
 } from '@vibe/ui/components/IssueWorkspaceCard';
 import { InReviewApprovalPopup } from './InReviewApprovalPopup';
-import { resolveRelationshipsForIssue } from '@/shared/lib/resolveRelationships';
+import {
+  resolveRelationshipsForIssue,
+  type RelationshipDisplayType,
+} from '@/shared/lib/resolveRelationships';
 import { KanbanFilterBar } from '@vibe/ui/components/KanbanFilterBar';
 import { ViewModeToggle, ViewNavTabs } from '@vibe/ui/components/ViewNavTabs';
 import { IssueListView } from '@vibe/ui/components/IssueListView';
+import type { IssueListChildItem } from '@vibe/ui/components/IssueListSection';
+import type { RelationPreviewData } from '@vibe/ui/components/RelationPreviewTooltip';
+import { useDragActive } from '@vibe/ui/components/outliner/dragState';
 import { CommandBarDialog } from '@/shared/dialogs/command-bar/CommandBarDialog';
 import { KanbanFiltersDialog } from '@/shared/dialogs/kanban/KanbanFiltersDialog';
 import {
@@ -215,6 +237,42 @@ function ProjectBreadcrumb({
       })}
     </>
   );
+}
+
+function getSpotlightRingClass(tone: SpotlightTone): string {
+  switch (tone) {
+    case 'focus':
+      return 'ring-2 ring-brand ring-offset-1 ring-offset-primary';
+    case 'blocking':
+      return 'ring-1 ring-rose-500/70';
+    case 'verification':
+      return 'ring-1 ring-sky-400/70';
+    case 'follow_up':
+      return 'ring-1 ring-violet-400/70';
+    case 'hierarchy':
+      return 'ring-1 ring-emerald-400/70';
+  }
+}
+
+function getRelationshipPolicyNote(
+  displayType: RelationshipDisplayType,
+  isResolved: boolean
+): string {
+  switch (displayType) {
+    case 'blocked_by':
+      return isResolved
+        ? 'Thẻ chặn đã hoàn tất — thẻ này đã được mở khóa.'
+        : 'Phải hoàn tất thẻ chặn trước khi triển khai thẻ này.';
+    case 'blocks':
+      return isResolved
+        ? 'Thẻ này đã hoàn tất và mở khóa thẻ đích.'
+        : 'Hoàn tất thẻ này để mở khóa thẻ đích.';
+    case 'related':
+      return 'Thẻ có liên quan về ngữ cảnh hoặc phạm vi kỹ thuật.';
+    case 'duplicate_of':
+    case 'duplicated_by':
+      return 'Hai thẻ đang trùng lặp nội dung hoặc phạm vi xử lý.';
+  }
 }
 
 /**
@@ -756,6 +814,12 @@ export function KanbanContainer() {
   const statusById = useMemo(() => {
     const map = new Map<string, (typeof statuses)[number]>();
     for (const s of statuses) map.set(s.id, s);
+    return map;
+  }, [statuses]);
+
+  const statusNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of statuses) map.set(s.id, s.name);
     return map;
   }, [statuses]);
 
@@ -1549,14 +1613,324 @@ export function KanbanContainer() {
     [getTagsForIssue, insertIssueTag, removeIssueTag]
   );
 
+  const spotlightStageRef = useRef<HTMLDivElement>(null);
+  const isDragActive = useDragActive();
+  const [hoveredSpotlightIssueId, setHoveredSpotlightIssueId] = useState<
+    string | null
+  >(null);
+  const [pinnedSpotlightIssueId, setPinnedSpotlightIssueId] = useState<
+    string | null
+  >(null);
+  const [pulsedIssueId, setPulsedIssueId] = useState<string | null>(null);
+  const hoverSpotlightTimerRef = useRef<number | null>(null);
+  const pulseTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverSpotlightTimerRef.current !== null) {
+        window.clearTimeout(hoverSpotlightTimerRef.current);
+      }
+      if (pulseTimerRef.current !== null) {
+        window.clearTimeout(pulseTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isDragActive) {
+      if (hoverSpotlightTimerRef.current !== null) {
+        window.clearTimeout(hoverSpotlightTimerRef.current);
+        hoverSpotlightTimerRef.current = null;
+      }
+      setHoveredSpotlightIssueId(null);
+    }
+  }, [isDragActive]);
+
+  useEffect(() => {
+    if (!pinnedSpotlightIssueId) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.closest(
+          'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"]'
+        )
+      ) {
+        return;
+      }
+      setPinnedSpotlightIssueId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pinnedSpotlightIssueId]);
+
+  const handleCardMouseEnter = useCallback(
+    (issueId: string) => {
+      if (isMobile || isDragActive || pinnedSpotlightIssueId) return;
+      if (hoverSpotlightTimerRef.current !== null) {
+        window.clearTimeout(hoverSpotlightTimerRef.current);
+      }
+      hoverSpotlightTimerRef.current = window.setTimeout(() => {
+        setHoveredSpotlightIssueId(issueId);
+      }, 120);
+    },
+    [isMobile, isDragActive, pinnedSpotlightIssueId]
+  );
+
+  const handleCardMouseLeave = useCallback((issueId: string) => {
+    if (hoverSpotlightTimerRef.current !== null) {
+      window.clearTimeout(hoverSpotlightTimerRef.current);
+      hoverSpotlightTimerRef.current = null;
+    }
+    setHoveredSpotlightIssueId((prev) => (prev === issueId ? null : prev));
+  }, []);
+
+  const togglePinSpotlight = useCallback((issueId: string) => {
+    setPinnedSpotlightIssueId((prev) => (prev === issueId ? null : issueId));
+  }, []);
+
+  const activeSpotlight = useMemo(() => {
+    if (kanbanViewMode !== 'kanban' || isMobile) return null;
+    const focusId =
+      pinnedSpotlightIssueId ?? (isDragActive ? null : hoveredSpotlightIssueId);
+    return computeKanbanSpotlight({
+      focusIssueId: focusId,
+      isPinned: Boolean(pinnedSpotlightIssueId),
+      issuesById,
+      childrenByParentId,
+      issueRelationships,
+      taskLinks,
+    });
+  }, [
+    kanbanViewMode,
+    isMobile,
+    pinnedSpotlightIssueId,
+    isDragActive,
+    hoveredSpotlightIssueId,
+    issuesById,
+    childrenByParentId,
+    issueRelationships,
+    taskLinks,
+  ]);
+
+  const focusAndOpenIssue = useCallback(
+    (targetId: string) => {
+      const nodeEl = document.querySelector<HTMLElement>(
+        `[data-kanban-issue-node="${targetId}"]`
+      );
+      nodeEl?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+        inline: 'center',
+      });
+      setPulsedIssueId(targetId);
+      if (pulseTimerRef.current !== null) {
+        window.clearTimeout(pulseTimerRef.current);
+      }
+      pulseTimerRef.current = window.setTimeout(() => {
+        setPulsedIssueId((prev) => (prev === targetId ? null : prev));
+      }, 1200);
+      if (parentIssueId) {
+        appNavigation.goToProjectIssue(projectId, targetId);
+      } else {
+        openIssue(targetId);
+      }
+    },
+    [appNavigation, openIssue, parentIssueId, projectId]
+  );
+
+  const buildRelationPreview = useCallback(
+    (
+      targetIssueId: string,
+      policyNote?: string
+    ): RelationPreviewData | null => {
+      const target = issuesById.get(targetIssueId);
+      if (!target) return null;
+      const wsList = allEnrichedWorkspacesByIssueId.get(targetIssueId) ?? [];
+      const primaryWs = wsList[0];
+      const live = primaryWs?.localWorkspaceId
+        ? liveTelemetry[primaryWs.localWorkspaceId]
+        : undefined;
+      let linesAdded = 0;
+      let linesRemoved = 0;
+      for (const ws of wsList) {
+        linesAdded += ws.linesAdded;
+        linesRemoved += ws.linesRemoved;
+      }
+      const telemetryLabel = primaryWs?.isRunning
+        ? primaryWs.hasPendingApproval
+          ? 'Chờ duyệt quyền'
+          : [
+              live?.executor ?? 'Agent',
+              'đang chạy',
+              live?.context_percent != null
+                ? `Ctx ${live.context_percent}%`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(' · ')
+        : (primaryWs?.name ?? primaryWs?.branch ?? null);
+      return {
+        issueKey: target.simple_id,
+        title: target.title,
+        statusName: statusNameById.get(target.status_id),
+        isResolved: doneStatusIds.has(target.status_id),
+        telemetryLabel,
+        linesAdded,
+        linesRemoved,
+        policyNote,
+      };
+    },
+    [
+      issuesById,
+      allEnrichedWorkspacesByIssueId,
+      liveTelemetry,
+      statusNameById,
+      doneStatusIds,
+    ]
+  );
+
+  const getTaskOriginPreview = useCallback(
+    (issueId: string, link: TaskLink): RelationPreviewData | null => {
+      const policyNote = link.verification
+        ? 'Nhánh ghim nghiệm thu độc lập — không merge và không chặn thẻ nguồn.'
+        : 'Việc tiếp nối — chờ bản nguồn vào nhánh mặc định rồi merge độc lập.';
+      return buildRelationPreview(issueId, policyNote);
+    },
+    [buildRelationPreview]
+  );
+
   const getResolvedRelationshipsForIssue = useCallback(
     (issueId: string) =>
       resolveRelationshipsForIssue(
         issueId,
         getRelationshipsForIssue(issueId),
-        issuesById
-      ),
-    [getRelationshipsForIssue, issuesById]
+        issuesById,
+        {
+          statusNameById,
+          doneStatusIds,
+        }
+      ).map((rel) => ({
+        ...rel,
+        preview: buildRelationPreview(
+          rel.relatedIssueId,
+          getRelationshipPolicyNote(rel.displayType, rel.isResolved ?? false)
+        ),
+      })),
+    [
+      getRelationshipsForIssue,
+      issuesById,
+      statusNameById,
+      doneStatusIds,
+      buildRelationPreview,
+    ]
+  );
+
+  const listIssueMap = useMemo(() => {
+    const map: Record<string, (typeof issues)[number]> = {};
+    for (const issue of issues) {
+      const parentRecord = issue.parent_issue_id
+        ? issuesById.get(issue.parent_issue_id)
+        : undefined;
+      const links = taskLinks.get(issue.id);
+      const contextKeys = [
+        parentRecord?.simple_id,
+        ...(links?.filter((l) => l.direction === 'from').map((l) => l.key) ??
+          []),
+      ];
+      map[issue.id] = {
+        ...issue,
+        title: stripRedundantIssuePrefix(issue.title, contextKeys),
+      };
+    }
+    return map;
+  }, [issues, issuesById, taskLinks]);
+
+  const getSubIssuesForIssue = useCallback(
+    (parentId: string): IssueListChildItem[] => {
+      const parentRecord = issuesById.get(parentId);
+      const children = childrenByParentId.get(parentId) ?? [];
+      return children.map((child) => {
+        const st = statusById.get(child.status_id);
+        const childWorkspaces =
+          allEnrichedWorkspacesByIssueId.get(child.id) ?? [];
+        let linesAdded = 0;
+        let linesRemoved = 0;
+        for (const ws of childWorkspaces) {
+          linesAdded += ws.linesAdded;
+          linesRemoved += ws.linesRemoved;
+        }
+        const planMeta = getPlanWorkflowMeta(child.extension_metadata);
+        const childFinished = st
+          ? isDoneStatus(st) || isCancelledStatusName(st.name)
+          : false;
+        return {
+          issue: {
+            ...child,
+            title: stripRedundantIssuePrefix(child.title, [
+              parentRecord?.simple_id,
+            ]),
+          },
+          statusName: st?.name ?? '',
+          statusColor: st?.color ?? '0 0% 50%',
+          needsAttention: doesSubIssueNeedAttention(child, {
+            doneStatusIds,
+            reviewStatusId,
+            ownerRequests,
+          }),
+          planAwaitingApproval:
+            !childFinished && planMeta?.status === 'awaiting_approval',
+          linesAdded,
+          linesRemoved,
+          isRunning: childWorkspaces.some((ws) => ws.isRunning),
+        };
+      });
+    },
+    [
+      issuesById,
+      childrenByParentId,
+      statusById,
+      allEnrichedWorkspacesByIssueId,
+      doneStatusIds,
+      reviewStatusId,
+      ownerRequests,
+    ]
+  );
+
+  const renderIssueExtraBadges = useCallback(
+    (issueId: string) => {
+      const issue = issuesById.get(issueId);
+      if (!issue) return null;
+      const st = statusById.get(issue.status_id);
+      const finished = st
+        ? isDoneStatus(st) || isCancelledStatusName(st.name)
+        : false;
+      const planMeta = getPlanWorkflowMeta(issue.extension_metadata);
+      const awaitingPlan =
+        !finished && planMeta?.status === 'awaiting_approval';
+      const links = taskLinks.get(issueId);
+      if (!awaitingPlan && (!links || links.length === 0)) return null;
+      return (
+        <div
+          className="flex items-center gap-1.5"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {awaitingPlan && (
+            <span className="rounded border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-300">
+              🟡 Chờ duyệt Plan
+            </span>
+          )}
+          {links && links.length > 0 && (
+            <TaskOriginLinks
+              links={links}
+              onOpen={focusAndOpenIssue}
+              getPreviewForIssue={getTaskOriginPreview}
+            />
+          )}
+        </div>
+      );
+    },
+    [issuesById, statusById, taskLinks, focusAndOpenIssue, getTaskOriginPreview]
   );
 
   const handleCreateTag = useCallback(
@@ -1728,6 +2102,22 @@ export function KanbanContainer() {
                 </span>
               )}
             </button>
+
+            {pinnedSpotlightIssueId && (
+              <button
+                type="button"
+                onClick={() => setPinnedSpotlightIssueId(null)}
+                className="inline-flex items-center gap-1.5 rounded border border-brand/45 bg-brand/15 px-2.5 py-1 text-xs font-medium text-brand hover:bg-brand/25 transition-colors cursor-pointer"
+                title="Nhấn hoặc bấm Esc để tắt Spotlight"
+              >
+                <FlashlightIcon className="size-icon-xs" weight="fill" />
+                <span>
+                  Đang soi chuỗi{' '}
+                  {issuesById.get(pinnedSpotlightIssueId)?.simple_id ?? ''}
+                </span>
+                <span className="text-low">· Bỏ ghim</span>
+              </button>
+            )}
           </div>
 
           <KanbanFilterBar
@@ -1812,398 +2202,549 @@ export function KanbanContainer() {
             ref={boardRef}
             className="flex-1 min-h-0 overflow-x-auto overflow-y-hidden px-double"
           >
-            <KanbanProvider
-              className="w-max min-w-full h-full min-h-0 gap-3 divide-x-0 border-x-0 pb-4"
-              style={{
-                gridTemplateColumns: `repeat(${boardStatusesFiltered.length}, 380px)`,
-              }}
+            <div
+              ref={spotlightStageRef}
+              className="relative w-max min-w-full h-full min-h-0"
             >
-              {boardStatusesFiltered.map((status) => {
-                const allIssueIds = items[status.id] ?? [];
-                const isTerminalColumn =
-                  isDoneStatus(status) || isCancelledStatusName(status.name);
-                const limit =
-                  columnLimits[status.id] ??
-                  (isTerminalColumn ? 20 : allIssueIds.length);
-                const issueIds = allIssueIds.slice(0, limit);
-                const remainingCount = allIssueIds.length - issueIds.length;
+              <KanbanSpotlightOverlay
+                containerRef={spotlightStageRef}
+                spotlight={activeSpotlight}
+                disabled={isMobile || isDragActive}
+              />
+              <KanbanProvider
+                className="w-max min-w-full h-full min-h-0 gap-3 divide-x-0 border-x-0 pb-4"
+                style={{
+                  gridTemplateColumns: `repeat(${boardStatusesFiltered.length}, 380px)`,
+                }}
+              >
+                {boardStatusesFiltered.map((status) => {
+                  const allIssueIds = items[status.id] ?? [];
+                  const isTerminalColumn =
+                    isDoneStatus(status) || isCancelledStatusName(status.name);
+                  const limit =
+                    columnLimits[status.id] ??
+                    (isTerminalColumn ? 20 : allIssueIds.length);
+                  const issueIds = allIssueIds.slice(0, limit);
+                  const remainingCount = allIssueIds.length - issueIds.length;
 
-                return (
-                  <KanbanBoard
-                    key={status.id}
-                    className="rounded-xl border border-border/80 bg-secondary/35 overflow-hidden"
-                  >
-                    <KanbanHeader>
-                      <div
-                        className="h-[2px] w-full shrink-0"
-                        style={{ backgroundColor: `hsl(${status.color})` }}
-                      />
-                      <div className="sticky top-0 z-20 flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-secondary/60 px-3 py-2.5">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <p
-                            className="m-0 truncate whitespace-nowrap text-sm font-semibold text-high"
-                            title={status.name}
-                          >
-                            {status.name}
-                          </p>
-                          <span className="rounded-full bg-primary/70 px-2 py-0.5 text-[11px] font-medium text-low tabular-nums">
-                            {allIssueIds.length}
-                          </span>
-                        </div>
-                        {!parentIssueId && (
-                          <button
-                            type="button"
-                            onClick={() => handleAddTask(status.id)}
-                            className="rounded-md p-1 text-low transition-colors hover:bg-primary hover:text-high"
-                            aria-label={t('common:ui.addTask')}
-                            title={t('common:ui.addTask')}
-                          >
-                            <PlusIcon className="size-icon-xs" weight="bold" />
-                          </button>
-                        )}
-                      </div>
-                    </KanbanHeader>
-                    <KanbanCards
-                      id={status.id}
-                      activeProjectId={projectId}
-                      issueIds={issueIds}
-                      positionalReorderEnabled={isManualSort}
+                  return (
+                    <KanbanBoard
+                      key={status.id}
+                      className="rounded-xl border border-border/80 bg-secondary/35 overflow-hidden"
                     >
-                      {issueIds.length === 0 && (
+                      <KanbanHeader>
                         <div
-                          data-kanban-empty-state=""
-                          className="flex flex-1 flex-col items-center justify-center gap-2 px-4 py-12 text-center text-low select-none"
-                        >
-                          <ClipboardTextIcon
-                            className="size-8 text-low/50"
-                            weight="duotone"
-                          />
-                          <p className="text-xs font-medium text-normal">
-                            {t('kanban.emptyColumnTitle', 'Chưa có issue nào')}
-                          </p>
-                          <p className="max-w-[180px] text-[11px] leading-relaxed text-low">
-                            {t(
-                              'kanban.emptyColumnHint',
-                              'Thêm issue mới hoặc kéo thẻ vào cột này.'
-                            )}
-                          </p>
+                          className="h-[2px] w-full shrink-0"
+                          style={{ backgroundColor: `hsl(${status.color})` }}
+                        />
+                        <div className="sticky top-0 z-20 flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-secondary/60 px-3 py-2.5">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <p
+                              className="m-0 truncate whitespace-nowrap text-sm font-semibold text-high"
+                              title={status.name}
+                            >
+                              {status.name}
+                            </p>
+                            <span className="rounded-full bg-primary/70 px-2 py-0.5 text-[11px] font-medium text-low tabular-nums">
+                              {allIssueIds.length}
+                            </span>
+                          </div>
+                          {!parentIssueId && (
+                            <button
+                              type="button"
+                              onClick={() => handleAddTask(status.id)}
+                              className="rounded-md p-1 text-low transition-colors hover:bg-primary hover:text-high"
+                              aria-label={t('common:ui.addTask')}
+                              title={t('common:ui.addTask')}
+                            >
+                              <PlusIcon
+                                className="size-icon-xs"
+                                weight="bold"
+                              />
+                            </button>
+                          )}
                         </div>
-                      )}
-                      {issueIds.map((issueId) => {
-                        const issue = issueMap[issueId];
-                        if (!issue) return null;
-                        const links = taskLinks.get(issue.id);
-                        const issueWorkspaces =
-                          workspacesByIssueId.get(issue.id) ?? [];
-                        const archivedWorkspaceItems =
-                          archivedWorkspacesByIssueId.get(issue.id) ?? [];
-                        const workspaceIdsShownOnCard = new Set(
-                          issueWorkspaces.map((workspace) => workspace.id)
-                        );
-                        const issueCardPullRequests = getPullRequestsForIssue(
-                          issue.id
-                        ).filter((pr) => {
-                          if (!pr.workspace_id) {
-                            return true;
-                          }
-
-                          // Compact IssueWorkspaceCard renders workspace PRs inside
-                          // the unified PR + Workspace block, so avoid duplicating here.
-                          return !workspaceIdsShownOnCard.has(pr.workspace_id);
-                        });
-
-                        const subIssueChildren =
-                          childrenByParentId.get(issue.id) ?? [];
-                        const subIssueIdSet = new Set(
-                          subIssueChildren.map((child) => child.id)
-                        );
-                        const cardOpenSubIssues = getOpenSubIssues(
-                          issue.id,
-                          issues,
-                          statuses
-                        );
-                        const subIssueStats = (() => {
-                          if (subIssueChildren.length === 0) return null;
-                          let doneCount = 0;
-                          let runningCount = 0;
-                          let reviewCount = 0;
-                          let totalAdded = 0;
-                          let totalRemoved = 0;
-                          for (const child of subIssueChildren) {
-                            const st = statusById.get(child.status_id);
-                            const finished = st
-                              ? isDoneStatus(st) ||
-                                isCancelledStatusName(st.name)
-                              : false;
-                            if (finished) doneCount += 1;
-                            if (!finished && child.status_id === reviewStatusId)
-                              reviewCount += 1;
-                            const cws =
-                              allEnrichedWorkspacesByIssueId.get(child.id) ??
-                              [];
-                            if (cws.some((w) => w.isRunning)) runningCount += 1;
-                            for (const w of cws) {
-                              totalAdded += w.linesAdded;
-                              totalRemoved += w.linesRemoved;
-                            }
-                          }
-                          return {
-                            doneCount,
-                            runningCount,
-                            reviewCount,
-                            totalAdded,
-                            totalRemoved,
-                          };
-                        })();
-                        const readyStackedSubIssueCount = (() => {
-                          if (cardOpenSubIssues.length === 0) return 0;
-                          const openSet = new Set(
-                            cardOpenSubIssues.map((s) => s.id)
+                      </KanbanHeader>
+                      <KanbanCards
+                        id={status.id}
+                        activeProjectId={projectId}
+                        issueIds={issueIds}
+                        positionalReorderEnabled={isManualSort}
+                      >
+                        {issueIds.length === 0 && (
+                          <div
+                            data-kanban-empty-state=""
+                            className="flex flex-1 flex-col items-center justify-center gap-2 px-4 py-12 text-center text-low select-none"
+                          >
+                            <ClipboardTextIcon
+                              className="size-8 text-low/50"
+                              weight="duotone"
+                            />
+                            <p className="text-xs font-medium text-normal">
+                              {t(
+                                'kanban.emptyColumnTitle',
+                                'Chưa có issue nào'
+                              )}
+                            </p>
+                            <p className="max-w-[180px] text-[11px] leading-relaxed text-low">
+                              {t(
+                                'kanban.emptyColumnHint',
+                                'Thêm issue mới hoặc kéo thẻ vào cột này.'
+                              )}
+                            </p>
+                          </div>
+                        )}
+                        {issueIds.map((issueId) => {
+                          const issue = issueMap[issueId];
+                          if (!issue) return null;
+                          const links = taskLinks.get(issue.id);
+                          const issueWorkspaces =
+                            workspacesByIssueId.get(issue.id) ?? [];
+                          const archivedWorkspaceItems =
+                            archivedWorkspacesByIssueId.get(issue.id) ?? [];
+                          const workspaceIdsShownOnCard = new Set(
+                            issueWorkspaces.map((workspace) => workspace.id)
                           );
-                          let ready = 0;
-                          for (const child of subIssueChildren) {
-                            if (!openSet.has(child.id)) continue;
-                            if (child.status_id !== reviewStatusId) continue;
-                            const cws =
-                              allEnrichedWorkspacesByIssueId.get(child.id) ??
-                              [];
-                            const primary = cws[0];
-                            if (
-                              primary?.localWorkspaceId &&
-                              primary.targetWorkspaceIssueId === issue.id
-                            ) {
-                              ready += 1;
+                          const issueCardPullRequests = getPullRequestsForIssue(
+                            issue.id
+                          ).filter((pr) => {
+                            if (!pr.workspace_id) {
+                              return true;
                             }
-                          }
-                          return ready;
-                        })();
-                        const isSubIssuesExpanded = expandedSubIssueParents.has(
-                          issue.id
-                        );
-                        const pipelineStages = parsePipelineStages(
-                          issue.description ?? null
-                        );
-                        const inReviewGitWorkspace = (() => {
-                          if (issue.status_id !== reviewStatusId) {
-                            return undefined;
-                          }
-                          const isGitWorkspace = (
-                            workspace: WorkspaceWithStats
-                          ) => {
-                            const localWorkspace = workspace.localWorkspaceId
+
+                            // Compact IssueWorkspaceCard renders workspace PRs inside
+                            // the unified PR + Workspace block, so avoid duplicating here.
+                            return !workspaceIdsShownOnCard.has(
+                              pr.workspace_id
+                            );
+                          });
+
+                          const subIssueChildren =
+                            childrenByParentId.get(issue.id) ?? [];
+                          const subIssueIdSet = new Set(
+                            subIssueChildren.map((child) => child.id)
+                          );
+                          const cardOpenSubIssues = getOpenSubIssues(
+                            issue.id,
+                            issues,
+                            statuses
+                          );
+                          const urgentSubIssues = subIssueChildren.filter(
+                            (child) =>
+                              doesSubIssueNeedAttention(child, {
+                                doneStatusIds,
+                                reviewStatusId,
+                                ownerRequests,
+                              })
+                          );
+                          const subIssueStats = (() => {
+                            if (subIssueChildren.length === 0) return null;
+                            let doneCount = 0;
+                            let runningCount = 0;
+                            let reviewCount = 0;
+                            let totalAdded = 0;
+                            let totalRemoved = 0;
+                            const segments: Array<
+                              'done' | 'urgent' | 'running' | 'idle'
+                            > = [];
+                            for (const child of subIssueChildren) {
+                              const st = statusById.get(child.status_id);
+                              const finished = st
+                                ? isDoneStatus(st) ||
+                                  isCancelledStatusName(st.name)
+                                : false;
+                              if (finished) doneCount += 1;
+                              if (
+                                !finished &&
+                                child.status_id === reviewStatusId
+                              )
+                                reviewCount += 1;
+                              const cws =
+                                allEnrichedWorkspacesByIssueId.get(child.id) ??
+                                [];
+                              const childRunning = cws.some((w) => w.isRunning);
+                              if (childRunning) runningCount += 1;
+                              for (const w of cws) {
+                                totalAdded += w.linesAdded;
+                                totalRemoved += w.linesRemoved;
+                              }
+                              const childNeedsAttention =
+                                doesSubIssueNeedAttention(child, {
+                                  doneStatusIds,
+                                  reviewStatusId,
+                                  ownerRequests,
+                                });
+                              if (finished) segments.push('done');
+                              else if (childNeedsAttention)
+                                segments.push('urgent');
+                              else if (childRunning) segments.push('running');
+                              else segments.push('idle');
+                            }
+                            return {
+                              doneCount,
+                              runningCount,
+                              reviewCount,
+                              urgentCount: urgentSubIssues.length,
+                              segments,
+                              totalAdded,
+                              totalRemoved,
+                            };
+                          })();
+                          const readyStackedSubIssueCount = (() => {
+                            if (cardOpenSubIssues.length === 0) return 0;
+                            const openSet = new Set(
+                              cardOpenSubIssues.map((s) => s.id)
+                            );
+                            let ready = 0;
+                            for (const child of subIssueChildren) {
+                              if (!openSet.has(child.id)) continue;
+                              if (child.status_id !== reviewStatusId) continue;
+                              const cws =
+                                allEnrichedWorkspacesByIssueId.get(child.id) ??
+                                [];
+                              const primary = cws[0];
+                              if (
+                                primary?.localWorkspaceId &&
+                                primary.targetWorkspaceIssueId === issue.id
+                              ) {
+                                ready += 1;
+                              }
+                            }
+                            return ready;
+                          })();
+                          const isSubIssuesExpanded =
+                            expandedSubIssueParents.has(issue.id);
+                          const pipelineStages = parsePipelineStages(
+                            issue.description ?? null
+                          );
+                          const inReviewGitWorkspace = (() => {
+                            if (issue.status_id !== reviewStatusId) {
+                              return undefined;
+                            }
+                            const isGitWorkspace = (
+                              workspace: WorkspaceWithStats
+                            ) => {
+                              const localWorkspace = workspace.localWorkspaceId
+                                ? localWorkspacesById.get(
+                                    workspace.localWorkspaceId
+                                  )
+                                : undefined;
+                              return (
+                                !!localWorkspace?.branch &&
+                                localWorkspace.kind !== 'orchestrator'
+                              );
+                            };
+                            return (
+                              issueWorkspaces.find(
+                                (w) => isGitWorkspace(w) && w.filesChanged > 0
+                              ) ?? issueWorkspaces.find(isGitWorkspace)
+                            );
+                          })();
+                          const inReviewGitLocalWorkspace =
+                            inReviewGitWorkspace?.localWorkspaceId
                               ? localWorkspacesById.get(
-                                  workspace.localWorkspaceId
+                                  inReviewGitWorkspace.localWorkspaceId
                                 )
                               : undefined;
-                            return (
-                              !!localWorkspace?.branch &&
-                              localWorkspace.kind !== 'orchestrator'
-                            );
-                          };
-                          return (
-                            issueWorkspaces.find(
-                              (w) => isGitWorkspace(w) && w.filesChanged > 0
-                            ) ?? issueWorkspaces.find(isGitWorkspace)
+                          const planWorkflow = getPlanWorkflowMeta(
+                            issue.extension_metadata
                           );
-                        })();
-                        const inReviewGitLocalWorkspace =
-                          inReviewGitWorkspace?.localWorkspaceId
-                            ? localWorkspacesById.get(
-                                inReviewGitWorkspace.localWorkspaceId
-                              )
+                          const cardPlanWorkflowStatus =
+                            planWorkflow?.enabled &&
+                            !isDoneStatus(status) &&
+                            !isCancelledStatusName(status.name)
+                              ? planWorkflow.status
+                              : null;
+                          const parentRecord = issue.parent_issue_id
+                            ? issuesById.get(issue.parent_issue_id)
                             : undefined;
-                        const planWorkflow = getPlanWorkflowMeta(
-                          issue.extension_metadata
-                        );
-                        const cardPlanWorkflowStatus =
-                          planWorkflow?.enabled &&
-                          !isDoneStatus(status) &&
-                          !isCancelledStatusName(status.name)
-                            ? planWorkflow.status
-                            : null;
-
-                        return (
-                          <KanbanCard
-                            key={issue.id}
-                            source={{
-                              kind: 'issue-move',
-                              issueId: issue.id,
-                              projectId,
-                              statusId: issue.status_id,
-                            }}
-                            name={issue.title}
-                            className={cn(
-                              'group',
-                              cardPlanWorkflowStatus === 'awaiting_approval' &&
-                                'border-l-2 border-l-amber-400',
-                              issueWorkspaces.some((w) => w.isRunning) &&
-                                cardPlanWorkflowStatus !==
-                                  'awaiting_approval' &&
-                                'border-l-2 border-l-sky-500',
-                              !issueWorkspaces.some((w) => w.isRunning) &&
-                                status.id === reviewStatusId &&
-                                cardPlanWorkflowStatus !==
-                                  'awaiting_approval' &&
-                                'border-l-2 border-l-amber-500',
-                              isCancelledStatusName(status.name) &&
-                                'border-l-2 border-l-rose-500/70 opacity-75 hover:opacity-100',
-                              keyboardIssueId === issue.id &&
-                                'ring-2 ring-brand/60 ring-offset-1 ring-offset-primary'
-                            )}
-                            onClick={(e) => handleCardClick(issue.id, e)}
-                            isOpen={selectedKanbanIssueId === issue.id}
-                            isMobile={isMobile}
-                            isSelected={selectedIssueIds.has(issue.id)}
-                            dragDisabled={isMultiSelectActive}
-                          >
-                            <KanbanCardContent
-                              displayId={issue.simple_id}
-                              title={issue.title}
-                              statusName={status.name}
-                              planWorkflowStatus={cardPlanWorkflowStatus}
-                              pendingWakeupAt={
-                                issueWorkspaces.find(
-                                  (ws) => !ws.isRunning && ws.pendingWakeupAt
-                                )?.pendingWakeupAt ?? null
-                              }
-                              pendingWakeupReason={
-                                issueWorkspaces.find(
-                                  (ws) => !ws.isRunning && ws.pendingWakeupAt
-                                )?.pendingWakeupReason ?? null
-                              }
-                              cancelReason={
-                                (
-                                  issue.extension_metadata as {
-                                    cancel_reason?: string;
-                                  } | null
-                                )?.cancel_reason ?? null
-                              }
-                              compact
-                              description={issue.description}
-                              priority={issue.priority}
-                              tags={getTagObjectsForIssue(issue.id)}
-                              pullRequests={issueCardPullRequests}
-                              relationships={resolveRelationshipsForIssue(
-                                issue.id,
-                                getRelationshipsForIssue(issue.id),
-                                issuesById
-                              ).filter(
-                                (rel) =>
-                                  !isRedundantRelated(links, rel) &&
-                                  !(
-                                    (rel.displayType === 'blocked_by' ||
-                                      rel.displayType === 'blocks') &&
-                                    subIssueIdSet.has(rel.relatedIssueId)
-                                  )
-                              )}
-                              isSubIssue={!!issue.parent_issue_id}
-                              subIssueCount={subIssueChildren.length}
-                              subIssueSummary={
-                                subIssueStats
-                                  ? {
-                                      doneCount: subIssueStats.doneCount,
-                                      runningCount: subIssueStats.runningCount,
-                                      reviewCount: subIssueStats.reviewCount,
-                                    }
-                                  : null
-                              }
-                              isSubIssuesExpanded={isSubIssuesExpanded}
-                              onToggleSubIssues={() =>
-                                toggleSubIssuesExpanded(issue.id)
-                              }
-                              onOpenSubBoard={() =>
-                                appNavigation.goToProjectIssueSubBoard(
-                                  projectId,
-                                  issue.id
+                          const titleContextKeys = [
+                            parentRecord?.simple_id,
+                            ...(links
+                              ?.filter((l) => l.direction === 'from')
+                              .map((l) => l.key) ?? []),
+                          ];
+                          const displayTitle = stripRedundantIssuePrefix(
+                            issue.title,
+                            titleContextKeys
+                          );
+                          const resolvedCardRelationships =
+                            getResolvedRelationshipsForIssue(issue.id).filter(
+                              (rel) =>
+                                !isRedundantRelated(links, rel) &&
+                                !(
+                                  (rel.displayType === 'blocked_by' ||
+                                    rel.displayType === 'blocks') &&
+                                  subIssueIdSet.has(rel.relatedIssueId)
                                 )
+                            );
+                          const hasConnections = Boolean(
+                            parentRecord ||
+                              subIssueChildren.length > 0 ||
+                              (links && links.length > 0) ||
+                              resolvedCardRelationships.length > 0
+                          );
+                          const spotlightNodeRole =
+                            activeSpotlight?.roles.get(issue.id) ?? null;
+                          const hasLitChild = subIssueChildren.some((c) =>
+                            activeSpotlight?.roles.has(c.id)
+                          );
+                          const isCardDimmed = Boolean(
+                            activeSpotlight &&
+                              !spotlightNodeRole &&
+                              !hasLitChild
+                          );
+                          const isSpotlightPinned =
+                            pinnedSpotlightIssueId === issue.id;
+                          const visibleInlineSubIssues = isSubIssuesExpanded
+                            ? subIssueChildren
+                            : !effectiveShowSubIssues
+                              ? urgentSubIssues
+                              : [];
+
+                          return (
+                            <KanbanCard
+                              key={issue.id}
+                              source={{
+                                kind: 'issue-move',
+                                issueId: issue.id,
+                                projectId,
+                                statusId: issue.status_id,
+                              }}
+                              name={issue.title}
+                              className={cn(
+                                'group',
+                                cardPlanWorkflowStatus ===
+                                  'awaiting_approval' &&
+                                  'border-l-2 border-l-amber-400',
+                                issueWorkspaces.some((w) => w.isRunning) &&
+                                  cardPlanWorkflowStatus !==
+                                    'awaiting_approval' &&
+                                  'border-l-2 border-l-sky-500',
+                                !issueWorkspaces.some((w) => w.isRunning) &&
+                                  status.id === reviewStatusId &&
+                                  cardPlanWorkflowStatus !==
+                                    'awaiting_approval' &&
+                                  'border-l-2 border-l-amber-500',
+                                isCancelledStatusName(status.name) &&
+                                  'border-l-2 border-l-rose-500/70 opacity-75 hover:opacity-100',
+                                keyboardIssueId === issue.id &&
+                                  'ring-2 ring-brand/60 ring-offset-1 ring-offset-primary',
+                                isCardDimmed &&
+                                  'opacity-30 hover:opacity-90 transition-opacity duration-150',
+                                spotlightNodeRole &&
+                                  getSpotlightRingClass(spotlightNodeRole.tone),
+                                pulsedIssueId === issue.id &&
+                                  'ring-2 ring-brand animate-pulse'
+                              )}
+                              onClick={(e) => handleCardClick(issue.id, e)}
+                              onMouseEnter={() =>
+                                handleCardMouseEnter(issue.id)
                               }
+                              onMouseLeave={() =>
+                                handleCardMouseLeave(issue.id)
+                              }
+                              isOpen={selectedKanbanIssueId === issue.id}
                               isMobile={isMobile}
-                              onPriorityClick={(e) => {
-                                e.stopPropagation();
-                                handleCardPriorityClick(issue.id);
-                              }}
-                              onMoreActionsClick={() =>
-                                handleCardMoreActionsClick(issue.id)
-                              }
-                              headerMeta={
-                                artifacts?.[issue.id]?.length ? (
-                                  <span
-                                    className="inline-flex items-center gap-1 rounded bg-secondary px-1.5 py-0.5 text-xs font-medium text-normal"
-                                    aria-label={`${artifacts[issue.id].length} artifacts`}
-                                    title={`${artifacts[issue.id].length} artifacts`}
-                                  >
-                                    <PaperclipIcon className="size-3" />
-                                    {artifacts[issue.id].length}
-                                  </span>
-                                ) : null
-                              }
-                              retainedWorkspace={(() => {
-                                if (issueWorkspaces.length > 0) {
-                                  return null;
+                              isSelected={selectedIssueIds.has(issue.id)}
+                              dragDisabled={isMultiSelectActive}
+                            >
+                              <KanbanCardContent
+                                displayId={issue.simple_id}
+                                title={displayTitle}
+                                statusName={status.name}
+                                planWorkflowStatus={cardPlanWorkflowStatus}
+                                pendingWakeupAt={
+                                  issueWorkspaces.find(
+                                    (ws) => !ws.isRunning && ws.pendingWakeupAt
+                                  )?.pendingWakeupAt ?? null
                                 }
-                                const retained =
-                                  retainedWorkspacesByIssueId.get(issue.id);
-                                if (!retained || retained.length === 0) {
-                                  return null;
+                                pendingWakeupReason={
+                                  issueWorkspaces.find(
+                                    (ws) => !ws.isRunning && ws.pendingWakeupAt
+                                  )?.pendingWakeupReason ?? null
                                 }
-                                const newest = retained[0];
-                                const localId = newest?.localWorkspaceId;
-                                return {
-                                  count: retained.length,
-                                  linesAdded: newest?.linesAdded,
-                                  linesRemoved: newest?.linesRemoved,
-                                  onOpen: localId
-                                    ? () =>
-                                        openIssueWorkspace(issue.id, localId)
-                                    : undefined,
-                                };
-                              })()}
-                              tagEditProps={{
-                                allTags: tags,
-                                selectedTagIds: getTagsForIssue(issue.id).map(
-                                  (it) => it.tag_id
-                                ),
-                                onTagToggle: (tagId) =>
-                                  handleCardTagToggle(issue.id, tagId),
-                                onCreateTag: handleCreateTag,
-                                renderTagEditor: ({
-                                  allTags,
-                                  selectedTagIds,
-                                  onTagToggle,
-                                  onCreateTag,
-                                  trigger,
-                                }) => (
-                                  <SearchableTagDropdownContainer
-                                    tags={allTags}
-                                    selectedTagIds={selectedTagIds}
-                                    onTagToggle={onTagToggle}
-                                    onCreateTag={onCreateTag}
-                                    disabled={false}
-                                    contentClassName=""
-                                    trigger={trigger}
-                                  />
-                                ),
-                              }}
-                            />
-                            {links && (
-                              <div className="mt-1.5">
-                                <TaskOriginLinks
-                                  links={links}
-                                  onOpen={(id) =>
-                                    parentIssueId
-                                      ? appNavigation.goToProjectIssue(
-                                          projectId,
-                                          id
-                                        )
-                                      : openIssue(id)
+                                cancelReason={
+                                  (
+                                    issue.extension_metadata as {
+                                      cancel_reason?: string;
+                                    } | null
+                                  )?.cancel_reason ?? null
+                                }
+                                compact
+                                description={issue.description}
+                                priority={issue.priority}
+                                tags={getTagObjectsForIssue(issue.id)}
+                                pullRequests={issueCardPullRequests}
+                                relationships={resolvedCardRelationships}
+                                onRelationshipClick={focusAndOpenIssue}
+                                isSubIssue={!!issue.parent_issue_id}
+                                parentIssue={
+                                  parentRecord
+                                    ? {
+                                        displayId: parentRecord.simple_id,
+                                        title: parentRecord.title,
+                                        onClick: () =>
+                                          focusAndOpenIssue(parentRecord.id),
+                                      }
+                                    : null
+                                }
+                                spotlightRole={
+                                  spotlightNodeRole
+                                    ? {
+                                        label: spotlightNodeRole.roleLabel,
+                                        tone: spotlightNodeRole.tone,
+                                      }
+                                    : null
+                                }
+                                subIssueCount={subIssueChildren.length}
+                                subIssueSummary={
+                                  subIssueStats
+                                    ? {
+                                        doneCount: subIssueStats.doneCount,
+                                        runningCount:
+                                          subIssueStats.runningCount,
+                                        reviewCount: subIssueStats.reviewCount,
+                                        urgentCount: subIssueStats.urgentCount,
+                                        segments: subIssueStats.segments,
+                                      }
+                                    : null
+                                }
+                                isSubIssuesExpanded={isSubIssuesExpanded}
+                                onToggleSubIssues={() =>
+                                  toggleSubIssuesExpanded(issue.id)
+                                }
+                                onOpenSubBoard={() =>
+                                  appNavigation.goToProjectIssueSubBoard(
+                                    projectId,
+                                    issue.id
+                                  )
+                                }
+                                isMobile={isMobile}
+                                onPriorityClick={(e) => {
+                                  e.stopPropagation();
+                                  handleCardPriorityClick(issue.id);
+                                }}
+                                onMoreActionsClick={() =>
+                                  handleCardMoreActionsClick(issue.id)
+                                }
+                                headerMeta={
+                                  hasConnections ||
+                                  Boolean(artifacts?.[issue.id]?.length) ? (
+                                    <div className="flex items-center gap-1">
+                                      {hasConnections && !isMobile && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            togglePinSpotlight(issue.id);
+                                          }}
+                                          onMouseDown={(e) =>
+                                            e.stopPropagation()
+                                          }
+                                          onPointerDown={(e) =>
+                                            e.stopPropagation()
+                                          }
+                                          title={
+                                            isSpotlightPinned
+                                              ? 'Bỏ ghim Spotlight liên kết'
+                                              : 'Ghim Spotlight chuỗi liên kết'
+                                          }
+                                          aria-label={
+                                            isSpotlightPinned
+                                              ? 'Bỏ ghim Spotlight liên kết'
+                                              : 'Ghim Spotlight chuỗi liên kết'
+                                          }
+                                          className={cn(
+                                            'rounded border p-1 transition-all',
+                                            isSpotlightPinned
+                                              ? 'border-brand/50 bg-brand/20 text-brand opacity-100'
+                                              : 'border-transparent text-low opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:border-border hover:bg-secondary hover:text-high'
+                                          )}
+                                        >
+                                          <FlashlightIcon
+                                            className="size-3"
+                                            weight={
+                                              isSpotlightPinned
+                                                ? 'fill'
+                                                : 'regular'
+                                            }
+                                          />
+                                        </button>
+                                      )}
+                                      {artifacts?.[issue.id]?.length ? (
+                                        <span
+                                          className="inline-flex items-center gap-1 rounded bg-secondary px-1.5 py-0.5 text-xs font-medium text-normal"
+                                          aria-label={`${artifacts[issue.id].length} artifacts`}
+                                          title={`${artifacts[issue.id].length} artifacts`}
+                                        >
+                                          <PaperclipIcon className="size-3" />
+                                          {artifacts[issue.id].length}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  ) : null
+                                }
+                                retainedWorkspace={(() => {
+                                  if (issueWorkspaces.length > 0) {
+                                    return null;
                                   }
-                                />
-                              </div>
-                            )}
-                            {/* Inline sub-issues (expanded). Rendered under the
-                                parent card with live workspace telemetry & diff. */}
-                            {isSubIssuesExpanded &&
-                              subIssueChildren.length > 0 && (
+                                  const retained =
+                                    retainedWorkspacesByIssueId.get(issue.id);
+                                  if (!retained || retained.length === 0) {
+                                    return null;
+                                  }
+                                  const newest = retained[0];
+                                  const localId = newest?.localWorkspaceId;
+                                  return {
+                                    count: retained.length,
+                                    linesAdded: newest?.linesAdded,
+                                    linesRemoved: newest?.linesRemoved,
+                                    onOpen: localId
+                                      ? () =>
+                                          openIssueWorkspace(issue.id, localId)
+                                      : undefined,
+                                  };
+                                })()}
+                                tagEditProps={{
+                                  allTags: tags,
+                                  selectedTagIds: getTagsForIssue(issue.id).map(
+                                    (it) => it.tag_id
+                                  ),
+                                  onTagToggle: (tagId) =>
+                                    handleCardTagToggle(issue.id, tagId),
+                                  onCreateTag: handleCreateTag,
+                                  renderTagEditor: ({
+                                    allTags,
+                                    selectedTagIds,
+                                    onTagToggle,
+                                    onCreateTag,
+                                    trigger,
+                                  }) => (
+                                    <SearchableTagDropdownContainer
+                                      tags={allTags}
+                                      selectedTagIds={selectedTagIds}
+                                      onTagToggle={onTagToggle}
+                                      onCreateTag={onCreateTag}
+                                      disabled={false}
+                                      contentClassName=""
+                                      trigger={trigger}
+                                    />
+                                  ),
+                                }}
+                              />
+                              {links && (
+                                <div className="mt-1.5">
+                                  <TaskOriginLinks
+                                    links={links}
+                                    getPreviewForIssue={getTaskOriginPreview}
+                                    onOpen={focusAndOpenIssue}
+                                  />
+                                </div>
+                              )}
+                              {/* Inline sub-issues (expanded or auto-surfaced urgent children).
+                                Rendered under the parent card with live workspace telemetry & diff. */}
+                              {visibleInlineSubIssues.length > 0 && (
                                 <div className="mt-2 flex flex-col gap-1.5 border-l-2 border-border pl-2">
                                   {subIssueStats &&
                                     (subIssueStats.totalAdded > 0 ||
@@ -2223,7 +2764,7 @@ export function KanbanContainer() {
                                         </span>
                                       </div>
                                     )}
-                                  {subIssueChildren.map((child) => {
+                                  {visibleInlineSubIssues.map((child) => {
                                     const childStatus = statusById.get(
                                       child.status_id
                                     );
@@ -2263,6 +2804,35 @@ export function KanbanContainer() {
                                           childPrimaryWs.linesRemoved > 0 ||
                                           childPrimaryWs.filesChanged > 0)
                                     );
+                                    const childPlanMeta = getPlanWorkflowMeta(
+                                      child.extension_metadata
+                                    );
+                                    const childAwaitingPlan =
+                                      !childFinished &&
+                                      childPlanMeta?.status ===
+                                        'awaiting_approval';
+                                    const childNeedsAttention =
+                                      childAwaitingPlan ||
+                                      (!childFinished &&
+                                        (child.status_id === reviewStatusId ||
+                                          ownerRequests.has(child.id)));
+                                    const childArtifacts =
+                                      artifacts?.[child.id] ?? [];
+                                    const childPlanArtifact =
+                                      childArtifacts.find((a) =>
+                                        /(^|\/)plan\.md$/i.test(a.path)
+                                      ) ??
+                                      childArtifacts.find((a) =>
+                                        isPlanArtifactPath(a.path)
+                                      ) ??
+                                      null;
+                                    const childSpotlightRole =
+                                      activeSpotlight?.roles.get(child.id) ??
+                                      null;
+                                    const childDisplayTitle =
+                                      stripRedundantIssuePrefix(child.title, [
+                                        issue.simple_id,
+                                      ]);
                                     const childInReviewReady =
                                       child.status_id === reviewStatusId &&
                                       Boolean(
@@ -2279,6 +2849,7 @@ export function KanbanContainer() {
                                     return (
                                       <div
                                         key={child.id}
+                                        data-kanban-issue-node={child.id}
                                         role="button"
                                         tabIndex={0}
                                         onClick={(e) => {
@@ -2307,13 +2878,19 @@ export function KanbanContainer() {
                                         title={child.title}
                                         className={cn(
                                           'flex w-full min-w-0 cursor-pointer flex-col gap-1 rounded border px-2 py-1.5 text-left text-sm text-normal transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand',
-                                          childPrimaryWs?.isRunning
-                                            ? 'border-sky-500/45 bg-sky-500/10 hover:bg-sky-500/15'
-                                            : child.status_id === reviewStatusId
-                                              ? 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15'
+                                          childNeedsAttention
+                                            ? 'border-amber-500/45 bg-amber-500/10 hover:bg-amber-500/15'
+                                            : childPrimaryWs?.isRunning
+                                              ? 'border-sky-500/45 bg-sky-500/10 hover:bg-sky-500/15'
                                               : childFinished
                                                 ? 'border-border/50 bg-secondary/25 opacity-80 hover:bg-secondary/50'
-                                                : 'border-border/70 bg-secondary/40 hover:bg-secondary'
+                                                : 'border-border/70 bg-secondary/40 hover:bg-secondary',
+                                          childSpotlightRole &&
+                                            getSpotlightRingClass(
+                                              childSpotlightRole.tone
+                                            ),
+                                          pulsedIssueId === child.id &&
+                                            'ring-2 ring-brand animate-pulse'
                                         )}
                                       >
                                         <div className="flex w-full items-center justify-between gap-1.5 min-w-0">
@@ -2364,24 +2941,30 @@ export function KanbanContainer() {
                                                 )}
                                               </span>
                                             )}
-                                            {childStatus && (
-                                              <span
-                                                className={cn(
-                                                  'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium',
-                                                  childFinished
-                                                    ? 'bg-emerald-500/15 text-emerald-300'
-                                                    : child.status_id ===
-                                                        reviewStatusId
-                                                      ? 'bg-amber-500/20 text-amber-300'
-                                                      : childPrimaryWs?.isRunning
-                                                        ? 'bg-sky-500/20 text-sky-300'
-                                                        : 'bg-primary text-normal'
-                                                )}
-                                                title={childStatus.name}
-                                              >
-                                                {childFinished ? '✓ ' : ''}
-                                                {childStatus.name}
+                                            {childAwaitingPlan ? (
+                                              <span className="shrink-0 rounded border border-amber-500/45 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                                                🟡 Chờ duyệt Plan
                                               </span>
+                                            ) : (
+                                              childStatus && (
+                                                <span
+                                                  className={cn(
+                                                    'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium',
+                                                    childFinished
+                                                      ? 'bg-emerald-500/15 text-emerald-300'
+                                                      : child.status_id ===
+                                                          reviewStatusId
+                                                        ? 'bg-amber-500/20 text-amber-300'
+                                                        : childPrimaryWs?.isRunning
+                                                          ? 'bg-sky-500/20 text-sky-300'
+                                                          : 'bg-primary text-normal'
+                                                  )}
+                                                  title={childStatus.name}
+                                                >
+                                                  {childFinished ? '✓ ' : ''}
+                                                  {childStatus.name}
+                                                </span>
+                                              )
                                             )}
                                             {childPrimaryWs?.localWorkspaceId && (
                                               <button
@@ -2410,7 +2993,7 @@ export function KanbanContainer() {
                                         </div>
 
                                         <span className="w-full truncate text-xs font-medium text-high">
-                                          {child.title}
+                                          {childDisplayTitle}
                                         </span>
 
                                         {childPrimaryWs?.isRunning && (
@@ -2449,6 +3032,98 @@ export function KanbanContainer() {
                                                 {childPrimaryWs.filesChanged}{' '}
                                                 files
                                               </span>
+                                            )}
+                                          </div>
+                                        )}
+
+                                        {childAwaitingPlan && (
+                                          <div
+                                            className="mt-0.5 flex flex-wrap items-center justify-end gap-1.5"
+                                            onClick={(e) => e.stopPropagation()}
+                                            onMouseDown={(e) =>
+                                              e.stopPropagation()
+                                            }
+                                            onPointerDown={(e) =>
+                                              e.stopPropagation()
+                                            }
+                                          >
+                                            {childPrimaryWs?.localWorkspaceId ? (
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  if (childPlanArtifact) {
+                                                    openInWorkbench(
+                                                      childPrimaryWs.localWorkspaceId!,
+                                                      {
+                                                        type: 'artifact',
+                                                        issueId: child.id,
+                                                        path: childPlanArtifact.path,
+                                                        name: childPlanArtifact.name,
+                                                        mime: childPlanArtifact.mime,
+                                                        sizeBytes:
+                                                          childPlanArtifact.size,
+                                                      }
+                                                    );
+                                                  }
+                                                  openIssueWorkspace(
+                                                    child.id,
+                                                    childPrimaryWs.localWorkspaceId!
+                                                  );
+                                                }}
+                                                className="rounded bg-brand px-2 py-1 text-[11px] font-semibold text-on-brand hover:bg-brand-hover transition-colors"
+                                              >
+                                                Xem &amp; Duyệt Plan
+                                              </button>
+                                            ) : (
+                                              <>
+                                                <button
+                                                  type="button"
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    openIssue(child.id);
+                                                  }}
+                                                  className="rounded border border-border bg-secondary px-2 py-1 text-[11px] font-medium text-normal hover:text-high transition-colors"
+                                                >
+                                                  Xem Plan
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    const baseMeta =
+                                                      child.extension_metadata &&
+                                                      typeof child.extension_metadata ===
+                                                        'object' &&
+                                                      !Array.isArray(
+                                                        child.extension_metadata
+                                                      )
+                                                        ? (child.extension_metadata as Record<
+                                                            string,
+                                                            unknown
+                                                          >)
+                                                        : {};
+                                                    updateIssue(child.id, {
+                                                      extension_metadata: {
+                                                        ...baseMeta,
+                                                        plan_workflow: {
+                                                          enabled: true,
+                                                          status: 'approved',
+                                                          plan_path:
+                                                            childPlanArtifact?.path ??
+                                                            childPlanMeta?.plan_path ??
+                                                            'plan.md',
+                                                          approved_at:
+                                                            new Date().toISOString(),
+                                                        },
+                                                      },
+                                                    });
+                                                  }}
+                                                  className="rounded bg-brand px-2 py-1 text-[11px] font-semibold text-on-brand hover:bg-brand-hover transition-colors"
+                                                >
+                                                  ✓ Duyệt Plan
+                                                </button>
+                                              </>
                                             )}
                                           </div>
                                         )}
@@ -2519,318 +3194,237 @@ export function KanbanContainer() {
                                       </div>
                                     );
                                   })}
-                                </div>
-                              )}
-                            {issueWorkspaces.length > 0 && (
-                              <div className="mt-2 flex flex-col gap-1">
-                                {issueWorkspaces.map((workspace) => {
-                                  const live = workspace.localWorkspaceId
-                                    ? liveTelemetry[workspace.localWorkspaceId]
-                                    : undefined;
-                                  return (
-                                    <IssueWorkspaceCard
-                                      key={workspace.id}
-                                      workspace={{
-                                        ...workspace,
-                                        executor: live?.executor ?? null,
-                                        contextPercent:
-                                          live?.context_percent ?? null,
-                                        latestProcessStartedAt:
-                                          workspace.latestProcessStartedAt ??
-                                          live?.started_at,
-                                      }}
-                                      compact
-                                      onClick={
-                                        workspace.localWorkspaceId
-                                          ? () =>
-                                              openIssueWorkspace(
-                                                issue.id,
-                                                workspace.localWorkspaceId!
-                                              )
-                                          : undefined
-                                      }
-                                      showOwner={false}
-                                      showStatusBadge={false}
-                                      showNoPrText={false}
-                                      showBasePill={
-                                        issueWorkspaces.length >= 2 ||
-                                        !!workspace.targetBranch?.startsWith(
-                                          'hivedeck/verify/'
-                                        )
-                                      }
-                                      parentLabel={
-                                        workspace.parentWorkspaceId
-                                          ? (() => {
-                                              const pIdx =
-                                                issueWorkspaces.findIndex(
-                                                  (w) =>
-                                                    (w.localWorkspaceId ??
-                                                      w.id) ===
-                                                    workspace.parentWorkspaceId
-                                                );
-                                              return pIdx >= 0
-                                                ? `từ #${pIdx + 1}`
-                                                : undefined;
-                                            })()
-                                          : undefined
-                                      }
-                                      pipelineStage={
-                                        workspace.currentPipelineStage
-                                      }
-                                      pipelineTotal={pipelineStages.length}
-                                    />
-                                  );
-                                })}
-                              </div>
-                            )}
-                            {archivedWorkspaceItems.length > 0 && (
-                              <ArchivedWorkspacesChip
-                                items={archivedWorkspaceItems}
-                                onOpen={(wsId) =>
-                                  openIssueWorkspace(issue.id, wsId)
-                                }
-                              />
-                            )}
-                            {(() => {
-                              const isDoneOrCancelled =
-                                isDoneStatus(status) ||
-                                isCancelledStatusName(status.name);
-                              const restoreTargetStatusId = sortedStatuses.find(
-                                (s) =>
-                                  !isDoneStatus(s) &&
-                                  !isCancelledStatusName(s.name)
-                              )?.id;
-                              const showQuickDispatch =
-                                !isDoneOrCancelled &&
-                                issue.status_id !== reviewStatusId &&
-                                issueWorkspaces.length === 0 &&
-                                dispatchWorkspaces.length > 0;
-                              const primaryInReviewWs =
-                                issue.status_id === reviewStatusId
-                                  ? (inReviewGitWorkspace ?? issueWorkspaces[0])
-                                  : undefined;
-                              const singleInReviewWs = primaryInReviewWs;
-                              const singleDiffWs =
-                                issue.status_id === reviewStatusId
-                                  ? primaryInReviewWs?.localWorkspaceId &&
-                                    primaryInReviewWs.filesChanged > 0
-                                    ? primaryInReviewWs
-                                    : undefined
-                                  : isDoneStatus(status)
-                                    ? issueWorkspaces.find(
-                                        (w) =>
-                                          w.localWorkspaceId &&
-                                          w.filesChanged > 0
-                                      )
-                                    : undefined;
-                              const hasOpenWorkspaceBtn =
-                                !!singleInReviewWs?.localWorkspaceId;
-                              const hasInReviewApproval = Boolean(
-                                inReviewGitWorkspace?.localWorkspaceId &&
-                                  inReviewGitLocalWorkspace
-                              );
-                              const hasLockedEpicSubIssues = Boolean(
-                                issue.status_id === reviewStatusId &&
-                                  !hasInReviewApproval &&
-                                  cardOpenSubIssues.length > 0
-                              );
-                              const isCompletedWithoutMerge =
-                                isDoneStatus(status) &&
-                                !isCancelledStatusName(status.name) &&
-                                issue.approval_scope === 'issue';
-
-                              if (
-                                !showQuickDispatch &&
-                                !hasOpenWorkspaceBtn &&
-                                !hasInReviewApproval &&
-                                !hasLockedEpicSubIssues &&
-                                !singleDiffWs &&
-                                !isCompletedWithoutMerge &&
-                                !(isDoneOrCancelled && restoreTargetStatusId)
-                              ) {
-                                return null;
-                              }
-                              return (
-                                <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2 min-w-0">
-                                  {inReviewGitWorkspace?.localWorkspaceId &&
-                                    inReviewGitLocalWorkspace && (
-                                      <InReviewApprovalPopup
-                                        issue={issue}
-                                        projectId={projectId}
-                                        workspaceId={
-                                          inReviewGitWorkspace.localWorkspaceId
-                                        }
-                                        branch={
-                                          inReviewGitLocalWorkspace.branch
-                                        }
-                                        hasCodeChanges={
-                                          inReviewGitWorkspace.filesChanged > 0
-                                        }
-                                        workspaces={issueWorkspaces}
-                                        targetIssueKey={
-                                          inReviewGitWorkspace.targetWorkspaceIssueKey
-                                        }
-                                        openSubIssues={cardOpenSubIssues}
-                                        readyStackedSubIssueCount={
-                                          readyStackedSubIssueCount
-                                        }
-                                        onOpenIssue={openIssue}
-                                        onOpenWorkspace={(wsId) =>
-                                          openIssueWorkspace(issue.id, wsId)
-                                        }
-                                        onApprovedWithoutChanges={
-                                          doneStatusId
-                                            ? () => {
-                                                updateIssue(issue.id, {
-                                                  status_id: doneStatusId,
-                                                });
-                                              }
-                                            : undefined
-                                        }
-                                        onMerged={
-                                          doneStatusId
-                                            ? () => {
-                                                updateIssue(issue.id, {
-                                                  status_id: doneStatusId,
-                                                });
-                                              }
-                                            : undefined
-                                        }
-                                      />
-                                    )}
-                                  {hasLockedEpicSubIssues && (
-                                    <span
-                                      className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded border border-amber-500/45 bg-amber-500/15 px-2.5 text-xs font-semibold text-amber-200"
-                                      title="Hoàn tất các issue con trước khi hoàn thành thẻ cha"
-                                    >
-                                      <LockSimpleIcon
-                                        className="size-3.5 shrink-0"
-                                        weight="bold"
-                                      />
-                                      Chờ {cardOpenSubIssues.length} issue con
-                                    </span>
-                                  )}
-                                  {isCompletedWithoutMerge && (
-                                    <span
-                                      className="inline-flex min-h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded border border-emerald-500/30 bg-emerald-500/15 px-2 text-xs font-medium text-emerald-300"
-                                      title="Thẻ đã hoàn thành không qua git merge"
-                                    >
-                                      <CheckIcon
-                                        className="size-3.5"
-                                        weight="bold"
-                                      />
-                                      Đã hoàn thành
-                                    </span>
-                                  )}
-                                  {isDoneOrCancelled &&
-                                    restoreTargetStatusId && (
+                                  {!isSubIssuesExpanded &&
+                                    subIssueChildren.length >
+                                      visibleInlineSubIssues.length && (
                                       <button
                                         type="button"
-                                        onMouseDown={(event) =>
-                                          event.stopPropagation()
-                                        }
-                                        onPointerDown={(event) =>
-                                          event.stopPropagation()
-                                        }
-                                        onClick={(event) => {
-                                          event.stopPropagation();
-                                          updateIssue(issue.id, {
-                                            status_id: restoreTargetStatusId,
-                                          });
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          toggleSubIssuesExpanded(issue.id);
                                         }}
-                                        className={cn(
-                                          'min-h-7 rounded border px-2.5 text-xs font-medium transition-colors',
-                                          isCancelledStatusName(status.name)
-                                            ? 'border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
-                                            : 'border-border bg-secondary/70 text-normal hover:text-high hover:bg-secondary'
-                                        )}
+                                        onMouseDown={(e) => e.stopPropagation()}
+                                        onPointerDown={(e) =>
+                                          e.stopPropagation()
+                                        }
+                                        className="self-start rounded px-1.5 py-0.5 text-[11px] font-medium text-low hover:bg-secondary hover:text-normal transition-colors"
                                       >
-                                        {isCancelledStatusName(status.name)
-                                          ? 'Restore'
-                                          : 'Reopen'}
+                                        Xem thêm{' '}
+                                        {subIssueChildren.length -
+                                          visibleInlineSubIssues.length}{' '}
+                                        issue con khác…
                                       </button>
                                     )}
-                                  {singleDiffWs?.localWorkspaceId && (
-                                    <button
-                                      type="button"
-                                      onMouseDown={(event) =>
-                                        event.stopPropagation()
-                                      }
-                                      onPointerDown={(event) =>
-                                        event.stopPropagation()
-                                      }
-                                      onClick={(event) => {
-                                        event.stopPropagation();
-                                        setDiffTarget({
-                                          issueId: issue.id,
-                                          issueKey: issue.simple_id,
-                                          issueTitle: issue.title,
-                                          workspaceId:
-                                            singleDiffWs.localWorkspaceId!,
-                                          workspaceName: singleDiffWs.name,
-                                          workspaces: issueWorkspaces,
-                                        });
-                                      }}
-                                      className="min-h-7 rounded border border-border bg-secondary/70 px-2.5 text-xs font-medium text-normal transition-colors hover:bg-secondary hover:text-high"
-                                    >
-                                      View diff
-                                    </button>
-                                  )}
-                                  {hasOpenWorkspaceBtn &&
-                                    (() => {
-                                      const leafTips = issueWorkspaces.filter(
-                                        (w) =>
-                                          w.isLeafTip !== false &&
-                                          Boolean(w.localWorkspaceId)
-                                      );
-                                      if (leafTips.length >= 2) {
-                                        return (
-                                          <DropdownMenu>
-                                            <DropdownMenuTrigger asChild>
-                                              <button
-                                                type="button"
-                                                onMouseDown={(event) =>
-                                                  event.stopPropagation()
+                                </div>
+                              )}
+                              {issueWorkspaces.length > 0 && (
+                                <div className="mt-2 flex flex-col gap-1">
+                                  {issueWorkspaces.map((workspace) => {
+                                    const live = workspace.localWorkspaceId
+                                      ? liveTelemetry[
+                                          workspace.localWorkspaceId
+                                        ]
+                                      : undefined;
+                                    return (
+                                      <IssueWorkspaceCard
+                                        key={workspace.id}
+                                        workspace={{
+                                          ...workspace,
+                                          executor: live?.executor ?? null,
+                                          contextPercent:
+                                            live?.context_percent ?? null,
+                                          latestProcessStartedAt:
+                                            workspace.latestProcessStartedAt ??
+                                            live?.started_at,
+                                        }}
+                                        compact
+                                        onClick={
+                                          workspace.localWorkspaceId
+                                            ? () =>
+                                                openIssueWorkspace(
+                                                  issue.id,
+                                                  workspace.localWorkspaceId!
+                                                )
+                                            : undefined
+                                        }
+                                        showOwner={false}
+                                        showStatusBadge={false}
+                                        showNoPrText={false}
+                                        showBasePill={
+                                          issueWorkspaces.length >= 2 ||
+                                          !!workspace.targetBranch?.startsWith(
+                                            'hivedeck/verify/'
+                                          )
+                                        }
+                                        parentLabel={
+                                          workspace.parentWorkspaceId
+                                            ? (() => {
+                                                const pIdx =
+                                                  issueWorkspaces.findIndex(
+                                                    (w) =>
+                                                      (w.localWorkspaceId ??
+                                                        w.id) ===
+                                                      workspace.parentWorkspaceId
+                                                  );
+                                                return pIdx >= 0
+                                                  ? `từ #${pIdx + 1}`
+                                                  : undefined;
+                                              })()
+                                            : undefined
+                                        }
+                                        pipelineStage={
+                                          workspace.currentPipelineStage
+                                        }
+                                        pipelineTotal={pipelineStages.length}
+                                      />
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              {archivedWorkspaceItems.length > 0 && (
+                                <ArchivedWorkspacesChip
+                                  items={archivedWorkspaceItems}
+                                  onOpen={(wsId) =>
+                                    openIssueWorkspace(issue.id, wsId)
+                                  }
+                                />
+                              )}
+                              {(() => {
+                                const isDoneOrCancelled =
+                                  isDoneStatus(status) ||
+                                  isCancelledStatusName(status.name);
+                                const restoreTargetStatusId =
+                                  sortedStatuses.find(
+                                    (s) =>
+                                      !isDoneStatus(s) &&
+                                      !isCancelledStatusName(s.name)
+                                  )?.id;
+                                const showQuickDispatch =
+                                  !isDoneOrCancelled &&
+                                  issue.status_id !== reviewStatusId &&
+                                  issueWorkspaces.length === 0 &&
+                                  dispatchWorkspaces.length > 0;
+                                const primaryInReviewWs =
+                                  issue.status_id === reviewStatusId
+                                    ? (inReviewGitWorkspace ??
+                                      issueWorkspaces[0])
+                                    : undefined;
+                                const singleInReviewWs = primaryInReviewWs;
+                                const singleDiffWs =
+                                  issue.status_id === reviewStatusId
+                                    ? primaryInReviewWs?.localWorkspaceId &&
+                                      primaryInReviewWs.filesChanged > 0
+                                      ? primaryInReviewWs
+                                      : undefined
+                                    : isDoneStatus(status)
+                                      ? issueWorkspaces.find(
+                                          (w) =>
+                                            w.localWorkspaceId &&
+                                            w.filesChanged > 0
+                                        )
+                                      : undefined;
+                                const hasOpenWorkspaceBtn =
+                                  !!singleInReviewWs?.localWorkspaceId;
+                                const hasInReviewApproval = Boolean(
+                                  inReviewGitWorkspace?.localWorkspaceId &&
+                                    inReviewGitLocalWorkspace
+                                );
+                                const hasLockedEpicSubIssues = Boolean(
+                                  issue.status_id === reviewStatusId &&
+                                    !hasInReviewApproval &&
+                                    cardOpenSubIssues.length > 0
+                                );
+                                const isCompletedWithoutMerge =
+                                  isDoneStatus(status) &&
+                                  !isCancelledStatusName(status.name) &&
+                                  issue.approval_scope === 'issue';
+
+                                if (
+                                  !showQuickDispatch &&
+                                  !hasOpenWorkspaceBtn &&
+                                  !hasInReviewApproval &&
+                                  !hasLockedEpicSubIssues &&
+                                  !singleDiffWs &&
+                                  !isCompletedWithoutMerge &&
+                                  !(isDoneOrCancelled && restoreTargetStatusId)
+                                ) {
+                                  return null;
+                                }
+                                return (
+                                  <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2 min-w-0">
+                                    {inReviewGitWorkspace?.localWorkspaceId &&
+                                      inReviewGitLocalWorkspace && (
+                                        <InReviewApprovalPopup
+                                          issue={issue}
+                                          projectId={projectId}
+                                          workspaceId={
+                                            inReviewGitWorkspace.localWorkspaceId
+                                          }
+                                          branch={
+                                            inReviewGitLocalWorkspace.branch
+                                          }
+                                          hasCodeChanges={
+                                            inReviewGitWorkspace.filesChanged >
+                                            0
+                                          }
+                                          workspaces={issueWorkspaces}
+                                          targetIssueKey={
+                                            inReviewGitWorkspace.targetWorkspaceIssueKey
+                                          }
+                                          openSubIssues={cardOpenSubIssues}
+                                          readyStackedSubIssueCount={
+                                            readyStackedSubIssueCount
+                                          }
+                                          onOpenIssue={openIssue}
+                                          onOpenWorkspace={(wsId) =>
+                                            openIssueWorkspace(issue.id, wsId)
+                                          }
+                                          onApprovedWithoutChanges={
+                                            doneStatusId
+                                              ? () => {
+                                                  updateIssue(issue.id, {
+                                                    status_id: doneStatusId,
+                                                  });
                                                 }
-                                                onPointerDown={(event) =>
-                                                  event.stopPropagation()
+                                              : undefined
+                                          }
+                                          onMerged={
+                                            doneStatusId
+                                              ? () => {
+                                                  updateIssue(issue.id, {
+                                                    status_id: doneStatusId,
+                                                  });
                                                 }
-                                                onClick={(event) =>
-                                                  event.stopPropagation()
-                                                }
-                                                className="min-h-7 rounded border border-border bg-secondary/70 px-2.5 text-xs font-medium text-normal transition-colors hover:bg-secondary hover:text-high"
-                                              >
-                                                {t('tasks:followUp.title', {
-                                                  defaultValue: 'Chạy tiếp',
-                                                })}{' '}
-                                                ▾
-                                              </button>
-                                            </DropdownMenuTrigger>
-                                            <DropdownMenuContent align="end">
-                                              {leafTips.map((tip) => (
-                                                <DropdownMenuItem
-                                                  key={tip.id}
-                                                  onClick={(event) => {
-                                                    event.stopPropagation();
-                                                    openIssueWorkspace(
-                                                      issue.id,
-                                                      tip.localWorkspaceId!
-                                                    );
-                                                  }}
-                                                >
-                                                  {tip.name ??
-                                                    tip.branch ??
-                                                    'Workspace'}
-                                                </DropdownMenuItem>
-                                              ))}
-                                            </DropdownMenuContent>
-                                          </DropdownMenu>
-                                        );
-                                      }
-                                      const targetFollowUpId =
-                                        leafTips[0]?.localWorkspaceId ??
-                                        singleInReviewWs!.localWorkspaceId!;
-                                      return (
+                                              : undefined
+                                          }
+                                        />
+                                      )}
+                                    {hasLockedEpicSubIssues && (
+                                      <span
+                                        className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded border border-amber-500/45 bg-amber-500/15 px-2.5 text-xs font-semibold text-amber-200"
+                                        title="Hoàn tất các issue con trước khi hoàn thành thẻ cha"
+                                      >
+                                        <LockSimpleIcon
+                                          className="size-3.5 shrink-0"
+                                          weight="bold"
+                                        />
+                                        Chờ {cardOpenSubIssues.length} issue con
+                                      </span>
+                                    )}
+                                    {isCompletedWithoutMerge && (
+                                      <span
+                                        className="inline-flex min-h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded border border-emerald-500/30 bg-emerald-500/15 px-2 text-xs font-medium text-emerald-300"
+                                        title="Thẻ đã hoàn thành không qua git merge"
+                                      >
+                                        <CheckIcon
+                                          className="size-3.5"
+                                          weight="bold"
+                                        />
+                                        Đã hoàn thành
+                                      </span>
+                                    )}
+                                    {isDoneOrCancelled &&
+                                      restoreTargetStatusId && (
                                         <button
                                           type="button"
                                           onMouseDown={(event) =>
@@ -2841,67 +3435,175 @@ export function KanbanContainer() {
                                           }
                                           onClick={(event) => {
                                             event.stopPropagation();
-                                            openIssueWorkspace(
-                                              issue.id,
-                                              targetFollowUpId
-                                            );
+                                            updateIssue(issue.id, {
+                                              status_id: restoreTargetStatusId,
+                                            });
                                           }}
-                                          className="min-h-7 rounded border border-border bg-secondary/70 px-2.5 text-xs font-medium text-normal transition-colors hover:bg-secondary hover:text-high"
+                                          className={cn(
+                                            'min-h-7 rounded border px-2.5 text-xs font-medium transition-colors',
+                                            isCancelledStatusName(status.name)
+                                              ? 'border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
+                                              : 'border-border bg-secondary/70 text-normal hover:text-high hover:bg-secondary'
+                                          )}
                                         >
-                                          {t('tasks:followUp.title', {
-                                            defaultValue: 'Chạy tiếp',
-                                          })}
+                                          {isCancelledStatusName(status.name)
+                                            ? 'Restore'
+                                            : 'Reopen'}
                                         </button>
-                                      );
-                                    })()}
-                                  {showQuickDispatch && (
-                                    <KanbanWorkspaceDispatch
-                                      className="min-w-[160px] flex-1"
-                                      workspaces={dispatchWorkspaces}
-                                      currentWorkspaceIds={
-                                        workspaceIdsShownOnCard
-                                      }
-                                      issueStatusIsDone={false}
-                                      currentProjectId={projectId}
-                                      onDispatch={(workspaceId) =>
-                                        handleDispatchIssueToWorkspace(
-                                          issue.id,
-                                          workspaceId
-                                        )
-                                      }
-                                      onLink={(workspaceId) =>
-                                        handleLinkIssueWorkspace(
-                                          issue.id,
-                                          workspaceId
-                                        )
-                                      }
-                                    />
-                                  )}
-                                </div>
-                              );
-                            })()}
-                          </KanbanCard>
-                        );
-                      })}
-                      {remainingCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setColumnLimits((prev) => ({
-                              ...prev,
-                              [status.id]: limit + 25,
-                            }))
-                          }
-                          className="mt-1 w-full rounded-md border border-border/70 bg-secondary/40 py-2 text-xs font-medium text-low hover:bg-secondary hover:text-normal transition-colors"
-                        >
-                          Hiển thị thêm (còn {remainingCount} thẻ)…
-                        </button>
-                      )}
-                    </KanbanCards>
-                  </KanbanBoard>
-                );
-              })}
-            </KanbanProvider>
+                                      )}
+                                    {singleDiffWs?.localWorkspaceId && (
+                                      <button
+                                        type="button"
+                                        onMouseDown={(event) =>
+                                          event.stopPropagation()
+                                        }
+                                        onPointerDown={(event) =>
+                                          event.stopPropagation()
+                                        }
+                                        onClick={(event) => {
+                                          event.stopPropagation();
+                                          setDiffTarget({
+                                            issueId: issue.id,
+                                            issueKey: issue.simple_id,
+                                            issueTitle: issue.title,
+                                            workspaceId:
+                                              singleDiffWs.localWorkspaceId!,
+                                            workspaceName: singleDiffWs.name,
+                                            workspaces: issueWorkspaces,
+                                          });
+                                        }}
+                                        className="min-h-7 rounded border border-border bg-secondary/70 px-2.5 text-xs font-medium text-normal transition-colors hover:bg-secondary hover:text-high"
+                                      >
+                                        View diff
+                                      </button>
+                                    )}
+                                    {hasOpenWorkspaceBtn &&
+                                      (() => {
+                                        const leafTips = issueWorkspaces.filter(
+                                          (w) =>
+                                            w.isLeafTip !== false &&
+                                            Boolean(w.localWorkspaceId)
+                                        );
+                                        if (leafTips.length >= 2) {
+                                          return (
+                                            <DropdownMenu>
+                                              <DropdownMenuTrigger asChild>
+                                                <button
+                                                  type="button"
+                                                  onMouseDown={(event) =>
+                                                    event.stopPropagation()
+                                                  }
+                                                  onPointerDown={(event) =>
+                                                    event.stopPropagation()
+                                                  }
+                                                  onClick={(event) =>
+                                                    event.stopPropagation()
+                                                  }
+                                                  className="min-h-7 rounded border border-border bg-secondary/70 px-2.5 text-xs font-medium text-normal transition-colors hover:bg-secondary hover:text-high"
+                                                >
+                                                  {t('tasks:followUp.title', {
+                                                    defaultValue: 'Chạy tiếp',
+                                                  })}{' '}
+                                                  ▾
+                                                </button>
+                                              </DropdownMenuTrigger>
+                                              <DropdownMenuContent align="end">
+                                                {leafTips.map((tip) => (
+                                                  <DropdownMenuItem
+                                                    key={tip.id}
+                                                    onClick={(event) => {
+                                                      event.stopPropagation();
+                                                      openIssueWorkspace(
+                                                        issue.id,
+                                                        tip.localWorkspaceId!
+                                                      );
+                                                    }}
+                                                  >
+                                                    {tip.name ??
+                                                      tip.branch ??
+                                                      'Workspace'}
+                                                  </DropdownMenuItem>
+                                                ))}
+                                              </DropdownMenuContent>
+                                            </DropdownMenu>
+                                          );
+                                        }
+                                        const targetFollowUpId =
+                                          leafTips[0]?.localWorkspaceId ??
+                                          singleInReviewWs!.localWorkspaceId!;
+                                        return (
+                                          <button
+                                            type="button"
+                                            onMouseDown={(event) =>
+                                              event.stopPropagation()
+                                            }
+                                            onPointerDown={(event) =>
+                                              event.stopPropagation()
+                                            }
+                                            onClick={(event) => {
+                                              event.stopPropagation();
+                                              openIssueWorkspace(
+                                                issue.id,
+                                                targetFollowUpId
+                                              );
+                                            }}
+                                            className="min-h-7 rounded border border-border bg-secondary/70 px-2.5 text-xs font-medium text-normal transition-colors hover:bg-secondary hover:text-high"
+                                          >
+                                            {t('tasks:followUp.title', {
+                                              defaultValue: 'Chạy tiếp',
+                                            })}
+                                          </button>
+                                        );
+                                      })()}
+                                    {showQuickDispatch && (
+                                      <KanbanWorkspaceDispatch
+                                        className="min-w-[160px] flex-1"
+                                        workspaces={dispatchWorkspaces}
+                                        currentWorkspaceIds={
+                                          workspaceIdsShownOnCard
+                                        }
+                                        issueStatusIsDone={false}
+                                        currentProjectId={projectId}
+                                        onDispatch={(workspaceId) =>
+                                          handleDispatchIssueToWorkspace(
+                                            issue.id,
+                                            workspaceId
+                                          )
+                                        }
+                                        onLink={(workspaceId) =>
+                                          handleLinkIssueWorkspace(
+                                            issue.id,
+                                            workspaceId
+                                          )
+                                        }
+                                      />
+                                    )}
+                                  </div>
+                                );
+                              })()}
+                            </KanbanCard>
+                          );
+                        })}
+                        {remainingCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setColumnLimits((prev) => ({
+                                ...prev,
+                                [status.id]: limit + 25,
+                              }))
+                            }
+                            className="mt-1 w-full rounded-md border border-border/70 bg-secondary/40 py-2 text-xs font-medium text-low hover:bg-secondary hover:text-normal transition-colors"
+                          >
+                            Hiển thị thêm (còn {remainingCount} thẻ)…
+                          </button>
+                        )}
+                      </KanbanCards>
+                    </KanbanBoard>
+                  );
+                })}
+              </KanbanProvider>
+            </div>
           </div>
         )
       ) : (
@@ -2911,11 +3613,14 @@ export function KanbanContainer() {
               <IssueListView
                 statuses={listViewStatuses}
                 items={items}
-                issueMap={issueMap}
+                issueMap={listIssueMap}
                 getTagObjectsForIssue={getTagObjectsForIssue}
                 getResolvedRelationshipsForIssue={
                   getResolvedRelationshipsForIssue
                 }
+                getSubIssuesForIssue={getSubIssuesForIssue}
+                renderIssueExtraBadges={renderIssueExtraBadges}
+                onRelationshipClick={focusAndOpenIssue}
                 onIssueClick={handleCardClick}
                 selectedIssueId={selectedKanbanIssueId}
                 selectedIssueIds={selectedIssueIds}

@@ -89,7 +89,7 @@ export function indexTaskLinks(issues: readonly OriginIssue[]) {
 }
 
 export function workspaceTaskLinks(
-  links: TaskLink[] | undefined,
+  links: readonly TaskLink[] | undefined,
   workspaceId: string
 ) {
   return links?.filter(
@@ -99,7 +99,7 @@ export function workspaceTaskLinks(
 }
 
 export function isRedundantRelated(
-  links: TaskLink[] | undefined,
+  links: readonly TaskLink[] | undefined,
   rel: { displayType: string; relatedIssueId: string }
 ) {
   return (
