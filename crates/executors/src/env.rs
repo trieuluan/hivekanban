@@ -89,6 +89,9 @@ pub struct ExecutionEnv {
     pub commit_reminder: bool,
     pub commit_reminder_prompt: String,
     pub is_captain: bool,
+    // Internal flags only. Never sourced from profile variables.
+    pub scoped_crew: bool,
+    pub planning_crew: bool,
 }
 
 impl std::fmt::Debug for ExecutionEnv {
@@ -129,6 +132,8 @@ impl ExecutionEnv {
             commit_reminder,
             commit_reminder_prompt,
             is_captain: false,
+            scoped_crew: false,
+            planning_crew: false,
         }
     }
 

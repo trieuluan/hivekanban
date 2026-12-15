@@ -278,6 +278,30 @@ pub async fn create_and_start_workspace(
         None => None,
     };
 
+    // Serialize cross-session starts before allocating a checkout. A plan or
+    // dependency event must never create a second active Crew for the child.
+    let _start_lock = if let Some(issue) = &linked_local_issue {
+        let guard = services::services::context_handoff::lock(issue.id)
+            .map_err(|_| ApiError::BadRequest("Issue launch already in progress".into()))?;
+        if issue
+            .extension_metadata
+            .pointer("/plan_workflow/status")
+            .and_then(|v| v.as_str())
+            == Some("awaiting_approval")
+        {
+            return Err(ApiError::BadRequest("Plan awaiting Owner approval".into()));
+        }
+        if issue.parent_issue_id.is_some() && (issue.extension_metadata["agent_child"]==true || sqlx::query_scalar::<_,bool>(
+            "SELECT EXISTS(SELECT 1 FROM remediation_findings WHERE issue=? AND kind!='PASS')").bind(issue.parent_issue_id).fetch_one(pool).await?) && sqlx::query_scalar::<_,bool>(
+            "SELECT EXISTS(SELECT 1 FROM issue_workspaces l JOIN workspaces w ON w.id=l.workspace_id WHERE l.issue_id=? AND w.archived=0)")
+            .bind(issue.id).fetch_one(pool).await? {
+            return Err(ApiError::BadRequest("Child already has a workspace. Inspect its session before continuing.".into()));
+        }
+        Some(guard)
+    } else {
+        None
+    };
+
     // Fix 2: expand an issue-linked workspace to the project's full default repo
     // set so sibling path-dependency repos are mounted even when the caller
     // supplied only one. The source is the `PROJECT_REPO_DEFAULTS` scratch — the

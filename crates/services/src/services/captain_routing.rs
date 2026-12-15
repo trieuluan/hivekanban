@@ -60,7 +60,7 @@ pub fn profiles() -> BTreeMap<String, Vec<String>> {
 impl Rules {
     pub fn instructions(&self, handoff: bool) -> String {
         let mut out = String::from(
-            "\n## Captain dispatch rules\nUse these structured rules over conflicting legacy global tier instructions. Preserve owner approvals and project restrictions. At start_workspace always pass phase (design, implementation, review, qa). Use the configured phase executor and variant. For direct owner selection omit phase and supply executor and variant explicitly. On run_session_prompt send the intended variant explicitly, including after handoff. For AGY auto use PLAN for new designs, broad audits or redesigns (complex_design=true), DEFAULT for approved small changes. Select relevant UX skills.\n",
+            "\n## Captain dispatch rules\nUse these structured rules over conflicting legacy global tier instructions. Preserve owner approvals and project restrictions. Choose the best eligible executor and method. Pass phase (design, implementation, review, qa) to request configured defaults, or omit it for an explicit choice. Card directives and owner limits still apply. On run_session_prompt send the intended variant explicitly, including after handoff. For AGY auto use PLAN for new designs, broad audits or redesigns (complex_design=true), DEFAULT for approved small changes. Select relevant UX skills.\n",
         );
         if self.overrides {
             out.push_str("Read standalone card lines Execution agent: X [variant] before Tier: fast/design/design-plan/strong. Respect these explicit directives over automatic choices.\n");
@@ -69,7 +69,7 @@ impl Rules {
             out.push_str("For implementation estimate file count, mark docs_only if applicable. Set simple_verified=true only for non-UI work with an automated check and no long resume, browser or complex MCP. Use CLAUDE_CODE FAST only if eligible and configured.\n");
         }
         if self.escalate {
-            out.push_str(&format!("After {} unsuccessful follow-ups or execution failure on FAST, stop FAST and escalate to system default. After {} unsuccessful AGY DEFAULT follow-ups use AGY PLAN for layout or system default for technical integration. Check context_policy.escalation for eligible targets after confirming the defect. If the needed target is null ask the owner. Record evidence and remaining work first. Never exceed remediation budgets or owner holds. ",self.followups,self.followups));
+            out.push_str(&format!("After {} unsuccessful FAST or {} AGY attempts consider context_policy.escalation suggestions and remaining work. Choose an eligible alternative or change method within budget. ",self.followups,self.followups));
             out.push_str(if handoff {"Use context_preview then context_handoff for executor changes, or run_session_prompt with variant on the same idle executor. If blocked, ask owner. Never create another worktree to retry.\n"} else {"When a switch is needed ask the owner. Never open another worktree to retry.\n"});
         }
         if self.tag {

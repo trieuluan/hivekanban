@@ -285,6 +285,26 @@ export function recoveryLabel(step: string | null | undefined, vi: boolean) {
   return labels[step ?? '']?.[vi ? 0 : 1] ?? '';
 }
 
+export function childProgress(
+  dependencies: RemediationStatus['dependencies'],
+  vi: boolean
+) {
+  return (
+    dependencies?.children
+      .filter((child) => !child.terminal)
+      .map((child) => {
+        const state =
+          child.plan_status === 'awaiting_approval'
+            ? vi
+              ? 'Chờ duyệt kế hoạch'
+              : 'Plan awaiting approval'
+            : child.status;
+        return [child.card, state].join(' · ');
+      })
+      .join(' / ') ?? ''
+  );
+}
+
 export function localStatus(
   f: Pick<
     Finding,
@@ -577,6 +597,7 @@ export function RemediationActivity({
     : undefined;
   const [historyOpen, setHistoryOpen] = useState(false);
 
+  const children = childProgress(state.dependencies, vi);
   const hasWaiting = state.items.some(
     (f) => !f.phase && !ownerPaused(f) && f.waiting
   );
@@ -644,6 +665,10 @@ export function RemediationActivity({
           <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-brand/35 bg-brand/10 px-2 py-0.5 text-2xs font-medium text-brand">
             <span className="size-1.5 rounded-full bg-brand" />
             {t('Chờ duyệt', 'Owner needed')}
+          </span>
+        ) : children && !hasOwnerPaused ? (
+          <span className="truncate text-low" title={children}>
+            {children}
           </span>
         ) : hasActivePhase ? (
           <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-success/35 bg-success/10 px-2 py-0.5 text-2xs font-medium text-success">

@@ -1065,7 +1065,12 @@ impl ClaudeCode {
         args.extend(captain);
         // The owner's per-CLI choices for headless runs (skills, MCP, hooks,
         // budget); see ADR-038.
-        let prefs = crate::extensions::ExtensionPrefs::load().for_cli("CLAUDE_CODE");
+        let mut prefs = crate::extensions::ExtensionPrefs::load().for_cli("CLAUDE_CODE");
+        if env.scoped_crew {
+            // Per-server filtering otherwise reconstructs user and project MCP configs.
+            prefs.disabled_mcp.clear();
+            prefs.disable_hooks = true;
+        }
         let main_model = args
             .iter()
             .position(|a| a == "--model")
@@ -1098,6 +1103,17 @@ impl ClaudeCode {
             if !env.skill_dirs.contains(dir) {
                 args.push(format!("--add-dir={}", dir.display()));
             }
+        }
+        if env.scoped_crew {
+            args.retain(|arg| {
+                !arg.starts_with("--permission-mode=")
+                    && !arg.starts_with("--mcp-config=")
+                    && arg != "--dangerously-skip-permissions"
+            });
+            let mode = if env.planning_crew { "plan" } else { "default" };
+            args.push(format!("--permission-mode={mode}"));
+            args.push("--strict-mcp-config".into());
+            args.push("--disallowedTools=Bash,Agent,Task,WebFetch,WebSearch,NotebookEdit".into());
         }
         let combined_prompt = self.append_prompt.combine_prompt(prompt);
 

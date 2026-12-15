@@ -166,6 +166,14 @@ type UsageMeter = {
   executions?: number;
 };
 export type RemediationStatus = {
+  dependencies?: {
+    children: Array<{
+      card: string;
+      status: string;
+      terminal: boolean;
+      plan_status?: string | null;
+    }>;
+  };
   crew_usage?: UsageMeter;
   captain_usage?: UsageMeter;
   budget?: Partial<

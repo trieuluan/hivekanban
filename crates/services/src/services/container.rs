@@ -1438,6 +1438,13 @@ pub trait ContainerService {
         executor_config: ExecutorConfig,
         prompt: String,
     ) -> Result<ExecutionProcess, ContainerError> {
+        let boundary = super::remediation::boundary(&self.db().pool, workspace.id).await?;
+        if boundary.held {
+            return Err(ContainerError::Other(anyhow::anyhow!(
+                "Owner hold or pending plan approval"
+            )));
+        }
+        let restricted = boundary.scoped || boundary.planning;
         // Create container
         self.create(workspace).await?;
 
@@ -1459,11 +1466,18 @@ pub trait ContainerService {
         )
         .await?;
 
-        let repos_with_setup: Vec<_> = repos.iter().filter(|r| r.setup_script.is_some()).collect();
+        let repos_with_setup: Vec<_> = repos
+            .iter()
+            .filter(|r| !restricted && r.setup_script.is_some())
+            .collect();
 
         let all_parallel = repos_with_setup.iter().all(|r| r.parallel_setup_script);
 
-        let cleanup_action = self.cleanup_actions_for_repos(&repos);
+        let cleanup_action = if restricted {
+            None
+        } else {
+            self.cleanup_actions_for_repos(&repos)
+        };
 
         let working_dir = session
             .agent_working_dir

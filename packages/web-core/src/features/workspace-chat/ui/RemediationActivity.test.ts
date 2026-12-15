@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DecisionBrief } from './contextActions';
 import {
   activeTurnLabel,
+  childProgress,
   scopeProposalDraft,
   offlineImageValid,
   grantLabel,
@@ -459,4 +460,17 @@ it('drafts a versioned proposal with no execution', () => {
     expect(draft).toContain('waiting=true');
     expect(draft).toContain(vi ? 'Không thực thi' : 'Do not execute');
   }
+});
+
+it('shows open prerequisite plans without treating them as execution permission', () => {
+  const child = {
+    card: 'T-2',
+    status: 'Working',
+    terminal: false,
+    plan_status: 'awaiting_approval',
+  };
+  expect(
+    childProgress({ children: [child, { ...child, terminal: true }] }, true)
+  ).toBe('T-2 · Chờ duyệt kế hoạch');
+  expect(childProgress(undefined, false)).toBe('');
 });

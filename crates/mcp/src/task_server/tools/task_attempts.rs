@@ -398,15 +398,7 @@ impl McpServer {
             Err(e) => return Ok(Self::tool_error(e)),
         };
 
-        // Link workspace to remote issue if issue_id is provided
-        if let Some(issue_id) = issue_id
-            && let Err(e) = self
-                .link_workspace_to_issue(create_and_start_response.workspace.id, issue_id)
-                .await
-        {
-            return Ok(Self::tool_error(e));
-        }
-
+        // The start endpoint links and validates the issue before spawning.
         let resolved_target_branches = create_and_start_response
             .resolved_repos
             .unwrap_or_default()

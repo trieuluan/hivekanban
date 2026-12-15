@@ -15,11 +15,29 @@ pub(super) async fn due(pool: &SqlitePool, project: Uuid) -> Result<Vec<Review>,
     sqlx::query_as("SELECT r.* FROM captain_reviews r JOIN issues i ON i.id=r.issue
       JOIN project_statuses ps ON ps.id=i.status_id AND ps.is_terminal=0 AND ps.hidden=0
       WHERE r.notices<2 AND r.due<=unixepoch() AND i.project_id=?1
-      AND NOT EXISTS(SELECT 1 FROM remediation_findings f WHERE f.issue=i.id AND f.kind!='PASS')
+      AND NOT EXISTS(SELECT 1 FROM remediation_findings f WHERE f.issue=i.id AND f.kind!='PASS' AND
+          (f.paused OR r.reason='crew' OR f.retry_at IS NOT NULL OR json_extract(CASE WHEN json_valid(f.inspection_plan) THEN f.inspection_plan END,'$.version')=f.version))
+      AND NOT EXISTS(SELECT 1 FROM issue_workspaces l JOIN sessions ss ON ss.workspace_id=l.workspace_id
+        JOIN session_wakeups sw ON sw.session_id=ss.id AND sw.status='pending' WHERE l.issue_id=i.id)
       AND NOT EXISTS(SELECT 1 FROM issue_workspaces iw JOIN sessions s ON s.workspace_id=iw.workspace_id
         JOIN execution_processes e ON e.session_id=s.id WHERE iw.issue_id=i.id AND e.dropped=0
         AND e.run_reason='codingagent' AND e.status='running')
-      AND ((r.reason='crew' AND EXISTS(
+      AND ((r.reason='obstacle' AND EXISTS(SELECT 1 FROM captain_unresolved_setup u
+          JOIN sessions s ON s.id=u.source JOIN workspaces w ON w.id=s.workspace_id AND w.archived=0
+          JOIN issue_workspaces l ON l.workspace_id=w.id AND l.issue_id=i.id
+          WHERE u.issue=i.id AND u.source=r.source)
+          AND NOT EXISTS(SELECT 1 FROM issues c JOIN project_statuses st ON st.id=c.status_id
+            WHERE c.parent_issue_id=i.id AND st.is_terminal=0)
+          AND NOT EXISTS(SELECT 1 FROM captain_reviews d WHERE d.issue=i.id AND d.reason='dependency' AND d.notices<2))
+      OR (r.reason='unassigned' AND EXISTS(SELECT 1 FROM issues c JOIN project_statuses st ON st.id=c.status_id
+          WHERE c.parent_issue_id=i.id AND c.project_id=i.project_id AND c.id=r.source AND st.is_terminal=0 AND st.hidden=0
+          AND NOT EXISTS(SELECT 1 FROM issue_workspaces l WHERE l.issue_id=c.id)))
+      OR (r.reason='child' AND EXISTS(SELECT 1 FROM issues c JOIN project_statuses st ON st.id=c.status_id
+          WHERE c.id=r.source AND c.parent_issue_id=i.id AND c.project_id=i.project_id AND st.is_terminal=0
+          AND NOT EXISTS(SELECT 1 FROM issue_workspaces l JOIN sessions s ON s.workspace_id=l.workspace_id
+            WHERE l.issue_id=c.id AND (EXISTS(SELECT 1 FROM session_wakeups sw WHERE sw.session_id=s.id AND sw.status='pending')
+            OR EXISTS(SELECT 1 FROM execution_processes e WHERE e.session_id=s.id AND e.status='running' AND e.dropped=0 AND e.run_reason='codingagent')))))
+      OR (r.reason='crew' AND EXISTS(
         SELECT 1 FROM sessions s JOIN workspaces w ON w.id=s.workspace_id AND w.archived=0
         JOIN issue_workspaces iw ON iw.workspace_id=w.id AND iw.issue_id=i.id
         WHERE s.id=r.source AND NOT EXISTS(SELECT 1 FROM session_wakeups sw WHERE sw.session_id=s.id AND sw.status='pending')
@@ -36,12 +54,12 @@ pub(super) fn append(message: &mut String, items: &[Review]) {
     if items.is_empty() {
         return;
     }
-    message.push_str("\n[Review due] Read get_issue and current board rules. Recheck all blockers, approval, pause and session state. Terminal includes cancellation. For Crew read get_execution and context_status, compare verified checkout against target and check acceptance evidence. Only use context_status.verification for the matching execution with revision_matches=true and passing required checks. If evidence is absent, inspect existing artifacts and use authorized verification. Never accept a plan as a finished implementation. For a dependency review its actual outcome and return to the parent. When all sub-issues of a parent card reach terminal status (`sub_issue_gate.can_enter_review == true`), verify integrated changes on the parent workspace (if any) before moving the parent to review; never move a parent to review while `sub_issue_gate` shows open sub-issues. Take the permitted next action now and verify the result, or record the precise blocker via the existing remediation flow. Skip stale, sleeping or already reviewed work. Never replay an action, infer PASS, bypass preflight or merge from this notice.");
+    message.push_str("\n[Review due] Review changed evidence and current permissions. Check direct children, existing workspaces, plans, approvals and pending wakeups. Choose a useful in-scope action, including separate prerequisite planning if missing. A held parent execution stays held. Respect pauses. Cancellation, a completed plan or process exit never proves acceptance. Verify matching revisions, required checks and integration. Do not replay effects or duplicate requests.\n");
     for r in items {
-        let key = if r.reason == "crew" {
-            "session_id"
-        } else {
-            "dependency_issue_id"
+        let key = match r.reason.as_str() {
+            "crew" | "obstacle" => "session_id",
+            "child" | "unassigned" => "child_issue_id",
+            _ => "dependency_issue_id",
         };
         message.push_str(&format!(
             "\nissue={} {key}={} final_reminder={}",
@@ -52,6 +70,27 @@ pub(super) fn append(message: &mut String, items: &[Review]) {
     }
 }
 
+// Acquire only immediately before launching. A crash before delivery expires
+// the lease. A newer receipt is independent of this attempt.
+pub(super) async fn claim(pool: &SqlitePool, items: &mut Vec<Review>) -> Result<(), sqlx::Error> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut accepted = Vec::new();
+    for item in items.drain(..) {
+        let receipt = Uuid::new_v4();
+        let result=sqlx::query("UPDATE captain_reviews SET receipt=?,due=unixepoch()+120 WHERE issue=? AND reason=? AND source=? AND receipt=? AND notices=? AND due<=unixepoch() AND NOT EXISTS(SELECT 1 FROM remediation_findings f WHERE f.issue=captain_reviews.issue AND f.kind!='PASS' AND f.paused=1)")
+        .bind(receipt).bind(item.issue).bind(&item.reason).bind(item.source).bind(item.receipt).bind(item.notices).execute(&mut *tx).await?;
+        if result.rows_affected() == 1 {
+            accepted.push(Review { receipt, ..item });
+        }
+    }
+    tx.commit().await?;
+    *items = accepted;
+    Ok(())
+}
+
 pub(super) async fn delivered(pool: &SqlitePool, items: &[Review]) -> Result<(), sqlx::Error> {
     if items.is_empty() {
         return Ok(());
@@ -59,7 +98,7 @@ pub(super) async fn delivered(pool: &SqlitePool, items: &[Review]) -> Result<(),
     let mut tx = pool.begin().await?;
     for r in items {
         sqlx::query(
-            "UPDATE captain_reviews SET notices=notices+1,due=unixepoch()+120
+            "UPDATE captain_reviews SET notices=CASE WHEN reason IN ('obstacle','child','unassigned') THEN 2 ELSE notices+1 END,due=unixepoch()+120
             WHERE issue=? AND reason=? AND source=? AND receipt=? AND notices=?",
         )
         .bind(r.issue)
@@ -101,7 +140,12 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let first = due(&pool, p).await.unwrap();
+        let mut first = due(&pool, p).await.unwrap();
+        let mut concurrent = due(&pool, p).await.unwrap();
+        claim(&pool, &mut first).await.unwrap();
+        claim(&pool, &mut concurrent).await.unwrap();
+        assert!(concurrent.is_empty());
+        assert!(due(&pool, p).await.unwrap().is_empty());
         assert_eq!(first.len(), 1);
         assert!(due(&pool, child).await.unwrap().is_empty());
         delivered(&pool, &first).await.unwrap();
@@ -130,6 +174,8 @@ mod tests {
                 .await
                 .unwrap();
         }
+        sqlx::query("INSERT INTO remediation_findings(issue,code,kind,evidence,baseline,version,strategy,grant_session,grant_once,resolution)
+            VALUES(?1,'setup','EXTERNAL_LIMIT','e','head',1,'preflight_blocked',?1,1,json_object('cause','setup'))").bind(p).execute(&pool).await.unwrap();
         let dep = due(&pool, p).await.unwrap();
         assert_eq!(dep[0].source, child);
         sqlx::query("UPDATE issues SET status_id=project_id WHERE id=?")
@@ -147,6 +193,24 @@ mod tests {
         assert_eq!(renewed[0].notices, 0);
         assert_ne!(renewed[0].receipt, dep[0].receipt);
         sqlx::query("UPDATE issues SET status_id=project_id WHERE id=?")
+            .bind(child)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(due(&pool, p).await.unwrap().is_empty());
+        sqlx::query("UPDATE issues SET extension_metadata=json_object('plan_workflow',json_object('status','awaiting_approval')) WHERE id=?")
+            .bind(child).execute(&pool).await.unwrap();
+        let mut plan = due(&pool, p).await.unwrap();
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].reason, "child");
+        claim(&pool, &mut plan).await.unwrap();
+        delivered(&pool, &plan).await.unwrap();
+        assert!(due(&pool, p).await.unwrap().is_empty());
+        sqlx::query("UPDATE remediation_findings SET paused=1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE issues SET status_id=id WHERE id=?")
             .bind(child)
             .execute(&pool)
             .await

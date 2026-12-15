@@ -785,6 +785,51 @@ mod tests {
         (reserve(p, None, l, None).await.unwrap().unwrap(), l)
     }
     #[tokio::test]
+    async fn child_plan_and_parent_pause_are_checked_on_every_turn() {
+        let (p, id) = blocked().await;
+        let child = Uuid::new_v4();
+        for q in [
+            "INSERT INTO issues(id,project_id,issue_number,simple_id,status_id,title,parent_issue_id) VALUES(?2,?1,2,'REM-2',?1,'Plan',?1)",
+            "INSERT INTO workspaces(id,branch) VALUES(?2,'child')",
+            "INSERT INTO issue_workspaces(id,issue_id,workspace_id) VALUES(?2,?2,?2)",
+            "INSERT INTO sessions(id,workspace_id) VALUES(?2,?2)",
+        ] {
+            sqlx::query(q)
+                .bind(id)
+                .bind(child)
+                .execute(&p)
+                .await
+                .unwrap();
+        }
+        let b = boundary(&p, child).await.unwrap();
+        assert!(b.scoped && b.planning && !b.held);
+        assert!(live_blocked(&p, child).await.unwrap());
+        let child_session = Session::find_by_id(&p, child).await.unwrap().unwrap();
+        let action_for_child = super::super::tests::action("CODEX");
+        let start = || prepare(&p, &child_session, Uuid::new_v4(), &action_for_child, false);
+        assert!(start().await.unwrap().is_some());
+        sqlx::query("UPDATE issues SET extension_metadata=json_object('plan_workflow',json_object('status','awaiting_approval')) WHERE id=?")
+            .bind(child).execute(&p).await.unwrap();
+        assert!(start().await.is_err());
+        sqlx::query("UPDATE issues SET extension_metadata=json_object('plan_workflow',json_object('status','approved')) WHERE id=?")
+            .bind(child).execute(&p).await.unwrap();
+        // A status alone can't unlock local edits. A real Plan-First approval
+        // enables bounded workspace work without granting parent authority.
+        assert!(boundary(&p, child).await.unwrap().planning);
+        sqlx::query("UPDATE issues SET extension_metadata=json_set(extension_metadata,'$.plan_workflow.enabled',json('true')) WHERE id=?")
+            .bind(child).execute(&p).await.unwrap();
+        let b = boundary(&p, child).await.unwrap();
+        assert!(b.scoped && !b.planning && !b.held);
+        assert!(start().await.is_ok());
+        sqlx::query("UPDATE remediation_findings SET paused=1 WHERE issue=?")
+            .bind(id)
+            .execute(&p)
+            .await
+            .unwrap();
+        assert!(start().await.is_err());
+        assert!(status(&p, child).await.unwrap()["task_goal"].is_null());
+    }
+    #[tokio::test]
     async fn direct_children_wake_the_reserved_review_only_once() {
         let (p, id) = blocked().await;
         let s = Session::find_by_id(&p, id).await.unwrap().unwrap();
@@ -802,7 +847,7 @@ mod tests {
         let done = Uuid::new_v4();
         sqlx::query("INSERT INTO project_statuses(id,project_id,name,color,is_terminal) VALUES(?,?,'Cancelled','#999999',1)").bind(done).bind(id).execute(&p).await.unwrap();
         let state = report_for_session(&p, &s, park()).await.unwrap();
-        assert_eq!(state["plan"]["action"], "wait_children");
+        assert_eq!(state["dependencies"]["children"][0]["terminal"], false);
         assert!(report_for_session(&p, &s, park()).await.is_err());
         let (w, l) = take(&p).await;
         assert!(
@@ -819,8 +864,8 @@ mod tests {
         let (w, l) = take(&p).await;
         assert!(publish(&p, &w, l, json!({})).await.unwrap());
         assert_eq!(
-            status(&p, id).await.unwrap()["plan"]["action"],
-            "review_changed_children"
+            status(&p, id).await.unwrap()["dependencies"]["children"][0]["terminal"],
+            true
         );
         sqlx::query("UPDATE project_statuses SET name='Done' WHERE id=?")
             .bind(done)
@@ -863,8 +908,8 @@ mod tests {
         .bind(json!({"facts":{"rolled_back":true}}).to_string()).execute(&p).await.unwrap();
         assert!(!publish(&p,&w,l,json!({"state":"identified","same_revision":false,"container":"old","database":{"database_container":"db"}})).await.unwrap());
         assert_eq!(
-            status(&p, id).await.unwrap()["plan"]["action"],
-            "assess_prerequisite"
+            status(&p, id).await.unwrap()["dependencies"]["children"],
+            json!([])
         );
         assert!(
             delegation::owner::reservation(&mut *p.acquire().await.unwrap(), id, Uuid::new_v4())
@@ -1101,31 +1146,11 @@ mod tests {
                 // Resolve the actual project graph and policy in read-only mode.
                 let (issue,project_id,ws):(Uuid,Uuid,Uuid)=sqlx::query_as("SELECT i.id,i.project_id,s.workspace_id FROM issues i JOIN remediation_findings f ON f.issue=i.id JOIN sessions s ON s.id=f.grant_session WHERE i.simple_id=? AND f.version=?").bind(card).bind(version).fetch_one(&src).await.unwrap();
                 let actual = status(&src, ws).await.unwrap();
-                let plan = &actual["plan"];
-                assert_eq!(actual["task_goal"]["goal"], "schema");
-                assert_eq!(
-                    plan["evidence_only"],
-                    json!(["BOTT-128", "BOTT-130", "BOTT-131"])
-                );
-                assert_eq!(plan["children"], json!([]));
-                assert_eq!(plan["grants_authority"], false);
+                assert!(actual.get("plan").is_none());
+                assert_eq!(actual["dependencies"]["grants_authority"], false);
                 assert_eq!(actual["items"][0]["execution"]["dispatch"], false);
-                assert!(matches!(
-                    plan["action"].as_str(),
-                    Some("assess_prerequisite" | "offer_offline_setup")
-                ));
-                let (_, _, v) = delegation::owner::reservation(
-                    &mut *src.acquire().await.unwrap(),
-                    issue,
-                    project_id,
-                )
-                .await
-                .unwrap();
-                assert_eq!(v, version);
-                eprintln!(
-                    "BOTT-132 v{version} action={} references={} scope=schema dispatch=false",
-                    plan["action"], plan["evidence_only"]
-                );
+                assert_eq!(actual["simple_id"], card);
+                assert_ne!(issue, project_id);
             }
             let (p, id) = blocked().await;
             sqlx::query("UPDATE workspaces SET container_ref=?")

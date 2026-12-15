@@ -226,3 +226,15 @@ describe('Captain chat visibility', () => {
     expect(inboxWaitingKeys([row])).toEqual([]);
   });
 });
+
+it('distinguishes an evidence wait from active Crew work', () => {
+  const row = makeRow('T', {
+    coordination: 'awaiting_evidence',
+    owner_paused: false,
+    waiting: false,
+    authority: 'automatic',
+  });
+  expect(summarizePassiveInbox([row], false, true).label).toBe(
+    '1 chờ bằng chứng'
+  );
+});

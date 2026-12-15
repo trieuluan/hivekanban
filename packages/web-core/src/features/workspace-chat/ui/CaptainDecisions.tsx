@@ -129,7 +129,17 @@ export function summarizePassiveInbox(
   ).length;
   if (running)
     parts.push(vi ? `${running} đã giao Crew` : `${running} with Crew`);
-  const other = activeCount - running;
+  const dependencies = passive.filter(
+    ({ finding: f }) =>
+      !ownerPaused(f) && !f.retry_at && f.coordination === 'awaiting_evidence'
+  ).length;
+  if (dependencies)
+    parts.push(
+      vi
+        ? `${dependencies} chờ bằng chứng`
+        : `${dependencies} awaiting evidence`
+    );
+  const other = activeCount - running - dependencies;
   if (other > 0) {
     parts.push(vi ? `${other} đang xử lý` : `${other} active`);
   }

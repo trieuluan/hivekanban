@@ -750,6 +750,15 @@ impl Codex {
         for server in &env.mcp_servers {
             prefs.disabled_mcp.remove(&server.name);
         }
+        if env.scoped_crew {
+            return vec![
+                ("mcp_servers".into(), serde_json::json!({})),
+                ("plugins".into(), serde_json::json!({})),
+                ("features.apps".into(), Value::Bool(false)),
+                ("features.computer_use".into(), Value::Bool(false)),
+                ("features.multi_agent".into(), Value::Bool(false)),
+            ];
+        }
         crate::extensions::codex_config_overrides(&prefs)
     }
 
@@ -807,7 +816,24 @@ impl Codex {
                 .get_or_insert_with(HashMap::new)
                 .insert(key, value);
         }
-        if is_captain_env(env) {
+        if env.scoped_crew {
+            use serde_json::json;
+            params.sandbox = Some(if env.planning_crew {
+                V2SandboxMode::ReadOnly
+            } else {
+                V2SandboxMode::WorkspaceWrite
+            });
+            params.approval_policy = Some(V2AskForApproval::Never);
+            let cfg = params.config.get_or_insert_with(HashMap::new);
+            cfg.insert(
+                "sandbox_workspace_write".into(),
+                json!({"network_access":false,"writable_roots":[]}),
+            );
+            cfg.insert("web_search".into(), json!("disabled"));
+            if env.planning_crew {
+                cfg.insert("include_apply_patch_tool".into(), Value::Bool(false));
+            }
+        } else if is_captain_env(env) {
             params.sandbox = Some(V2SandboxMode::ReadOnly);
             params.approval_policy = Some(V2AskForApproval::Never);
             let cfg = params.config.get_or_insert_with(HashMap::new);
@@ -1280,6 +1306,15 @@ mod tests {
         };
         let mut env =
             crate::env::ExecutionEnv::new(crate::env::RepoContext::default(), false, String::new());
+        env.scoped_crew = true;
+        let limited =
+            codex.build_captain_aware_thread_start_params(std::path::Path::new("."), &env);
+        assert_eq!(limited.sandbox, Some(super::V2SandboxMode::WorkspaceWrite));
+        env.planning_crew = true;
+        let plan = codex.build_captain_aware_thread_start_params(std::path::Path::new("."), &env);
+        assert_eq!(plan.sandbox, Some(super::V2SandboxMode::ReadOnly));
+        env.scoped_crew = false;
+        env.planning_crew = false;
         env.is_captain = true;
         assert!(super::is_captain_env(&env));
 

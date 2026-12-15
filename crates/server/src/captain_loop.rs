@@ -337,7 +337,7 @@ async fn step(
     // Owner messages don't wait for ticks; they run at once.
     let board = watch_state(deployment, project_id).await?;
     let changed = last_board.as_ref().map(|b| b.signature) != Some(board.signature);
-    let reviews = match project_id {
+    let mut reviews = match project_id {
         Some(project) => reviews::due(pool, project).await?,
         None => vec![],
     };
@@ -366,6 +366,10 @@ async fn step(
     let Some(session) = Session::find_by_id(pool, latest.session_id).await? else {
         return Ok(Step::Stop("captain session missing"));
     };
+    reviews::claim(pool, &mut reviews).await?;
+    if !changed && grants.is_empty() && reviews.is_empty() {
+        return Ok(Step::Wait);
+    }
     clear_owner_chat_prompt(session.id);
     let mut targets = std::collections::BTreeSet::new();
     if let Some(previous) = last_board.as_ref() {

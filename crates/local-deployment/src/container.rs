@@ -3777,6 +3777,16 @@ impl ContainerService for LocalContainerService {
             None
         };
         let captain = workspace.kind == Some(WorkspaceKind::Orchestrator);
+        if is_coding_agent_request && !captain {
+            let b = services::services::remediation::boundary(&self.db.pool, workspace.id).await?;
+            if b.held {
+                return Err(ContainerError::Other(anyhow!(
+                    "Owner hold or pending plan approval"
+                )));
+            }
+            env.scoped_crew = b.scoped || b.planning;
+            env.planning_crew = b.planning;
+        }
         let policy = if let Some((_, project)) = artifact_issue
             && !captain
             && !workspace.ephemeral
@@ -3864,7 +3874,9 @@ impl ContainerService for LocalContainerService {
         let registry_cli = executor_action
             .base_executor()
             .and_then(executors::plugins::plugin_cli_key);
-        if let Some(cli) = registry_cli {
+        if let Some(cli) = registry_cli
+            && !env.scoped_crew
+        {
             let dir = utils::assets::asset_dir();
             let plugins = executors::plugins::read_plugins(&dir)
                 .map_err(|error| anyhow!("Invalid plugins registry: {error}"))?;
@@ -4496,6 +4508,9 @@ impl ContainerService for LocalContainerService {
             }
         }
 
+        if env.scoped_crew {
+            env.additional_dirs.clear();
+        }
         // Keep runtime CLI excludes (.claude/worktrees/, .cursor/worktrees/, .codemap/, etc.)
         // synced across all active repos, worktrees, and non-git wrapper dirs before agent spawn.
         let mut sync_repo_roots: Vec<PathBuf> = repos

@@ -522,23 +522,40 @@ pub(super) async fn review(
     let mut strategy = "";
     let mut worker = session.id;
     let mut dest = None;
-    if recover {
-        if clean {
-            if policy.remediation.clean_workspace
-                && after.is_some()
-                && serde_json::from_str::<Vec<String>>(&f.permitted_targets)?
-                    .iter()
-                    .any(|s| s == "clean_workspace")
-            {
-                dest = session.executor.clone();
+    if let Some(target) = r.recovery_target.as_deref() {
+        ensure!(
+            recover,
+            "A recovery target requires a stalled, authorized local review"
+        );
+        match target {
+            "fresh" => {
+                ensure!(!clean && !quota, "This session cannot be reused");
+                strategy = "fresh";
+                next = true;
             }
-        } else if stalls >= 2 || quota || f.recovery_limit == 2 {
-            dest = recovery::fallback(pool, session, f, &policy, quota).await?;
+            "clean_workspace" => {
+                ensure!(
+                    clean
+                        && policy.remediation.clean_workspace
+                        && after.is_some()
+                        && serde_json::from_str::<Vec<String>>(&f.permitted_targets)?
+                            .iter()
+                            .any(|s| s == target),
+                    "Clean checkout outside approved scope"
+                );
+                dest = Some(session.executor.clone().context("Missing executor")?);
+            }
+            name => {
+                ensure!(!clean, "A broken checkout cannot be reused");
+                dest = Some(
+                    recovery::fallback(name, pool, session, f, &policy, quota)
+                        .await?
+                        .context("Executor outside approved recovery targets or unavailable")?,
+                );
+            }
         }
-        if !clean && !quota {
-            next = true;
-            strategy = if stalls == 1 { "fresh" } else { "independent" };
-        }
+    } else if recover && !clean && !quota {
+        next = true;
     }
     let mut tx = pool.begin().await?;
     if waiting && f.checks < 2 {
@@ -1218,13 +1235,7 @@ mod tests {
             }
             let state = report_for_session(&pool, &s, final_report).await.unwrap();
             assert_eq!(state["items"][0]["resolution"]["cause"], "isolation");
-            assert_eq!(
-                state["items"][0]["next_action"]
-                    .as_str()
-                    .unwrap()
-                    .contains("environment_ready"),
-                !spent
-            );
+            assert!(state["items"][0].get("next_action").is_none());
             assert_eq!(state["items"][0]["grant_once"], !spent);
             assert!(
                 report_for_session(&pool, &s, park(f.version))
@@ -1556,15 +1567,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stalled_work_changes_strategy_and_stops_without_bouncing_to_owner() {
+    async fn captain_selects_recovery_without_resetting_budget() {
         let (pool, s) = adaptive().await;
-        for (i, expected) in ["fresh", "independent", ""].iter().enumerate() {
+        for (i, expected) in ["fresh", "", ""].iter().enumerate() {
             let id = Uuid::new_v4();
             let launch = prepare(&pool, &s, id, &action("CODEX"), false)
                 .await
                 .unwrap()
                 .unwrap();
-            if i > 0 {
+            if i == 1 {
                 let ExecutorActionType::CodingAgentInitialRequest(req) = launch.typ else {
                     panic!("context not reset")
                 };
@@ -1577,9 +1588,14 @@ mod tests {
             let status = if i == 0 { "failed" } else { "completed" };
             sqlx::query("INSERT INTO execution_processes(id,session_id,status,completed_at) VALUES(?,?,?,datetime('now'))").bind(id).bind(s.id).bind(status).execute(&pool).await.unwrap();
             let v = open(&pool, s.id).await.unwrap()[0].version;
-            let state = report_for_session(&pool, &s, progress(v, "change_ready"))
-                .await
-                .unwrap();
+            let mut review = progress(v, "change_ready");
+            if i == 0 {
+                review.recovery_target = Some("UNAPPROVED".into());
+                assert!(report_for_session(&pool, &s, review).await.is_err());
+                review = progress(v, "change_ready");
+                review.recovery_target = Some("fresh".into());
+            }
+            let state = report_for_session(&pool, &s, review).await.unwrap();
             let f = &state["items"][0];
             assert_eq!(f["strategy"], *expected);
             assert_eq!(f["stalls"], i + 1);
@@ -1644,6 +1660,6 @@ mod tests {
         r.proof = Some(proof());
         let state = report_for_session(&pool, &s, r).await.unwrap();
         assert_eq!(state["items"][0]["local_stage"], 1);
-        assert_eq!(state["items"][0]["strategy"], "fresh");
+        assert_eq!(state["items"][0]["strategy"], "");
     }
 }

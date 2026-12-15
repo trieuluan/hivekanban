@@ -265,7 +265,7 @@ impl McpServer {
 #[tool_router(router=context_management_router,vis="pub")]
 impl McpServer {
     #[tool(
-        description = "Follow context_status.remediation.items[].execution and next_action. Use discover=true alone to refresh a missing profile. Omit proposal for auto_inspect. Otherwise submit a missing scoped resource once. Use catalog with verified worker and database_container IDs and required table names for PostgreSQL schema. Server resolves connection identity, applies grants and records evidence. Never guess names, supply SQL or repeat failed checks."
+        description = "Check context_status.remediation.items[].execution for the reserved session. Use discover=true alone to refresh a missing profile. Omit proposal for auto_inspect. Otherwise submit a missing scoped resource once. Use catalog with verified worker and database_container IDs and required table names for PostgreSQL schema. Server resolves connection identity, applies grants and records evidence. Never guess names, supply SQL or repeat failed checks."
     )]
     async fn runtime_preflight(
         &self,
@@ -332,7 +332,7 @@ impl McpServer {
         .await
     }
     #[tool(
-        description = "Read remediation.items[].authority, coordination and next_action before dispatch or proposal, executor, measured context, busy state, latest checkpoint and environment (registered source vs checkout setup markers, no credentials)."
+        description = "Read remediation.items[].authority and execution, remediation.dependencies before dispatch or proposal, executor, measured context, busy state, latest checkpoint and environment (registered source vs checkout setup markers, no credentials)."
     )]
     async fn context_status(&self, Parameters(req): Parameters<SessionRef>) -> ToolCallResult {
         self.context_call(req.session_id, "status", json!({})).await

@@ -376,7 +376,8 @@ pub fn executor_compatibility() -> Vec<ExecutorCompatibility> {
 pub fn cli_supports_skills(cli: &str) -> bool {
     matches!(
         cli,
-        "claude_code"
+        "codex"
+            | "claude_code"
             | "opencode"
             | "gemini"
             | "qwen_code"
@@ -3231,8 +3232,7 @@ pub fn materialize_run_skills(
             let plugin_dir = run_root.join("cursor_plugin");
             (plugin_dir.join("skills"), Some(plugin_dir))
         }
-        "gemini" | "qwen_code" | "amp" | "copilot" | "droid" | "codex" | "antigravity"
-        | "mimo_code" => {
+        cli if cli_supports_skills(cli) => {
             let skills_dir = run_root.join("skills");
             (skills_dir.clone(), Some(skills_dir))
         }
@@ -3793,6 +3793,9 @@ mod tests {
                 &selected_skills,
             )
             .unwrap();
+            if cli == "codex" {
+                assert!(skills_catalog(&run_dirs).unwrap().contains("fixture-skill"));
+            }
             if cli_supports_skills(cli) {
                 assert_eq!(run_dirs.len(), 1);
                 if cli == "claude_code" {

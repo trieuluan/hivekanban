@@ -141,8 +141,7 @@ pub(super) fn execution<'a>(
         _ => ("waiting_dependency", "hold"),
     };
     json!({"state":state,"mode":mode,"reason":detail,"version":f.version,
-        "dispatch":dispatch,"dependency":item["resolution"]["dependency"],
-        "operation":if mode=="investigate"&&state=="ready"{Some("runtime_preflight")}else if dispatch{Some("run_session_prompt")}else{None}})
+        "dispatch":dispatch,"dependency":item["resolution"]["dependency"]})
 }
 
 #[cfg(test)]

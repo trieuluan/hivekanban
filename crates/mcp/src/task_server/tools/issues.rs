@@ -739,6 +739,9 @@ impl McpServer {
         if let Some(origin) = task_origin {
             extension_metadata["task_origin"] = serde_json::json!(origin);
         }
+        if parent_issue_id.is_some() && self.orchestrator_session_id().is_some() {
+            extension_metadata["agent_child"] = serde_json::json!(true);
+        }
         let payload = CreateIssueRequest {
             id: None,
             project_id,

@@ -1055,6 +1055,47 @@ pub(crate) async fn create_issue_record(
     if let Some(parent_id) = req.parent_issue_id {
         validate_issue_parent(pool, id, req.project_id, parent_id).await?;
     }
+    // The marker can only narrow creation, never grant access. Recheck while
+    // holding the same parent lock across concurrent MCP requests.
+    let _parent_lock = if let Some(parent) = req.parent_issue_id
+        && req.extension_metadata["agent_child"] == true
+    {
+        let guard = services::services::context_handoff::lock(parent)
+            .map_err(|_| ApiError::BadRequest("Parent is busy. Recheck its children.".into()))?;
+        let key = req
+            .title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        let children:Vec<(Uuid,String)>=sqlx::query_as("SELECT c.id,c.title FROM issues c JOIN project_statuses s ON s.id=c.status_id WHERE c.parent_issue_id=? AND c.project_id=? AND s.is_terminal=0")
+            .bind(parent).bind(req.project_id).fetch_all(pool).await?;
+        if let Some((existing, _)) = children.iter().find(|(_, title)| {
+            title
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+                == key
+        }) {
+            return Err(ApiError::BadRequest(format!(
+                "Active child already exists. Inspect issue {existing}"
+            )));
+        }
+        let (depth,held):(i64,bool)=sqlx::query_as("WITH RECURSIVE parents(id,depth) AS (
+          SELECT ?1,1 UNION ALL SELECT i.parent_issue_id,depth+1 FROM parents p JOIN issues i ON i.id=p.id
+          WHERE i.parent_issue_id IS NOT NULL AND depth<9)
+          SELECT max(depth),EXISTS(SELECT 1 FROM parents p JOIN remediation_findings f ON f.issue=p.id WHERE f.paused=1 AND f.kind!='PASS') FROM parents")
+          .bind(parent).fetch_one(pool).await?;
+        if held || depth > 8 || children.len() >= 32 {
+            return Err(ApiError::BadRequest(
+                "Parent held or automatic decomposition limit reached".into(),
+            ));
+        }
+        Some(guard)
+    } else {
+        None
+    };
     let key = derive_key_chain(pool, req.project_id).await?;
     let priority = req.priority.as_ref().map(|p| priority_str(p).to_string());
     let mut metadata = req.extension_metadata;
@@ -2361,6 +2402,35 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(child.parent_issue_id, Some(parent.id));
+    }
+
+    #[tokio::test]
+    async fn repeated_agent_child_is_rejected_before_allocating_an_issue() {
+        clear_key_chain_cache();
+        let pool = pool().await;
+        let (project, status) = project_with_status(&pool, "Acme").await;
+        let parent =
+            super::create_issue_record(&pool, issue_req(project.id, status.id, None, None))
+                .await
+                .unwrap();
+        let child = |title: &str| {
+            let mut req = issue_req(project.id, status.id, None, Some(parent.id));
+            req.title = title.into();
+            req.extension_metadata = serde_json::json!({"agent_child":true});
+            req
+        };
+        let first = super::create_issue_record(&pool, child("Prepare Runtime"))
+            .await
+            .unwrap();
+        let duplicate = super::create_issue_record(&pool, child("  prepare   runtime "))
+            .await
+            .unwrap_err();
+        assert!(format!("{duplicate:?}").contains(&first.id.to_string()));
+        assert!(
+            super::create_issue_record(&pool, child("Review fixture"))
+                .await
+                .is_ok()
+        );
     }
 
     /// PATCH path: self-parent (`A→A`) is rejected distinctly.

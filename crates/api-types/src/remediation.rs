@@ -102,6 +102,11 @@ pub struct Proof {
 #[derive(Debug, schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
+    /// Optional on a stalled local recovery review. Use fresh for a clean context,
+    /// clean_workspace for an approved broken checkout, or a permitted executor ID.
+    /// Omit to preserve the current session. Never grants authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_target: Option<String>,
     /// Strongest proposed effect. Omit on historical observations. Local claims cannot override a hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect: Option<Effect>,

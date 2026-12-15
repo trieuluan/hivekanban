@@ -129,50 +129,29 @@ pub(super) async fn inspect_due(pool: &SqlitePool, grants: &[Grant]) -> bool {
 }
 
 pub(super) fn prompt(base: &str, grants: &[Grant]) -> String {
-    if grants.is_empty() {
-        return base.to_owned();
-    }
     let mut body = base.to_owned();
-    if grants
-        .iter()
-        .any(|g| !g.synthesis && !g.review && !g.preflight)
-    {
-        body = format!(
-            "{base}\n\n[Owner remediation grants] Before routine board checks, read context_status for each Crew session below. Inspect context_status.environment for registered repository and checkout differences. Resolve setup within the saved scope, without inventing requirements or copying credentials. Recheck code, version, grant_once=true, not paused, idle and first in queue. Ignore stale notices. Use run_session_prompt once on that exact session within the saved decision scope. design is read-only even if a note requests more. Do not infer permission to access external systems, deploy, merge or bypass guards. When strategy is set, follow the current recovery strategy on the designated session. Never repeat an Owner request for the same boundary. No duplicate run.\n"
-        );
+    if !grants.is_empty() {
+        body.push_str("\nReview current context_status, runtime_profile, dependencies and evidence. Choose the next in-scope work. Notices confer no authority. Preserve holds. Preflight prevents launching the reserved execution, but permits independent prerequisite planning within policy. Never repeat an unchanged effect or infer PASS.\n");
     }
-    for g in grants
-        .iter()
-        .filter(|g| !g.synthesis && !g.review && !g.preflight)
-    {
+    for g in grants {
+        let reason = if g.synthesis {
+            "Final synthesis only"
+        } else if g.preflight {
+            "Captain preflight"
+        } else if g.review {
+            "Captain review, no grant"
+        } else {
+            "Reservation"
+        };
+        let reminder = if g.notice_count > 0 {
+            "Final correction"
+        } else {
+            ""
+        };
         body.push_str(&format!(
-            "session_id={} code={} version={}\n",
+            "[{reason}] {reminder} session_id={} code={} version={}\n",
             g.session_id, g.code, g.version
         ));
-    }
-    if grants.iter().any(|g| g.preflight) {
-        body.push_str("\n[Captain preflight] Read context_status.remediation.plan, items[].execution, runtime_profile and next_action. Review the evidence_only cards before proposing new work. Keep permissions separate. Treat a finished child as a cue to verify, never proof of acceptance. Investigate within scope through runtime_preflight. Reuse fresh evidence. Never dispatch during preflight. Report verified environment_ready with proof.test=runtime-inspection and independent runtime, target, isolation and cleanup checks, or setup_incomplete with not_run proof and error_code. Never infer acceptance from a different revision. Request only missing authority. For observable waits use remediation_await_evidence with dependency. No manual evidence or repeat probes.\n");
-        for g in grants.iter().filter(|g| g.preflight) {
-            body.push_str(&format!(
-                "session_id={} code={} version={}\n",
-                g.session_id, g.code, g.version
-            ));
-        }
-    }
-    if grants.iter().any(|g| !g.synthesis && g.review) {
-        body.push_str("\n[Captain review, no grant] Recheck context_status. For captain_pending, investigate this in-scope technical question yourself read-only. If phase=reviewing, review the completed run. When local_remaining is non-null supply review_version and verified milestone (environment_ready, change_ready, test_advanced or blocked) with FIXABLE_BUG or EVIDENCE_GAP. Check context_status.environment before escalation. A missing checkout file is not a missing project configuration. Keep the approved boundary and do not require a new account or workspace by default. After a spent external turn, finish permitted read-only checks yourself. Report EXTERNAL_LIMIT and review_version with setup_incomplete and not_run proof (test, approach, error_code) if unfinished. Skip methods listed in tried_approaches. Stop at zero checks_remaining. Use waiting_external only for confirmed external dependencies with not_run proof and error_code EXTERNAL_DEPENDENCY. If recovery=true include proof (test, result pass/fail/not_run, approach, error_code). Use blocked for a stall, quota for unavailable executor, workspace_broken only for checkout failure or waiting_external for a transient dependency. On a scheduled recheck inspect only already permitted evidence. Never replay external actions. For verified PASS include fresh passing acceptance proof, omit milestone. Process exit alone is insufficient. For genuinely expanded scope use milestone scope_expansion with new evidence and an Owner brief. Leave local_stopped silent during automated reviews. A new explicit Owner request may use can_propose_scope and next_action to request approval only. Report the conclusion via remediation_report on this same code now. Ignore stale notices. Do not launch Crew or assume Owner permission.\n");
-        for g in grants.iter().filter(|g| !g.synthesis && g.review) {
-            body.push_str(&format!(
-                "session_id={} code={} version={}\n",
-                g.session_id, g.code, g.version
-            ));
-        }
-    }
-    for g in grants.iter().filter(|g| g.synthesis) {
-        body.push_str(&format!("\n[Final synthesis only] session_id={} code={} version={}. Read context_status once. If still stopped with no resolution, follow next_action now. Use existing facts only. State the cause, safest concrete alternative and exact evidence needed. Separate missing runtime evidence from offline work. Never renew offline to count workers or query a database. For independent read-only checks, preserve successes, isolate errors and continue other authorized checks. No new probes, retries, Crew, service changes or renewed approval for the same scope. Use remediation_await_evidence (flat fields, see next_action) unless a proven alternative or genuinely new authority applies.\n",g.session_id,g.code,g.version));
-    }
-    for g in grants.iter().filter(|g| g.notice_count == 1) {
-        body.push_str(&format!("\n[Final correction] session_id={} code={} version={} has no recorded transition after the prior notice. Re-read context_status. Take its authorized next_action and verify the receipt or give the exact blocker. Do not repeat a plan or an external effect.\n",g.session_id,g.code,g.version));
     }
     body
 }
@@ -233,6 +212,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let review = |kind: &str, evidence: &str| Report {
+            recovery_target: None,
             effect: None,
             code: "triage".into(),
             kind: kind.into(),
@@ -289,6 +269,7 @@ mod tests {
             &pool,
             id,
             Report {
+                recovery_target: None,
                 effect: None,
                 code: "demo".into(),
                 kind: "EXTERNAL_LIMIT".into(),
