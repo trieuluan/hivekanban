@@ -1,7 +1,4 @@
-import { usePlanRuns } from '@/shared/hooks/usePlanRuns';
-import { PlanRunControl } from './PlanRunControl';
-import { ownerPrompt } from './taskDelegation';
-import { CaptainDecisions, type DecisionCommands } from './CaptainDecisions';
+import { CaptainDecisions } from './CaptainDecisions';
 import { ContextDialog } from './ContextDialog';
 import { compactFocus, historyEvent, type ContextMode } from './contextActions';
 import {
@@ -319,7 +316,6 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
   const isCaptain =
     allWorkspaces.find((ws) => ws.id === workspaceId)?.kind === 'orchestrator';
 
-  const decisionCommands = useRef<DecisionCommands>(null);
   const [baseGuardUnlocked, setBaseGuardUnlocked] = useState(false);
   useEffect(() => {
     setBaseGuardUnlocked(false);
@@ -895,12 +891,6 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     [linkedIssue?.extension_metadata]
   );
 
-  const { data: planRuns } = usePlanRuns(
-    linkedIssue?.project_id ?? '',
-    !!linkedPlanWorkflow && !isCaptain
-  );
-  const linkedRun = linkedIssueId ? planRuns?.[linkedIssueId] : undefined;
-  const [reviewScope, setReviewScope] = useState(0);
   const isIssuePlanFirstActive = Boolean(
     linkedPlanWorkflow?.enabled && linkedPlanWorkflow.status !== 'approved'
   );
@@ -1062,29 +1052,6 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     }
   }, [lastLearnedMemory, isUpdatingLearned, queryClient]);
 
-  const prepareOwnerPrompt = useCallback(
-    (prompt: string) => {
-      if (
-        !isCaptain ||
-        !sessionId ||
-        isNewSessionMode ||
-        localAttachments.length ||
-        reviewMarkdown ||
-        editContext.activeEdit
-      )
-        return prompt;
-      return ownerPrompt(sessionId, prompt);
-    },
-    [
-      isCaptain,
-      sessionId,
-      isNewSessionMode,
-      localAttachments.length,
-      reviewMarkdown,
-      editContext.activeEdit,
-    ]
-  );
-
   const sendMessage = useCallback(
     async (message: string, standalone = false) => {
       if (!standalone && (await tryHandleUniversalLearn(message))) {
@@ -1112,9 +1079,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
 
       onScrollToBottom('auto');
 
-      const success = await send(
-        standalone || isSlashCommand ? prompt : await prepareOwnerPrompt(prompt)
-      );
+      const success = await send(prompt);
       if (standalone) return success;
       if (success) {
         void refreshQueueStatus();
@@ -1145,7 +1110,6 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       onScrollToBottom,
       send,
       refreshQueueStatus,
-      prepareOwnerPrompt,
       reviewMarkdown,
       resetSentDraft,
       isNewSessionMode,
@@ -1308,10 +1272,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       reviewMarkdown,
     ]);
 
-    await queueMessage(
-      isSlashCommand ? prompt : await prepareOwnerPrompt(prompt),
-      executorConfig
-    );
+    await queueMessage(prompt, executorConfig);
 
     resetSentDraft();
     if (scratchData) {
@@ -1330,7 +1291,6 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     isIssuePlanFirstActive,
     effectiveExecutor,
     queueMessage,
-    prepareOwnerPrompt,
     resetSentDraft,
     scratchData,
     clearDraft,
@@ -1639,14 +1599,6 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       ).detail;
       if (!detail || detail.workspaceId !== workspaceId) return;
 
-      if (
-        linkedRun?.eligible &&
-        !isAttemptRunning &&
-        detail.mode !== 'continue_interrupted'
-      ) {
-        setReviewScope((n) => n + 1);
-        return;
-      }
       const store = useUniversalPlanStore.getState();
       const effectivePlanPath = detail.planPath?.trim() || 'plan.md';
       if (detail.planKey) {
@@ -1826,7 +1778,6 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     isAttemptRunning,
     isCaptain,
     linkedIssueId,
-    linkedRun?.eligible,
     onScrollToBottom,
     pendingApproval?.approvalId,
     pendingApproval?.executionProcessId,
@@ -2594,16 +2545,6 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
 
   function withCompact(send: () => void) {
     return () => {
-      if (
-        isCaptain &&
-        !localAttachments.length &&
-        !reviewMarkdown &&
-        !editContext.activeEdit
-      ) {
-        const review = decisionCommands.current?.review(localMessage);
-        if (review === 'open') handleEditorChange('');
-        if (review) return;
-      }
       if (sessionId && compactFocus(localMessage) !== null) {
         setContextDialog({
           id: sessionId,
@@ -2661,32 +2602,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
             {contextNotice}
           </div>
         )}
-        {!isCaptain &&
-          !isNewSessionMode &&
-          sessionId &&
-          linkedIssue &&
-          linkedPlanWorkflow &&
-          linkedRun && (
-            <PlanRunControl
-              run={linkedRun}
-              reviewScope={reviewScope}
-              key={sessionId + linkedIssue.id}
-              session={sessionId}
-              issue={linkedIssue.id}
-              project={linkedIssue.project_id}
-              child={!!linkedIssue.parent_issue_id}
-              idle={!isAttemptRunning}
-            />
-          )}
         {isCaptain && sessionId && !isNewSessionMode && (
-          <CaptainDecisions
-            key={sessionId}
-            ref={decisionCommands}
-            onDraftScope={
-              isBaseLocked || localMessage ? undefined : handleEditorChange
-            }
-            id={sessionId}
-          />
+          <CaptainDecisions key={sessionId} id={sessionId} />
         )}
         <SessionChatBox<BaseCodingAgent>
           isCaptain={isCaptain}

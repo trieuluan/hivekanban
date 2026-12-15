@@ -80,7 +80,7 @@ pub async fn proxy(
 pub async fn card_meter(pool: &SqlitePool, issue: Uuid, captain: bool) -> Result<Meter> {
     Ok(sqlx::query_as("SELECT sum(u.input) input,sum(u.output) output,sum(u.cache_read) cache_read,sum(u.cache_write) cache_write,
  CASE WHEN count(u.cost)=count(*) THEN sum(u.cost) END cost,count(u.input) measured,count(*) executions FROM
- (SELECT execution FROM remediation_runs WHERE issue=?1 AND NOT ?2 UNION ALL SELECT execution FROM captain_turns WHERE issue=?1 AND ?2) r
+ (SELECT e.id AS execution FROM execution_processes e JOIN sessions s ON e.session_id=s.id JOIN issue_workspaces iw ON iw.workspace_id=s.workspace_id WHERE iw.issue_id=?1 AND NOT ?2 AND NOT EXISTS(SELECT 1 FROM captain_turns c WHERE c.execution=e.id) UNION ALL SELECT execution FROM captain_turns WHERE issue=?1 AND ?2) r
  LEFT JOIN remediation_usage u ON u.execution=r.execution").bind(issue).bind(captain).fetch_one(pool).await?)
 }
 
@@ -91,10 +91,10 @@ pub async fn recent(pool: &SqlitePool, owner: Uuid, role: &str) -> Result<i64> {
             "SELECT coalesce(sum(u.input+u.output+coalesce(u.cache_write,0)),0) FROM sessions s JOIN execution_processes e ON e.session_id=s.id JOIN remediation_usage u ON u.execution=e.id WHERE s.workspace_id=? AND datetime(e.started_at)>=datetime('now','-1 day')"
         }
         "crew" => {
-            "SELECT coalesce(sum(u.input+u.output+coalesce(u.cache_write,0)),0) FROM remediation_runs r JOIN execution_processes e ON e.id=r.execution JOIN remediation_usage u ON u.execution=e.id WHERE r.issue=? AND datetime(e.started_at)>=datetime('now','-1 day')"
+            "SELECT coalesce(sum(u.input+u.output+coalesce(u.cache_write,0)),0) FROM issue_workspaces iw JOIN sessions s ON s.workspace_id=iw.workspace_id JOIN execution_processes e ON s.id=e.session_id JOIN remediation_usage u ON u.execution=e.id WHERE iw.issue_id=? AND NOT EXISTS(SELECT 1 FROM captain_turns c WHERE c.execution=e.id) AND datetime(e.started_at)>=datetime('now','-1 day')"
         }
         "card" => {
-            "SELECT coalesce(sum(u.input+u.output+coalesce(u.cache_write,0)),0) FROM (SELECT execution FROM remediation_runs WHERE issue=?1 UNION SELECT execution FROM captain_turns WHERE issue=?1) r JOIN execution_processes e ON e.id=r.execution JOIN remediation_usage u ON u.execution=e.id WHERE datetime(e.started_at)>=datetime('now','-1 day')"
+            "SELECT coalesce(sum(u.input+u.output+coalesce(u.cache_write,0)),0) FROM (SELECT e.id AS execution FROM execution_processes e JOIN sessions s ON e.session_id=s.id JOIN issue_workspaces iw ON iw.workspace_id=s.workspace_id WHERE iw.issue_id=?1 UNION SELECT execution FROM captain_turns WHERE issue=?1) r JOIN execution_processes e ON e.id=r.execution JOIN remediation_usage u ON u.execution=e.id WHERE datetime(e.started_at)>=datetime('now','-1 day')"
         }
         _ => anyhow::bail!("Unknown meter"),
     };
@@ -149,6 +149,13 @@ mod tests {
         assert_eq!(recent(&pool, id, "card").await.unwrap(), 18);
         assert_eq!(recent(&pool, id, "crew").await.unwrap(), 0);
         assert_eq!(recent(&pool, id, "captain").await.unwrap(), 18);
+        // Ordinary Crew runs are metered even without a remediation reservation.
+        sqlx::query("DELETE FROM captain_turns")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(recent(&pool, id, "crew").await.unwrap(), 18);
+        assert_eq!(recent(&pool, id, "card").await.unwrap(), 18);
         let cfg = Settings {
             card_tokens: 18,
             ..Default::default()

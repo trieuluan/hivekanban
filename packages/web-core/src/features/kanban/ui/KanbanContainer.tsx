@@ -515,20 +515,16 @@ export function KanbanContainer() {
     const ids = new Set(pendingRequests);
     for (const [id, run] of Object.entries(planRuns ?? {})) {
       if (
-        (run.continuation &&
-          [
-            'watcher_off',
-            'budget',
-            'overdue',
-            'stalled',
-            'schema_only',
-            'stopped',
-            'awaiting_plan',
-            'turn_failed',
-          ].includes(run.continuation)) ||
-        ['awaiting_scope', 'running', 'failed', 'interrupted'].includes(
-          run.phase
-        )
+        run.continuation &&
+        [
+          'watcher_off',
+          'budget',
+          'overdue',
+          'stalled',
+          'stopped',
+          'awaiting_plan',
+          'turn_failed',
+        ].includes(run.continuation)
       )
         ids.add(id);
     }
@@ -2586,11 +2582,6 @@ export function KanbanContainer() {
                                   )}
                                 </div>
                               )}
-                              {planRuns?.[issue.id]?.eligible && (
-                                <div className="px-2 pt-1 text-xs font-medium text-normal">
-                                  {t('planRun.' + planRuns[issue.id].phase)}
-                                </div>
-                              )}
                               <KanbanCardContent
                                 displayId={issue.simple_id}
                                 title={displayTitle}
@@ -3036,14 +3027,6 @@ export function KanbanContainer() {
                                                 planRuns[child.id].continuation
                                             )}
                                           </div>
-                                        )}
-                                        {planRuns?.[child.id]?.eligible && (
-                                          <span className="text-xs">
-                                            {t(
-                                              'planRun.' +
-                                                planRuns[child.id].phase
-                                            )}
-                                          </span>
                                         )}
                                         {childPrimaryWs?.isRunning && (
                                           <div className="flex items-center justify-between gap-2 text-[10px] text-sky-300">

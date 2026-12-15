@@ -498,7 +498,7 @@ pub fn captain_mcp_args(url: &str) -> Vec<String> {
 
 /// Whether this Codex run is acting as the HiveKanban captain.
 fn is_captain_env(env: &ExecutionEnv) -> bool {
-    env.is_captain
+    env.captain_read_only
         || env.vars.contains_key(CAPTAIN_INSTRUCTIONS_ENV)
         || env.vars.contains_key(CAPTAIN_MCP_URL_ENV)
 }
@@ -750,7 +750,7 @@ impl Codex {
         for server in &env.mcp_servers {
             prefs.disabled_mcp.remove(&server.name);
         }
-        if env.scoped_crew {
+        if env.planning_crew {
             return vec![
                 ("mcp_servers".into(), serde_json::json!({})),
                 ("plugins".into(), serde_json::json!({})),
@@ -816,13 +816,9 @@ impl Codex {
                 .get_or_insert_with(HashMap::new)
                 .insert(key, value);
         }
-        if env.scoped_crew {
+        if env.planning_crew {
             use serde_json::json;
-            params.sandbox = Some(if env.planning_crew {
-                V2SandboxMode::ReadOnly
-            } else {
-                V2SandboxMode::WorkspaceWrite
-            });
+            params.sandbox = Some(V2SandboxMode::ReadOnly);
             params.approval_policy = Some(V2AskForApproval::Never);
             let cfg = params.config.get_or_insert_with(HashMap::new);
             cfg.insert(
@@ -830,10 +826,8 @@ impl Codex {
                 json!({"network_access":false,"writable_roots":[]}),
             );
             cfg.insert("web_search".into(), json!("disabled"));
-            if env.planning_crew {
-                cfg.insert("include_apply_patch_tool".into(), Value::Bool(false));
-            }
-        } else if is_captain_env(env) {
+            cfg.insert("include_apply_patch_tool".into(), Value::Bool(false));
+        } else if env.captain_read_only {
             params.sandbox = Some(V2SandboxMode::ReadOnly);
             params.approval_policy = Some(V2AskForApproval::Never);
             let cfg = params.config.get_or_insert_with(HashMap::new);
@@ -1039,7 +1033,7 @@ impl Codex {
             (&self.sandbox, &self.ask_for_approval),
             (Some(SandboxMode::DangerFullAccess), None)
         );
-        let captain_mode = is_captain_env(env);
+        let captain_mode = env.captain_read_only;
         let plan_mode = self.plan;
         let reasoning_effort = self
             .model_reasoning_effort
@@ -1284,7 +1278,7 @@ mod tests {
     }
 
     #[test]
-    fn captain_env_forces_read_only_sandbox_and_disables_apply_patch() {
+    fn captain_preserves_profile_except_during_explicit_planning() {
         let codex = super::Codex {
             append_prompt: Default::default(),
             sandbox: Some(super::SandboxMode::DangerFullAccess),
@@ -1306,16 +1300,18 @@ mod tests {
         };
         let mut env =
             crate::env::ExecutionEnv::new(crate::env::RepoContext::default(), false, String::new());
-        env.scoped_crew = true;
-        let limited =
-            codex.build_captain_aware_thread_start_params(std::path::Path::new("."), &env);
-        assert_eq!(limited.sandbox, Some(super::V2SandboxMode::WorkspaceWrite));
         env.planning_crew = true;
         let plan = codex.build_captain_aware_thread_start_params(std::path::Path::new("."), &env);
         assert_eq!(plan.sandbox, Some(super::V2SandboxMode::ReadOnly));
-        env.scoped_crew = false;
+
         env.planning_crew = false;
-        env.is_captain = true;
+        env.insert(super::CAPTAIN_INSTRUCTIONS_ENV, "Review the project");
+        let normal = codex.build_thread_start_params(std::path::Path::new("."));
+        let captain =
+            codex.build_captain_aware_thread_start_params(std::path::Path::new("."), &env);
+        assert_eq!(normal.sandbox, captain.sandbox);
+        assert_eq!(normal.approval_policy, captain.approval_policy);
+        env.captain_read_only = true;
         assert!(super::is_captain_env(&env));
 
         let params = codex.build_captain_aware_thread_start_params(std::path::Path::new("."), &env);

@@ -6,27 +6,10 @@
     "reviewing": "Captain is reviewing the result",
     "recheck": "Captain will reassess the handoff",
     "overdue": "Captain review is overdue by five minutes",
-    "schema_only": "Disposable database verified and removed. Parent access covers schema reads only.",
     "awaiting_plan": "Waiting for child plan approval",
     "stopped": "Captain turn stopped",
     "turn_failed": "Captain turn failed. Retry limit reached.",
     "stalled": "No next action after two Captain turns. Review the card."
-  },
-  "planRun": {
-    "planning": "Planning or pending review",
-    "plan_only": "Plan approved. No pinned parent verification.",
-    "awaiting_scope": "Awaiting isolated test consent",
-    "running": "Isolated test running",
-    "verified": "Local test and cleanup verified. External acceptance pending.",
-    "failed": "Test failed. Check evidence before a new attempt.",
-    "interrupted": "Test interrupted. Check resources.",
-    "unavailable": "Scope unavailable",
-    "busy": "Working…",
-    "preview": "Review one-time scope",
-    "description": "Package Git sources, create an empty PostgreSQL instance, migrate to {{migration}} and check columns and primary keys over isolated loopback. Automatically remove both temporary containers. No existing database or broker access.",
-    "run": "Confirm and run once",
-    "approve": "Approve plan and run once",
-    "cancel": "Cancel"
   },
   "artifactRail": {
     "files": "Files",

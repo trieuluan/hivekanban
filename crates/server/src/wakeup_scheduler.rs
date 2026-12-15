@@ -12,10 +12,7 @@ use db::models::{
     workspace::{Workspace, WorkspaceKind},
 };
 use deployment::Deployment;
-use executors::{
-    actions::ExecutorActionType, executors::BaseCodingAgent, model_selector::PermissionPolicy,
-    profile::ExecutorConfig,
-};
+use executors::{actions::ExecutorActionType, executors::BaseCodingAgent, profile::ExecutorConfig};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -119,9 +116,6 @@ pub(crate) async fn resolve_session_executor_config(
         );
         if is_claude && config.agent_id.is_none() {
             config.agent_id = Some(services::services::captain::AGENT_ID.to_string());
-        }
-        if !config.executor.is_headed() && config.permission_policy.is_none() {
-            config.permission_policy = Some(PermissionPolicy::Auto);
         }
     }
 

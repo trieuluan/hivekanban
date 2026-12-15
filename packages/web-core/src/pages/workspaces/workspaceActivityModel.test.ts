@@ -122,110 +122,41 @@ describe('workspace activity', () => {
     });
   });
 
-  it('auto-expands Activity only for new waiting decisions and keeps collapsed state otherwise', () => {
-    const baseFinding = {
-      code: 'exness-trailing-late-patch',
-      kind: 'DESIGN_DECISION',
-      baseline: '',
-      evidence: 'missing contract',
-      decision: '',
-      version: 1,
-      attempts: 1,
-      limit: 0,
-      waiting: true,
-      grant_once: false,
-      paused: false,
-    };
-    const waitingState: RemediationStatus = {
-      items: [baseFinding],
-      runs: 1,
-      input: null,
-      output: null,
-      cost: null,
-      measured: 0,
-      history: [],
-    };
-    const key1 = remediationWaitingKey(waitingState);
-    expect(key1).toBe('exness-trailing-late-patch:1');
-    const first = shouldAutoExpandActivity('', key1);
-    expect(first).toEqual({ expand: true, nextSeen: key1 });
-
-    // Polling with the same waiting key after manual collapse must NOT re-expand
-    expect(shouldAutoExpandActivity(first.nextSeen, key1)).toEqual({
-      expand: false,
-      nextSeen: key1,
-    });
-
-    // Granting a turn clears waiting -> must NOT force-expand
-    const grantedState: RemediationStatus = {
-      ...waitingState,
-      items: [
-        {
-          ...baseFinding,
-          waiting: false,
-          grant_once: true,
-          version: 2,
-          decision: 'resume: Fix path',
-        },
+  it('expands once for a hold including an inherited hold without findings', () => {
+    const state: RemediationStatus = { issue: 'test', items: [], held: true };
+    const key = remediationWaitingKey(state);
+    expect(shouldAutoExpandActivity('', key).expand).toBe(true);
+    expect(shouldAutoExpandActivity(key, key).expand).toBe(false);
+    expect(collapsedActivitySummary(state, [])?.label).toBe('Chờ duyệt');
+    expect(remediationWaitingKey({ ...state, held: false })).toBe('');
+  });
+  it('never treats historical results or planning alone as a running agent', () => {
+    const state: RemediationStatus = {
+      issue: 'test',
+      items: [],
+      planning: true,
+      evidence: [
+        { run: 'id', revision: 'abc', result: 'verified', recorded_at: 10 },
       ],
     };
-    const keyGranted = remediationWaitingKey(grantedState);
-    expect(keyGranted).toBe('');
-    expect(shouldAutoExpandActivity(first.nextSeen, keyGranted)).toEqual({
-      expand: false,
-      nextSeen: '',
-    });
-
-    // A new waiting version later triggers auto-expand once
-    const nextWaitingKey = remediationWaitingKey({
-      ...waitingState,
-      items: [{ ...baseFinding, version: 3 }],
-    });
-    expect(shouldAutoExpandActivity('', nextWaitingKey)).toEqual({
-      expand: true,
-      nextSeen: 'exness-trailing-late-patch:3',
-    });
-  });
-
-  it('summarizes collapsed Activity status cleanly', () => {
-    const item = {
-      code: 'c1',
-      kind: 'DESIGN_DECISION',
-      baseline: '',
-      evidence: 'e',
-      decision: '',
-      version: 1,
-      attempts: 1,
-      limit: 0,
-      waiting: false,
-      grant_once: false,
-      paused: false,
-    };
-    const wrap = (items: RemediationStatus['items']): RemediationStatus => ({
-      items,
-      runs: 1,
-      input: null,
-      output: null,
-      cost: null,
-      measured: 0,
-      history: [],
-    });
-
-    expect(
-      collapsedActivitySummary(wrap([{ ...item, waiting: true }]), [])?.label
-    ).toBe('Chờ duyệt');
-    expect(
-      collapsedActivitySummary(wrap([{ ...item, grant_once: true }]), [])?.label
-    ).toBe('Đang xử lý');
+    expect(collapsedActivitySummary(state, [])).toBeNull();
     expect(
       collapsedActivitySummary(
-        wrap([{ ...item, paused: true, decision: 'pause: Wait' }]),
+        {
+          ...state,
+          held: true,
+          items: [
+            {
+              code: 'stop',
+              kind: 'hold',
+              evidence: 'paused',
+              version: 1,
+              paused: true,
+            },
+          ],
+        },
         []
       )?.label
     ).toBe('Tạm dừng');
-    const captain = wrap([{ ...item, captain_pending: true, tier: 'captain' }]);
-    expect(remediationWaitingKey(captain)).toBe('');
-    expect(collapsedActivitySummary(captain, [])?.label).toBe('Đang xử lý');
-    expect(collapsedActivitySummary(wrap([]), [])).toBeNull();
   });
 });

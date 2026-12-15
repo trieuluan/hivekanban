@@ -17,7 +17,7 @@ pub mod project;
 pub mod project_status;
 pub mod pull_request;
 pub mod pull_requests_local;
-pub mod remediation;
+
 pub mod response;
 pub mod speckit;
 pub mod tag;

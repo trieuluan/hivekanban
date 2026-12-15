@@ -121,7 +121,7 @@ impl AcpAgentHarness {
             self.model.clone(),
             self.mode.clone(),
             approvals,
-            env.is_captain,
+            env.captain_read_only,
             cancel.clone(),
         )
         .await?;
@@ -176,7 +176,7 @@ impl AcpAgentHarness {
             self.model.clone(),
             self.mode.clone(),
             approvals,
-            env.is_captain,
+            env.captain_read_only,
             cancel.clone(),
         )
         .await?;

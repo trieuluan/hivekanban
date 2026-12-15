@@ -1439,12 +1439,12 @@ pub trait ContainerService {
         prompt: String,
     ) -> Result<ExecutionProcess, ContainerError> {
         let boundary = super::remediation::boundary(&self.db().pool, workspace.id).await?;
-        if boundary.held {
+        if boundary.held || boundary.scoped {
             return Err(ContainerError::Other(anyhow::anyhow!(
                 "Owner hold or pending plan approval"
             )));
         }
-        let restricted = boundary.scoped || boundary.planning;
+        let restricted = boundary.planning;
         // Create container
         self.create(workspace).await?;
 
@@ -1638,7 +1638,15 @@ pub trait ContainerService {
     ) -> Result<ExecutionProcess, ContainerError> {
         use super::context_handoff;
         let _lock = if *run_reason == ExecutionProcessRunReason::CodingAgent {
-            Some(context_handoff::lock(session.id)?)
+            let guard = context_handoff::lock(session.id)?;
+            if ExecutionProcess::has_running_coding_agent_for_session(&self.db().pool, session.id)
+                .await?
+            {
+                return Err(ContainerError::Other(anyhow!(
+                    "Session already has a running agent"
+                )));
+            }
+            Some(guard)
         } else {
             None
         };
@@ -1661,37 +1669,17 @@ pub trait ContainerService {
             executor_action
         };
         let id = Uuid::new_v4();
-        let bounded = if *run_reason == ExecutionProcessRunReason::CodingAgent {
-            super::remediation::prepare(
-                &self.db().pool,
-                session,
-                id,
-                launch.unwrap_or(action),
-                workspace.kind == Some(db::models::workspace::WorkspaceKind::Orchestrator),
-            )
-            .await
-            .map_err(|err| {
-                tracing::warn!(%err,"Remediation admission failed");
-                ContainerError::RemediationHold
-            })?
-        } else {
-            None
-        };
-        let result = self
-            .start_execution_with_id(
-                workspace,
-                session,
-                action,
-                run_reason,
-                id,
-                bounded.as_ref().or(launch),
-            )
-            .await;
-        if result.is_err() && bounded.is_some() {
-            if let Err(err) = super::remediation::release_unstarted(&self.db().pool, id).await {
-                tracing::warn!(%err, %id, "could not release remediation reservation");
-            }
+        if *run_reason == ExecutionProcessRunReason::CodingAgent {
+            super::remediation::check_launch(&self.db().pool, session.workspace_id)
+                .await
+                .map_err(|err| {
+                    tracing::warn!(%err,"Execution unavailable");
+                    ContainerError::RemediationHold
+                })?;
         }
+        let result = self
+            .start_execution_with_id(workspace, session, action, run_reason, id, launch)
+            .await;
         let execution = result?;
         if let Some((checkpoint, _)) = seed {
             sqlx::query("UPDATE context_checkpoints SET consumed_by=? WHERE target=? AND consumed_by IS NULL AND rowid<=(SELECT rowid FROM context_checkpoints WHERE id=?)").bind(execution.id).bind(session.id).bind(checkpoint).execute(&self.db().pool).await?;

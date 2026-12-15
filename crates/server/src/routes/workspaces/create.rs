@@ -291,8 +291,7 @@ pub async fn create_and_start_workspace(
         {
             return Err(ApiError::BadRequest("Plan awaiting Owner approval".into()));
         }
-        if issue.parent_issue_id.is_some() && (issue.extension_metadata["agent_child"]==true || sqlx::query_scalar::<_,bool>(
-            "SELECT EXISTS(SELECT 1 FROM remediation_findings WHERE issue=? AND kind!='PASS')").bind(issue.parent_issue_id).fetch_one(pool).await?) && sqlx::query_scalar::<_,bool>(
+        if issue.parent_issue_id.is_some() && issue.extension_metadata["agent_child"] == true && sqlx::query_scalar::<_,bool>(
             "SELECT EXISTS(SELECT 1 FROM issue_workspaces l JOIN workspaces w ON w.id=l.workspace_id WHERE l.issue_id=? AND w.archived=0)")
             .bind(issue.id).fetch_one(pool).await? {
             return Err(ApiError::BadRequest("Child already has a workspace. Inspect its session before continuing.".into()));
@@ -766,25 +765,19 @@ pub(crate) fn apply_card_directive_variant_fallback_with_approval(
 /// `/loop` body the caller composes (see `composeOrchestratorPrompt`) is only
 /// the short per-tick pointer.
 ///
-/// ADR-031: Codex can be the captain too. It runs headless with the captain's
-/// manual as developer instructions and the MCP endpoint wired by the
-/// container; it never asks for approval (it only calls HiveKanban's MCP tools)
-/// and the backend drives its loop (`captain_loop`).
+/// Keep the executor profile's permission policy on first launch and restart.
 fn orchestrator_executor_config(executor: BaseCodingAgent) -> ExecutorConfig {
     let is_claude = matches!(
         executor,
         BaseCodingAgent::ClaudeCode | BaseCodingAgent::ClaudeCodeHeaded
     );
-    // Headless agents never stop to ask: they run under auto-approval and
-    // backend-driven `captain_loop`.
-    let headless = !executor.is_headed();
     ExecutorConfig {
         executor,
         variant: None,
         model_id: None,
         agent_id: is_claude.then(|| services::services::captain::AGENT_ID.to_string()),
         reasoning_id: None,
-        permission_policy: headless.then_some(executors::model_selector::PermissionPolicy::Auto),
+        permission_policy: None,
     }
 }
 
@@ -1562,7 +1555,7 @@ mod captain_executor_tests {
             claude.agent_id.as_deref(),
             Some(services::services::captain::AGENT_ID)
         );
-        assert_eq!(claude.permission_policy, Some(PermissionPolicy::Auto));
+        assert_eq!(claude.permission_policy, None);
 
         let claude_headed = orchestrator_executor_config(BaseCodingAgent::ClaudeCodeHeaded);
         assert_eq!(
@@ -1584,7 +1577,7 @@ mod captain_executor_tests {
                 cfg.agent_id, None,
                 "{agent} must not receive Claude agent_id"
             );
-            assert_eq!(cfg.permission_policy, Some(PermissionPolicy::Auto));
+            assert_eq!(cfg.permission_policy, None);
         }
     }
 

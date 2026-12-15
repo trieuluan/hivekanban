@@ -118,7 +118,7 @@ impl Policy {
         let mut out = String::from(
             "\n\n## Adaptive orchestration (replaces previous adaptive instructions)\n",
         );
-        out.push_str(&self.remediation.instructions());
+
         if !self.enabled {
             out.push_str("Adaptive routing is off. Use ordinary board dispatch. Do not autonomously switch executors or pre-compact.");
             return out;

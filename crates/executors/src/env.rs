@@ -88,9 +88,9 @@ pub struct ExecutionEnv {
     pub repo_context: RepoContext,
     pub commit_reminder: bool,
     pub commit_reminder_prompt: String,
-    pub is_captain: bool,
+    /// Explicit planning mode only. The Captain role itself does not change permissions.
+    pub captain_read_only: bool,
     // Internal flags only. Never sourced from profile variables.
-    pub scoped_crew: bool,
     pub planning_crew: bool,
 }
 
@@ -102,7 +102,7 @@ impl std::fmt::Debug for ExecutionEnv {
             .field("repo_context", &self.repo_context)
             .field("commit_reminder", &self.commit_reminder)
             .field("commit_reminder_prompt", &self.commit_reminder_prompt)
-            .field("is_captain", &self.is_captain)
+            .field("captain_read_only", &self.captain_read_only)
             .finish()
     }
 }
@@ -131,8 +131,8 @@ impl ExecutionEnv {
             repo_context,
             commit_reminder,
             commit_reminder_prompt,
-            is_captain: false,
-            scoped_crew: false,
+            captain_read_only: false,
+
             planning_crew: false,
         }
     }

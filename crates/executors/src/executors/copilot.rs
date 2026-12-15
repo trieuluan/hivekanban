@@ -72,7 +72,7 @@ impl Copilot {
             builder = builder.extend_params(["--deny-tool", tool]);
         }
 
-        if env.is_captain {
+        if env.captain_read_only {
             for tool in CAPTAIN_DENIED_TOOLS {
                 builder = builder.extend_params(["--deny-tool", tool]);
             }
@@ -184,7 +184,7 @@ impl StandardCodingAgentExecutor for Copilot {
         {
             vars.remove("COPILOT_SKILLS_DIRS");
         }
-        let approvals = if self.allow_all_tools.unwrap_or(false) || env.is_captain {
+        let approvals = if self.allow_all_tools.unwrap_or(false) || env.captain_read_only {
             None
         } else {
             self.approvals.clone()
@@ -219,7 +219,7 @@ impl StandardCodingAgentExecutor for Copilot {
         {
             vars.remove("COPILOT_SKILLS_DIRS");
         }
-        let approvals = if self.allow_all_tools.unwrap_or(false) || env.is_captain {
+        let approvals = if self.allow_all_tools.unwrap_or(false) || env.captain_read_only {
             None
         } else {
             self.approvals.clone()
@@ -346,7 +346,7 @@ mod tests {
             approvals: None,
         };
         let mut env = ExecutionEnv::new(RepoContext::default(), false, String::new());
-        env.is_captain = true;
+        env.captain_read_only = true;
         env.additional_dirs
             .push(std::path::PathBuf::from("/tmp/repo"));
         let args = copilot

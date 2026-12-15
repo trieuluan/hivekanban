@@ -6,27 +6,10 @@
     "reviewing": "Captain đang xem kết quả",
     "recheck": "Captain sẽ kiểm tra lại sau lượt vừa rồi",
     "overdue": "Quá 5 phút chưa có lượt Captain xử lý",
-    "schema_only": "Đã kiểm tra DB tạm và dọn xong. Thẻ cha chỉ có quyền đọc schema.",
     "awaiting_plan": "Đang chờ duyệt kế hoạch thẻ con",
     "stopped": "Lượt Captain đã dừng",
     "turn_failed": "Lượt Captain bị lỗi. Đã hết lượt thử lại.",
     "stalled": "Sau hai lượt Captain vẫn chưa có bước tiếp theo. Cần xem lại thẻ."
-  },
-  "planRun": {
-    "planning": "Đang lập hoặc chờ duyệt kế hoạch",
-    "plan_only": "Đã duyệt kế hoạch. Chưa có thẻ cha ghim bản nghiệm thu.",
-    "awaiting_scope": "Chờ xác nhận phạm vi thử cô lập",
-    "running": "Đang thử trong môi trường cô lập",
-    "verified": "Đã kiểm tra cục bộ và dọn tài nguyên. Chưa nghiệm thu bên ngoài.",
-    "failed": "Lượt thử thất bại. Kiểm tra kết quả trước khi lập lượt mới.",
-    "interrupted": "Lượt thử gián đoạn. Cần kiểm tra tài nguyên.",
-    "unavailable": "Chưa xác minh được phạm vi",
-    "busy": "Đang xử lý…",
-    "preview": "Xem phạm vi chạy một lần",
-    "description": "Đóng gói mã từ Git, tạo PostgreSQL trống, chạy migration {{migration}} và kiểm tra cột và khóa chính qua loopback cô lập. Tự dọn cả hai container sau lượt thử. Không dùng DB hiện tại hay gọi broker.",
-    "run": "Xác nhận và chạy một lần",
-    "approve": "Duyệt kế hoạch và chạy một lần",
-    "cancel": "Hủy"
   },
   "artifactRail": {
     "files": "Files",

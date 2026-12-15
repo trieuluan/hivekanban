@@ -229,13 +229,7 @@ pub fn escalation(
     if !policy["enabled"].as_bool()? || !rules["escalate"].as_bool()? {
         return None;
     }
-    let items = status["remediation"]["items"].as_array();
-    let first = items.and_then(|rows| rows.first());
-    if items.is_some_and(|rows| {
-        rows.iter()
-            .any(|i| i["waiting"] == true || i["paused"] == true || i["phase"].is_string())
-    }) || first.is_some_and(|f| f["grant_once"] == true)
-    {
+    if status["remediation"]["held"] == true || status["remediation"]["planning"] == true {
         return None;
     }
     let fast = last.executor == Agent::ClaudeCode && last.variant.as_deref() == Some("FAST");
@@ -243,14 +237,7 @@ pub fn escalation(
     if !fast && !design {
         return None;
     }
-    let exhausted = first.is_some_and(|f| {
-        f["kind"] == "FIXABLE_BUG"
-            && f["attempts"]
-                .as_u64()
-                .zip(rules["followups"].as_u64())
-                .is_some_and(|(n, limit)| n >= limit)
-    });
-    if !(exhausted || fast && failed) {
+    if !failed {
         return None;
     }
     let can_switch = status["phase_targets"].is_object()
@@ -384,18 +371,17 @@ mod tests {
     }
     #[test]
     fn escalation_obeys_owner_hold_and_switch_budget() {
-        let mut s = json!({"captain_policy":Policy::default(),"targets":["CODEX"],"phase_targets":{},"remediation":{"items":[{"kind":"FIXABLE_BUG","attempts":1,"waiting":false}]}});
+        let mut s = json!({"captain_policy":Policy::default(),"targets":["CODEX"],"phase_targets":{},"remediation":{"held":false}});
         let fast =
             executors::profile::ExecutorProfileId::with_variant(Agent::ClaudeCode, "FAST".into());
         let suggest =
-            |s: &serde_json::Value| escalation(s, &fast, false, Agent::Codex, &available());
+            |s: &serde_json::Value| escalation(s, &fast, true, Agent::Codex, &available());
         assert_eq!(suggest(&s).unwrap()["technical"]["executor"], "CODEX");
         s["phase_targets"] = serde_json::Value::Null;
         assert!(suggest(&s).unwrap()["technical"].is_null());
-        s["remediation"]["items"][0]["paused"] = json!(true);
+        s["remediation"]["held"] = json!(true);
         assert!(suggest(&s).is_none());
-        s["remediation"]["items"][0]["paused"] = json!(false);
-        s["remediation"]["items"][0]["waiting"] = json!(true);
+        s["remediation"] = json!({"planning":true});
         assert!(suggest(&s).is_none());
     }
 }

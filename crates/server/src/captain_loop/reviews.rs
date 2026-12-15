@@ -12,7 +12,7 @@ pub(super) struct Review {
     project_id: Uuid,
     card: String,
     evidence: Option<String>,
-    goal: Option<String>,
+
     turn_status: Option<String>,
 }
 
@@ -30,7 +30,7 @@ pub(super) fn append(message: &mut String, items: &[Review]) {
     if items.is_empty() {
         return;
     }
-    message.push_str("\n[Review due] Review changed evidence and current permissions. Check direct children, existing workspaces, plans, approvals and pending wakeups. Choose a useful in-scope action, including separate prerequisite planning if missing. A held parent execution stays held. Respect pauses. Cancellation, a completed plan or process exit never proves acceptance. Verify matching revisions, required checks and integration. Continue until Crew has a scheduled or running action, a verified result ready for review, or a concrete blocker. Reuse verified local evidence after checking its revision. The local target is discovered automatically and its disposable database is gone. Never request manual registration. Local results do not prove a broker operation or authorize any external action. Never wait for that database to reappear. Finish independent work in scope. If blocked, state the exact missing effect or dependency and what event resumes work, in the Owner’s language. Do not replay effects or duplicate requests.\n");
+    message.push_str("\n[Review due] Inspect changed evidence and direct children. Continue useful work or delegate prerequisites. Respect Owner pauses. Never replay uncertain effects. A plan or process exit alone does not prove acceptance. If blocked, report the missing dependency and resume condition in the Owner’s language.\n");
     for r in items {
         let key = match r.reason.as_str() {
             "crew" | "obstacle" => "session_id",
@@ -38,10 +38,11 @@ pub(super) fn append(message: &mut String, items: &[Review]) {
             _ => "dependency_issue_id",
         };
         message.push_str(&format!(
-            "\ncard={} issue={} {key}={} local_result={} current_goal={} previous_turn={} final_reminder={}",
-            r.card,r.issue,r.source,
+            "\ncard={} issue={} {key}={} historical_result={} previous_turn={} final_reminder={}",
+            r.card,
+            r.issue,
+            r.source,
             r.evidence.as_deref().unwrap_or("none"),
-            r.goal.as_deref().unwrap_or("none"),
             r.turn_status.as_deref().unwrap_or("none"),
             r.notices == 1
         ));
@@ -187,8 +188,20 @@ mod tests {
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].reason, "child");
         claim(&pool, &mut plan).await.unwrap();
+        // Captain reviews run in a separate workspace, never the Crew session.
+        let captain = Uuid::new_v4();
+        sqlx::query("INSERT INTO workspaces(id,branch) VALUES(?,'captain')")
+            .bind(captain)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO sessions(id,workspace_id) VALUES(?1,?1)")
+            .bind(captain)
+            .execute(&pool)
+            .await
+            .unwrap();
         let turn = Uuid::new_v4();
-        sqlx::query("INSERT INTO execution_processes(id,session_id,status,run_reason) VALUES(?1,?2,'running','codingagent')").bind(turn).bind(p).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO execution_processes(id,session_id,status,run_reason) VALUES(?1,?2,'running','codingagent')").bind(turn).bind(captain).execute(&pool).await.unwrap();
         delivered(&pool, &plan, turn).await.unwrap();
         sqlx::query("UPDATE captain_reviews SET due=0")
             .execute(&pool)
@@ -284,8 +297,8 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "Read-only board snapshot for the pinned parent and Crew"]
-    async fn live_continuation() {
+    #[ignore = "requires HD_BOARD_READONLY and HD_PARENT_CARD / HD_CHILD_CARD"]
+    async fn archived_evidence_survives_upgrade() {
         use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
         let source = SqlitePoolOptions::new()
             .max_connections(1)
@@ -310,68 +323,23 @@ mod tests {
             .await
             .unwrap();
         sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
-        let (project,parent,child):(Uuid,Uuid,Uuid)=sqlx::query_as("SELECT p.project_id,p.id,c.id FROM issues p JOIN issues c ON c.parent_issue_id=p.id WHERE p.simple_id='BOTT-132' AND c.simple_id='BOTT-133'").fetch_one(&pool).await.unwrap();
-        // Rehearse delivery even when the live watcher already consumed this event.
-        sqlx::query("UPDATE captain_reviews SET notices=0,due=0,review_execution=NULL WHERE issue=? AND source=?")
-            .bind(parent).bind(child).execute(&pool).await.unwrap();
-        let mut items = due(&pool, project).await.unwrap();
-        items.retain(|r| r.issue == parent && r.source == child);
-        assert_eq!(items.len(), 1);
-        let mut prompt = String::new();
-        append(&mut prompt, &items);
-        assert!(prompt.contains("local_result=verified current_goal=schema"));
-        let turn:Uuid=sqlx::query_scalar("SELECT e.id FROM execution_processes e JOIN sessions s ON s.id=e.session_id JOIN workspaces w ON w.id=s.workspace_id WHERE w.captain_project_id=? AND e.status='completed' ORDER BY e.rowid DESC LIMIT 1").bind(project).fetch_one(&pool).await.unwrap();
-        claim(&pool, &mut items).await.unwrap();
-        delivered(&pool, &items, turn).await.unwrap();
-        sqlx::query("UPDATE captain_reviews SET due=0 WHERE issue=?")
-            .bind(parent)
-            .execute(&pool)
-            .await
-            .unwrap();
+
+        let (project,parent,child,terminal):(Uuid,Uuid,Uuid,bool)=sqlx::query_as("SELECT p.project_id,p.id,c.id,ps.is_terminal AND cs.is_terminal FROM issues p JOIN issues c ON c.parent_issue_id=p.id AND p.project_id=c.project_id JOIN project_statuses ps ON p.status_id=ps.id JOIN project_statuses cs ON c.status_id=cs.id WHERE p.simple_id=? AND c.simple_id=?")
+        .bind(std::env::var("HD_PARENT_CARD").unwrap()).bind(std::env::var("HD_CHILD_CARD").unwrap()).fetch_one(&pool).await.unwrap();
+        assert!(terminal);
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM execution_evidence WHERE project=? AND issue=? AND child=? AND result='verified'").bind(project).bind(parent).bind(child).fetch_one(&pool).await.unwrap();
+        assert!(count > 0);
         assert!(
-            !due(&pool, project)
+            due(&pool, project)
                 .await
                 .unwrap()
                 .iter()
-                .any(|r| r.issue == parent)
+                .all(|r| ![parent, child].contains(&r.issue))
         );
-        let state: String = sqlx::query_scalar(
-            "SELECT progress FROM captain_review_state WHERE issue=? AND source=?",
-        )
-        .bind(parent)
-        .bind(child)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(state, "schema_only");
-        assert_eq!(
-            sqlx::query_scalar::<_, String>("SELECT goal FROM active_task_goals WHERE issue=?")
-                .bind(parent)
-                .fetch_one(&pool)
-                .await
-                .unwrap(),
-            "schema"
-        );
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM plan_runs WHERE issue=?")
-                .bind(child)
-                .fetch_one(&pool)
-                .await
-                .unwrap(),
-            1
-        );
-        sqlx::query("UPDATE issues SET status_id=(SELECT id FROM project_statuses WHERE project_id=? AND name='Done') WHERE id=?")
-            .bind(project).bind(child).execute(&pool).await.unwrap();
-        sqlx::query("UPDATE captain_reviews SET due=0 WHERE issue=?")
-            .bind(parent)
-            .execute(&pool)
+        let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+            .fetch_one(&pool)
             .await
             .unwrap();
-        let after = due(&pool, project).await.unwrap();
-        assert!(after.iter().any(|r| r.issue == parent
-            && r.source == child
-            && r.reason == "dependency"
-            && r.evidence.as_deref() == Some("verified")));
-        pool.close().await;
+        assert_eq!(integrity, "ok");
     }
 }

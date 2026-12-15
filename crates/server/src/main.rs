@@ -141,9 +141,6 @@ async fn main() -> Result<(), HiveKanbanError> {
         }
     }
 
-    tokio::spawn(services::services::remediation::plan_run::recover(
-        deployment.db().pool.clone(),
-    ));
     // Preload global executor options cache for all executors with DEFAULT presets
     tokio::spawn(async move {
         executors::executors::utils::preload_global_executor_options_cache().await;

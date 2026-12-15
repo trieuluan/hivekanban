@@ -206,7 +206,7 @@ impl Opencode {
         let model_variant = self.variant.clone();
         let agent = self.agent.clone();
         let auto_approve = self.auto_approve;
-        let captain_read_only = env.is_captain;
+        let captain_read_only = env.captain_read_only;
         let resume_session_id = resume_session.map(|s| s.to_string());
         let models_cache_key = self.compute_models_cache_key();
         let cancel_for_task = cancel.clone();
@@ -821,7 +821,7 @@ fn default_to_true() -> bool {
 fn setup_permissions_env(auto_approve: bool, env: &ExecutionEnv) -> ExecutionEnv {
     let mut env = env.clone();
 
-    if env.is_captain {
+    if env.captain_read_only {
         env.insert("OPENCODE_PERMISSION", CAPTAIN_OPENCODE_PERMISSION);
         return env;
     }
@@ -1078,7 +1078,7 @@ mod tests {
             false,
             String::new(),
         );
-        env.is_captain = is_captain;
+        env.captain_read_only = is_captain;
         env
     }
 

@@ -11,7 +11,6 @@
 //! There is at most one loop per captain workspace (the global captain and
 //! one per project, ADR-032). Project watchers restore only explicit, still-scoped intent.
 
-mod grants;
 mod reviews;
 use std::{
     collections::HashMap,
@@ -346,17 +345,10 @@ async fn step(
         .bind(workspace.id).bind(project).bind(loop_id).fetch_one(pool).await? {
         return Ok(Step::Stop("project loop replaced"));
     }
-    if let Err(err) = services::services::remediation::discovery::refresh(pool, project_id).await {
-        tracing::warn!(%err,"Runtime discovery skipped");
-    }
-    let grants = grants::pending(pool, project_id).await?;
-    if grants::inspect_due(pool, &grants).await {
+    if since < chrono::Duration::from_std(DEBOUNCE)? {
         return Ok(Step::Wait);
     }
-    if grants.is_empty() && since < chrono::Duration::from_std(DEBOUNCE)? {
-        return Ok(Step::Wait);
-    }
-    // Do not spend a turn on an unchanged board. Scheduled reviews arrive via grants.
+    // Do not spend a turn on an unchanged board. Scheduled reviews arrive via durable receipts.
     // Owner messages don't wait for ticks; they run at once.
     let board = watch_state(deployment, project_id).await?;
     let changed = last_board.as_ref().map(|b| b.signature) != Some(board.signature);
@@ -364,7 +356,7 @@ async fn step(
         Some(project) => reviews::due(pool, project).await?,
         None => vec![],
     };
-    if !changed && grants.is_empty() && reviews.is_empty() {
+    if !changed && reviews.is_empty() {
         return Ok(Step::Wait);
     }
     let budget = services::services::captain_policy::Policy::current()
@@ -390,7 +382,7 @@ async fn step(
         return Ok(Step::Stop("captain session missing"));
     };
     reviews::claim(pool, &mut reviews).await?;
-    if !changed && grants.is_empty() && reviews.is_empty() {
+    if !changed && reviews.is_empty() {
         return Ok(Step::Wait);
     }
     if !ACTIVE.lock().ok().is_some_and(|g| {
@@ -405,8 +397,7 @@ async fn step(
     if let Some(previous) = last_board.as_ref() {
         targets.extend(board.delta(previous));
     }
-    targets.extend(grants.iter().map(|g| g.issue));
-    let mut message = grants::prompt(tick_prompt, &grants);
+    let mut message = tick_prompt.to_owned();
     targets.extend(reviews.iter().map(|r| r.issue));
     reviews::append(&mut message, &reviews);
     if !targets.is_empty() && targets.len() <= 8 {
@@ -448,7 +439,6 @@ async fn step(
         *failures = 0;
     }
     *last_board = Some(board);
-    grants::record_notice(pool, &grants, Some(turn.execution_process.id)).await?;
     reviews::delivered(pool, &reviews, turn.execution_process.id).await?;
     Ok(Step::Ticked)
 }

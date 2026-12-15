@@ -71,12 +71,9 @@ export function ActivityEntriesBridge() {
 export function remediationWaitingKey(
   remediation?: RemediationStatus | null
 ): string {
-  return (
-    remediation?.items
-      .filter((f) => !f.phase && !ownerPaused(f) && f.waiting)
-      .map((f) => `${f.code}:${f.version}`)
-      .join('|') ?? ''
-  );
+  return remediation?.held && !remediation.items.some(ownerPaused)
+    ? remediation.issue
+    : '';
 }
 
 export function shouldAutoExpandActivity(
@@ -109,12 +106,7 @@ export function collapsedActivitySummary(
   if (rows.some((r) => r.state === 'failed')) {
     return { label: 'Lỗi', dotClass: 'bg-error', textClass: 'text-error' };
   }
-  if (
-    remediation?.items.some((f) =>
-      Boolean(f.phase || f.captain_pending || f.grant_once)
-    ) ||
-    rows.some((r) => r.state === 'running')
-  ) {
+  if (rows.some((r) => r.state === 'running')) {
     return {
       label: 'Đang xử lý',
       dotClass: 'bg-success',

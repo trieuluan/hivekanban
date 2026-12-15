@@ -193,7 +193,10 @@ impl ClaudeCode {
                 "--disallowedTools=AskUserQuestion,{HEADLESS_DISALLOWED}"
             )]);
         }
-        if self.dangerously_skip_permissions.unwrap_or(false) {
+        if self.dangerously_skip_permissions.unwrap_or(false)
+            && !self.plan.unwrap_or(false)
+            && !self.approvals.unwrap_or(false)
+        {
             builder = builder.extend_params(["--dangerously-skip-permissions"]);
         }
         if let Some(model) = &self.model {
@@ -268,7 +271,10 @@ impl ClaudeCode {
         let mut builder =
             CommandBuilder::new(base_command(self.claude_code_router.unwrap_or(false)));
 
-        if self.dangerously_skip_permissions.unwrap_or(false) {
+        if self.dangerously_skip_permissions.unwrap_or(false)
+            && !self.plan.unwrap_or(false)
+            && !self.approvals.unwrap_or(false)
+        {
             builder = builder.extend_params(["--dangerously-skip-permissions"]);
         } else {
             builder =
@@ -719,7 +725,9 @@ impl StandardCodingAgentExecutor for ClaudeCode {
 
         let permission_policy = if self.plan.unwrap_or(false) {
             PermissionPolicy::Plan
-        } else if self.dangerously_skip_permissions.unwrap_or(false) {
+        } else if self.dangerously_skip_permissions.unwrap_or(false)
+            && !self.approvals.unwrap_or(false)
+        {
             PermissionPolicy::Auto
         } else if self.approvals.unwrap_or(false) {
             PermissionPolicy::Supervised
@@ -880,7 +888,7 @@ pub const CAPTAIN_MCP_CONFIG_ENV: &str = "HIVEKANBAN_CLAUDE_CAPTAIN_MCP_CONFIG";
 /// Tools a captain may use without asking: HiveKanban's MCP tools,
 /// read-only codebase tools, web search/fetch tools, and lightweight
 /// planning/skill helpers. Mutating file tools and shell execution remain
-/// hard-blocked via [`CAPTAIN_DISALLOWED_TOOLS`].
+/// disabled in explicit Captain planning mode only.
 pub const CAPTAIN_ALLOWED_TOOLS: &str =
     "mcp__hivekanban,Read,Glob,Grep,NotebookRead,WebFetch,WebSearch,TodoWrite,Skill,ToolSearch";
 pub const CAPTAIN_DISALLOWED_TOOLS: &str = "Bash,Edit,Write,MultiEdit,NotebookEdit";
@@ -895,7 +903,7 @@ fn captain_args(env: &ExecutionEnv) -> Vec<String> {
         args.push("--agents".to_string());
         args.push(agents.clone());
     }
-    if env.vars.contains_key(CAPTAIN_MCP_CONFIG_ENV) || env.is_captain {
+    if env.vars.contains_key(CAPTAIN_MCP_CONFIG_ENV) || env.captain_read_only {
         let mut allowed = vec![CAPTAIN_ALLOWED_TOOLS.to_string()];
         for server in &env.mcp_servers {
             let prefix = format!("mcp__{}", server.name);
@@ -904,7 +912,9 @@ fn captain_args(env: &ExecutionEnv) -> Vec<String> {
             }
         }
         args.push(format!("--allowedTools={}", allowed.join(",")));
-        args.push(format!("--disallowedTools={CAPTAIN_DISALLOWED_TOOLS}"));
+        if env.captain_read_only {
+            args.push(format!("--disallowedTools={CAPTAIN_DISALLOWED_TOOLS}"));
+        }
     }
     args
 }
@@ -1057,16 +1067,14 @@ impl ClaudeCode {
     ) -> Result<SpawnedChild, ExecutorError> {
         let (program_path, mut args) = command_parts.into_resolved().await?;
         let captain = captain_args(env);
-        if !captain.is_empty() {
-            // The captain only needs HiveKanban's tools; a profile-level
-            // skip-permissions would override that allowlist.
+        if env.captain_read_only || self.plan.unwrap_or(false) || self.approvals.unwrap_or(false) {
             args.retain(|a| a != "--dangerously-skip-permissions");
         }
         args.extend(captain);
         // The owner's per-CLI choices for headless runs (skills, MCP, hooks,
         // budget); see ADR-038.
         let mut prefs = crate::extensions::ExtensionPrefs::load().for_cli("CLAUDE_CODE");
-        if env.scoped_crew {
+        if env.planning_crew {
             // Per-server filtering otherwise reconstructs user and project MCP configs.
             prefs.disabled_mcp.clear();
             prefs.disable_hooks = true;
@@ -1104,14 +1112,13 @@ impl ClaudeCode {
                 args.push(format!("--add-dir={}", dir.display()));
             }
         }
-        if env.scoped_crew {
+        if env.planning_crew {
             args.retain(|arg| {
                 !arg.starts_with("--permission-mode=")
                     && !arg.starts_with("--mcp-config=")
                     && arg != "--dangerously-skip-permissions"
             });
-            let mode = if env.planning_crew { "plan" } else { "default" };
-            args.push(format!("--permission-mode={mode}"));
+            args.push("--permission-mode=plan".into());
             args.push("--strict-mcp-config".into());
             args.push("--disallowedTools=Bash,Agent,Task,WebFetch,WebSearch,NotebookEdit".into());
         }
@@ -5899,7 +5906,6 @@ mod captain_args_tests {
                 "--agents".to_string(),
                 "{\"a\":1}".to_string(),
                 format!("--allowedTools={CAPTAIN_ALLOWED_TOOLS}"),
-                format!("--disallowedTools={CAPTAIN_DISALLOWED_TOOLS}"),
             ]
         );
     }
@@ -5926,15 +5932,14 @@ mod captain_args_tests {
                 "--agents".to_string(),
                 "{\"a\":1}".to_string(),
                 format!("--allowedTools={CAPTAIN_ALLOWED_TOOLS},mcp__codemap"),
-                format!("--disallowedTools={CAPTAIN_DISALLOWED_TOOLS}"),
             ]
         );
     }
 
     #[test]
-    fn is_captain_flag_applies_allowlist_and_disallowlist_without_mcp_env() {
+    fn captain_planning_restricts_mutations_without_mcp_env() {
         let mut env = ExecutionEnv::new(RepoContext::default(), false, String::new());
-        env.is_captain = true;
+        env.captain_read_only = true;
         let args = captain_args(&env);
         assert!(
             args.iter()

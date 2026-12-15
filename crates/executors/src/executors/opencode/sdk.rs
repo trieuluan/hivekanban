@@ -1549,7 +1549,7 @@ async fn process_event_stream(
                     && is_captain_blocked_opencode_permission(&permission)
                 {
                     blocked_reason = Some(
-                        "Captain mode is read-only: file edits and shell commands are disabled. Dispatch a card to a Crew workspace instead."
+                        "Plan mode is read-only: file edits and shell commands are disabled. Finish planning before implementation."
                             .to_string(),
                     );
                 }

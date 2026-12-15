@@ -1,21 +1,17 @@
 import { useQuery } from '@tanstack/react-query';
-import type { Finding } from '@/shared/lib/captainDecision';
 
 export const inboxKey = (id: string) => ['captain-decisions', id] as const;
 export type RequestRow = {
   id: string;
   issue: string;
   simple_id: string;
-  finding: Finding;
-  captain_loop: boolean;
+  finding: {
+    waiting?: boolean;
+    reason?: string;
+  };
 };
 
-// Visibility is conservative. Only the original action checks may enable a decision.
-export const needsAttention = (f: Finding) =>
-  f.waiting ||
-  f.authority === 'owner' ||
-  !!f.inspection_plan ||
-  f.coordination === 'awaiting_owner';
+export const needsAttention = (f: RequestRow['finding']) => f.waiting === true;
 
 export function useCaptainInbox(id: string) {
   return useQuery({

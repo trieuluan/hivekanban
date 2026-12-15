@@ -33,9 +33,8 @@ describe('Owner requests for child visibility', () => {
   it('deduplicates decisions and ignores passive findings and resolved or unrelated confirmations', () => {
     const decisions = [
       { issue: 'a', finding: { waiting: true } },
-      { issue: 'b', finding: { authority: 'owner' } },
-      { issue: 'c', finding: { inspection_plan: {} } },
-      { issue: 'd', finding: { coordination: 'awaiting_owner' } },
+      { issue: 'b', finding: { waiting: true, reason: 'owner_pause' } },
+      { issue: 'c', finding: { waiting: true, reason: 'legacy_assignment' } },
       { issue: 'passive', finding: { waiting: false } },
     ] as Args[3];
     const git = [
@@ -58,7 +57,7 @@ describe('Owner requests for child visibility', () => {
       },
     ] as Args[4];
     expect(collectOwnerRequests('p', [], [], decisions, git)).toEqual(
-      new Set(['a', 'b', 'c', 'd', 'e'])
+      new Set(['a', 'b', 'c', 'e'])
     );
     expect(collectOwnerRequests('p', [], []).size).toBe(0);
   });

@@ -11,46 +11,17 @@ export type Checkpoint = {
   created_at: string;
   executor: string;
 };
-type UsageMeter = {
-  input: number | null;
-  output: number | null;
-  cache_read: number | null;
-  cache_write: number | null;
-  cost: number | null;
-  measured: number;
-  executions?: number;
-};
 export type RemediationStatus = {
-  dependencies?: {
-    children: Array<{
-      card: string;
-      status: string;
-      terminal: boolean;
-      plan_status?: string | null;
-    }>;
-  };
-  crew_usage?: UsageMeter;
-  captain_usage?: UsageMeter;
-  budget?: Partial<
-    Record<'crew' | 'captain' | 'card', [number | null, number]>
-  >;
-  simple_id?: string | null;
-  captain_loop?: boolean;
+  held?: boolean;
+  planning?: boolean;
+  evidence?: Array<{
+    run: string;
+    revision: string;
+    result: string;
+    recorded_at: number;
+  }>;
+  issue: string;
   items: Finding[];
-  runs: number;
-  input: number | null;
-  output: number | null;
-  cost: number | null;
-  measured: number;
-  history: [
-    string,
-    string,
-    string,
-    boolean,
-    (string | null)?,
-    string?,
-    (string | null)?,
-  ][];
 };
 export type ContextState = {
   remediation?: RemediationStatus | null;

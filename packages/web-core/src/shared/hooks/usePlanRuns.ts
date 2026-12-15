@@ -10,21 +10,9 @@ export interface PlanRun {
     | 'reviewing'
     | 'overdue'
     | 'stalled'
-    | 'schema_only'
     | 'stopped'
     | 'awaiting_plan'
     | 'turn_failed';
-  phase:
-    | 'review_only'
-    | 'planning'
-    | 'plan_only'
-    | 'awaiting_scope'
-    | 'running'
-    | 'verified'
-    | 'failed'
-    | 'interrupted';
-  eligible: boolean;
-  revision: string | null;
 }
 export const planRunsKey = (project: string) => ['plan-runs', project] as const;
 export function usePlanRuns(project: string, enabled: boolean) {

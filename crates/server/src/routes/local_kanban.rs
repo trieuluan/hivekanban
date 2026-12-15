@@ -160,16 +160,16 @@ async fn plan_runs(
     State(deployment): State<DeploymentImpl>,
     Query(q): Query<ProjectScope>,
 ) -> Result<ResponseJson<Value>, ApiError> {
-    let mut value = services::services::remediation::plan_run::project_facts(
-        &deployment.db().pool,
-        q.project_id,
-    )
-    .await
-    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let mut value = serde_json::json!({});
+    let held:Vec<Uuid>=sqlx::query_scalar("SELECT DISTINCT h.issue FROM execution_holds h JOIN issues i ON i.id=h.issue WHERE i.project_id=?")
+        .bind(q.project_id).fetch_all(&deployment.db().pool).await?;
+    for id in held {
+        value[id.to_string()] = serde_json::json!({"continuation":"stopped"});
+    }
     // Show the most urgent outstanding handoff even on parents without a plan.
     let rows:Vec<(Uuid,String)>=sqlx::query_as("SELECT issue,progress FROM captain_review_state
         WHERE project_id=? AND (notices<2 OR review_execution IS NOT NULL)
-        ORDER BY CASE progress WHEN 'schema_only' THEN 0 WHEN 'awaiting_plan' THEN 1
+        ORDER BY CASE progress WHEN 'awaiting_plan' THEN 1
           WHEN 'turn_failed' THEN 2 WHEN 'overdue' THEN 3 WHEN 'stalled' THEN 4 ELSE 5 END,seq DESC")
         .bind(q.project_id).fetch_all(&deployment.db().pool).await?;
     let mut waiting = None;
@@ -208,7 +208,7 @@ async fn plan_runs(
         }
         let item = &mut value[id.to_string()];
         if item.is_null() {
-            *item = serde_json::json!({"eligible":false,"phase":"review_only","revision":null});
+            *item = serde_json::json!({});
         }
         if item["continuation"].is_null() {
             item["continuation"] = progress.into();
@@ -1146,7 +1146,7 @@ pub(crate) async fn create_issue_record(
         let (depth,held):(i64,bool)=sqlx::query_as("WITH RECURSIVE parents(id,depth) AS (
           SELECT ?1,1 UNION ALL SELECT i.parent_issue_id,depth+1 FROM parents p JOIN issues i ON i.id=p.id
           WHERE i.parent_issue_id IS NOT NULL AND depth<9)
-          SELECT max(depth),EXISTS(SELECT 1 FROM parents p JOIN remediation_findings f ON f.issue=p.id WHERE f.paused=1 AND f.kind!='PASS') FROM parents")
+          SELECT max(depth),EXISTS(SELECT 1 FROM parents p JOIN remediation_findings f ON f.issue=p.id WHERE f.paused=1 AND f.kind!='PASS') OR EXISTS(SELECT 1 FROM parents p JOIN execution_holds h ON h.issue=p.id) FROM parents")
           .bind(parent).fetch_one(pool).await?;
         if held || depth > 8 || children.len() >= 32 {
             return Err(ApiError::BadRequest(

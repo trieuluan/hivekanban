@@ -101,24 +101,6 @@ pub(super) async fn fast_completion(
     system: &str,
     text: &str,
 ) -> Option<String> {
-    completion(router, system, text, None).await
-}
-
-pub(super) async fn structured_completion(
-    router: &NineRouterSettings,
-    system: &str,
-    text: &str,
-    schema: Value,
-) -> Option<String> {
-    completion(router, system, text, Some(schema)).await
-}
-
-async fn completion(
-    router: &NineRouterSettings,
-    system: &str,
-    text: &str,
-    schema: Option<Value>,
-) -> Option<String> {
     if !router.route_agents {
         return None;
     }
@@ -129,11 +111,7 @@ async fn completion(
         .timeout(Duration::from_secs(25))
         .build()
         .ok()?;
-    let mut payload = json!({"model":model,"max_tokens":1800,"messages":[{"role":"system","content":system},{"role":"user","content":text}]});
-    if let Some(schema) = schema {
-        payload["response_format"] = json!({"type":"json_schema","json_schema":{"name":"task_intent","strict":true,"schema":schema}});
-        payload["temperature"] = json!(0);
-    }
+    let payload = json!({"model":model,"max_tokens":1800,"messages":[{"role":"system","content":system},{"role":"user","content":text}]});
     let response = client
         .post(format!(
             "{}/chat/completions",

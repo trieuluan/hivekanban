@@ -104,7 +104,7 @@ impl Droid {
             Autonomy::High => builder.extend_params(["--auto", "high"]),
             Autonomy::SkipPermissionsUnsafe => builder.extend_params(["--skip-permissions-unsafe"]),
         };
-        if env.is_captain {
+        if env.captain_read_only {
             builder = builder.extend_params(["--disabled-tools", CAPTAIN_DISABLED_TOOLS]);
         }
         if let Some(model) = &self.model {
@@ -313,7 +313,7 @@ mod tests {
         };
 
         let mut captain_env = ExecutionEnv::new(RepoContext::default(), false, String::new());
-        captain_env.is_captain = true;
+        captain_env.captain_read_only = true;
         let captain_args = droid
             .build_command_builder(&captain_env)
             .unwrap()

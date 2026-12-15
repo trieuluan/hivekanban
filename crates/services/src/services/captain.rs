@@ -22,7 +22,7 @@ pub const MCP_PATH: &str = "/mcp";
 
 const DESCRIPTION: &str = "HiveKanban captain: turns the owner's goals into cards, dispatches them \
      to a crew of coding agents, watches and unblocks them, and hands finished work back for \
-     review. Acts only through the hivekanban MCP tools.";
+     review. Uses the tools available in the selected executor profile.";
 const BUNDLED_PROMPT: &str = include_str!("../../../../assets/captain/captain.md");
 
 /// Owner override: `<hivekanban home>/captain.md`.

@@ -528,30 +528,10 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
         .route("/", get(get_session).put(update_session))
         .route("/executions", get(get_session_executions))
         .route("/context", post(context::action))
-        .route("/remediation/owner-turn", post(context::owner_turn))
-        .route("/remediation/delegate", post(context::delegate))
-        .route("/remediation/inspect", post(context::inspect))
-        .route(
-            "/remediation/owner-inspection",
-            post(context::owner_inspection),
-        )
-        .route(
-            "/remediation/plan-run",
-            get(context::plan_preview).post(context::plan_approve),
-        )
-        .route("/remediation/offline-setup", post(context::offline_setup))
-        .route("/remediation/remind", post(context::remind))
-        .route("/remediation/inbox", get(context::inbox))
-        .route("/remediation/proposal", post(context::proposal))
-        .route("/remediation/brief", post(context::brief))
-        .route("/remediation/delta", post(context::delta))
+        .route("/remediation", get(context::activity))
         .route("/remediation/events", get(context::activity_events))
-        .route(
-            "/remediation",
-            get(context::activity)
-                .post(context::report)
-                .put(context::decide),
-        )
+        .route("/remediation/inbox", get(context::inbox))
+        .route("/execution-holds/release", post(context::release))
         .route("/context-breakdown", get(get_session_context_breakdown))
         .route("/follow-up", post(follow_up))
         .route("/steer", post(queue::steer_session_direct))
@@ -572,10 +552,6 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
         .route(
             "/captain-policy/ui-language",
             axum::routing::put(context::ui_language),
-        )
-        .route(
-            "/captain-policy/inspections",
-            get(context::inspection_rules).delete(context::revoke_inspection),
         )
         .route("/captain-policy/dispatch", post(context::dispatch))
         .nest("/sessions", sessions_router)

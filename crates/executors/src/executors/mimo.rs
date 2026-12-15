@@ -208,7 +208,7 @@ impl MimoCode {
 
     pub fn prepare_env(&self, env: &ExecutionEnv) -> ExecutionEnv {
         let mut prepared = env.clone().with_profile(&self.cmd);
-        if prepared.is_captain {
+        if prepared.captain_read_only {
             prepared.insert(
                 "MIMOCODE_PERMISSION",
                 crate::executors::opencode::CAPTAIN_OPENCODE_PERMISSION,
@@ -365,7 +365,7 @@ impl MimoCode {
                 agent,
                 approvals,
                 auto_approve,
-                captain_read_only: prepared_env.is_captain,
+                captain_read_only: prepared_env.captain_read_only,
                 server_password,
                 models_cache_key,
                 commit_reminder,
@@ -627,7 +627,7 @@ mod tests {
     #[test]
     fn prepare_env_sets_captain_read_and_web_permission_even_with_yolo() {
         let mut base = empty_env();
-        base.is_captain = true;
+        base.captain_read_only = true;
         let captain_mimo = MimoCode {
             append_prompt: AppendPrompt::default(),
             model: None,

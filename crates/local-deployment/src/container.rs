@@ -2652,6 +2652,15 @@ impl LocalContainerService {
                     .get(INTERNAL_PROJECT_MEMORY_ENV)
                     .map(String::as_str);
                 let pos = argv.len().saturating_sub(1);
+                if env.captain_read_only {
+                    argv.insert(
+                        pos,
+                        format!(
+                            "--disallowedTools={}",
+                            executors::executors::claude::CAPTAIN_DISALLOWED_TOOLS
+                        ),
+                    );
+                }
                 for arg in [
                     "--agents".to_string(),
                     services::services::captain::agents_json_with_prompt(
@@ -2662,10 +2671,6 @@ impl LocalContainerService {
                     format!(
                         "--mcp-config={}",
                         services::services::captain::mcp_config_json(port)
-                    ),
-                    format!(
-                        "--disallowedTools={}",
-                        executors::executors::claude::CAPTAIN_DISALLOWED_TOOLS
                     ),
                 ]
                 .into_iter()
@@ -3779,12 +3784,12 @@ impl ContainerService for LocalContainerService {
         let captain = workspace.kind == Some(WorkspaceKind::Orchestrator);
         if is_coding_agent_request && !captain {
             let b = services::services::remediation::boundary(&self.db.pool, workspace.id).await?;
-            if b.held {
+            if b.held || b.scoped {
                 return Err(ContainerError::Other(anyhow!(
                     "Owner hold or pending plan approval"
                 )));
             }
-            env.scoped_crew = b.scoped || b.planning;
+
             env.planning_crew = b.planning;
         }
         let policy = if let Some((_, project)) = artifact_issue
@@ -3838,7 +3843,7 @@ impl ContainerService for LocalContainerService {
             ExecutorActionType::ScriptRequest(_) => "",
         };
         let prompt_mentions = executors::plugins::extract_prompt_mentions(raw_prompt);
-        env.is_captain = captain;
+        env.captain_read_only = captain && captain_plan(executor_action);
         let memory_project_id = if captain {
             Workspace::captain_project_id(&self.db.pool, workspace.id).await?
         } else {
@@ -3875,7 +3880,7 @@ impl ContainerService for LocalContainerService {
             .base_executor()
             .and_then(executors::plugins::plugin_cli_key);
         if let Some(cli) = registry_cli
-            && !env.scoped_crew
+            && !env.planning_crew
         {
             let dir = utils::assets::asset_dir();
             let plugins = executors::plugins::read_plugins(&dir)
@@ -4484,7 +4489,7 @@ impl ContainerService for LocalContainerService {
             );
         }
 
-        // Grant read access to linked project repositories and Captain's container dir
+        // Expose linked project repositories under the selected profile and Captain's container dir
         // so @relative/path and .vibe-attachments/ paths resolve reliably across cwd changes.
         if workspace.kind == Some(WorkspaceKind::Orchestrator) {
             if current_dir.exists() && !env.additional_dirs.contains(&current_dir) {
@@ -4508,7 +4513,7 @@ impl ContainerService for LocalContainerService {
             }
         }
 
-        if env.scoped_crew {
+        if env.planning_crew {
             env.additional_dirs.clear();
         }
         // Keep runtime CLI excludes (.claude/worktrees/, .cursor/worktrees/, .codemap/, etc.)
@@ -4519,15 +4524,7 @@ impl ContainerService for LocalContainerService {
             .collect();
 
         if workspace.kind == Some(WorkspaceKind::Orchestrator) {
-            if !env.additional_dirs.is_empty() {
-                sync_repo_roots.extend(env.additional_dirs.iter().cloned());
-            } else if let Ok(all_repos) = Repo::list_all(&self.db.pool).await {
-                for repo in all_repos {
-                    if repo.path.exists() {
-                        sync_repo_roots.push(repo.path);
-                    }
-                }
-            }
+            sync_repo_roots.extend(env.additional_dirs.iter().cloned());
         }
         let sync_current_dir = current_dir.clone();
         let _ = tokio::task::spawn_blocking(move || {
@@ -4882,10 +4879,12 @@ impl ContainerService for LocalContainerService {
         let mut argv = vec![program.to_string_lossy().into_owned()];
         argv.extend(args);
         if workspace.kind == Some(WorkspaceKind::Orchestrator) {
-            argv.push(format!(
-                "--disallowedTools={}",
-                executors::executors::claude::CAPTAIN_DISALLOWED_TOOLS
-            ));
+            if captain_plan(executor_action) {
+                argv.push(format!(
+                    "--disallowedTools={}",
+                    executors::executors::claude::CAPTAIN_DISALLOWED_TOOLS
+                ));
+            }
             if let Some(project_id) =
                 Workspace::captain_project_id(&self.db.pool, workspace.id).await?
             {
@@ -4911,7 +4910,8 @@ impl ContainerService for LocalContainerService {
         let repo_names: Vec<String> = repos.iter().map(|r| r.name.clone()).collect();
         let repo_context = RepoContext::new(current_dir.clone(), repo_names);
         let mut env = ExecutionEnv::new(repo_context, false, String::new());
-        env.is_captain = workspace.kind == Some(WorkspaceKind::Orchestrator);
+        env.captain_read_only =
+            workspace.kind == Some(WorkspaceKind::Orchestrator) && captain_plan(executor_action);
         env.insert("VK_WORKSPACE_ID", workspace.id.to_string());
         env.insert("VK_WORKSPACE_BRANCH", &workspace.branch);
         let env = env.with_profile(&claude.cmd);
@@ -5404,9 +5404,16 @@ fn build_captain_on_demand_section() -> String {
     }
     section.push_str(&services::services::captain_policy::Policy::current().instructions());
     section.push_str("\n");
-    section.push_str(services::services::remediation::delegation::OWNER_GUIDANCE);
-    section.push_str(services::services::remediation::delegation::GUIDANCE);
     section
+}
+
+fn captain_plan(action: &ExecutorAction) -> bool {
+    action.executor_config().is_some_and(|c| {
+        c.permission_policy == Some(executors::model_selector::PermissionPolicy::Plan)
+            || c.variant
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case("plan"))
+    })
 }
 
 fn build_captain_prompt() -> String {

@@ -1,52 +1,55 @@
-import { it, expect } from 'vitest';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import i18next from 'i18next';
-import { I18nextProvider } from 'react-i18next';
+import { CaptainDecisions } from './CaptainDecisions';
 import { RemediationActivity } from './RemediationActivity';
-it('renders the active prerequisite without an execution grant', async () => {
-  const i18n = i18next.createInstance();
-  await i18n.init({ lng: 'vi', resources: { vi: { translation: {} } } });
-  const state = {
-    runs: 1,
-    measured: 1,
-    cost: null,
-    input: null,
-    output: null,
-    history: [],
-    dependencies: {
-      children: [
-        {
-          card: 'TEST-2',
-          status: 'In Progress',
-          terminal: false,
-          plan_status: 'awaiting_approval',
-        },
-      ],
-    },
-    items: [
-      {
-        code: 'setup',
-        kind: 'EXTERNAL_LIMIT',
-        baseline: '',
-        evidence: 'Runtime version mismatch',
-        decision: '',
-        version: 1,
-        attempts: 1,
-        limit: 0,
-        waiting: false,
-        grant_once: true,
-        paused: false,
-        strategy: 'preflight_blocked',
-      },
-    ],
-  };
-  const html = renderToStaticMarkup(
-    <QueryClientProvider client={new QueryClient()}>
-      <I18nextProvider i18n={i18n}>
-        <RemediationActivity state={state} id="local" />
-      </I18nextProvider>
-    </QueryClientProvider>
-  );
-  expect(html).toContain('TEST-2 · Chờ duyệt kế hoạch');
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ i18n: { language: 'vi' } }),
+}));
+vi.mock('./useRemediationActivity', () => ({
+  useDecisionEvents: () => undefined,
+}));
+vi.mock('@/shared/lib/localApiTransport', () => ({
+  makeLocalApiRequest: vi.fn(),
+}));
+vi.mock('@/shared/hooks/useCaptainInbox', () => ({
+  useCaptainInbox: () => ({
+    data: ['owner_pause', 'legacy_assignment'].map((reason, id) => ({
+      id,
+      simple_id: 'T-' + id,
+      finding: { reason },
+    })),
+  }),
+}));
+
+describe('Execution history and holds', () => {
+  it('shows migration and owner holds separately with the current profile warning', () => {
+    const html = renderToStaticMarkup(<CaptainDecisions id="s" />);
+    expect(html).toContain('Owner đã tạm dừng');
+    expect(html).toContain('Phạm vi cũ');
+    expect(html).toContain('profile hiện tại');
+    expect(html.match(/<button/g)).toHaveLength(2);
+  });
+  it('renders archived evidence without a replay button', () => {
+    const html = renderToStaticMarkup(
+      <RemediationActivity
+        id="s"
+        state={{
+          issue: 'test',
+          items: [],
+          evidence: [
+            {
+              run: 'r',
+              revision: '1234567890abcd',
+              result: 'verified',
+              recorded_at: 10,
+            },
+          ],
+        }}
+      />
+    );
+    expect(html).toContain('1234567890');
+    expect(html).toContain('verified');
+    expect(html).not.toContain('<button');
+  });
 });

@@ -155,6 +155,36 @@ pub(super) async fn action(
     Ok(ResponseJson(ApiResponse::success(result)))
 }
 
+use services::services::config::UiLanguage;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+// Browser mode has no server-side locale until the UI reports its resolved language.
+static BROWSER_LANG: AtomicU8 = AtomicU8::new(0);
+pub(super) async fn ui_language(
+    Json(locale): Json<String>,
+) -> Result<ResponseJson<ApiResponse<()>>, ApiError> {
+    BROWSER_LANG.store(
+        match locale.as_str() {
+            "en" => 1,
+            "vi" => 2,
+            _ => return Err(ApiError::BadRequest("Unsupported locale".into())),
+        },
+        Ordering::Relaxed,
+    );
+    Ok(ResponseJson(ApiResponse::success(())))
+}
+fn language(config: UiLanguage) -> Option<&'static str> {
+    match config {
+        UiLanguage::Browser => match BROWSER_LANG.load(Ordering::Relaxed) {
+            1 => Some("en"),
+            2 => Some("vi"),
+            _ => None,
+        },
+        UiLanguage::Vi => Some("vi"),
+        _ => Some("en"),
+    }
+}
+
 use services::services::remediation;
 // Subscribe before looking up the issue. A refresh on connect also repairs
 // events missed while the Electron window was asleep or disconnected.
@@ -204,352 +234,54 @@ pub(super) async fn activity(
     Extension(session): Extension<Session>,
 ) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
     let pool = &deployment.db().pool;
-    let mut result = remediation::status(pool, session.workspace_id)
+    let result = remediation::status(pool, session.workspace_id)
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    if result["items"].as_array().is_some_and(|items| {
-        items
-            .iter()
-            .any(|f| f["grant_once"] == true || f["tier"] == "captain")
-    }) {
-        let captains:Vec<Uuid>=sqlx::query_scalar("SELECT w.id FROM workspaces w WHERE w.kind='orchestrator' AND w.archived=0 AND
-            (w.captain_project_id IS NULL OR w.captain_project_id=(SELECT i.project_id FROM issue_workspaces iw JOIN issues i ON i.id=iw.issue_id WHERE iw.workspace_id=?))")
-            .bind(session.workspace_id).fetch_all(pool).await?;
-        result["captain_loop"] = json!(
-            captains
-                .into_iter()
-                .any(|id| crate::captain_loop::active(id).is_some())
-        );
-    }
+
     Ok(ResponseJson(ApiResponse::success(result)))
 }
 
-pub(super) async fn inspection_rules(
-    State(deployment): State<DeploymentImpl>,
-) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    let v = remediation::inspection::rules(&deployment.db().pool)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(ResponseJson(ApiResponse::success(v)))
-}
-pub(super) async fn revoke_inspection(
-    State(deployment): State<DeploymentImpl>,
-    Json(id): Json<Uuid>,
-) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    let v = remediation::inspection::revoke(&deployment.db().pool, id)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(ResponseJson(ApiResponse::success(v)))
-}
-
-pub(super) async fn owner_turn(
-    State(deployment): State<DeploymentImpl>,
-    Extension(session): Extension<Session>,
-    Json(message): Json<String>,
-) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    let result = remediation::delegation::owner::stage(&deployment.db().pool, session.id, &message)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(ResponseJson(ApiResponse::success(json!({"marker":result}))))
-}
-
-pub(super) async fn delegate(
-    State(deployment): State<DeploymentImpl>,
-    Extension(session): Extension<Session>,
-    Json(proposal): Json<remediation::delegation::owner::Proposal>,
-) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    let router = deployment.config().read().await.nine_router.clone();
-    let result = remediation::delegation::owner::resolve(
-        &deployment.db().pool,
-        session.id,
-        proposal,
-        &router,
-    )
-    .await
-    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(ResponseJson(ApiResponse::success(result)))
-}
-
-pub(super) async fn inspect(
-    State(deployment): State<DeploymentImpl>,
-    Extension(session): Extension<Session>,
-    Json(request): Json<remediation::inspection::Request>,
-) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    if request.tables.is_some() && request.task_goal.is_none() {
-        return Err(ApiError::BadRequest("Tables require a schema task".into()));
-    }
-    let result = if let Some(id) = request.task_goal {
-        if request.discover || request.proposal.is_some() || request.version != 0 {
-            return Err(ApiError::BadRequest("Use a task goal alone".into()));
-        }
-        remediation::delegation::execute(
-            &deployment.db().pool,
-            &session,
-            id,
-            &request.code,
-            request.tables,
-        )
-        .await
-    } else if request.discover {
-        if request.proposal.is_some() {
-            return Err(ApiError::BadRequest(
-                "Discovery cannot propose or run checks".into(),
-            ));
-        }
-        remediation::discovery::discover(
-            &deployment.db().pool,
-            &session,
-            &request.code,
-            request.version,
-        )
-        .await
-    } else if let Some(recipe) = request.proposal {
-        remediation::inspection::propose(
-            &deployment.db().pool,
-            &session,
-            request.code,
-            request.version,
-            recipe,
-        )
-        .await
-    } else {
-        remediation::inspection::run(
-            &deployment.db().pool,
-            &session,
-            request.code,
-            request.version,
-            None,
-        )
-        .await
-    }
-    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(ResponseJson(ApiResponse::success(result)))
-}
-pub(super) async fn owner_inspection(
-    State(deployment): State<DeploymentImpl>,
-    Extension(session): Extension<Session>,
-    Json(request): Json<remediation::inspection::OwnerAction>,
-) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    let result = remediation::inspection::owner(&deployment.db().pool, &session, request)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(ResponseJson(ApiResponse::success(result)))
-}
-
-pub(super) async fn offline_setup(
-    State(deployment): State<DeploymentImpl>,
-    Extension(session): Extension<Session>,
-    headers: axum::http::HeaderMap,
-    Json(request): Json<remediation::offline::Request>,
-) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    if headers.get("sec-fetch-site").and_then(|h| h.to_str().ok()) != Some("same-origin")
-        || headers
-            .get("x-hive-owner-confirm")
-            .and_then(|h| h.to_str().ok())
-            != Some("offline-setup")
-    {
-        return Err(ApiError::BadRequest(
-            "Explicit local confirmation required".into(),
-        ));
-    }
-    let result = remediation::offline::run(deployment.db().pool.clone(), session, request)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(ResponseJson(ApiResponse::success(result)))
-}
-
-pub(super) async fn report(
-    State(deployment): State<DeploymentImpl>,
-    Extension(session): Extension<Session>,
-    Json(report): Json<remediation::Report>,
-) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    let code = report.code.clone();
-    let result = remediation::report_for_session(&deployment.db().pool, &session, report)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    // Prepare for the owner even when the workspace is not mounted.
-    let config = deployment.config().read().await;
-    if let Some(locale) = language(config.language)
-        && let Some(item) = result["items"].as_array().and_then(|items| {
-            items
-                .iter()
-                .find(|f| f["code"] == code && f["waiting"] == true)
-        })
-        && item["brief"]["locale"] != locale
-        && let Some(version) = item["version"].as_i64()
-    {
-        let request = remediation::localized::Request {
-            code,
-            version,
-            locale: locale.into(),
-        };
-        let pool = deployment.db().pool.clone();
-        let router = config.nine_router.clone();
-        tokio::spawn(async move {
-            if let Err(error) =
-                remediation::localized::resolve(&pool, session.workspace_id, request, &router).await
-            {
-                tracing::debug!(%error,"Decision brief preparation skipped");
-            }
-        });
-    }
-    Ok(ResponseJson(ApiResponse::success(result)))
-}
-pub(super) async fn decide(
-    State(deployment): State<DeploymentImpl>,
-    Extension(session): Extension<Session>,
-    Json(decision): Json<remediation::Decision>,
-) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    let result = remediation::decide(&deployment.db().pool, session.id, decision)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(ResponseJson(ApiResponse::success(result)))
-}
-
-#[derive(serde::Deserialize)]
-pub(super) struct Delta {
-    code: String,
-}
-
-pub(super) async fn delta(
-    State(deployment): State<DeploymentImpl>,
-    Extension(session): Extension<Session>,
-    Json(input): Json<Delta>,
-) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    let result = remediation::delta(&deployment.db().pool, &session, &input.code)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(ResponseJson(ApiResponse::success(result)))
-}
-
-use services::services::config::UiLanguage;
-use std::sync::atomic::{AtomicU8, Ordering};
-
-// Browser mode has no server-side locale until the UI reports its resolved language.
-static BROWSER_LANG: AtomicU8 = AtomicU8::new(0);
-pub(super) async fn ui_language(
-    Json(locale): Json<String>,
-) -> Result<ResponseJson<ApiResponse<()>>, ApiError> {
-    BROWSER_LANG.store(
-        match locale.as_str() {
-            "en" => 1,
-            "vi" => 2,
-            _ => return Err(ApiError::BadRequest("Unsupported locale".into())),
-        },
-        Ordering::Relaxed,
-    );
-    Ok(ResponseJson(ApiResponse::success(())))
-}
-fn language(config: UiLanguage) -> Option<&'static str> {
-    match config {
-        UiLanguage::Browser => match BROWSER_LANG.load(Ordering::Relaxed) {
-            1 => Some("en"),
-            2 => Some("vi"),
-            _ => None,
-        },
-        UiLanguage::Vi => Some("vi"),
-        _ => Some("en"),
-    }
-}
-
-pub(super) async fn brief(
-    State(deployment): State<DeploymentImpl>,
-    Extension(session): Extension<Session>,
-    Json(input): Json<remediation::localized::Request>,
-) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    let router = {
-        let config = deployment.config().read().await;
-        if !matches!(config.language, UiLanguage::Browser)
-            && language(config.language) != Some(input.locale.as_str())
-        {
-            return Err(ApiError::BadRequest(
-                "Refresh the interface language".into(),
-            ));
-        }
-        config.nine_router.clone()
-    };
-    let result = remediation::localized::resolve(
-        &deployment.db().pool,
-        session.workspace_id,
-        input,
-        &router,
-    )
-    .await
-    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(ResponseJson(ApiResponse::success(result)))
+async fn owner_project(pool: &sqlx::SqlitePool, session: &Session) -> Result<Uuid, ApiError> {
+    sqlx::query_scalar("SELECT captain_project_id FROM workspaces WHERE id=? AND archived=0 AND kind='orchestrator' AND captain_project_id IS NOT NULL")
+ .bind(session.workspace_id).fetch_optional(pool).await?.ok_or_else(||ApiError::BadRequest("Project Captain required".into()))
 }
 
 pub(super) async fn inbox(
-    State(deployment): State<DeploymentImpl>,
+    State(d): State<DeploymentImpl>,
     Extension(session): Extension<Session>,
 ) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    let mut rows = remediation::proposals::inbox(&deployment.db().pool, session.id)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    if let Some(rows) = rows.as_array_mut() {
-        for row in rows {
-            row["captain_loop"] =
-                json!(crate::captain_loop::active(session.workspace_id).is_some());
-        }
-    }
-    Ok(ResponseJson(ApiResponse::success(rows)))
+    let pool = &d.db().pool;
+    let project = owner_project(pool, &session).await?;
+    let rows:Vec<(Uuid,String,Uuid,String)>=sqlx::query_as("SELECT i.id,i.simple_id,h.token,h.reason FROM execution_holds h JOIN issues i ON i.id=h.issue WHERE i.project_id=? ORDER BY i.issue_number")
+ .bind(project).fetch_all(pool).await?;
+    Ok(ResponseJson(ApiResponse::success(Value::Array(rows.into_iter().map(|(issue,card,id,reason)|json!({"issue":issue,"simple_id":card,"id":id,"finding":{"waiting":true,"reason":reason}})).collect()))))
 }
 
-pub(super) async fn proposal(
-    State(deployment): State<DeploymentImpl>,
-    Extension(session): Extension<Session>,
-    Json(input): Json<remediation::proposals::Proposal>,
-) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    let locale = language(deployment.config().read().await.language);
-    if locale.is_none() || input.brief.locale.as_deref() != locale {
-        return Err(ApiError::BadRequest(
-            "Use context_status.brief_locale".into(),
-        ));
-    }
-    let result = remediation::proposals::replace(&deployment.db().pool, &session, input)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(ResponseJson(ApiResponse::success(result)))
+#[derive(Deserialize)]
+pub(super) struct Release {
+    issue: Uuid,
+    id: Uuid,
 }
 
-pub(super) async fn remind(
-    State(deployment): State<DeploymentImpl>,
+// Owner UI only. Release never dispatches a worker or replays a previous action.
+pub(super) async fn release(
+    State(d): State<DeploymentImpl>,
     Extension(session): Extension<Session>,
-    Json(input): Json<remediation::proposals::Reminder>,
+    Json(input): Json<Release>,
 ) -> Result<ResponseJson<ApiResponse<()>>, ApiError> {
-    remediation::proposals::remind(&deployment.db().pool, &session, input)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(ResponseJson(ApiResponse::success(())))
-}
-
-pub(super) async fn plan_preview(
-    State(deployment): State<DeploymentImpl>,
-    Extension(s): Extension<Session>,
-) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    let value = remediation::plan_run::preview(&deployment.db().pool, &s)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(ResponseJson(ApiResponse::success(value)))
-}
-pub(super) async fn plan_approve(
-    State(deployment): State<DeploymentImpl>,
-    Extension(s): Extension<Session>,
-    headers: axum::http::HeaderMap,
-    Json(request): Json<remediation::plan_run::Consent>,
-) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
-    if headers.get("sec-fetch-site").and_then(|h| h.to_str().ok()) != Some("same-origin")
-        || headers
-            .get("x-hive-owner-confirm")
-            .and_then(|h| h.to_str().ok())
-            != Some("isolated-test")
-    {
-        return Err(ApiError::BadRequest(
-            "Explicit local confirmation required".into(),
-        ));
+    let pool = &d.db().pool;
+    let project = owner_project(pool, &session).await?;
+    let mut tx = pool.begin().await?;
+    let reason:Option<String>=sqlx::query_scalar("DELETE FROM execution_holds WHERE issue=? AND token=? AND EXISTS(SELECT 1 FROM issues i WHERE i.id=execution_holds.issue AND i.project_id=?) RETURNING reason")
+ .bind(input.issue).bind(input.id).bind(project).fetch_optional(&mut *tx).await?;
+    match reason.as_deref() {
+        None => return Err(ApiError::BadRequest("Review changed or unavailable".into())),
+        Some("owner_pause") => {
+            sqlx::query("UPDATE remediation_findings SET paused=0,version=version+1 WHERE issue=? AND paused=1 AND kind!='PASS'").bind(input.issue).execute(&mut *tx).await?;
+        }
+        _ => (),
     }
-    let value = remediation::plan_run::approve(deployment.db().pool.clone(), s, request)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(ResponseJson(ApiResponse::success(value)))
+    tx.commit().await?;
+    remediation::changed_card(input.issue);
+    Ok(ResponseJson(ApiResponse::success(())))
 }
