@@ -29,18 +29,6 @@ export const ExecutionProcessesProvider: React.FC<{
     return m;
   }, [visible]);
 
-  const isAttemptRunningVisible = useMemo(
-    () =>
-      visible.some(
-        (process) =>
-          (process.run_reason === 'codingagent' ||
-            process.run_reason === 'cleanupscript' ||
-            process.run_reason === 'archivescript') &&
-          process.status === 'running'
-      ),
-    [visible]
-  );
-
   const value = useMemo<ExecutionProcessesContextType>(
     () => ({
       executionProcessesAll: executionProcesses,
@@ -48,7 +36,7 @@ export const ExecutionProcessesProvider: React.FC<{
       isAttemptRunningAll: isAttemptRunning,
       executionProcessesVisible: visible,
       executionProcessesByIdVisible,
-      isAttemptRunningVisible,
+      isAttemptRunningVisible: isAttemptRunning,
       isLoading,
       isConnected,
       error,
@@ -59,7 +47,6 @@ export const ExecutionProcessesProvider: React.FC<{
       isAttemptRunning,
       visible,
       executionProcessesByIdVisible,
-      isAttemptRunningVisible,
       isLoading,
       isConnected,
       error,

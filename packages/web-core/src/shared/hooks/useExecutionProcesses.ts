@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useJsonPatchWsStream } from '@/shared/hooks/useJsonPatchWsStream';
 import { useHostId } from '@/shared/providers/HostIdProvider';
 import type { ExecutionProcess } from 'shared/types';
@@ -50,36 +50,21 @@ export const useExecutionProcesses = (
       initialData
     );
 
-  const streamedExecutionProcesses = Object.values(
-    data?.execution_processes ?? {}
-  ).sort(
-    (a, b) =>
-      new Date(a.created_at as unknown as string).getTime() -
-      new Date(b.created_at as unknown as string).getTime()
+  const executionProcesses = useMemo(
+    () =>
+      Object.values(data?.execution_processes ?? {})
+        .filter((p) => p.session_id === sessionId)
+        .sort(
+          (a, b) =>
+            Date.parse(String(a.created_at)) - Date.parse(String(b.created_at))
+        ),
+    [data, sessionId]
   );
-
-  // Guard against stale buffered stream data when switching sessions quickly.
-  const executionProcesses = sessionId
-    ? streamedExecutionProcesses.filter(
-        (executionProcess) => executionProcess.session_id === sessionId
-      )
-    : streamedExecutionProcesses;
-
-  const executionProcessesById = executionProcesses.reduce<
-    Record<string, ExecutionProcess>
-  >((processesById, executionProcess) => {
-    processesById[executionProcess.id] = executionProcess;
-    return processesById;
-  }, {});
-
-  const isAttemptRunning = executionProcesses.some(
-    (process) =>
-      (process.run_reason === 'codingagent' ||
-        process.run_reason === 'setupscript' ||
-        process.run_reason === 'cleanupscript' ||
-        process.run_reason === 'archivescript') &&
-      process.status === 'running'
+  const executionProcessesById = useMemo(
+    () => Object.fromEntries(executionProcesses.map((p) => [p.id, p])),
+    [executionProcesses]
   );
+  const isAttemptRunning = executionProcesses.some(isRunningAttempt);
   const isLoading = !!sessionId && !isInitialized && !error; // until first snapshot
 
   return {
@@ -91,3 +76,8 @@ export const useExecutionProcesses = (
     error,
   };
 };
+
+// Dev servers outlive turns. Dropped processes are history only.
+export function isRunningAttempt(p: ExecutionProcess) {
+  return !p.dropped && p.run_reason !== 'devserver' && p.status === 'running';
+}

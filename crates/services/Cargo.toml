@@ -34,6 +34,7 @@ croner.workspace = true
 ts-rs.workspace = true
 dirs.workspace = true
 async-trait.workspace = true
+async-stream.workspace = true
 rust-embed.workspace = true
 ignore.workspace = true
 notify-rust.workspace = true

@@ -4,6 +4,7 @@ import type {
   ConversationTimelineSource,
   PatchTypeWithKey,
 } from '@/shared/hooks/useConversationHistory/types';
+import { deriveConversationEntries } from './deriveConversationEntries';
 import { deriveConversationSemanticTimeline } from './deriveConversationSemanticTimeline';
 
 function makeExecutionProcess(id: string): ExecutionProcess {
@@ -74,4 +75,53 @@ describe('deriveConversationSemanticTimeline', () => {
       expect(visible[0].content.content).toBe('Focus on tests now');
     }
   });
+});
+
+describe('execution status without logs', () => {
+  it.each([
+    ExecutionProcessStatus.completed,
+    ExecutionProcessStatus.failed,
+    ExecutionProcessStatus.killed,
+  ])(
+    'uses live %s even if the transcript still has a running entry',
+    (status) => {
+      const process = makeExecutionProcess('id');
+      const source: ConversationTimelineSource = {
+        executionProcessState: {
+          id: { executionProcess: process, entries: [] },
+        },
+        liveExecutionProcesses: [{ ...process, status }],
+      };
+      const result = deriveConversationSemanticTimeline(source);
+      expect(result.processes[0].isRunning).toBe(false);
+    }
+  );
+});
+
+it('hides the wait footer between headed turns without ending the process', () => {
+  const process = makeExecutionProcess('proc-1');
+  const entries: PatchTypeWithKey[] = [];
+  const derive = () =>
+    deriveConversationEntries({
+      source: {
+        executionProcessState: {
+          'proc-1': { executionProcess: process, entries },
+        },
+        liveExecutionProcesses: [process],
+      },
+      scriptOutputCache: new Map(),
+    });
+  expect(derive().hasRunningProcess).toBe(true);
+  for (const type of ['turn_complete', 'heartbeat']) {
+    entries.push({
+      type: 'NORMALIZED_ENTRY',
+      patchKey: type,
+      executionProcessId: process.id,
+      content: { entry_type: { type }, content: '', timestamp: null },
+    } as PatchTypeWithKey);
+  }
+  expect(derive().hasRunningProcess).toBe(false);
+  expect(derive().runningActivity).toBeNull();
+  entries.push(makeUserEntry('proc-1:3', 'another turn'));
+  expect(derive().hasRunningProcess).toBe(true);
 });

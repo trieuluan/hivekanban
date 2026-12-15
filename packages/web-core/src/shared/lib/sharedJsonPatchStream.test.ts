@@ -99,3 +99,69 @@ describe('shared JSON-patch streams', () => {
     revived();
   });
 });
+
+describe('execution session synchronization', () => {
+  afterEach(() => vi.useRealTimers());
+  const url = '/api/execution-processes/stream/session/ws?session_id=';
+  const snapshot = (status: string) => ({
+    JsonPatch: [
+      { op: 'replace', path: '/execution_processes', value: { p: { status } } },
+    ],
+  });
+  it.each(['completed', 'failed', 'killed'])(
+    'reconciles %s after a clean close and ignores stale events',
+    async (status) => {
+      vi.useFakeTimers();
+      const s = getSharedJsonPatchStream(url + status, () => ({
+        execution_processes: {},
+      }));
+      const off = s.subscribe(() => {});
+      await vi.advanceTimersByTimeAsync(0);
+      const old = FakeSocket.instances.at(-1)!;
+      old.emit(snapshot('running'));
+      old.emit({ Ready: true });
+      old.onclose?.({ code: 1000, wasClean: true });
+      await vi.advanceTimersByTimeAsync(2100);
+      const current = FakeSocket.instances.at(-1)!;
+      expect(current).not.toBe(old);
+      current.onopen?.();
+      current.emit(snapshot(status));
+      current.emit({ Ready: true });
+      old.emit(snapshot('running'));
+      old.onclose?.({ code: 1006, wasClean: false });
+      expect(s.getSnapshot()).toMatchObject({
+        isConnected: true,
+        data: { execution_processes: { p: { status } } },
+      });
+      off();
+      await vi.advanceTimersByTimeAsync(STREAM_CLOSE_GRACE_MS);
+    }
+  );
+  it('reopens a silent socket without declaring a running turn complete', async () => {
+    vi.useFakeTimers();
+    const s = getSharedJsonPatchStream(url + 'quiet', () => ({
+      execution_processes: {},
+    }));
+    const notify = vi.fn();
+    const off = s.subscribe(notify);
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeSocket.instances.at(-1)!;
+    socket.emit(snapshot('running'));
+    socket.emit({ Ready: true });
+    notify.mockClear();
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(25000);
+      socket.emit({ JsonPatch: [] });
+    }
+    expect(notify).not.toHaveBeenCalled();
+    expect(socket.closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(57000);
+    expect(socket.closed).toBe(true);
+    expect(FakeSocket.instances.at(-1)).not.toBe(socket);
+    expect(s.getSnapshot().data).toEqual({
+      execution_processes: { p: { status: 'running' } },
+    });
+    off();
+    await vi.advanceTimersByTimeAsync(STREAM_CLOSE_GRACE_MS);
+  });
+});

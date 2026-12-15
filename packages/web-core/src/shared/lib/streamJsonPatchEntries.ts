@@ -81,6 +81,7 @@ export function streamJsonPatchEntries<E = unknown>(
   };
 
   const handleMessage = (event: MessageEvent) => {
+    if (closed) return;
     try {
       const msg = JSON.parse(event.data);
 
@@ -99,6 +100,7 @@ export function streamJsonPatchEntries<E = unknown>(
           cancelAnimationFrame(rafId);
         }
         flush();
+        closed = true;
         opts.onFinished?.(snapshot.entries);
         ws?.close();
       }
@@ -126,7 +128,7 @@ export function streamJsonPatchEntries<E = unknown>(
 
       ws.addEventListener('error', (err) => {
         connected = false;
-        opts.onError?.(err);
+        if (!closed) opts.onError?.(err);
       });
 
       ws.addEventListener('close', () => {
@@ -134,6 +136,10 @@ export function streamJsonPatchEntries<E = unknown>(
         if (rafId !== null) {
           cancelAnimationFrame(rafId);
           rafId = null;
+        }
+        if (!closed) {
+          closed = true;
+          opts.onError?.(new Error('Log stream closed before completion'));
         }
       });
     } catch (error) {

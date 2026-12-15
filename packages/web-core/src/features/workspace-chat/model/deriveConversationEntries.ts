@@ -227,6 +227,7 @@ export function deriveConversationEntries({
   const conversationTurns = deriveConversationTurns(source);
 
   let hasPendingApproval = false;
+  let hasIdleInteractiveSession = false;
   let hasRunningProcess = false;
   let lastProcessFailedOrKilled = false;
   let needsSetup = false;
@@ -253,8 +254,14 @@ export function deriveConversationEntries({
       }
 
       if (turn.kind === 'agent_running') {
-        hasRunningProcess = true;
-        runningActivity = extractRunningAgentActivity(turn.process);
+        // A headed process stays alive between turns. Use the same signal
+        // as its loading row and composer without ending the session.
+        if (turn.shouldEmitLoading) {
+          hasRunningProcess = true;
+          runningActivity = extractRunningAgentActivity(turn.process);
+        } else {
+          hasIdleInteractiveSession = true;
+        }
       }
 
       if (
@@ -309,7 +316,7 @@ export function deriveConversationEntries({
     return turnEntries;
   });
 
-  if (!hasRunningProcess && !hasPendingApproval) {
+  if (!hasRunningProcess && !hasPendingApproval && !hasIdleInteractiveSession) {
     entries.push(
       nextActionPatch(
         lastProcessFailedOrKilled,

@@ -90,3 +90,43 @@ describe('dedupeOps', () => {
     expect(dedupeOps(ops)).toEqual(ops);
   });
 });
+
+describe('log stream lifecycle', () => {
+  it.each(['unexpected', 'finished', 'cancelled'])(
+    'settles a %s close exactly once',
+    async (mode) => {
+      const { setLocalApiTransport } = await import('./localApiTransport');
+      const { streamJsonPatchEntries } = await import(
+        './streamJsonPatchEntries'
+      );
+      const socket = Object.assign(new EventTarget(), { close() {} });
+      setLocalApiTransport({
+        request: () => Promise.reject(),
+        openWebSocket: () => socket as WebSocket,
+      });
+      let errors = 0;
+      let finished = 0;
+      try {
+        const stream = streamJsonPatchEntries('/test', {
+          onFinished: () => finished++,
+          onError: () => errors++,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const finish = () =>
+          socket.dispatchEvent(
+            new MessageEvent('message', {
+              data: JSON.stringify({ finished: true }),
+            })
+          );
+        if (mode === 'cancelled') stream.close();
+        if (mode === 'finished') finish();
+        socket.dispatchEvent(new Event('close'));
+        finish();
+        expect(errors).toBe(mode === 'unexpected' ? 1 : 0);
+        expect(finished).toBe(mode === 'finished' ? 1 : 0);
+      } finally {
+        setLocalApiTransport(null);
+      }
+    }
+  );
+});

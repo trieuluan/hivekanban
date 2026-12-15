@@ -33,6 +33,8 @@ class SharedStream<T extends object> {
   private readonly listeners = new Set<() => void>();
   private ws: WebSocket | null = null;
   private opening = false;
+  private watchdog: ReturnType<typeof setTimeout> | null = null;
+  private readonly sessionStream: boolean;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private closeTimer: ReturnType<typeof setTimeout> | null = null;
   private retryAttempts = 0;
@@ -45,6 +47,9 @@ class SharedStream<T extends object> {
     private readonly onDispose: () => void,
     private readonly onRevive: () => void
   ) {
+    this.sessionStream = endpoint
+      .split('?')[0]
+      .endsWith('/execution-processes/stream/session/ws');
     this.snapshot = {
       data: initialData(),
       isConnected: false,
@@ -95,6 +100,23 @@ class SharedStream<T extends object> {
     for (const listener of this.listeners) listener();
   }
 
+  // Session streams send empty patches even when no status has changed.
+  // Keep the last snapshot while reconnecting. Silence never means completion.
+  private watchSession(ws: WebSocket) {
+    if (!this.sessionStream) return;
+    if (this.watchdog) clearTimeout(this.watchdog);
+    this.watchdog = setTimeout(() => this.resync(ws), 55000);
+  }
+
+  private resync(ws: WebSocket) {
+    if (ws !== this.ws) return;
+    this.ws = null;
+    if (this.watchdog) clearTimeout(this.watchdog);
+    this.set({ isConnected: false });
+    ws.close();
+    this.scheduleReconnect();
+  }
+
   private ensureOpen() {
     if (this.ws || this.opening || this.finished || this.retryTimer) return;
     this.opening = true;
@@ -115,13 +137,17 @@ class SharedStream<T extends object> {
         return;
       }
       this.ws = ws;
+      this.watchSession(ws);
 
       ws.onopen = () => {
-        this.retryAttempts = 0;
+        if (this.ws !== ws) return;
+        if (!this.sessionStream) this.retryAttempts = 0;
         this.set({ isConnected: true, error: null });
       };
 
       ws.onmessage = (event) => {
+        if (this.ws !== ws) return;
+        this.watchSession(ws);
         try {
           const msg: WsMsg = JSON.parse(event.data);
           if ('JsonPatch' in msg) {
@@ -133,10 +159,12 @@ class SharedStream<T extends object> {
             this.set({ data: next });
           }
           if ('Ready' in msg) {
+            this.retryAttempts = 0;
             this.set({ isInitialized: true, error: null });
           }
           // Terminal: keep the data, do not reconnect.
           if ('finished' in msg) {
+            if (this.sessionStream) return this.resync(ws);
             this.finished = true;
             ws.close(1000, 'finished');
             this.ws = null;
@@ -145,15 +173,19 @@ class SharedStream<T extends object> {
         } catch (err) {
           console.error('Failed to process WebSocket message:', err);
           this.set({ error: 'Failed to process stream update' });
+          if (this.sessionStream) this.resync(ws);
         }
       };
 
       ws.onclose = (evt) => {
-        if (this.ws === ws) this.ws = null;
+        if (this.ws !== ws) return;
+        this.ws = null;
+        if (this.watchdog) clearTimeout(this.watchdog);
         if (this.disposed) return;
         this.set({ isConnected: false });
         if (this.finished) return;
         if (
+          !this.sessionStream &&
           evt?.code === 1000 &&
           evt?.wasClean &&
           this.snapshot.isInitialized
@@ -181,6 +213,7 @@ class SharedStream<T extends object> {
 
   private dispose() {
     this.disposed = true;
+    if (this.watchdog) clearTimeout(this.watchdog);
     if (this.retryTimer) clearTimeout(this.retryTimer);
     if (this.closeTimer) clearTimeout(this.closeTimer);
     this.retryTimer = null;

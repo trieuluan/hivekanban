@@ -34,16 +34,13 @@ export const useConversationHistory = ({
   onTimelineUpdated,
   scopeKey,
 }: UseConversationHistoryParams): UseConversationHistoryResult => {
-  const {
-    executionProcessesVisible: executionProcessesRaw,
-    isLoading,
-    isConnected,
-  } = useExecutionProcessesContext();
+  const { executionProcessesVisible: executionProcessesRaw, isLoading } =
+    useExecutionProcessesContext();
   const executionProcesses = useRef<ExecutionProcess[]>(executionProcessesRaw);
   const displayedExecutionProcesses = useRef<ExecutionProcessStateStore>({});
   const loadedInitialEntries = useRef(false);
   const emittedEmptyInitialRef = useRef(false);
-  const streamingProcessIdsRef = useRef<Set<string>>(new Set());
+  const streams = useRef(new Map<string, AbortController>());
   const onTimelineUpdatedRef = useRef<
     UseConversationHistoryParams['onTimelineUpdated'] | null
   >(null);
@@ -220,7 +217,10 @@ export const useConversationHistory = ({
 
   // This emits its own events as they are streamed
   const loadRunningAndEmit = useCallback(
-    (executionProcess: ExecutionProcess): Promise<void> => {
+    (
+      executionProcess: ExecutionProcess,
+      signal: AbortSignal
+    ): Promise<void> => {
       return new Promise((resolve, reject) => {
         let url = '';
         if (executionProcess.executor_action.typ.type === 'ScriptRequest') {
@@ -230,6 +230,7 @@ export const useConversationHistory = ({
         }
         const controller = streamJsonPatchEntries<PatchType>(url, {
           onEntries(entries) {
+            if (signal.aborted) return;
             const patchesWithKey = entries.map((entry, index) =>
               patchWithKey(entry, executionProcess.id, index)
             );
@@ -242,6 +243,7 @@ export const useConversationHistory = ({
             emitEntries(displayedExecutionProcesses.current, 'running', false);
           },
           onFinished: () => {
+            if (signal.aborted) return;
             emitEntries(displayedExecutionProcesses.current, 'running', false);
             controller.close();
             resolve();
@@ -251,6 +253,14 @@ export const useConversationHistory = ({
             reject();
           },
         });
+        signal.addEventListener(
+          'abort',
+          () => {
+            controller.close();
+            resolve();
+          },
+          { once: true }
+        );
       });
     },
     [emitEntries]
@@ -258,10 +268,10 @@ export const useConversationHistory = ({
 
   // Sometimes it can take a few seconds for the stream to start, wrap the loadRunningAndEmit method
   const loadRunningAndEmitWithBackoff = useCallback(
-    async (executionProcess: ExecutionProcess) => {
-      for (let i = 0; i < 20; i++) {
+    async (executionProcess: ExecutionProcess, signal: AbortSignal) => {
+      for (let i = 0; i < 20 && !signal.aborted; i++) {
         try {
-          await loadRunningAndEmit(executionProcess);
+          await loadRunningAndEmit(executionProcess, signal);
           break;
         } catch (_) {
           await new Promise((resolve) => setTimeout(resolve, 500));
@@ -311,6 +321,7 @@ export const useConversationHistory = ({
     async (batchSize: number): Promise<boolean> => {
       if (!executionProcesses?.current) return false;
 
+      const target = displayedExecutionProcesses.current;
       let anyUpdated = false;
       let addedEntriesCount = 0;
       for (const executionProcess of [
@@ -325,6 +336,11 @@ export const useConversationHistory = ({
 
         const entries =
           await loadEntriesForHistoricExecutionProcess(executionProcess);
+        if (target !== displayedExecutionProcesses.current) return false;
+        if (
+          !executionProcesses.current.some((p) => p.id === executionProcess.id)
+        )
+          continue;
         const entriesWithKey = entries.map((e, idx) =>
           patchWithKey(e, executionProcess.id, idx)
         );
@@ -401,7 +417,7 @@ export const useConversationHistory = ({
 
   // Clean up entries for processes that have been removed (e.g., after reset)
   useEffect(() => {
-    if (isLoading || !isConnected) return;
+    if (isLoading) return;
     const visibleProcessIds = new Set(executionProcessesRaw.map((p) => p.id));
     const displayedIds = Object.keys(displayedExecutionProcesses.current);
     let changed = false;
@@ -416,18 +432,22 @@ export const useConversationHistory = ({
     if (changed) {
       emitEntries(displayedExecutionProcesses.current, 'historic', false);
     }
-  }, [idListKey, executionProcessesRaw, emitEntries, isLoading, isConnected]);
+  }, [idListKey, executionProcessesRaw, emitEntries, isLoading]);
 
   useEffect(() => {
     displayedExecutionProcesses.current = {};
     loadedInitialEntries.current = false;
     emittedEmptyInitialRef.current = false;
     loadingMoreRef.current = false;
-    streamingProcessIdsRef.current.clear();
+    const activeStreams = streams.current;
     previousStatusMapRef.current.clear();
     setIsLoadingHistory(false);
     setHasMoreHistory(false);
     emitEntries(displayedExecutionProcesses.current, 'initial', true);
+    return () => {
+      for (const controller of activeStreams.values()) controller.abort();
+      activeStreams.clear();
+    };
   }, [scopeKey, emitEntries]);
 
   useEffect(() => {
@@ -470,10 +490,20 @@ export const useConversationHistory = ({
 
   useEffect(() => {
     const activeProcesses = getActiveAgentProcesses();
-    if (activeProcesses.length === 0) return;
+    const activeIds = new Set(activeProcesses.map((p) => p.id));
+    for (const [id, controller] of streams.current) {
+      if (!activeIds.has(id)) {
+        controller.abort();
+        streams.current.delete(id);
+      }
+    }
 
     for (const activeProcess of activeProcesses) {
-      if (!displayedExecutionProcesses.current[activeProcess.id]) {
+      if (
+        !displayedExecutionProcesses.current[activeProcess.id] ||
+        previousStatusMapRef.current.get(activeProcess.id) !==
+          ExecutionProcessStatus.running
+      ) {
         const runningOrInitial =
           Object.keys(displayedExecutionProcesses.current).length > 0
             ? 'running'
@@ -488,12 +518,16 @@ export const useConversationHistory = ({
 
       if (
         activeProcess.status === ExecutionProcessStatus.running &&
-        !streamingProcessIdsRef.current.has(activeProcess.id)
+        !streams.current.has(activeProcess.id)
       ) {
-        streamingProcessIdsRef.current.add(activeProcess.id);
-        loadRunningAndEmitWithBackoff(activeProcess).finally(() => {
-          streamingProcessIdsRef.current.delete(activeProcess.id);
-        });
+        const controller = new AbortController();
+        streams.current.set(activeProcess.id, controller);
+        loadRunningAndEmitWithBackoff(activeProcess, controller.signal).finally(
+          () => {
+            if (streams.current.get(activeProcess.id) === controller)
+              streams.current.delete(activeProcess.id);
+          }
+        );
       }
     }
   }, [
@@ -505,69 +539,45 @@ export const useConversationHistory = ({
   ]);
 
   useEffect(() => {
-    if (!executionProcessesRaw) return;
-
-    const processesToReload: ExecutionProcess[] = [];
-
-    for (const process of executionProcessesRaw) {
-      const previousStatus = previousStatusMapRef.current.get(process.id);
-      const currentStatus = process.status;
-
-      if (
-        previousStatus === ExecutionProcessStatus.running &&
-        currentStatus !== ExecutionProcessStatus.running &&
-        displayedExecutionProcesses.current[process.id]
-      ) {
-        processesToReload.push(process);
-      }
-
-      previousStatusMapRef.current.set(process.id, currentStatus);
-    }
-
-    if (processesToReload.length === 0) return;
-
-    (async () => {
-      let anyUpdated = false;
-
-      for (const process of processesToReload) {
+    const previous = previousStatusMapRef.current;
+    const current = executionProcesses.current;
+    previousStatusMapRef.current = new Map(
+      current.map((p) => [p.id, p.status])
+    );
+    const finished = current.filter(
+      (p) =>
+        p.status !== ExecutionProcessStatus.running &&
+        (previous.get(p.id) === ExecutionProcessStatus.running ||
+          (!previous.has(p.id) && loadedInitialEntries.current))
+    );
+    if (!finished.length) return;
+    const displayed = displayedExecutionProcesses.current;
+    // A terminal process may have no logs or an unavailable history socket.
+    // Publish its committed state before doing any asynchronous log work.
+    for (const process of finished) ensureProcessVisible(process);
+    emitEntries(displayed, 'running', false);
+    void (async () => {
+      for (const process of finished) {
+        const original = displayed[process.id];
         const entries = await loadEntriesForHistoricExecutionProcess(process);
-        if (entries.length === 0) continue;
-
-        const entriesWithKey = entries.map((e, idx) =>
-          patchWithKey(e, process.id, idx)
-        );
-
-        mergeIntoDisplayed((state) => {
-          state[process.id] = {
-            executionProcess: process,
-            entries: entriesWithKey,
-          };
-        });
-        anyUpdated = true;
-      }
-
-      if (anyUpdated) {
-        emitEntries(displayedExecutionProcesses.current, 'running', false);
+        if (displayed !== displayedExecutionProcesses.current) return;
+        if (
+          !entries.length ||
+          !original ||
+          displayed[process.id] !== original ||
+          previousStatusMapRef.current.get(process.id) !== process.status
+        )
+          continue;
+        displayed[process.id] = {
+          executionProcess: process,
+          entries: entries.map((entry, index) =>
+            patchWithKey(entry, process.id, index)
+          ),
+        };
+        emitEntries(displayed, 'running', false);
       }
     })();
-  }, [idStatusKey, executionProcessesRaw, emitEntries]);
-
-  // If an execution process is removed, remove it from the state
-  useEffect(() => {
-    if (!executionProcessesRaw) return;
-
-    const removedProcessIds = Object.keys(
-      displayedExecutionProcesses.current
-    ).filter((id) => !executionProcessesRaw.some((p) => p.id === id));
-
-    if (removedProcessIds.length > 0) {
-      mergeIntoDisplayed((state) => {
-        removedProcessIds.forEach((id) => {
-          delete state[id];
-        });
-      });
-    }
-  }, [scopeKey, idListKey, executionProcessesRaw]);
+  }, [scopeKey, idStatusKey, ensureProcessVisible, emitEntries]);
 
   return {
     isFirstTurn,
