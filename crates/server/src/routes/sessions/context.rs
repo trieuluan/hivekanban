@@ -511,3 +511,34 @@ pub(super) async fn remind(
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     Ok(ResponseJson(ApiResponse::success(())))
 }
+
+pub(super) async fn plan_preview(
+    State(deployment): State<DeploymentImpl>,
+    Extension(s): Extension<Session>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    let value = remediation::plan_run::preview(&deployment.db().pool, &s)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(value)))
+}
+pub(super) async fn plan_approve(
+    State(deployment): State<DeploymentImpl>,
+    Extension(s): Extension<Session>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<remediation::plan_run::Consent>,
+) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    if headers.get("sec-fetch-site").and_then(|h| h.to_str().ok()) != Some("same-origin")
+        || headers
+            .get("x-hive-owner-confirm")
+            .and_then(|h| h.to_str().ok())
+            != Some("isolated-test")
+    {
+        return Err(ApiError::BadRequest(
+            "Explicit local confirmation required".into(),
+        ));
+    }
+    let value = remediation::plan_run::approve(deployment.db().pool.clone(), s, request)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(ApiResponse::success(value)))
+}

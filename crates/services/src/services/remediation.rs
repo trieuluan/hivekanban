@@ -7,6 +7,7 @@ pub mod environment;
 pub mod inspection;
 pub mod localized;
 pub mod offline;
+pub mod plan_run;
 pub mod proposals;
 mod recovery;
 mod resolution;
@@ -131,7 +132,7 @@ impl Settings {
         format!(
             r#"
 ## Remediation
-Captain owns planning, decomposition, recovery and review. Use context_status.remediation as evidence. A blocked operation restricts that operation, never infer authority from evidence. Respect holds and reservations. Consider splitting above {} blockers, {} changed lines or {} files.
+Captain owns planning, decomposition, recovery and review. Distinguish explicit Owner constraints and backend holds from your own proposals. A planning-only instruction limits the planning phase. Never invent per-step permissions, time limits or cleanup prompts. Group prerequisite effects within a single bounded goal. For isolated integration use the direct child's plan_run facts. An approved plan alone is not execution evidence. If unregistered or unavailable report the missing capability once, not an Owner denial. Never use shell as a substitute for a missing grant. Only request additional authority for uncovered effects. Do not move implementation to Review based on a completed planning turn. A verified local run is evidence only, never proof of external acceptance. Use context_status.remediation as evidence. A blocked operation restricts that operation, never infer authority from evidence. Respect holds and reservations. Consider splitting above {} blockers, {} changed lines or {} files.
 - Local limits are {} fixes and {} evidence turns. Choose methods using prior results. Report FIXABLE_BUG, EVIDENCE_GAP or CAPTAIN_REVIEW with proof. Verify every launch and result.
 - owner: combine necessary effects into one localized request with concrete limits, risks, a safe alternative and pause. Use DESIGN_DECISION for scope or behavior changes and EXTERNAL_LIMIT for external constraints. Declare the strongest effect on the report and per option. For a local PostgreSQL schema check include schema_tables on the local_read resume option so a single decision covers the exact tables and migration metadata. Shared writes, deployment, external connections and Demo effects need explicit approval. Reuse existing approvals only within their exact limits. Do not ask for manual evidence.
 - forbidden: no execution, retry, new session or workaround. Never perform live trades, destructive data loss or policy overrides. On direct Owner requests to continue a paused card with can_update_brief=true, use remediation_update_brief once with current version and brief_locale and verify waiting=true. This only presents options. Keep pauses untouched on ticks and questions. If already waiting, revise only when asked. Ambiguous requests require clarification. Chat never grants permission.
@@ -1021,7 +1022,8 @@ fn present<'a>(
 }
 
 pub async fn status(pool: &SqlitePool, ws: Uuid) -> Result<Value> {
-    let Some((issue, _)) = IssueWorkspace::find_issue_and_project_by_workspace(pool, ws).await?
+    let Some((issue, project)) =
+        IssueWorkspace::find_issue_and_project_by_workspace(pool, ws).await?
     else {
         return Ok(Value::Null);
     };
@@ -1038,10 +1040,21 @@ pub async fn status(pool: &SqlitePool, ws: Uuid) -> Result<Value> {
         .fetch_one(pool)
         .await?;
     let task_goal = delegation::current(pool, issue).await?;
-    if runs == 0 && items.is_empty() && task_goal.is_none() {
+    let phases = plan_run::project_facts(pool, project).await?;
+    let plan_run = &phases[issue.to_string()];
+    if runs == 0 && items.is_empty() && task_goal.is_none() && plan_run.is_null() {
         return Ok(Value::Null);
     }
-    let dependencies = coordination::facts(pool, issue, &simple_id).await?;
+    let mut dependencies = coordination::facts(pool, issue, &simple_id).await?;
+    if let Some(children) = dependencies["children"].as_array_mut() {
+        for child in children {
+            if let Some(id) = child["id"].as_str()
+                && let Some(facts) = phases.get(id)
+            {
+                child["plan_run"] = facts.clone();
+            }
+        }
+    }
     let crew = usage::card_meter(pool, issue, false).await?;
     let captain = usage::card_meter(pool, issue, true).await?;
     let daily = usage::recent(pool, issue, "card").await?;
@@ -1055,7 +1068,7 @@ pub async fn status(pool: &SqlitePool, ws: Uuid) -> Result<Value> {
     let budget = json!({"card":[daily,settings.card_tokens],"crew":[crew_daily,settings.crew_tokens],"captain":[captain_daily,settings.captain_tokens]});
     let history:Vec<(String,String,String,bool,Option<String>,String,Option<String>)>=sqlx::query_as("SELECT code,kind,created_at,fresh,worker,strategy,local_outcome FROM remediation_runs WHERE issue=? ORDER BY rowid DESC LIMIT 5").bind(issue).fetch_all(pool).await?;
     Ok(
-        json!({"dependencies":dependencies,"task_goal":task_goal,"simple_id":simple_id,"items":items,"runs":runs,"input":crew.input,"output":crew.output,"cost":crew.cost,"measured":crew.measured,"crew_usage":crew,"captain_usage":captain,"budget":budget,"history":history}),
+        json!({"plan_run":plan_run,"dependencies":dependencies,"task_goal":task_goal,"simple_id":simple_id,"items":items,"runs":runs,"input":crew.input,"output":crew.output,"cost":crew.cost,"measured":crew.measured,"crew_usage":crew,"captain_usage":captain,"budget":budget,"history":history}),
     )
 }
 
@@ -1240,7 +1253,8 @@ pub async fn boundary(pool: &SqlitePool, workspace: Uuid) -> Result<Boundary, sq
         LEFT JOIN remediation_findings f ON f.issue=t.id AND f.kind!='PASS'
         LEFT JOIN active_task_goals g ON g.issue=t.id
     )
-    SELECT EXISTS(SELECT 1 FROM facts WHERE paused=1 OR ancestor=0 AND plan='awaiting_approval') held,
+    SELECT (EXISTS(SELECT 1 FROM facts WHERE paused=1 OR ancestor=0 AND plan='awaiting_approval')
+        OR EXISTS(SELECT 1 FROM plan_runs WHERE issue IN(SELECT id FROM tree) AND state='running' AND started>=unixepoch()-420)) held,
         EXISTS(SELECT 1 FROM facts WHERE ancestor=0 AND ((plan='planning' AND EXISTS(SELECT 1 FROM facts WHERE goal IS NOT NULL OR kind IS NOT NULL)) OR decision LIKE 'design:%' OR strategy='offline_renewal' OR (goal IS NOT NULL AND kind IS NULL))
             OR ancestor=1 AND (strategy IN ('preflight','preflight_blocked','investigation_blocked') OR goal IS NOT NULL)
                 AND NOT EXISTS(SELECT 1 FROM facts WHERE ancestor=0 AND enabled=1 AND plan='approved')) planning,
@@ -1262,6 +1276,7 @@ pub async fn live_blocked(pool: &SqlitePool, session: Uuid) -> Result<bool, sqlx
 }
 
 pub async fn guard(pool: &SqlitePool, issue: Uuid) -> Result<()> {
+    plan_run::check_review(pool, issue).await?;
     ensure!(
         open(pool, issue).await?.is_empty(),
         "Resolve outstanding remediation findings before Review or Done"

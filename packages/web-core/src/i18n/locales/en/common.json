@@ -1,4 +1,20 @@
 {
+  "planRun": {
+    "planning": "Planning or pending review",
+    "plan_only": "Plan approved. No isolated test target registered.",
+    "awaiting_scope": "Awaiting isolated test consent",
+    "running": "Isolated test running",
+    "verified": "Local test and cleanup verified. External acceptance pending.",
+    "failed": "Test failed. Check evidence before a new attempt.",
+    "interrupted": "Test interrupted. Check resources.",
+    "unavailable": "Scope unavailable",
+    "busy": "Working…",
+    "preview": "Review one-time scope",
+    "description": "Package Git sources, create an empty PostgreSQL instance, migrate to {{migration}} and run integration checks inside a networkless container. Five minutes maximum. Remove only this container. No existing database or broker access.",
+    "run": "Confirm and run once",
+    "approve": "Approve plan and run once",
+    "cancel": "Cancel"
+  },
   "artifactRail": {
     "files": "Files",
     "swipe": "Swipe horizontally",
@@ -48,6 +64,7 @@
   "conversation": {
     "plan": "Plan",
     "output": "Output",
+    "approvalCancelled": "Approval request cancelled for {{toolName}}",
     "deniedByUser": "{{toolName}} denied by user",
     "tool": "Tool",
     "thinking": "Thinking",

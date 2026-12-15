@@ -198,5 +198,7 @@ pub enum TaskGoal {
     DemoTest,
     /// One registered offline-v1 image. Disposable local storage, no network.
     OfflineSetup,
+    /// One registered local integration run on the approved direct child. Fresh private DB only.
+    IsolatedTest,
     Revoke,
 }

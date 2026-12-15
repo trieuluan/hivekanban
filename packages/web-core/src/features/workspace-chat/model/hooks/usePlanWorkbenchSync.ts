@@ -17,7 +17,7 @@ import {
   isCanonicalPrimaryPlanKey,
   useUniversalPlanStore,
 } from '@/shared/stores/useUniversalPlanStore';
-import type { Artifact } from '@/pages/kanban/IssueArtifacts';
+import type { ArtifactSummary } from '@/shared/hooks/useArtifacts';
 import type { PatchTypeWithKey } from '@/shared/hooks/useConversationHistory/types';
 
 interface UsePlanWorkbenchSyncOptions {
@@ -83,7 +83,9 @@ export function usePlanWorkbenchSync({
     refetchInterval: 5000,
   });
 
-  const { data: artifactFiles = [] } = useQuery<Artifact[]>({
+  const { data: artifactFiles = [] } = useQuery<
+    (ArtifactSummary & { created_at?: string })[]
+  >({
     queryKey: ['artifacts', effectiveIssueId],
     queryFn: async () => {
       if (!effectiveIssueId) return [];

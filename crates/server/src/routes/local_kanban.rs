@@ -156,6 +156,19 @@ async fn fb_statuses(
     Ok(ResponseJson(json!({ "project_statuses": rows })))
 }
 
+async fn plan_runs(
+    State(deployment): State<DeploymentImpl>,
+    Query(q): Query<ProjectScope>,
+) -> Result<ResponseJson<Value>, ApiError> {
+    let value = services::services::remediation::plan_run::project_facts(
+        &deployment.db().pool,
+        q.project_id,
+    )
+    .await
+    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ResponseJson(value))
+}
+
 async fn fb_issues(
     State(deployment): State<DeploymentImpl>,
     Query(q): Query<ProjectScope>,
@@ -1656,6 +1669,7 @@ pub fn router() -> Router<DeploymentImpl> {
             axum::routing::delete(unlink_project_repo),
         )
         .route("/v1/fallback/project_statuses", get(fb_statuses))
+        .route("/v1/plan-runs", get(plan_runs))
         .route("/v1/fallback/issues", get(fb_issues))
         .route("/v1/fallback/tags", get(fb_tags))
         .route("/v1/fallback/issue_tags", get(fb_issue_tags))

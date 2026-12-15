@@ -1,3 +1,5 @@
+import { usePlanRuns } from '@/shared/hooks/usePlanRuns';
+import { PlanRunControl } from './PlanRunControl';
 import { ownerPrompt } from './taskDelegation';
 import { CaptainDecisions, type DecisionCommands } from './CaptainDecisions';
 import { ContextDialog } from './ContextDialog';
@@ -38,7 +40,7 @@ import { useTodos } from '../model/hooks/useTodos';
 import { getLatestConfigFromProcesses } from '@/shared/lib/executor';
 import { WorkspaceMcpSelector } from './WorkspaceMcpSelector';
 import { UniversalPlanToggle } from './UniversalPlanToggle';
-import { usePlanWorkbenchSync } from '@/pages/workspaces/usePlanWorkbenchSync';
+import { usePlanWorkbenchSync } from '../model/hooks/usePlanWorkbenchSync';
 import {
   canonicalPlanTabId,
   openInWorkbench,
@@ -893,6 +895,12 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     [linkedIssue?.extension_metadata]
   );
 
+  const { data: planRuns } = usePlanRuns(
+    linkedIssue?.project_id ?? '',
+    !!linkedPlanWorkflow && !isCaptain
+  );
+  const linkedRun = linkedIssueId ? planRuns?.[linkedIssueId] : undefined;
+  const [reviewScope, setReviewScope] = useState(0);
   const isIssuePlanFirstActive = Boolean(
     linkedPlanWorkflow?.enabled && linkedPlanWorkflow.status !== 'approved'
   );
@@ -1631,6 +1639,14 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       ).detail;
       if (!detail || detail.workspaceId !== workspaceId) return;
 
+      if (
+        linkedRun?.registered &&
+        !isAttemptRunning &&
+        detail.mode !== 'continue_interrupted'
+      ) {
+        setReviewScope((n) => n + 1);
+        return;
+      }
       const store = useUniversalPlanStore.getState();
       const effectivePlanPath = detail.planPath?.trim() || 'plan.md';
       if (detail.planKey) {
@@ -1810,6 +1826,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     isAttemptRunning,
     isCaptain,
     linkedIssueId,
+    linkedRun?.registered,
     onScrollToBottom,
     pendingApproval?.approvalId,
     pendingApproval?.executionProcessId,
@@ -2644,6 +2661,23 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
             {contextNotice}
           </div>
         )}
+        {!isCaptain &&
+          !isNewSessionMode &&
+          sessionId &&
+          linkedIssue &&
+          linkedPlanWorkflow &&
+          linkedRun && (
+            <PlanRunControl
+              run={linkedRun}
+              reviewScope={reviewScope}
+              key={sessionId + linkedIssue.id}
+              session={sessionId}
+              issue={linkedIssue.id}
+              project={linkedIssue.project_id}
+              child={!!linkedIssue.parent_issue_id}
+              idle={!isAttemptRunning}
+            />
+          )}
         {isCaptain && sessionId && !isNewSessionMode && (
           <CaptainDecisions
             key={sessionId}

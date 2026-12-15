@@ -1664,7 +1664,12 @@ function UserFeedbackEntry({
           className="text-xs mb-1 opacity-70"
           style={{ color: 'hsl(var(--destructive))' }}
         >
-          {t('conversation.deniedByUser', { toolName: deniedTool })}
+          {t(
+            content.includes('executor approval request cancelled')
+              ? 'conversation.approvalCancelled'
+              : 'conversation.deniedByUser',
+            { toolName: deniedTool }
+          )}
         </div>
         <WYSIWYGEditor
           value={content}

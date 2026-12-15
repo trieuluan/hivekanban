@@ -56,7 +56,7 @@ pub(super) fn expiry(raw: &str, test: &str, checkout: &Value, now: i64) -> Resul
     Ok(now + 600)
 }
 
-async fn snapshot(pool: &SqlitePool, s: &Session) -> Result<(String, String)> {
+pub(super) async fn snapshot(pool: &SqlitePool, s: &Session) -> Result<(String, String)> {
     let ws = Workspace::find_by_id(pool, s.workspace_id)
         .await?
         .context("Missing workspace")?;
@@ -86,7 +86,7 @@ async fn snapshot(pool: &SqlitePool, s: &Session) -> Result<(String, String)> {
 // No client-provided command, tag, environment, path, daemon address or Docker context.
 pub(super) struct Docker(pub(super) tempfile::TempDir);
 impl Docker {
-    fn command(&self, args: &[&str]) -> tokio::process::Command {
+    pub(super) fn command(&self, args: &[&str]) -> tokio::process::Command {
         let mut command = tokio::process::Command::new("docker");
         command
             .env_clear()

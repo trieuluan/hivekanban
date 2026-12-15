@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Image entrypoint. Requires an isolated container, PostgreSQL and an audited check."""
+import hashlib
+import io
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+LIMIT = 32 * 1024 * 1024
+
+
+def unpack(raw, digest, dest):
+    if len(raw) > LIMIT or hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("Invalid archive")
+    total = 0
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+        for item in archive:
+            path = Path(item.name)
+            total += item.size
+            if (not (item.isdir() or item.isfile()) or total > LIMIT or
+                    path.is_absolute() or not path.parts or ".." in path.parts or
+                    any(p.startswith(".") for p in path.parts)):
+                raise ValueError("Unsafe package member")
+            target = dest / path
+            if item.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("xb") as out:
+                    out.write(archive.extractfile(item).read())
+
+
+def main(digest, revision):
+    if os.getuid() != 65534 or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}", revision):
+        raise ValueError("Invalid runner")
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        src = Path(tmp) / "src"
+        src.mkdir()
+        unpack(sys.stdin.buffer.read(LIMIT + 1), digest, src)
+        env = dict(PATH=os.environ["PATH"], HOME=tmp, PGHOST=tmp, PGUSER="probe",
+                   PGDATABASE="postgres", PYTHONDONTWRITEBYTECODE="1",
+                   DATABASE_URL=f"postgresql+psycopg://probe@/postgres?host={tmp}")
+
+        def run(*cmd, cwd=tmp):
+            return subprocess.run(cmd, cwd=cwd, env=env, check=True, stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=120).stdout.strip()
+
+        data = tmp + "/pg"
+        run("initdb", "-D", data, "-U", "probe", "-A", "trust", "--no-locale", "-E", "UTF8")
+        run("pg_ctl", "-D", data, "-l", tmp + "/pg.log", "-o",
+            f"-c listen_addresses='' -c unix_socket_directories={tmp}", "-w", "start")
+        try:
+            run("python3", "-m", "alembic", "upgrade", revision, cwd=src)
+            observed = run("psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c",
+                           "SELECT version_num FROM public.alembic_version")
+            if observed != revision.encode():
+                raise ValueError("Wrong migration")
+            # Trusted image supplies the project-specific checks. No fallback to a no-op.
+            run("/usr/local/bin/hive-check", revision, cwd=src)
+        finally:
+            run("pg_ctl", "-D", data, "-m", "immediate", "-w", "stop")
+    print("verified", digest, revision)
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

@@ -43,12 +43,14 @@ export function buildPlanApprovalFollowUpPrompt(opts?: {
   hasMockup?: boolean;
   isInlinePlan?: boolean;
 }): string {
+  const next =
+    'Tiếp tục triển khai và kiểm thử trong phạm vi đã được cấp. Đối chiếu context_status trước khi thực thi. Phân biệt giới hạn do Owner đặt với đề xuất của agent. Không tự chia nhỏ quyền, không chạy lại bước đã đạt.';
   if (opts?.isInlinePlan) {
-    return 'Bản kế hoạch vừa trình bày đã được duyệt. Hãy tiến hành triển khai đầy đủ theo đúng kế hoạch và chạy kiểm thử xác minh.';
+    return `Bản kế hoạch vừa trình bày đã được duyệt. ${next}`;
   }
   const planPath = opts?.planPath?.trim() || 'plan.md';
   const mockupNote = opts?.hasMockup ? ' (cùng mockup giao diện đi kèm)' : '';
-  return `Kế hoạch tại \`$HIVEKANBAN_ARTIFACTS_DIR/${planPath}\`${mockupNote} đã được duyệt. Hãy tiến hành triển khai đầy đủ theo đúng kế hoạch này và chạy kiểm thử xác minh.`;
+  return `Kế hoạch tại \`$HIVEKANBAN_ARTIFACTS_DIR/${planPath}\`${mockupNote} đã được duyệt. ${next}`;
 }
 
 export function buildInterruptedPlanContinuationPrompt(opts?: {

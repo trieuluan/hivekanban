@@ -535,6 +535,10 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
             "/remediation/owner-inspection",
             post(context::owner_inspection),
         )
+        .route(
+            "/remediation/plan-run",
+            get(context::plan_preview).post(context::plan_approve),
+        )
         .route("/remediation/offline-setup", post(context::offline_setup))
         .route("/remediation/remind", post(context::remind))
         .route("/remediation/inbox", get(context::inbox))

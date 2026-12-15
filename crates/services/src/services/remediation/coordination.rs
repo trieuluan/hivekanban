@@ -71,6 +71,16 @@ mod tests {
             )
             .await
             .unwrap();
+        // The running app may still be on the preceding schema. Shadow only missing receipts.
+        if !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='plan_runs')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        {
+            sqlx::query("CREATE TEMP TABLE plan_runs(issue,project,parent,state,revision,scope,started,approved_plan)").execute(&pool).await.unwrap();
+        }
         let (parent, child): (Uuid, Uuid) = sqlx::query_as(
             "SELECT a.workspace_id,b.workspace_id FROM issues p
             JOIN issues c ON c.parent_issue_id=p.id AND c.project_id=p.project_id
@@ -94,7 +104,14 @@ mod tests {
         assert!(data["items"][0].get("next_action").is_none());
         assert!(data.get("plan").is_none());
         let b = boundary(&pool, child).await.unwrap();
-        assert!(b.planning && b.held);
+        let plan = children.iter().find(|c| c["card"] == "BOTT-133").unwrap();
+        assert!(b.scoped);
+        if plan["plan_status"] == "approved" {
+            assert!(!b.planning);
+            assert_eq!(plan["plan_run"]["grants_authority"], false);
+        } else {
+            assert!(b.planning && b.held);
+        }
         let child_status = status(&pool, child).await.unwrap();
         assert!(child_status["task_goal"].is_null());
         eprintln!(

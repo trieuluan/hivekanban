@@ -1,4 +1,20 @@
 {
+  "planRun": {
+    "planning": "Đang lập hoặc chờ duyệt kế hoạch",
+    "plan_only": "Đã duyệt kế hoạch. Chưa đăng ký môi trường thử cô lập.",
+    "awaiting_scope": "Chờ xác nhận phạm vi thử cô lập",
+    "running": "Đang thử trong môi trường cô lập",
+    "verified": "Đã kiểm tra cục bộ và dọn tài nguyên. Chưa nghiệm thu bên ngoài.",
+    "failed": "Lượt thử thất bại. Kiểm tra kết quả trước khi lập lượt mới.",
+    "interrupted": "Lượt thử gián đoạn. Cần kiểm tra tài nguyên.",
+    "unavailable": "Chưa xác minh được phạm vi",
+    "busy": "Đang xử lý…",
+    "preview": "Xem phạm vi chạy một lần",
+    "description": "Đóng gói mã từ Git, tạo PostgreSQL trống, chạy migration {{migration}} và kiểm tra tích hợp trong container không có mạng. Tối đa 5 phút. Chỉ dọn container của lượt này. Không dùng DB hiện tại hay gọi broker.",
+    "run": "Xác nhận và chạy một lần",
+    "approve": "Duyệt kế hoạch và chạy một lần",
+    "cancel": "Hủy"
+  },
   "artifactRail": {
     "files": "Files",
     "swipe": "Vuốt ngang",
@@ -48,6 +64,7 @@
   "conversation": {
     "plan": "Kế hoạch",
     "output": "Kết quả",
+    "approvalCancelled": "Yêu cầu duyệt {{toolName}} đã bị hủy",
     "deniedByUser": "Người dùng đã từ chối {{toolName}}",
     "tool": "Tool",
     "thinking": "Đang suy nghĩ",

@@ -1,3 +1,4 @@
+import { usePlanRuns } from '@/shared/hooks/usePlanRuns';
 import { useOwnerRequests } from '../model/hooks/useOwnerRequests';
 import { TaskOriginLinks } from '@/shared/components/TaskOriginLinks';
 import {
@@ -499,7 +500,11 @@ export function KanbanContainer() {
     [statuses]
   );
 
-  const ownerRequests = useOwnerRequests(
+  const { data: planRuns } = usePlanRuns(
+    projectId,
+    boardIssues.some((i) => !!getPlanWorkflowMeta(i.extension_metadata))
+  );
+  const pendingRequests = useOwnerRequests(
     projectId,
     !effectiveShowSubIssues &&
       boardIssues.some(
@@ -509,6 +514,18 @@ export function KanbanContainer() {
     activeWorkspaces
   );
 
+  const ownerRequests = useMemo(() => {
+    const ids = new Set(pendingRequests);
+    for (const [id, run] of Object.entries(planRuns ?? {})) {
+      if (
+        ['awaiting_scope', 'running', 'failed', 'interrupted'].includes(
+          run.phase
+        )
+      )
+        ids.add(id);
+    }
+    return ids;
+  }, [pendingRequests, planRuns]);
   const { filteredIssues } = useKanbanFilters({
     issues: boardIssues,
     ownerRequests,
@@ -2553,6 +2570,11 @@ export function KanbanContainer() {
                               isSelected={selectedIssueIds.has(issue.id)}
                               dragDisabled={isMultiSelectActive}
                             >
+                              {planRuns?.[issue.id]?.registered && (
+                                <div className="px-2 pt-1 text-xs font-medium text-normal">
+                                  {t('planRun.' + planRuns[issue.id].phase)}
+                                </div>
+                              )}
                               <KanbanCardContent
                                 displayId={issue.simple_id}
                                 title={displayTitle}
@@ -2991,6 +3013,14 @@ export function KanbanContainer() {
                                           {childDisplayTitle}
                                         </span>
 
+                                        {planRuns?.[child.id]?.registered && (
+                                          <span className="text-xs">
+                                            {t(
+                                              'planRun.' +
+                                                planRuns[child.id].phase
+                                            )}
+                                          </span>
+                                        )}
                                         {childPrimaryWs?.isRunning && (
                                           <div className="flex items-center justify-between gap-2 text-[10px] text-sky-300">
                                             <span className="flex items-center gap-1 truncate">
