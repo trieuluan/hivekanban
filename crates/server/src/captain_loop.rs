@@ -9,8 +9,7 @@
 //! An unchanged board costs no model calls.
 //!
 //! There is at most one loop per captain workspace (the global captain and
-//! one per project, ADR-032). Loops live in memory: a backend restart stops
-//! them, and spawning again restarts them.
+//! one per project, ADR-032). Project watchers restore only explicit, still-scoped intent.
 
 mod grants;
 mod reviews;
@@ -63,6 +62,7 @@ const MAX_FAILURES: u32 = 3;
 
 #[derive(Clone, Debug)]
 pub struct LoopInfo {
+    pub project: Option<Uuid>,
     pub workspace_id: Uuid,
     pub executor: BaseCodingAgent,
     pub interval: Duration,
@@ -184,9 +184,10 @@ pub fn start(
     info: LoopInfo,
     executor_config: ExecutorConfig,
     tick_prompt: String,
+    loop_id: Uuid,
 ) {
     let token = CancellationToken::new();
-    let loop_id = Uuid::new_v4();
+
     if let Ok(mut guard) = ACTIVE.lock()
         && let Some((_, old, _)) = guard
             .get_or_insert_with(HashMap::new)
@@ -243,7 +244,11 @@ async fn run(
             _ = tokio::time::sleep(POLL) => {}
             _ = changes.recv() => {}
         }
+        if token.is_cancelled() {
+            break "stopped";
+        }
         match step(
+            loop_id,
             &deployment,
             &info,
             &executor_config,
@@ -270,6 +275,15 @@ async fn run(
         "captain loop for workspace {} ended: {reason}",
         info.workspace_id
     );
+    if let Err(e) =
+        sqlx::query("DELETE FROM captain_loop_intent WHERE workspace=? AND generation=?")
+            .bind(info.workspace_id)
+            .bind(loop_id)
+            .execute(&deployment.db().pool)
+            .await
+    {
+        tracing::warn!("Could not retire Captain loop: {e}");
+    }
     // Clear the slot unless a newer loop already replaced this one.
     if let Ok(mut guard) = ACTIVE.lock()
         && let Some(loops) = guard.as_mut()
@@ -282,6 +296,7 @@ async fn run(
 }
 
 async fn step(
+    loop_id: Uuid,
     deployment: &DeploymentImpl,
     info: &LoopInfo,
     executor_config: &ExecutorConfig,
@@ -323,6 +338,14 @@ async fn step(
     let finished = latest.completed_at.unwrap_or(latest.started_at);
     let since = Utc::now() - finished;
     let project_id = Workspace::captain_project_id(pool, workspace.id).await?;
+    if info.project != project_id {
+        return Ok(Step::Stop("project changed"));
+    }
+    if let Some(project)=project_id && !sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT 1 FROM captain_loop_intent WHERE workspace=? AND project=? AND generation=?)")
+        .bind(workspace.id).bind(project).bind(loop_id).fetch_one(pool).await? {
+        return Ok(Step::Stop("project loop replaced"));
+    }
     if let Err(err) = services::services::remediation::discovery::refresh(pool, project_id).await {
         tracing::warn!(%err,"Runtime discovery skipped");
     }
@@ -369,6 +392,13 @@ async fn step(
     reviews::claim(pool, &mut reviews).await?;
     if !changed && grants.is_empty() && reviews.is_empty() {
         return Ok(Step::Wait);
+    }
+    if !ACTIVE.lock().ok().is_some_and(|g| {
+        g.as_ref()
+            .and_then(|m| m.get(&workspace.id))
+            .is_some_and(|(_, token, id)| *id == loop_id && !token.is_cancelled())
+    }) {
+        return Ok(Step::Stop("loop cancelled"));
     }
     clear_owner_chat_prompt(session.id);
     let mut targets = std::collections::BTreeSet::new();
@@ -419,7 +449,7 @@ async fn step(
     }
     *last_board = Some(board);
     grants::record_notice(pool, &grants, Some(turn.execution_process.id)).await?;
-    reviews::delivered(pool, &reviews).await?;
+    reviews::delivered(pool, &reviews, turn.execution_process.id).await?;
     Ok(Step::Ticked)
 }
 

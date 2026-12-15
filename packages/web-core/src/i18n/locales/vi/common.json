@@ -1,4 +1,17 @@
 {
+  "continuation": {
+    "watcher_off": "Đang chờ xem kết quả. Vòng Captain của dự án chưa bật.",
+    "budget": "Đang chờ ngân sách token 24 giờ của Captain.",
+    "queued": "Đang chờ Captain xem xét",
+    "reviewing": "Captain đang xem kết quả",
+    "recheck": "Captain sẽ kiểm tra lại sau lượt vừa rồi",
+    "overdue": "Quá 5 phút chưa có lượt Captain xử lý",
+    "schema_only": "Đã kiểm tra DB tạm và dọn xong. Thẻ cha chỉ có quyền đọc schema.",
+    "awaiting_plan": "Đang chờ duyệt kế hoạch thẻ con",
+    "stopped": "Lượt Captain đã dừng",
+    "turn_failed": "Lượt Captain bị lỗi. Đã hết lượt thử lại.",
+    "stalled": "Sau hai lượt Captain vẫn chưa có bước tiếp theo. Cần xem lại thẻ."
+  },
   "planRun": {
     "planning": "Đang lập hoặc chờ duyệt kế hoạch",
     "plan_only": "Đã duyệt kế hoạch. Chưa có thẻ cha ghim bản nghiệm thu.",

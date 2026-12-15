@@ -2,7 +2,20 @@ import { useQuery } from '@tanstack/react-query';
 import { makeLocalApiRequest } from '@/shared/lib/localApiTransport';
 
 export interface PlanRun {
+  continuation?:
+    | 'watcher_off'
+    | 'budget'
+    | 'queued'
+    | 'recheck'
+    | 'reviewing'
+    | 'overdue'
+    | 'stalled'
+    | 'schema_only'
+    | 'stopped'
+    | 'awaiting_plan'
+    | 'turn_failed';
   phase:
+    | 'review_only'
     | 'planning'
     | 'plan_only'
     | 'awaiting_scope'

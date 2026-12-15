@@ -160,12 +160,60 @@ async fn plan_runs(
     State(deployment): State<DeploymentImpl>,
     Query(q): Query<ProjectScope>,
 ) -> Result<ResponseJson<Value>, ApiError> {
-    let value = services::services::remediation::plan_run::project_facts(
+    let mut value = services::services::remediation::plan_run::project_facts(
         &deployment.db().pool,
         q.project_id,
     )
     .await
     .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    // Show the most urgent outstanding handoff even on parents without a plan.
+    let rows:Vec<(Uuid,String)>=sqlx::query_as("SELECT issue,progress FROM captain_review_state
+        WHERE project_id=? AND (notices<2 OR review_execution IS NOT NULL)
+        ORDER BY CASE progress WHEN 'schema_only' THEN 0 WHEN 'awaiting_plan' THEN 1
+          WHEN 'turn_failed' THEN 2 WHEN 'overdue' THEN 3 WHEN 'stalled' THEN 4 ELSE 5 END,seq DESC")
+        .bind(q.project_id).fetch_all(&deployment.db().pool).await?;
+    let mut waiting = None;
+    if rows
+        .iter()
+        .any(|(_, state)| matches!(state.as_str(), "queued" | "overdue" | "recheck"))
+    {
+        let pool = &deployment.db().pool;
+        let captain =
+            db::models::workspace::Workspace::find_captain(pool, Some(q.project_id)).await?;
+        if let Some(info) = captain.and_then(|w| crate::captain_loop::active(w.id)) {
+            let budget = services::services::captain_policy::Policy::current()
+                .remediation
+                .captain_tokens;
+            if budget > 0
+                && services::services::remediation::usage::recent(
+                    pool,
+                    info.workspace_id,
+                    "captain",
+                )
+                .await
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?
+                    >= budget as i64
+            {
+                waiting = Some("budget");
+            }
+        } else {
+            waiting = Some("watcher_off");
+        }
+    }
+    for (id, mut progress) in rows {
+        if let Some(state) = waiting
+            && matches!(progress.as_str(), "queued" | "overdue" | "recheck")
+        {
+            progress = state.into();
+        }
+        let item = &mut value[id.to_string()];
+        if item.is_null() {
+            *item = serde_json::json!({"eligible":false,"phase":"review_only","revision":null});
+        }
+        if item["continuation"].is_null() {
+            item["continuation"] = progress.into();
+        }
+    }
     Ok(ResponseJson(value))
 }
 

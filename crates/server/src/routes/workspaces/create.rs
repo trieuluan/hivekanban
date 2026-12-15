@@ -867,16 +867,36 @@ pub async fn list_captain_executors(
 }
 
 /// Start the backend loop for a captain without its own `/loop`.
-fn start_captain_loop(
+async fn start_captain_loop(
     deployment: &DeploymentImpl,
     workspace_id: Uuid,
     executor_config: &ExecutorConfig,
     _interval: Option<std::time::Duration>,
     tick_prompt: String,
-) {
+) -> Result<(), ApiError> {
+    let pool = &deployment.db().pool;
+    let generation = Uuid::new_v4();
+    let project = Workspace::captain_project_id(pool, workspace_id).await?;
+    if let Some(project) = project {
+        let executor = serde_json::to_string(&executor_config.executor)
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        sqlx::query(
+            "INSERT INTO captain_loop_intent(workspace,project,generation,executor,body)
+          VALUES(?,?,?,?,?) ON CONFLICT(project) DO UPDATE SET workspace=excluded.workspace,
+          generation=excluded.generation,executor=excluded.executor,body=excluded.body",
+        )
+        .bind(workspace_id)
+        .bind(project)
+        .bind(generation)
+        .bind(executor)
+        .bind(&tick_prompt)
+        .execute(pool)
+        .await?;
+    }
     crate::captain_loop::start(
         deployment.clone(),
         crate::captain_loop::LoopInfo {
+            project,
             workspace_id,
             executor: executor_config.executor,
             // Event-driven (ADR-035); the `/loop` interval is not used.
@@ -884,7 +904,57 @@ fn start_captain_loop(
         },
         executor_config.clone(),
         tick_prompt,
+        generation,
     );
+    Ok(())
+}
+
+/// Reattach the watcher only. Never replay an Owner message or start Crew here.
+pub async fn restore_captains(deployment: &DeploymentImpl) -> Result<(), sqlx::Error> {
+    let pool = &deployment.db().pool;
+    let intents:Vec<(Uuid,Uuid,Uuid,String,String)>=sqlx::query_as(
+        "SELECT l.workspace,l.project,l.generation,l.executor,l.body FROM captain_loop_intent l
+         JOIN workspaces w ON w.id=l.workspace AND w.kind='orchestrator' AND w.archived=0 AND w.captain_project_id=l.project")
+         .fetch_all(pool).await?;
+    for (workspace, project, prior, raw, body) in intents {
+        let Ok(executor) = serde_json::from_str::<BaseCodingAgent>(&raw) else {
+            continue;
+        };
+        if executor.is_headed() || !is_captain_executor(&executor) {
+            continue;
+        }
+        let Ok(scope) = project_scope_line(pool, project).await else {
+            continue;
+        };
+        if !body.starts_with(&format!("{scope}\n\n")) {
+            tracing::warn!(%workspace,"Captain scope changed, skipping automatic resume");
+            continue;
+        }
+        let generation = Uuid::new_v4();
+        let claimed = sqlx::query(
+            "UPDATE captain_loop_intent SET generation=? WHERE workspace=? AND generation=?",
+        )
+        .bind(generation)
+        .bind(workspace)
+        .bind(prior)
+        .execute(pool)
+        .await?;
+        if claimed.rows_affected() == 1 {
+            crate::captain_loop::start(
+                deployment.clone(),
+                crate::captain_loop::LoopInfo {
+                    project: Some(project),
+                    workspace_id: workspace,
+                    executor,
+                    interval: crate::captain_loop::HEARTBEAT,
+                },
+                orchestrator_executor_config(executor),
+                body,
+                generation,
+            );
+        }
+    }
+    Ok(())
 }
 
 /// ADR-032: which captain a request is about: a project's (`project_id`) or
@@ -1131,7 +1201,8 @@ pub async fn spawn_orchestrator(
                 &executor_config,
                 loop_interval,
                 tick_prompt,
-            );
+            )
+            .await?;
         }
         let workspace = Workspace::find_by_id(pool, existing.id)
             .await?
@@ -1172,7 +1243,8 @@ pub async fn spawn_orchestrator(
             &executor_config,
             loop_interval,
             tick_prompt,
-        );
+        )
+        .await?;
     }
 
     let workspace = Workspace::find_by_id(pool, workspace.id)
@@ -1203,6 +1275,10 @@ pub async fn close_orchestrator(
         )));
     };
     // Stop a backend-driven loop first so it can't start another tick.
+    sqlx::query("DELETE FROM captain_loop_intent WHERE workspace=?")
+        .bind(existing.id)
+        .execute(pool)
+        .await?;
     let loop_stopped = crate::captain_loop::stop(existing.id);
 
     let Some(process) =

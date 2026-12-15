@@ -218,6 +218,9 @@ async fn main() -> Result<(), HiveKanbanError> {
         Err(e) => tracing::warn!("Failed to recover interrupted git confirmations: {e}"),
     }
 
+    if let Err(e) = server::routes::workspaces::create::restore_captains(&deployment).await {
+        tracing::warn!("Captain watchers could not resume: {e}");
+    }
     // ADR-050: start the backend session wake-up scheduler.
     server::wakeup_scheduler::spawn(deployment.clone(), shutdown_token.clone());
 

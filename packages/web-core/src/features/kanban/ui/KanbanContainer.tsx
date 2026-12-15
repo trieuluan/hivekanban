@@ -500,10 +500,7 @@ export function KanbanContainer() {
     [statuses]
   );
 
-  const { data: planRuns } = usePlanRuns(
-    projectId,
-    boardIssues.some((i) => !!getPlanWorkflowMeta(i.extension_metadata))
-  );
+  const { data: planRuns } = usePlanRuns(projectId, boardIssues.length > 0);
   const pendingRequests = useOwnerRequests(
     projectId,
     !effectiveShowSubIssues &&
@@ -518,6 +515,17 @@ export function KanbanContainer() {
     const ids = new Set(pendingRequests);
     for (const [id, run] of Object.entries(planRuns ?? {})) {
       if (
+        (run.continuation &&
+          [
+            'watcher_off',
+            'budget',
+            'overdue',
+            'stalled',
+            'schema_only',
+            'stopped',
+            'awaiting_plan',
+            'turn_failed',
+          ].includes(run.continuation)) ||
         ['awaiting_scope', 'running', 'failed', 'interrupted'].includes(
           run.phase
         )
@@ -2570,6 +2578,14 @@ export function KanbanContainer() {
                               isSelected={selectedIssueIds.has(issue.id)}
                               dragDisabled={isMultiSelectActive}
                             >
+                              {planRuns?.[issue.id]?.continuation && (
+                                <div className="px-2 pt-1 text-xs font-medium text-normal">
+                                  {t(
+                                    'continuation.' +
+                                      planRuns[issue.id].continuation
+                                  )}
+                                </div>
+                              )}
                               {planRuns?.[issue.id]?.eligible && (
                                 <div className="px-2 pt-1 text-xs font-medium text-normal">
                                   {t('planRun.' + planRuns[issue.id].phase)}
@@ -3013,6 +3029,14 @@ export function KanbanContainer() {
                                           {childDisplayTitle}
                                         </span>
 
+                                        {planRuns?.[child.id]?.continuation && (
+                                          <div className="px-2 pt-1 text-xs font-medium text-normal">
+                                            {t(
+                                              'continuation.' +
+                                                planRuns[child.id].continuation
+                                            )}
+                                          </div>
+                                        )}
                                         {planRuns?.[child.id]?.eligible && (
                                           <span className="text-xs">
                                             {t(
