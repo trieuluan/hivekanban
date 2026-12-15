@@ -30,7 +30,7 @@ pub(super) fn append(message: &mut String, items: &[Review]) {
     if items.is_empty() {
         return;
     }
-    message.push_str("\n[Review due] Review changed evidence and current permissions. Check direct children, existing workspaces, plans, approvals and pending wakeups. Choose a useful in-scope action, including separate prerequisite planning if missing. A held parent execution stays held. Respect pauses. Cancellation, a completed plan or process exit never proves acceptance. Verify matching revisions, required checks and integration. Continue until Crew has a scheduled or running action, a verified result ready for review, or a concrete blocker. Reuse verified local evidence after checking its revision. Its disposable database is gone. Never wait for that database to reappear. Finish independent work in scope. If blocked, state the exact missing effect or dependency and what event resumes work, in the Owner’s language. Do not replay effects or duplicate requests.\n");
+    message.push_str("\n[Review due] Review changed evidence and current permissions. Check direct children, existing workspaces, plans, approvals and pending wakeups. Choose a useful in-scope action, including separate prerequisite planning if missing. A held parent execution stays held. Respect pauses. Cancellation, a completed plan or process exit never proves acceptance. Verify matching revisions, required checks and integration. Continue until Crew has a scheduled or running action, a verified result ready for review, or a concrete blocker. Reuse verified local evidence after checking its revision. The local target is discovered automatically and its disposable database is gone. Never request manual registration. Local results do not prove a broker operation or authorize any external action. Never wait for that database to reappear. Finish independent work in scope. If blocked, state the exact missing effect or dependency and what event resumes work, in the Owner’s language. Do not replay effects or duplicate requests.\n");
     for r in items {
         let key = match r.reason.as_str() {
             "crew" | "obstacle" => "session_id",
@@ -311,6 +311,9 @@ mod tests {
             .unwrap();
         sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
         let (project,parent,child):(Uuid,Uuid,Uuid)=sqlx::query_as("SELECT p.project_id,p.id,c.id FROM issues p JOIN issues c ON c.parent_issue_id=p.id WHERE p.simple_id='BOTT-132' AND c.simple_id='BOTT-133'").fetch_one(&pool).await.unwrap();
+        // Rehearse delivery even when the live watcher already consumed this event.
+        sqlx::query("UPDATE captain_reviews SET notices=0,due=0,review_execution=NULL WHERE issue=? AND source=?")
+            .bind(parent).bind(child).execute(&pool).await.unwrap();
         let mut items = due(&pool, project).await.unwrap();
         items.retain(|r| r.issue == parent && r.source == child);
         assert_eq!(items.len(), 1);
@@ -357,6 +360,18 @@ mod tests {
                 .unwrap(),
             1
         );
+        sqlx::query("UPDATE issues SET status_id=(SELECT id FROM project_statuses WHERE project_id=? AND name='Done') WHERE id=?")
+            .bind(project).bind(child).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE captain_reviews SET due=0 WHERE issue=?")
+            .bind(parent)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let after = due(&pool, project).await.unwrap();
+        assert!(after.iter().any(|r| r.issue == parent
+            && r.source == child
+            && r.reason == "dependency"
+            && r.evidence.as_deref() == Some("verified")));
         pool.close().await;
     }
 }

@@ -18,7 +18,7 @@ The following examples use a card ID in the current project.
 | --- | --- |
 | BOTT-132 kiểm tra schema local | Inspect public PostgreSQL structure and Alembic revision on the verified local pair. No business rows. |
 | BOTT-132 lên VPS test trực tiếp | Run the registered staging test once. |
-| BOTT-132 kiểm thử Demo cô lập | Run the registered isolated Demo test once. No broker operations. |
+| BOTT-132 kiểm thử Demo cô lập | See ADR-098 for the disposable local rehearsal. No broker operations. |
 | BOTT-132 thu hồi ủy quyền | End the active goal. |
 
 English equivalents are `check local schema`, `test on staging VPS`, `test isolated demo` and `revoke delegation` after the card ID. Additional instructions and ambiguous requests stay ordinary chat. No backfill from historic text. Keep normal local worktree permissions and explicit decisions for scope expansion, shared writes, deployment and external effects.
@@ -29,20 +29,19 @@ Use the existing context_status and runtime_preflight tools. An open remediation
 
 Outside remediation, the server accepts a single atomic standalone attempt per assignment. An uncertain outcome stays spent. Read the recorded result before explicitly revoking and reassigning. An observed schema alone never proves acceptance.
 
-## Operator setup
+## Remote staging only
 
-Provision non-production test accounts once per project. In the HiveKanban asset directory create `task-test-targets.json` with project UUID keys. Omit unused targets.
+For a remote staging VPS, provision a non-production test account once per project. In the HiveKanban asset directory create `task-test-targets.json` with project UUID keys. Omit unused targets.
 
 ```json
 {
   "00000000-0000-0000-0000-000000000000": {
-    "staging_test": "qa@staging.example.org",
-    "demo_test": "qa@demo.example.org"
+    "staging_test": "qa@staging.example.org"
   }
 }
 ```
 
-The administrator must verify the environment and restrict the account to the corresponding fixed test program. The target must have a trusted SSH host key and noninteractive authentication. Configure a forced command that handles `hivekanban-test staging_test` or `hivekanban-test demo_test`, enforces isolation and a server-side timeout, and returns zero only on success. No password, agent command, card text, branch or secret is sent as a command argument. The local timeout is 60 seconds. Only the outcome returns. Never register production, live trading or destructive test programs.
+The administrator must verify the environment and restrict the account to the corresponding fixed test program. The target must have a trusted SSH host key and noninteractive authentication. Configure a forced command that handles `hivekanban-test staging_test`, enforces isolation and a server-side timeout, and returns zero only on success. No password, agent command, card text, branch or secret is sent as a command argument. The local timeout is 60 seconds. Only the outcome returns. Never register production, live trading or destructive test programs.
 
 ## Consequences
 

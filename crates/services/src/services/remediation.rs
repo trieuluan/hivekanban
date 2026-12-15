@@ -1042,9 +1042,6 @@ pub async fn status(pool: &SqlitePool, ws: Uuid) -> Result<Value> {
     let task_goal = delegation::current(pool, issue).await?;
     let phases = plan_run::project_facts(pool, project).await?;
     let plan_run = &phases[issue.to_string()];
-    if runs == 0 && items.is_empty() && task_goal.is_none() && plan_run.is_null() {
-        return Ok(Value::Null);
-    }
     let mut dependencies = coordination::facts(pool, issue).await?;
     if let Some(children) = dependencies["children"].as_array_mut() {
         for child in children {
@@ -1054,6 +1051,16 @@ pub async fn status(pool: &SqlitePool, ws: Uuid) -> Result<Value> {
                 child["plan_run"] = facts.clone();
             }
         }
+    }
+    if runs == 0
+        && items.is_empty()
+        && task_goal.is_none()
+        && plan_run.is_null()
+        && !dependencies["children"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|c| !c["plan_run"].is_null()))
+    {
+        return Ok(Value::Null);
     }
     let crew = usage::card_meter(pool, issue, false).await?;
     let captain = usage::card_meter(pool, issue, true).await?;

@@ -31,7 +31,7 @@ isolated_test = explicitly authorize one local integration run on the named pare
 offline_setup = explicitly run one approved local offline rehearsal, temporary isolated storage and cleanup, no network or changes to existing services. Never infer this from a request to diagnose or from an external test.
 schema = inspect only local PostgreSQL schema metadata and migration revision, no business records.
 staging_test = run only the registered nonproduction staging VPS test.
-demo_test = run only the registered isolated demo test, no broker or transactions.
+demo_test = same explicit assignment and restrictions as isolated_test for an isolated local Demo rehearsal. Deny broker access, orders, external targets and generic Demo requests.
 revoke = withdraw existing delegation.
 Only choose a card from the supplied keys. Require a card key or unique numeric issue number, never a version or another project. If the Owner clearly refers to the current task without an ID, only schema may use the unique focus supplied. Otherwise deny. directive must be copied verbatim from the Owner message in the original language, including accents, case and punctuation. Prefer copying the complete original message unchanged into directive. Do not translate, normalize or paraphrase it. Output {"card":"canonical key","goal":"allowed goal","directive":"exact wording"} or deny. No Markdown."#;
 
@@ -47,7 +47,7 @@ struct Card {
 }
 
 async fn cards(c: &mut SqliteConnection, project: Uuid) -> Result<Vec<Card>> {
-    let config = targets(project);
+    let staging = staging_account(project);
     let mut rows:Vec<Card>=sqlx::query_as(
         "SELECT i.id,i.simple_id AS key,i.status_id AS status,
         EXISTS(SELECT 1 FROM captain_inspectable v WHERE v.issue=i.id) AS focus,
@@ -62,9 +62,7 @@ async fn cards(c: &mut SqliteConnection, project: Uuid) -> Result<Vec<Card>> {
     for row in &mut rows {
         row.pins = Some(format!(
             "{:x}",
-            Sha256::digest(
-                json!([row.pins, config["staging_test"], config["demo_test"],]).to_string()
-            )
+            Sha256::digest(json!(["local-v1", row.pins, staging]).to_string())
         ));
     }
     Ok(rows)
@@ -245,7 +243,13 @@ async fn resolve_with<F: std::future::Future<Output = Option<String>>>(
         .await
         .context("Verifier unavailable. No authority changed.")?;
     let card = check(&raw, text, &p, &rows)?;
-    let isolated = if scope == Scope::DisposableContainer("isolated_test") {
+    let local = scope == Scope::DisposableContainer("isolated_test");
+    let receipt = if local {
+        plan_run::completed_target(&mut *pool.acquire().await?, t.project, card.id).await?
+    } else {
+        None
+    };
+    let isolated = if local && receipt.is_none() {
         Some(plan_run::child_job(pool, t.project, card.id, p.turn_id).await?)
     } else {
         None
@@ -284,7 +288,16 @@ async fn resolve_with<F: std::future::Future<Output = Option<String>>>(
     } else {
         None
     };
-    let (result, launch) = if claimed.is_some() {
+    let (result, launch) = if let Some(receipt) = receipt {
+        ensure!(
+            plan_run::completed_target(&mut tx, t.project, card.id)
+                .await?
+                .as_ref()
+                == Some(&receipt),
+            "Local evidence changed"
+        );
+        (receipt, None)
+    } else if claimed.is_some() {
         (Value::Null, None)
     } else if let Some(prepared) = setup {
         let (crew, code, version) = reservation(&mut tx, card.id, t.project).await?;

@@ -117,17 +117,16 @@ struct Row {
     eligible: bool,
     plan: String,
     state: Option<String>,
-
+    migration: Option<String>,
+    receipt: Option<Uuid>,
     revision: Option<String>,
 }
 pub async fn project_facts(pool: &SqlitePool, project: Uuid) -> Result<Value> {
     let rows:Vec<Row>=sqlx::query_as("SELECT i.id issue, EXISTS(SELECT 1 FROM issues p WHERE p.id=i.parent_issue_id AND p.project_id=i.project_id AND json_extract(p.extension_metadata,'$.task_origin.mode')='verification') eligible,json_extract(i.extension_metadata,'$.plan_workflow.status') plan,
-      CASE WHEN r.state='running' AND r.started<unixepoch()-420 THEN 'interrupted' ELSE r.state END state,r.revision
+      CASE WHEN r.state='running' AND r.started<unixepoch()-420 THEN 'interrupted' ELSE r.state END state,r.revision,r.migration,r.id receipt
       FROM issues i JOIN project_statuses st ON st.id=i.status_id AND st.project_id=i.project_id
-      LEFT JOIN plan_runs r ON r.rowid=(SELECT max(h.rowid) FROM plan_runs h WHERE h.issue=i.id AND h.project=i.project_id AND h.parent IS i.parent_issue_id
-        AND EXISTS(SELECT 1 FROM issues p WHERE p.id=h.parent AND p.project_id=h.project AND json_extract(p.extension_metadata,'$.task_origin.revision')=h.revision)
-        AND h.approved_plan=json_extract(i.extension_metadata,'$.plan_workflow'))
-      WHERE i.project_id=? AND NOT st.hidden AND NOT st.is_terminal AND json_valid(i.extension_metadata)
+      LEFT JOIN current_plan_targets r ON r.issue=i.id
+      WHERE i.project_id=? AND NOT st.hidden AND (NOT st.is_terminal OR r.state='verified') AND json_valid(i.extension_metadata)
       AND json_type(i.extension_metadata,'$.plan_workflow.enabled')='true'
       AND json_extract(i.extension_metadata,'$.plan_workflow.status') IN ('planning','awaiting_approval','approved')")
       .bind(project).fetch_all(pool).await?;
@@ -140,7 +139,7 @@ pub async fn project_facts(pool: &SqlitePool, project: Uuid) -> Result<Value> {
             _ if row.eligible => "awaiting_scope",
             _ => "plan_only",
         };
-        out[row.issue.to_string()] = json!({"phase":phase,"eligible":row.eligible,"revision":row.revision,"grants_authority":false});
+        out[row.issue.to_string()] = json!({"phase":phase,"eligible":row.eligible,"revision":row.revision,"migration":row.migration,"receipt":row.receipt,"target":"disposable_local","broker_verified":false,"grants_authority":false});
     }
     Ok(out)
 }
@@ -183,12 +182,14 @@ async fn prepare(pool: &SqlitePool, s: &Session, expires: i64) -> Result<Job> {
 }
 
 pub(super) async fn check_review(pool: &SqlitePool, issue: Uuid) -> Result<()> {
-    let latest:Option<(Uuid,String,String,bool)>=sqlx::query_as("SELECT r.crew,r.revision,r.state, coalesce(r.project=i.project_id AND r.parent=i.parent_issue_id
-        AND EXISTS(SELECT 1 FROM issues p JOIN sessions s ON s.id=r.crew JOIN workspace_repos wr ON wr.workspace_id=s.workspace_id
-            WHERE p.id=r.parent AND p.project_id=r.project AND json_extract(p.extension_metadata,'$.task_origin.mode')='verification'
-              AND json_extract(p.extension_metadata,'$.task_origin.revision')=r.revision
-              AND replace(json_extract(p.extension_metadata,'$.task_origin.repo_id'),'-','')=lower(hex(wr.repo_id)))
-        AND json_extract(i.extension_metadata,'$.plan_workflow')=r.approved_plan AND EXISTS(SELECT 1 FROM sessions s JOIN issue_workspaces l ON l.workspace_id=s.workspace_id WHERE s.id=r.crew AND l.issue_id=i.id),0) FROM plan_runs r JOIN issues i ON i.id=r.issue WHERE i.id=? ORDER BY r.rowid DESC LIMIT 1").bind(issue).fetch_optional(pool).await?;
+    let latest: Option<(Uuid, String, String, bool)> = sqlx::query_as(
+        "SELECT r.crew,r.revision,r.state,
+          EXISTS(SELECT 1 FROM current_plan_targets t WHERE t.id=r.id)
+          FROM plan_runs r WHERE r.issue=? ORDER BY r.rowid DESC LIMIT 1",
+    )
+    .bind(issue)
+    .fetch_optional(pool)
+    .await?;
     if let Some((crew, revision, state, linked)) = latest {
         ensure!(
             state == "verified" && linked,
@@ -324,6 +325,27 @@ async fn child_session(c: &mut SqliteConnection, project: Uuid, parent: Uuid) ->
     Ok(rows[0])
 }
 
+// A consumed target is evidence, never an endpoint or a new execution grant.
+pub(super) async fn completed_target(
+    c: &mut SqliteConnection,
+    project: Uuid,
+    parent: Uuid,
+) -> Result<Option<Value>> {
+    let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT id,revision,migration,digest FROM current_plan_targets
+         WHERE project=? AND parent=? AND state='verified' LIMIT 2",
+    )
+    .bind(project)
+    .bind(parent)
+    .fetch_all(c)
+    .await?;
+    ensure!(rows.len() < 2, "Ambiguous verified local targets");
+    Ok(rows.first().map(|(id,revision,migration,digest)| json!({
+        "id":id,"state":"verified","revision":revision,"migration":migration,"digest":digest,
+        "target":"disposable_local","reused":true,"broker_verified":false,"grants_authority":false
+    })))
+}
+
 pub(super) async fn child_job(
     pool: &SqlitePool,
     project: Uuid,
@@ -399,7 +421,7 @@ impl Prepared {
             ensure!(updated.rows_affected() == 1, "Receipt expired");
             result?;
             Ok::<_, anyhow::Error>(
-                json!({"id":id,"state":state,"revision":j.target.revision,"digest":j.hash}),
+                json!({"id":id,"state":state,"revision":j.target.revision,"digest":j.hash,"migration":j.target.migration,"target":"disposable_local","reused":false,"broker_verified":false,"grants_authority":false}),
             )
         })
         .await?
@@ -457,6 +479,78 @@ mod tests {
             },
         )
     }
+    #[tokio::test]
+    async fn receipt_survives_done_but_never_revives_stale_or_unclean_targets() {
+        let (pool, j, consent) = fixture().await;
+        let parent = j.binding.parent.unwrap();
+        let project = j.binding.project;
+        let (run, _) = claim(&pool, &j, &consent).await.unwrap();
+        let mut c = pool.acquire().await.unwrap();
+        sqlx::query("UPDATE issues SET extension_metadata=json_object('task_origin',json_object('mode','verification','revision',?,'repo_id',?)) WHERE id=?")
+          .bind(&j.target.revision).bind(j.binding.repo.to_string()).bind(parent).execute(&mut *c).await.unwrap();
+        sqlx::query("UPDATE plan_runs SET state='verified'")
+            .execute(&mut *c)
+            .await
+            .unwrap();
+        let receipt = completed_target(&mut c, project, parent)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt["id"], json!(run));
+        assert_eq!(receipt["broker_verified"], false);
+        assert_eq!(receipt["grants_authority"], false);
+        assert!(
+            completed_target(&mut c, Uuid::new_v4(), parent)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        sqlx::query("INSERT INTO project_statuses(id,project_id,name,color,is_terminal) VALUES(?1,?2,'Done','#888888',1)").bind(run).bind(project).execute(&mut *c).await.unwrap();
+        sqlx::query("UPDATE issues SET status_id=? WHERE id=?")
+            .bind(run)
+            .bind(j.binding.issue)
+            .execute(&mut *c)
+            .await
+            .unwrap();
+        assert_eq!(
+            completed_target(&mut c, project, parent)
+                .await
+                .unwrap()
+                .unwrap(),
+            receipt
+        );
+        for change in [
+            "UPDATE project_statuses SET name='Cancelled' WHERE is_terminal",
+            "UPDATE project_statuses SET hidden=1",
+            "UPDATE issues SET parent_issue_id=NULL",
+            "UPDATE issues SET extension_metadata='{}' WHERE parent_issue_id IS NOT NULL",
+            "UPDATE plan_runs SET revision='stale'",
+            "UPDATE plan_runs SET postgres_image=NULL",
+            "INSERT INTO isolated_cleanup(id) SELECT id FROM plan_runs",
+            "DELETE FROM issue_workspaces",
+            "DELETE FROM project_repos",
+            "INSERT INTO plan_runs(id,project,issue,parent,crew,scope,revision,image,migration,digest,state) SELECT randomblob(16),project,issue,parent,crew,'later',revision,image,migration,digest,'failed' FROM plan_runs",
+        ] {
+            sqlx::query("SAVEPOINT test")
+                .execute(&mut *c)
+                .await
+                .unwrap();
+            sqlx::query(change).execute(&mut *c).await.unwrap();
+            assert!(
+                completed_target(&mut c, project, parent)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{change}"
+            );
+            sqlx::query("ROLLBACK TO test")
+                .execute(&mut *c)
+                .await
+                .unwrap();
+            sqlx::query("RELEASE test").execute(&mut *c).await.unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn single_claim_and_no_inheritance() {
         let (pool, mut j, c) = fixture().await;
@@ -573,7 +667,18 @@ mod tests {
                 .await
                 .unwrap();
             let facts = project_facts(&pool, b.project).await.unwrap();
-            assert_eq!(facts[b.issue.to_string()]["phase"], "awaiting_scope");
+            if facts[b.issue.to_string()]["phase"] == "verified" {
+                check_review(&pool, b.issue).await.unwrap();
+                assert_eq!(facts[b.issue.to_string()]["broker_verified"], false);
+                // Cold-start test on the disposable database copy only.
+                sqlx::query("DELETE FROM plan_runs WHERE issue=?")
+                    .bind(b.issue)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            } else {
+                assert_eq!(facts[b.issue.to_string()]["phase"], "awaiting_scope");
+            }
             let job = child_job(&pool, b.project, parent, Uuid::new_v4())
                 .await
                 .unwrap();

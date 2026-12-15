@@ -66,16 +66,21 @@ mod tests {
             )
             .await
             .unwrap();
-        // The running app may still be on the preceding schema. Shadow only missing receipts.
-        if !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='plan_runs')",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap()
-        {
-            sqlx::query("CREATE TEMP TABLE plan_runs(issue,project,parent,state,revision,scope,started,approved_plan)").execute(&pool).await.unwrap();
-        }
+        // Apply pending migrations only to a private snapshot.
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("facts.sqlite");
+        sqlx::query("VACUUM INTO ?")
+            .bind(path.to_str().unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(path))
+            .await
+            .unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
         let (parent, child): (Uuid, Uuid) = sqlx::query_as(
             "SELECT a.workspace_id,b.workspace_id FROM issues p
             JOIN issues c ON c.parent_issue_id=p.id AND c.project_id=p.project_id
