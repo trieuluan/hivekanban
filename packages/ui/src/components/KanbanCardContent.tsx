@@ -7,6 +7,7 @@ import {
   ArrowSquareOutIcon,
   CaretRightIcon,
   CircleDashedIcon,
+  ClockIcon,
   DotsThreeIcon,
   GitBranchIcon,
   KanbanIcon,
@@ -160,6 +161,7 @@ export type KanbanCardContentProps<TTag extends KanbanTag = KanbanTag> = {
   pullRequests?: KanbanPullRequest[];
   relationships?: KanbanRelationship[];
   onRelationshipClick?: (relatedIssueId: string) => void;
+  originLinks?: ReactNode;
   isSubIssue?: boolean;
   parentIssue?: KanbanParentIssue | null;
   spotlightRole?: KanbanSpotlightRole | null;
@@ -228,7 +230,7 @@ function getSubIssueSegmentClass(
     case 'done':
       return 'bg-emerald-400';
     case 'urgent':
-      return 'bg-amber-400';
+      return 'bg-amber-400/80';
     case 'running':
       return 'bg-sky-400';
     case 'idle':
@@ -246,6 +248,7 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
   pullRequests = [],
   relationships = [],
   onRelationshipClick,
+  originLinks,
   isSubIssue,
   parentIssue,
   spotlightRole,
@@ -472,10 +475,14 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
         )}
         {planWorkflowStatus === 'awaiting_approval' && (
           <span
-            className="rounded border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-300"
+            className="inline-flex items-center gap-1.5 rounded border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-300"
             title="Plan đã sẵn sàng trên Right Workbench, chờ bạn duyệt để thực thi"
           >
-            🟡 Chờ duyệt Plan
+            <span
+              className="size-1.5 rounded-full bg-amber-400 shrink-0"
+              aria-hidden="true"
+            />
+            <span>Chờ duyệt Plan</span>
           </span>
         )}
         {planWorkflowStatus === 'planning' && (
@@ -624,6 +631,9 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
         </div>
       )}
 
+      {/* Row 5: Task origin links (verification / follow-up splits). */}
+      {originLinks}
+
       {/* Row 6: Sub-issues expandable badge + sub-board link (parent cards). */}
       {!!subIssueCount &&
         subIssueCount > 0 &&
@@ -656,17 +666,19 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
                     ? `${subIssueSummary.doneCount}/${subIssueCount} issue con`
                     : t('kanban.subIssuesCount', { count: subIssueCount })}
                 </span>
-                {subIssueSummary?.segments &&
+                {subIssueCount >= 2 &&
+                  subIssueSummary?.segments &&
                   subIssueSummary.segments.length > 0 && (
                     <span
-                      className="flex w-10 items-center gap-0.5 shrink-0"
+                      data-testid="sub-issue-segments"
+                      className="flex items-center gap-0.5 shrink-0"
                       aria-hidden="true"
                     >
                       {subIssueSummary.segments.slice(0, 6).map((seg, idx) => (
                         <span
                           key={idx}
                           className={cn(
-                            'h-1 flex-1 rounded-full',
+                            'h-1.5 w-2 rounded-full',
                             getSubIssueSegmentClass(seg)
                           )}
                         />
@@ -675,7 +687,8 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
                   )}
                 {subIssueSummary && (subIssueSummary.urgentCount ?? 0) > 0 && (
                   <span className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                    ⏱ {subIssueSummary.urgentCount} chờ duyệt
+                    <ClockIcon className="size-3 shrink-0" weight="bold" />
+                    <span>{subIssueSummary.urgentCount} chờ duyệt</span>
                   </span>
                 )}
                 {subIssueSummary &&

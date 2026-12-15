@@ -242,8 +242,12 @@ export function IssueListSection({
                             </div>
                             <div className="flex items-center gap-2 shrink-0">
                               {child.planAwaitingApproval && (
-                                <span className="rounded border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-300">
-                                  🟡 Chờ duyệt Plan
+                                <span className="inline-flex items-center gap-1.5 rounded border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-300">
+                                  <span
+                                    className="size-1.5 rounded-full bg-amber-400 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                  <span>Chờ duyệt Plan</span>
                                 </span>
                               )}
                               {child.isRunning &&

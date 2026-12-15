@@ -823,17 +823,9 @@ export function KanbanContainer() {
     return map;
   }, [statuses]);
 
-  const [expandedSubIssueParents, setExpandedSubIssueParents] = useState<
-    Set<string>
-  >(() => new Set());
-  const toggleSubIssuesExpanded = useCallback((parentId: string) => {
-    setExpandedSubIssueParents((prev) => {
-      const next = new Set(prev);
-      if (next.has(parentId)) next.delete(parentId);
-      else next.add(parentId);
-      return next;
-    });
-  }, []);
+  const [subIssueExpansionOverrides, setSubIssueExpansionOverrides] = useState<
+    Record<string, 'all' | 'collapsed'>
+  >({});
 
   // Map local workspace id -> project id so the per-card dispatch dropdown
   // only offers workspaces linked to the current project.
@@ -1916,8 +1908,12 @@ export function KanbanContainer() {
           onClick={(e) => e.stopPropagation()}
         >
           {awaitingPlan && (
-            <span className="rounded border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-300">
-              🟡 Chờ duyệt Plan
+            <span className="inline-flex items-center gap-1.5 rounded border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-300">
+              <span
+                className="size-1.5 rounded-full bg-amber-400 shrink-0"
+                aria-hidden="true"
+              />
+              <span>Chờ duyệt Plan</span>
             </span>
           )}
           {links && links.length > 0 && (
@@ -2412,8 +2408,6 @@ export function KanbanContainer() {
                             }
                             return ready;
                           })();
-                          const isSubIssuesExpanded =
-                            expandedSubIssueParents.has(issue.id);
                           const pipelineStages = parsePipelineStages(
                             issue.description ?? null
                           );
@@ -2496,11 +2490,21 @@ export function KanbanContainer() {
                           );
                           const isSpotlightPinned =
                             pinnedSpotlightIssueId === issue.id;
-                          const visibleInlineSubIssues = isSubIssuesExpanded
-                            ? subIssueChildren
-                            : !effectiveShowSubIssues
-                              ? urgentSubIssues
-                              : [];
+                          const expansionOverride =
+                            subIssueExpansionOverrides[issue.id];
+                          const autoShowUrgent =
+                            !effectiveShowSubIssues &&
+                            urgentSubIssues.length > 0;
+                          const visibleInlineSubIssues =
+                            expansionOverride === 'all'
+                              ? subIssueChildren
+                              : expansionOverride === 'collapsed'
+                                ? []
+                                : autoShowUrgent
+                                  ? urgentSubIssues
+                                  : [];
+                          const isSubIssuesExpanded =
+                            visibleInlineSubIssues.length > 0;
 
                           return (
                             <KanbanCard
@@ -2578,6 +2582,15 @@ export function KanbanContainer() {
                                 pullRequests={issueCardPullRequests}
                                 relationships={resolvedCardRelationships}
                                 onRelationshipClick={focusAndOpenIssue}
+                                originLinks={
+                                  links ? (
+                                    <TaskOriginLinks
+                                      links={links}
+                                      getPreviewForIssue={getTaskOriginPreview}
+                                      onOpen={focusAndOpenIssue}
+                                    />
+                                  ) : null
+                                }
                                 isSubIssue={!!issue.parent_issue_id}
                                 parentIssue={
                                   parentRecord
@@ -2612,7 +2625,13 @@ export function KanbanContainer() {
                                 }
                                 isSubIssuesExpanded={isSubIssuesExpanded}
                                 onToggleSubIssues={() =>
-                                  toggleSubIssuesExpanded(issue.id)
+                                  setSubIssueExpansionOverrides((prev) => ({
+                                    ...prev,
+                                    [issue.id]:
+                                      visibleInlineSubIssues.length > 0
+                                        ? 'collapsed'
+                                        : 'all',
+                                  }))
                                 }
                                 onOpenSubBoard={() =>
                                   appNavigation.goToProjectIssueSubBoard(
@@ -2733,19 +2752,10 @@ export function KanbanContainer() {
                                   ),
                                 }}
                               />
-                              {links && (
-                                <div className="mt-1.5">
-                                  <TaskOriginLinks
-                                    links={links}
-                                    getPreviewForIssue={getTaskOriginPreview}
-                                    onOpen={focusAndOpenIssue}
-                                  />
-                                </div>
-                              )}
                               {/* Inline sub-issues (expanded or auto-surfaced urgent children).
                                 Rendered under the parent card with live workspace telemetry & diff. */}
                               {visibleInlineSubIssues.length > 0 && (
-                                <div className="mt-2 flex flex-col gap-1.5 border-l-2 border-border pl-2">
+                                <div className="mt-1.5 flex flex-col gap-1.5 border-l-2 border-border pl-2">
                                   {subIssueStats &&
                                     (subIssueStats.totalAdded > 0 ||
                                       subIssueStats.totalRemoved > 0) && (
@@ -2894,56 +2904,40 @@ export function KanbanContainer() {
                                         )}
                                       >
                                         <div className="flex w-full items-center justify-between gap-1.5 min-w-0">
-                                          <span className="flex min-w-0 items-center gap-1 font-ibm-plex-mono text-xs text-low">
-                                            <PriorityIcon
-                                              priority={child.priority}
-                                            />
-                                            <span className="font-semibold text-normal">
-                                              {child.simple_id}
-                                            </span>
-                                            {childBaseLabel && (
-                                              <span
-                                                className={cn(
-                                                  'rounded px-1 py-0.5 text-[10px] border truncate max-w-[7.5rem]',
-                                                  childTargetsParent
-                                                    ? 'border-sky-500/35 bg-sky-500/15 text-sky-300'
-                                                    : 'border-border/70 bg-primary/60 text-low'
-                                                )}
-                                              >
-                                                {childTargetsParent
-                                                  ? `↳ ${childBaseLabel}`
-                                                  : `← ${childBaseLabel}`}
+                                          <span className="flex min-w-0 items-center gap-1.5 font-ibm-plex-mono text-xs text-low">
+                                            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+                                              <PriorityIcon
+                                                priority={child.priority}
+                                              />
+                                              <span className="font-semibold text-normal">
+                                                {child.simple_id}
                                               </span>
-                                            )}
+                                            </span>
+                                            {!childTargetsParent &&
+                                              childBaseLabel && (
+                                                <span className="rounded px-1 py-0.5 text-[10px] border border-border/70 bg-primary/60 text-low truncate max-w-[7.5rem]">
+                                                  {`← ${childBaseLabel}`}
+                                                </span>
+                                              )}
                                           </span>
-                                          <span className="flex items-center gap-1 shrink-0">
-                                            {childPrimaryWs && (
+                                          <span className="flex items-center gap-1.5 shrink-0">
+                                            {childPrimaryWs && childHasDiff && (
                                               <span className="font-ibm-plex-mono text-[10px] tabular-nums">
-                                                {childHasDiff ? (
-                                                  <>
-                                                    <span className="text-success">
-                                                      +
-                                                      {
-                                                        childPrimaryWs.linesAdded
-                                                      }
-                                                    </span>{' '}
-                                                    <span className="text-error">
-                                                      -
-                                                      {
-                                                        childPrimaryWs.linesRemoved
-                                                      }
-                                                    </span>
-                                                  </>
-                                                ) : (
-                                                  <span className="text-low">
-                                                    0 diff
-                                                  </span>
-                                                )}
+                                                <span className="text-success">
+                                                  +{childPrimaryWs.linesAdded}
+                                                </span>{' '}
+                                                <span className="text-error">
+                                                  -{childPrimaryWs.linesRemoved}
+                                                </span>
                                               </span>
                                             )}
                                             {childAwaitingPlan ? (
-                                              <span className="shrink-0 rounded border border-amber-500/45 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                                                🟡 Chờ duyệt Plan
+                                              <span className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-500/45 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                                                <span
+                                                  className="size-1.5 rounded-full bg-amber-400 shrink-0"
+                                                  aria-hidden="true"
+                                                />
+                                                <span>Chờ duyệt Plan</span>
                                               </span>
                                             ) : (
                                               childStatus && (
@@ -2966,33 +2960,34 @@ export function KanbanContainer() {
                                                 </span>
                                               )
                                             )}
-                                            {childPrimaryWs?.localWorkspaceId && (
-                                              <button
-                                                type="button"
-                                                onClick={(e) => {
-                                                  e.stopPropagation();
-                                                  openIssueWorkspace(
-                                                    child.id,
-                                                    childPrimaryWs.localWorkspaceId!
-                                                  );
-                                                }}
-                                                onMouseDown={(e) =>
-                                                  e.stopPropagation()
-                                                }
-                                                title="Mở workspace của issue con"
-                                                aria-label="Mở workspace của issue con"
-                                                className="rounded p-0.5 text-low hover:bg-primary hover:text-high transition-colors"
-                                              >
-                                                <ArrowSquareOutIcon
-                                                  className="size-3"
-                                                  weight="bold"
-                                                />
-                                              </button>
-                                            )}
+                                            {childPrimaryWs?.localWorkspaceId &&
+                                              !childAwaitingPlan && (
+                                                <button
+                                                  type="button"
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    openIssueWorkspace(
+                                                      child.id,
+                                                      childPrimaryWs.localWorkspaceId!
+                                                    );
+                                                  }}
+                                                  onMouseDown={(e) =>
+                                                    e.stopPropagation()
+                                                  }
+                                                  title="Mở workspace của issue con"
+                                                  aria-label="Mở workspace của issue con"
+                                                  className="rounded p-0.5 text-low hover:bg-primary hover:text-high transition-colors"
+                                                >
+                                                  <ArrowSquareOutIcon
+                                                    className="size-3"
+                                                    weight="bold"
+                                                  />
+                                                </button>
+                                              )}
                                           </span>
                                         </div>
 
-                                        <span className="w-full truncate text-xs font-medium text-high">
+                                        <span className="w-full line-clamp-2 break-words text-xs font-medium leading-snug text-high">
                                           {childDisplayTitle}
                                         </span>
 
@@ -3038,7 +3033,7 @@ export function KanbanContainer() {
 
                                         {childAwaitingPlan && (
                                           <div
-                                            className="mt-0.5 flex flex-wrap items-center justify-end gap-1.5"
+                                            className="mt-1 flex items-center justify-between gap-2 border-t border-amber-500/20 pt-1.5"
                                             onClick={(e) => e.stopPropagation()}
                                             onMouseDown={(e) =>
                                               e.stopPropagation()
@@ -3047,84 +3042,91 @@ export function KanbanContainer() {
                                               e.stopPropagation()
                                             }
                                           >
-                                            {childPrimaryWs?.localWorkspaceId ? (
-                                              <button
-                                                type="button"
-                                                onClick={(e) => {
-                                                  e.stopPropagation();
-                                                  if (childPlanArtifact) {
-                                                    openInWorkbench(
-                                                      childPrimaryWs.localWorkspaceId!,
-                                                      {
-                                                        type: 'artifact',
-                                                        issueId: child.id,
-                                                        path: childPlanArtifact.path,
-                                                        name: childPlanArtifact.name,
-                                                        mime: childPlanArtifact.mime,
-                                                        sizeBytes:
-                                                          childPlanArtifact.size,
-                                                      }
+                                            <span className="truncate text-[11px] text-amber-200/80">
+                                              {childPrimaryWs?.localWorkspaceId
+                                                ? 'Plan sẵn sàng duyệt'
+                                                : 'Chờ duyệt để khởi chạy'}
+                                            </span>
+                                            <div className="flex shrink-0 items-center gap-1.5">
+                                              {childPrimaryWs?.localWorkspaceId ? (
+                                                <button
+                                                  type="button"
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    if (childPlanArtifact) {
+                                                      openInWorkbench(
+                                                        childPrimaryWs.localWorkspaceId!,
+                                                        {
+                                                          type: 'artifact',
+                                                          issueId: child.id,
+                                                          path: childPlanArtifact.path,
+                                                          name: childPlanArtifact.name,
+                                                          mime: childPlanArtifact.mime,
+                                                          sizeBytes:
+                                                            childPlanArtifact.size,
+                                                        }
+                                                      );
+                                                    }
+                                                    openIssueWorkspace(
+                                                      child.id,
+                                                      childPrimaryWs.localWorkspaceId!
                                                     );
-                                                  }
-                                                  openIssueWorkspace(
-                                                    child.id,
-                                                    childPrimaryWs.localWorkspaceId!
-                                                  );
-                                                }}
-                                                className="rounded bg-brand px-2 py-1 text-[11px] font-semibold text-on-brand hover:bg-brand-hover transition-colors"
-                                              >
-                                                Xem &amp; Duyệt Plan
-                                              </button>
-                                            ) : (
-                                              <>
-                                                <button
-                                                  type="button"
-                                                  onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    openIssue(child.id);
                                                   }}
-                                                  className="rounded border border-border bg-secondary px-2 py-1 text-[11px] font-medium text-normal hover:text-high transition-colors"
+                                                  className="inline-flex h-6 shrink-0 items-center rounded bg-brand px-2.5 text-[11px] font-semibold text-on-brand hover:bg-brand-hover transition-colors"
                                                 >
-                                                  Xem Plan
+                                                  Xem &amp; Duyệt Plan
                                                 </button>
-                                                <button
-                                                  type="button"
-                                                  onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    const baseMeta =
-                                                      child.extension_metadata &&
-                                                      typeof child.extension_metadata ===
-                                                        'object' &&
-                                                      !Array.isArray(
-                                                        child.extension_metadata
-                                                      )
-                                                        ? (child.extension_metadata as Record<
-                                                            string,
-                                                            unknown
-                                                          >)
-                                                        : {};
-                                                    updateIssue(child.id, {
-                                                      extension_metadata: {
-                                                        ...baseMeta,
-                                                        plan_workflow: {
-                                                          enabled: true,
-                                                          status: 'approved',
-                                                          plan_path:
-                                                            childPlanArtifact?.path ??
-                                                            childPlanMeta?.plan_path ??
-                                                            'plan.md',
-                                                          approved_at:
-                                                            new Date().toISOString(),
+                                              ) : (
+                                                <>
+                                                  <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                      e.stopPropagation();
+                                                      openIssue(child.id);
+                                                    }}
+                                                    className="inline-flex h-6 shrink-0 items-center rounded border border-border bg-secondary px-2 text-[11px] font-medium text-normal hover:text-high transition-colors"
+                                                  >
+                                                    Xem Plan
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                      e.stopPropagation();
+                                                      const baseMeta =
+                                                        child.extension_metadata &&
+                                                        typeof child.extension_metadata ===
+                                                          'object' &&
+                                                        !Array.isArray(
+                                                          child.extension_metadata
+                                                        )
+                                                          ? (child.extension_metadata as Record<
+                                                              string,
+                                                              unknown
+                                                            >)
+                                                          : {};
+                                                      updateIssue(child.id, {
+                                                        extension_metadata: {
+                                                          ...baseMeta,
+                                                          plan_workflow: {
+                                                            enabled: true,
+                                                            status: 'approved',
+                                                            plan_path:
+                                                              childPlanArtifact?.path ??
+                                                              childPlanMeta?.plan_path ??
+                                                              'plan.md',
+                                                            approved_at:
+                                                              new Date().toISOString(),
+                                                          },
                                                         },
-                                                      },
-                                                    });
-                                                  }}
-                                                  className="rounded bg-brand px-2 py-1 text-[11px] font-semibold text-on-brand hover:bg-brand-hover transition-colors"
-                                                >
-                                                  ✓ Duyệt Plan
-                                                </button>
-                                              </>
-                                            )}
+                                                      });
+                                                    }}
+                                                    className="inline-flex h-6 shrink-0 items-center rounded bg-brand px-2.5 text-[11px] font-semibold text-on-brand hover:bg-brand-hover transition-colors"
+                                                  >
+                                                    ✓ Duyệt Plan
+                                                  </button>
+                                                </>
+                                              )}
+                                            </div>
                                           </div>
                                         )}
 
@@ -3194,14 +3196,19 @@ export function KanbanContainer() {
                                       </div>
                                     );
                                   })}
-                                  {!isSubIssuesExpanded &&
+                                  {expansionOverride !== 'all' &&
                                     subIssueChildren.length >
                                       visibleInlineSubIssues.length && (
                                       <button
                                         type="button"
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          toggleSubIssuesExpanded(issue.id);
+                                          setSubIssueExpansionOverrides(
+                                            (prev) => ({
+                                              ...prev,
+                                              [issue.id]: 'all',
+                                            })
+                                          );
                                         }}
                                         onMouseDown={(e) => e.stopPropagation()}
                                         onPointerDown={(e) =>

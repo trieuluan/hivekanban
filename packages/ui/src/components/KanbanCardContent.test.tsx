@@ -66,6 +66,7 @@ describe('KanbanCardContent', () => {
             },
           ]}
           onRelationshipClick={relClick}
+          originLinks={<span>Nghiệm thu từ BOTT-128</span>}
           subIssueCount={1}
           subIssueSummary={{
             doneCount: 0,
@@ -80,7 +81,17 @@ describe('KanbanCardContent', () => {
       </div>
     );
 
-    expect(screen.getByText('⏱ 1 chờ duyệt')).toBeTruthy();
+    expect(screen.getByText('1 chờ duyệt')).toBeTruthy();
+    expect(screen.queryByTestId('sub-issue-segments')).toBeNull();
+
+    const originEl = screen.getByText('Nghiệm thu từ BOTT-128');
+    const toggleBtn = screen.getByRole('button', {
+      name: 'kanban.subIssuesCount',
+    });
+    expect(
+      originEl.compareDocumentPosition(toggleBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
 
     fireEvent.click(
       screen.getByRole('button', { name: /kanban\.subIssueIndicator BOTT-132/ })
@@ -91,5 +102,28 @@ describe('KanbanCardContent', () => {
     expect(relClick).toHaveBeenCalledWith('issue-16');
 
     expect(cardClick).not.toHaveBeenCalled();
+  });
+
+  it('renders segmented capsules when there are at least 2 sub-issues', () => {
+    render(
+      <KanbanCardContent
+        displayId="BOTT-128"
+        title="Parent with two children"
+        priority="high"
+        tags={[]}
+        statusName="In Review"
+        subIssueCount={2}
+        subIssueSummary={{
+          doneCount: 1,
+          runningCount: 1,
+          reviewCount: 0,
+          urgentCount: 0,
+          segments: ['done', 'running'],
+        }}
+        isSubIssuesExpanded={false}
+        onToggleSubIssues={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('sub-issue-segments')).toBeTruthy();
   });
 });
