@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useQueries, useQuery } from '@tanstack/react-query';
+import { useQueries } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowRightIcon,
@@ -21,7 +21,7 @@ import {
 } from '@phosphor-icons/react';
 import { CaptainInboxContext } from '@/shared/providers/CaptainInboxContext';
 import { cn } from '@/shared/lib/utils';
-import type { Finding, DecisionOption } from './contextActions';
+import type { Finding, DecisionOption } from '@/shared/lib/captainDecision';
 import {
   BriefOptionPreview,
   Decision,
@@ -35,17 +35,14 @@ import {
   resolveFindingKindLabel,
   resolveSeverityMeta,
 } from './RemediationActivity';
-import { inboxKey, useDecisionEvents } from './useRemediationActivity';
+import { useDecisionEvents } from './useRemediationActivity';
+import {
+  type RequestRow,
+  needsAttention,
+  useCaptainInbox,
+} from '@/shared/hooks/useCaptainInbox';
 import { inspectionLabel } from './RuntimeInspection';
 import { decisionIntent } from './decisionIntent';
-
-export type RequestRow = {
-  id: string;
-  issue: string;
-  simple_id: string;
-  finding: Finding;
-  captain_loop: boolean;
-};
 
 type OpenRow = {
   row: RequestRow;
@@ -63,13 +60,6 @@ const key = (row: Pick<RequestRow, 'issue' | 'finding'>) =>
 
 const needsInspectionApproval = (f: Finding) =>
   Boolean(f.can_inspect && f.inspection_plan);
-
-// Visibility is conservative. Only the original action checks may enable a decision.
-const needsAttention = (f: Finding) =>
-  f.waiting ||
-  f.authority === 'owner' ||
-  !!f.inspection_plan ||
-  f.coordination === 'awaiting_owner';
 
 export function visibleInCaptainChat({ finding: f }: RequestRow): boolean {
   // local_stopped and repeated evidence can also set pause indicators.
@@ -185,23 +175,7 @@ export const CaptainDecisions = forwardRef<
   const [hint, setHint] = useState('');
   useDecisionEvents(management ? '' : id, true);
 
-  const query = useQuery({
-    queryKey: inboxKey(id),
-    retry: false,
-    networkMode: 'always',
-    refetchInterval: 15000,
-    queryFn: async ({ signal }): Promise<RequestRow[]> => {
-      const r = await fetch(
-        '/api/sessions/' + encodeURIComponent(id) + '/remediation/inbox',
-        { signal, cache: 'no-store' }
-      );
-      const result = await r.json();
-      if (!r.ok || !result.success)
-        throw new Error('Decision inbox unavailable');
-      return result.data;
-    },
-  });
-
+  const query = useCaptainInbox(id);
   const allRows = query.data ?? [];
   const rows =
     management || !managementAvailable

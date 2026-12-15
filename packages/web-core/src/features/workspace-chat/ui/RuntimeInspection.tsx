@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { Finding } from './contextActions';
+import type { Finding } from '@/shared/lib/captainDecision';
 
 export function inspectionRequest(f: Finding, remember: string) {
   if (

@@ -1,12 +1,12 @@
+import type { RequestRow } from '@/shared/hooks/useCaptainInbox';
 import { describe, expect, it } from 'vitest';
-import type { Finding } from './contextActions';
+import type { Finding } from '@/shared/lib/captainDecision';
 import {
   inboxWaitingKeys,
   visibleInCaptainChat,
   shortcutExampleForWaiting,
   shouldAutoExpandInbox,
   summarizePassiveInbox,
-  type RequestRow,
 } from './CaptainDecisions';
 import { decisionIntent } from './decisionIntent';
 

@@ -88,14 +88,11 @@ interface UsePendingGitConfirmationsOptions {
   enabled: boolean;
 }
 
-export function usePendingGitConfirmations({
-  captainWorkspaceId,
-  enabled,
-}: UsePendingGitConfirmationsOptions) {
-  const queryClient = useQueryClient();
-  const [mutationError, setMutationError] = useState<string | null>(null);
-
-  const query = useQuery<ParsedPendingGitConfirmation[]>({
+export function usePendingGitQueue(
+  captainWorkspaceId: string | undefined,
+  enabled: boolean
+) {
+  return useQuery<ParsedPendingGitConfirmation[]>({
     queryKey: pendingGitConfirmationKeys.byCaptain(captainWorkspaceId),
     enabled: enabled && Boolean(captainWorkspaceId),
     refetchInterval: enabled ? 4000 : false,
@@ -107,7 +104,16 @@ export function usePendingGitConfirmations({
         .filter((item): item is ParsedPendingGitConfirmation => item !== null);
     },
   });
+}
 
+export function usePendingGitConfirmations({
+  captainWorkspaceId,
+  enabled,
+}: UsePendingGitConfirmationsOptions) {
+  const queryClient = useQueryClient();
+  const [mutationError, setMutationError] = useState<string | null>(null);
+
+  const query = usePendingGitQueue(captainWorkspaceId, enabled);
   const confirmMutation = useMutation({
     mutationFn: async (confirmationId: string) => {
       setMutationError(null);

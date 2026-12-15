@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { inboxKey } from '@/shared/hooks/useCaptainInbox';
 import type { RemediationStatus } from './contextActions';
 
 export const activityKey = (id: string) =>
@@ -28,7 +29,6 @@ export function useRemediationActivity(id: string) {
   return query.data;
 }
 
-export const inboxKey = (id: string) => ['captain-decisions', id] as const;
 export function useDecisionEvents(id: string, inbox = false) {
   const client = useQueryClient();
   const url = '/api/sessions/' + encodeURIComponent(id) + '/remediation';

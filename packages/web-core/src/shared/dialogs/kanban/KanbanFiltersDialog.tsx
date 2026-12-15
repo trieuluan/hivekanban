@@ -199,7 +199,10 @@ export function KanbanFiltersDialog({
           <div className="grid grid-cols-2 gap-2">
             <div
               className="flex items-center justify-between gap-2 rounded border border-border/70 bg-panel px-2.5 py-2"
-              title="Hiện hoặc ẩn các thẻ con (sub-issue) trên bảng"
+              title={t(
+                'kanban.subIssuesFilterHint',
+                'Show all sub-issues. Pending approvals and matching search results remain visible when off.'
+              )}
             >
               <span className="truncate text-xs font-medium text-normal">
                 {t('kanban.subIssuesFilterLabel', 'Issue con')}

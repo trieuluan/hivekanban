@@ -1,3 +1,4 @@
+import type { RemediationStatus } from './contextActions';
 import { RuntimeInspection, inspectionLabel } from './RuntimeInspection';
 import { activityKey } from './useRemediationActivity';
 import { type ReactNode, useState } from 'react';
@@ -28,8 +29,7 @@ import type {
   DecisionBrief,
   DecisionOption,
   Finding,
-  RemediationStatus,
-} from './contextActions';
+} from '@/shared/lib/captainDecision';
 import { cn } from '@/shared/lib/utils';
 
 const kinds: Record<string, [string, string]> = {

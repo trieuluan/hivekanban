@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { inspectionLabel, inspectionRequest } from './RuntimeInspection';
-import type { Finding } from './contextActions';
+import type { Finding } from '@/shared/lib/captainDecision';
 
 const f: Finding = {
   code: 'local',

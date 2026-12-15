@@ -1,3 +1,4 @@
+import { useOwnerRequests } from '../model/hooks/useOwnerRequests';
 import { TaskOriginLinks } from '@/shared/components/TaskOriginLinks';
 import { indexTaskLinks, isRedundantRelated } from '@/shared/lib/taskOrigin';
 import {
@@ -241,6 +242,7 @@ export function KanbanContainer() {
     getTagsForIssue,
     getPullRequestsForIssue,
     getWorkspacesForIssue,
+    workspaces: projectWorkspaces,
     getRelationshipsForIssue,
     updateIssue,
     issuesById,
@@ -430,8 +432,29 @@ export function KanbanContainer() {
   // here so the children always pass through the filter pipeline.
   const effectiveShowSubIssues = showSubIssues || !!parentIssueId;
 
+  // In Review is identified dynamically; it is used for card highlighting and
+  // workspace quick actions. Review/Merge buttons have been removed.
+  const reviewStatusId = useMemo(
+    () =>
+      statuses.find((s) => s.name.trim().toLowerCase() === 'in review')?.id ??
+      null,
+    [statuses]
+  );
+
+  const ownerRequests = useOwnerRequests(
+    projectId,
+    !effectiveShowSubIssues &&
+      boardIssues.some(
+        (i) => i.parent_issue_id && !doneStatusIds.has(i.status_id)
+      ),
+    projectWorkspaces,
+    activeWorkspaces
+  );
+
   const { filteredIssues } = useKanbanFilters({
     issues: boardIssues,
+    ownerRequests,
+    reviewStatusId,
     issueTags,
     issueRelationships,
     issuesById,
@@ -997,15 +1020,6 @@ export function KanbanContainer() {
 
     return map;
   }, [pullRequests]);
-
-  // In Review is identified dynamically; it is used for card highlighting and
-  // workspace quick actions. Review/Merge buttons have been removed.
-  const reviewStatusId = useMemo(
-    () =>
-      statuses.find((s) => s.name.trim().toLowerCase() === 'in review')?.id ??
-      null,
-    [statuses]
-  );
 
   const doneStatusId = useMemo(
     () =>

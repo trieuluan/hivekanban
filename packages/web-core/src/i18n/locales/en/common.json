@@ -466,6 +466,7 @@
     "sortAscending": "Ascending",
     "sortDescending": "Descending",
     "priority": "Priority",
+    "subIssuesFilterHint": "Show all sub-issues. Pending approvals and matching search results remain visible when off.",
     "subIssuesFilterLabel": "Sub-issues",
     "workspacesFilterLabel": "WS details",
     "onlyWithWorkspaceFilterLabel": "Has WS only",

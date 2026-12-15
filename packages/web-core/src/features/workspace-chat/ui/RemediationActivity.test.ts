@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { DecisionBrief } from './contextActions';
+import type { DecisionBrief } from '@/shared/lib/captainDecision';
 import {
   activeTurnLabel,
   childProgress,

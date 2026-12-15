@@ -1,4 +1,6 @@
 import { useMemo } from 'react';
+import { getPlanWorkflowMeta } from '@/shared/lib/planWorkflow';
+import { revisionProposal } from '../revisionProposal';
 import type { KanbanFilterState } from '@/shared/stores/useUiPreferencesStore';
 import type {
   Issue,
@@ -15,6 +17,8 @@ type UseKanbanFiltersParams = {
   doneStatusIds: Set<string>;
   filters: KanbanFilterState;
   showSubIssues: boolean;
+  ownerRequests: ReadonlySet<string>;
+  reviewStatusId: string | null;
   hideBlocked: boolean;
 };
 
@@ -37,6 +41,8 @@ export function useKanbanFilters({
   doneStatusIds,
   filters,
   showSubIssues,
+  ownerRequests,
+  reviewStatusId,
   hideBlocked,
 }: UseKanbanFiltersParams): UseKanbanFiltersResult {
   const tagsByIssue = useMemo(() => {
@@ -54,13 +60,20 @@ export function useKanbanFilters({
   const filteredIssues = useMemo(() => {
     let result = issues;
 
-    // Filter sub-issues based on per-project preference
-    if (!showSubIssues) {
-      result = result.filter((issue) => issue.parent_issue_id === null);
-    }
-
-    // Text search (title + short ID)
+    // Search all candidates in this board, even when children are collapsed.
     const query = filters.searchQuery.trim().toLowerCase();
+    if (!query && !showSubIssues) {
+      result = result.filter(
+        (issue) =>
+          !issue.parent_issue_id ||
+          (!doneStatusIds.has(issue.status_id) &&
+            (issue.status_id === reviewStatusId ||
+              getPlanWorkflowMeta(issue.extension_metadata)?.status ===
+                'awaiting_approval' ||
+              revisionProposal(issue) !== null ||
+              ownerRequests.has(issue.id)))
+      );
+    }
     if (query) {
       result = result.filter((issue) => {
         if (issue.title.toLowerCase().includes(query)) {
@@ -116,6 +129,8 @@ export function useKanbanFilters({
     filters,
     tagsByIssue,
     showSubIssues,
+    ownerRequests,
+    reviewStatusId,
     hideBlocked,
     issueRelationships,
     issuesById,
