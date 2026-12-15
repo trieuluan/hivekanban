@@ -16,7 +16,7 @@ Use existing issue tools to inspect direct children and assign required work in 
 
 A task goal maps to a resource and effect before execution. The existing local pair supports schema metadata. Registered staging and demo targets retain the fixed program and restrictions in ADR-091. A disposable container supports one execution of the offline-v1 contract in ADR-079. A worktree, child card or chat summary cannot grant a new effect.
 
-For a single reviewed local rehearsal, an operator can register an offline_setup map in the existing project object in task-test-targets.json. Each key is a full card key. Its value has exactly two fields, revision (full lowercase Git SHA) and image (immutable local sha256 ID). The image must meet ADR-079 and match the clean checkout. Registration alone grants nothing. The direct Owner must assign the one-time offline operation through ADR-092. No arbitrary commands, image tags, host mounts, credentials or network access are accepted.
+The direct Owner can assign a single offline operation through ADR-092. ADR-096 replaces image registration with automatic local discovery.
 
 A blocked setup or isolation finding can consume this assignment while retaining its existing schema scope. Verify the current ticket, task, session, target and reservation again during the atomic claim. The existing offline runner owns cleanup, bounded output, expiry and settlement. A failed or interrupted claim stays spent. A successful fixture cannot establish deployment identity, broker ownership or acceptance.
 

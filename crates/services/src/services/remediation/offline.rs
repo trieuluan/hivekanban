@@ -8,6 +8,7 @@ use std::{path::Path, process::Stdio, time::Duration};
 pub struct Request {
     pub code: String,
     pub version: i64,
+    #[serde(skip)]
     pub image: String,
 }
 
@@ -107,120 +108,7 @@ impl Docker {
         ensure!(out.status.success(), "Local Docker operation failed");
         Ok(String::from_utf8(out.stdout)?.trim().to_owned())
     }
-
-    async fn start(&self, id: &str, revision: &str) -> Result<()> {
-        use tokio::io::AsyncReadExt;
-        let mut child = self
-            .command(&["start", "--attach", id])
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let mut bytes = Vec::new();
-        child
-            .stdout
-            .take()
-            .context("Missing probe output")?
-            .take(1025)
-            .read_to_end(&mut bytes)
-            .await?;
-        ensure!(
-            bytes.len() <= 1024 && child.wait().await?.success(),
-            "Offline check failed"
-        );
-        validate_output(&bytes, revision)
-    }
-    async fn verify(&self, image: &str, revision: &str) -> Result<()> {
-        let format = concat!(
-            r#"{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}} "#,
-            r#"{{if index .Config "Volumes"}}1{{else}}0{{end}} "#,
-            r#"{{index .Config.Labels "io.hivedeck.offline"}}"#
-        );
-        let metadata = self
-            .call(&["image", "inspect", "--format", format, image], 8)
-            .await
-            .context("Trusted local probe image or Docker unavailable")?;
-        ensure!(
-            metadata == format!("{image} {revision} 0 v1"),
-            "Expected a v1 offline image for this revision without declared volumes"
-        );
-        Ok(())
-    }
-    async fn run(&self, image: &str, revision: &str) -> Result<()> {
-        let name = format!("hivedeck-check-{}", Uuid::new_v4().simple());
-        let args = create_args(&name, image, revision);
-        let id = self
-            .call(&args, 12)
-            .await
-            .context("Could not create isolated container")?;
-        ensure!(
-            id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
-            "Invalid container identity"
-        );
-        let result=async {
-            let format=concat!(
-                "{{.Image}} {{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}} {{.Config.User}} ",
-                r#"{{if index .HostConfig "Binds"}}1{{else}}0{{end}} "#,
-                r#"{{if index .HostConfig "Mounts"}}1{{else}}0{{end}}"#
-            );
-            let inspected=self.call(&["inspect","--format",format,&id],6).await?;
-            ensure!(inspected==format!("{image} none true 65534:65534 0 0"),"Isolation not confirmed");
-            tokio::time::timeout(Duration::from_secs(60),self.start(&id,revision)).await.context("Offline check timed out")??;
-            let state=self.call(&["inspect","--format","{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}",&id],6).await?;
-            ensure!(state=="exited 0 false","Offline check did not exit cleanly");
-            Ok(())
-        }.await;
-        self.call(&["rm", "--force", "--volumes", &id], 10)
-            .await
-            .context("Container cleanup unconfirmed")?;
-        result
-    }
 }
-// Bound the response and persist only known facts, never arbitrary container output.
-fn validate_output(bytes: &[u8], revision: &str) -> Result<()> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Observations {
-        revision: String,
-        runtime: bool,
-        temporary_storage: bool,
-        target_restricted: bool,
-        cleanup: bool,
-    }
-    let observed: Observations =
-        serde_json::from_slice(bytes).context("Missing or malformed offline observations")?;
-    ensure!(
-        observed.revision == revision
-            && observed.runtime
-            && observed.temporary_storage
-            && observed.target_restricted
-            && observed.cleanup,
-        "Incomplete offline observations or wrong revision"
-    );
-    Ok(())
-}
-
-fn create_args<'a>(name: &'a str, image: &'a str, revision: &'a str) -> Vec<&'a str> {
-    vec![
-        "create",
-        "--name",
-        name,
-        "--pull=never",
-        "--network=none",
-        "--read-only",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
-        "--user=65534:65534",
-        "--pids-limit=64",
-        "--memory=512m",
-        "--cpus=1",
-        "--no-healthcheck",
-        "--log-driver=none",
-        "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777",
-        "--entrypoint=/hivedeck-offline-check",
-        image,
-        revision,
-    ]
-}
-
 async fn claim(pool: &SqlitePool, issue: Uuid, s: &Session, r: &Request) -> Result<i64> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let version = reserve(&mut tx, issue, s, r).await?;
@@ -281,22 +169,15 @@ async fn finish(
 
 pub(super) struct Prepared {
     docker: Docker,
+    probe: plan_run::Probe,
     before: (String, String),
     pub session: Session,
     pub request: Request,
     pub issue: Uuid,
 }
 
-pub(super) async fn prepare(
-    pool: &SqlitePool,
-    s: Session,
-    r: Request,
-    revision: Option<&str>,
-) -> Result<Prepared> {
-    ensure!(
-        Policy::read()?.remediation.enabled && valid_image(&r.image),
-        "Supply the full trusted local sha256 image ID"
-    );
+pub(super) async fn prepare(pool: &SqlitePool, s: Session, mut r: Request) -> Result<Prepared> {
+    ensure!(Policy::read()?.remediation.enabled, "Remediation disabled");
     let (issue, _) = card(pool, s.workspace_id).await?;
     let items = open(pool, issue).await?;
     ensure!(
@@ -309,14 +190,11 @@ pub(super) async fn prepare(
     let before = snapshot(pool, &s)
         .await
         .context("Need a clean linked Git checkout")?;
-    ensure!(
-        revision.is_none_or(|pin| pin == before.0),
-        "Checkout differs from registered offline target"
-    );
-    let docker = Docker(tempfile::tempdir()?);
-    docker.verify(&r.image, &before.0).await?;
+    let probe = plan_run::Probe::new(pool, &s, before.0.clone()).await?;
+    r.image = probe.image();
     Ok(Prepared {
-        docker,
+        docker: Docker(tempfile::tempdir()?),
+        probe,
         before,
         session: s,
         request: r,
@@ -324,7 +202,7 @@ pub(super) async fn prepare(
     })
 }
 pub async fn run(pool: SqlitePool, s: Session, r: Request) -> Result<Value> {
-    let prepared = prepare(&pool, s, r, None).await?;
+    let prepared = prepare(&pool, s, r).await?;
     let v = claim(&pool, prepared.issue, &prepared.session, &prepared.request).await?;
     launch(pool, prepared, v).await
 }
@@ -332,12 +210,20 @@ pub async fn run(pool: SqlitePool, s: Session, r: Request) -> Result<Value> {
 pub(super) async fn launch(pool: SqlitePool, prepared: Prepared, v: i64) -> Result<Value> {
     // UI disconnect must not cancel cleanup. Never restart a claimed attempt.
     tokio::spawn(async move {
-        let Prepared{docker,before,session:s,request:r,issue}=prepared;
+        let Prepared{docker,probe,before,session:s,request:r,issue}=prepared;
         let result = async {
-            ensure!(Policy::read()?.remediation.enabled && snapshot(&pool,&s).await?==before &&
+            ensure!(snapshot(&pool,&s).await?==before,"Checkout changed");
+            let check=|| async {
+            ensure!(Policy::read()?.remediation.enabled &&
                 sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM remediation_findings f JOIN issues i ON i.id=f.issue JOIN project_statuses ps ON ps.id=i.status_id WHERE f.issue=? AND f.code=? AND f.version=? AND f.grant_session=? AND f.paused=0 AND f.grant_once=1 AND f.strategy='preflight_blocked' AND ps.hidden=0 AND ps.is_terminal=0 AND json_extract(NULLIF(f.offline_setup,''),'$.state')='claimed')").bind(issue).bind(&r.code).bind(v).bind(s.id).fetch_one(&pool).await?,
                 "Offline authorization changed");
-            docker.run(&r.image, &before.0).await?;
+            Ok(())
+            };
+            check().await?;
+            let id=Uuid::new_v4();
+            plan_run::track(&pool,id).await?;
+            probe.run(&docker,id,check).await?;
+            plan_run::forget(&pool,id).await?;
             ensure!(
                 snapshot(&pool, &s).await.context("Checkout unavailable")? == before,
                 "Checkout changed during offline setup"
@@ -381,56 +267,13 @@ mod tests {
     }
 
     #[test]
-    fn require_complete_offline_result() {
-        let mut result = json!({"revision":"head","runtime":true,"temporary_storage":true,"target_restricted":true,"cleanup":true});
-        assert!(validate_output(result.to_string().as_bytes(), "head").is_ok());
-        assert!(validate_output(result.to_string().as_bytes(), "other").is_err());
-        for key in [
-            "runtime",
-            "temporary_storage",
-            "target_restricted",
-            "cleanup",
-        ] {
-            result[key] = json!(false);
-            assert!(validate_output(result.to_string().as_bytes(), "head").is_err());
-            result[key] = json!(true);
-        }
-        result["untrusted"] = json!("do not persist");
-        assert!(validate_output(result.to_string().as_bytes(), "head").is_err());
-    }
-
-    #[tokio::test]
-    #[ignore = "Requires a trusted disposable local Docker fixture"]
-    async fn local_docker_fixture() {
-        let id = std::env::var("HIVEDECK_FIXTURE_IMAGE").unwrap();
-        assert!(valid_image(&id));
-        let docker = Docker(tempfile::tempdir().unwrap());
-        let revision = "a".repeat(40);
-        docker.verify(&id, &revision).await.unwrap();
-        docker.run(&id, &revision).await.unwrap();
-    }
-
-    #[test]
-    fn pinned_offline_only() {
+    fn images_cannot_be_supplied_by_clients() {
+        assert!(
+            serde_json::from_value::<Request>(json!({"code":"test","version":1,"image":"latest"}))
+                .is_err()
+        );
         assert!(!valid_image("latest"));
         assert!(!valid_image(&format!("sha256:{}", "-".repeat(64))));
-        let id = format!("sha256:{}", "a".repeat(64));
-        assert!(valid_image(&id));
-        let args = create_args("test", &id, "revision");
-        for flag in [
-            "--network=none",
-            "--pull=never",
-            "--read-only",
-            "--cap-drop=ALL",
-            "--user=65534:65534",
-            "--security-opt=no-new-privileges",
-            "--no-healthcheck",
-        ] {
-            assert!(args.contains(&flag));
-        }
-        assert!(!args.iter().any(|arg| arg.starts_with("--env")
-            || arg.starts_with("--volume")
-            || arg.starts_with("--mount")));
     }
 
     #[tokio::test]

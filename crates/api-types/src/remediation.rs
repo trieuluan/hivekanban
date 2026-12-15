@@ -196,9 +196,9 @@ pub enum TaskGoal {
     Schema,
     StagingTest,
     DemoTest,
-    /// One registered offline-v1 image. Disposable local storage, no network.
+    /// One offline dependency and syntax check. Disposable local storage, no network.
     OfflineSetup,
-    /// One registered local integration run on the approved direct child. Fresh private DB only.
+    /// One local integration run on the approved direct child. Fresh private DB only.
     IsolatedTest,
     Revoke,
 }

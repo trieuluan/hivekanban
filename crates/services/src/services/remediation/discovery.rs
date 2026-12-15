@@ -1456,3 +1456,30 @@ mod tests {
         }
     }
 }
+
+// Resolve only the dependency layer of the project's existing local release.
+// Never read Compose environment files or accept an image reference from an agent.
+pub(super) async fn dependency_image(repo: &Path, name: &str, revision: &str) -> Result<String> {
+    ensure!(slug(name), "Invalid repository name");
+    let root = dirs::home_dir()
+        .context("Missing home")?
+        .join("ops")
+        .join(format!("{name}-local"));
+    let m = release(&root, repo)
+        .await
+        .context("Missing verified local release")?;
+    let image = m
+        .image_ids
+        .get("backend")
+        .filter(|s| offline::valid_image(s))
+        .context("Missing backend image digest")?;
+    for path in ["backend/requirements.txt", "backend/Dockerfile"] {
+        let blob = |rev: &str| format!("{rev}:{path}");
+        ensure!(
+            git(repo, &["rev-parse", "--verify", &blob(revision)]).await?
+                == git(repo, &["rev-parse", "--verify", &blob(&m.git_sha)]).await?,
+            "Local dependencies differ from checkout"
+        );
+    }
+    Ok(image.clone())
+}

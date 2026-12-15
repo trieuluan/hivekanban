@@ -1330,10 +1330,6 @@ export function briefQuery(id: string, f: Finding, vi: boolean) {
 
 type Presentation = { brief: DecisionBrief; source: BriefResult['source'] };
 
-export function offlineImageValid(value: string) {
-  return /^sha256:[a-f0-9]{64}$/.test(value.trim());
-}
-
 /** Collapse long technical scope contracts by default inside the modal. */
 export function shouldCollapseScope(scope: string): boolean {
   const trimmed = scope.trim();
@@ -1534,15 +1530,8 @@ export function Decision({
     setIsCustomEdited(false);
   }
 
-  const [offlineImage, setOfflineImage] = useState('');
   async function checkOffline() {
-    if (
-      !f.can_check_offline ||
-      stale ||
-      saving ||
-      !offlineImageValid(offlineImage) ||
-      f.grant_session !== id
-    )
+    if (!f.can_check_offline || stale || saving || f.grant_session !== id)
       return;
     setSaving(true);
     try {
@@ -1552,11 +1541,13 @@ export function Decision({
           '/remediation/offline-setup',
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Hive-Owner-Confirm': 'offline-setup',
+          },
           body: JSON.stringify({
             code: f.code,
             version: f.version,
-            image: offlineImage.trim(),
           }),
         }
       );
@@ -2249,36 +2240,21 @@ export function Decision({
                   <div className="space-y-2 border-t border-border px-3 py-2.5">
                     <p className="text-2xs leading-relaxed text-low">
                       {t(
-                        'Chỉ dùng image Docker local đã kiểm tra, không chứa bí mật, đúng commit và có /hivedeck-offline-check v1. Chạy tối đa 60 giây, không mạng, không gắn thư mục máy. Captain sẽ xem xét trước khi dùng lượt chính.',
-                        'Use a trusted local Docker image without secrets for this commit with /hivedeck-offline-check v1. Runs for up to 60 seconds without network or host mounts. Captain reviews before using the reserved turn.'
+                        'Tự chọn phụ thuộc cục bộ, kiểm tra phiên bản và cú pháp trong container tạm không mạng, không tạo DB. Tự dọn sau lượt thử.',
+                        'Automatically resolve local dependencies and check versions and syntax in a disposable offline container. No database. Automatic cleanup.'
                       )}
                     </p>
-                    <label className="block text-2xs font-medium text-normal">
-                      {t('ID đầy đủ của image', 'Full image ID')}
-                      <div className="mt-1 flex flex-col gap-2 sm:flex-row sm:items-center">
-                        <input
-                          className="min-w-0 flex-1 rounded-md border border-border bg-secondary px-2.5 py-1.5 font-ibm-plex-mono text-xs text-high placeholder:text-low focus:outline-none focus:ring-1 focus:ring-brand"
-                          placeholder="sha256:…"
-                          value={offlineImage}
-                          onChange={(e) => setOfflineImage(e.target.value)}
-                          disabled={saving}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') e.preventDefault();
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="shrink-0 rounded-md border border-brand/40 bg-brand/15 px-3 py-1.5 text-xs font-semibold text-brand transition-colors hover:bg-brand/25 disabled:opacity-50"
-                          disabled={saving || !offlineImageValid(offlineImage)}
-                          onClick={() => void checkOffline()}
-                        >
-                          {t(
-                            'Duyệt và kiểm tra ngoại tuyến',
-                            'Approve and run offline check'
-                          )}
-                        </button>
-                      </div>
-                    </label>
+                    <button
+                      type="button"
+                      className="shrink-0 rounded-md border border-brand/40 bg-brand/15 px-3 py-1.5 text-xs font-semibold text-brand transition-colors hover:bg-brand/25 disabled:opacity-50"
+                      disabled={saving}
+                      onClick={() => void checkOffline()}
+                    >
+                      {t(
+                        'Duyệt và kiểm tra ngoại tuyến',
+                        'Approve and run offline check'
+                      )}
+                    </button>
                   </div>
                 )}
               </div>

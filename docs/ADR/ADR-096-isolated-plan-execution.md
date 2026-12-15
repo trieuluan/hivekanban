@@ -11,31 +11,16 @@ An approved design can specify several operations on one disposable environment.
 
 You can authorise one integrated job from an idle Crew session by reviewing the exact checkout, source paths, image, migration and package digest. The confirmation lasts three minutes. Approval and reservation commit together. Ordinary plan approvals retain their existing scope. Running planners must finish before a job starts.
 
-You can also explicitly delegate this goal to Captain through a direct Owner turn. The existing independent verifier must agree on the parent and effect. The server selects the registered, approved direct child with exactly one active Crew session. The child receives no persistent grant. An existing schema reservation remains read-only. Context, links, prompts, ticks and historical approvals confer no new authority.
+You can also explicitly delegate this goal to Captain through a direct Owner turn. The existing independent verifier must agree on the parent and effect. The server selects the unique approved direct child with exactly one active Crew session. The child receives no persistent grant. An existing schema reservation remains read-only. Context, links, prompts, ticks and historical approvals confer no new authority.
 
-Register reviewed targets in your local asset directory in `task-test-targets.json`. The following placeholders are deliberately invalid.
+The backend identifies an eligible child from the pinned verification parent and checks the repository, commit and session at execution. The child must have a clean linked checkout. A direct confirmation can approve a pending plan and run it in one transaction. A Captain delegation requires an already approved plan.
 
-```json
-{
-  "<project UUID>": {
-    "isolated_children": {"APP-12": "APP-13"},
-    "isolated_test": {
-      "APP-13": {
-        "revision": "<full lowercase Git commit>",
-        "image": "sha256:<64 lowercase hex digits>",
-        "migration": "<exact Alembic revision>",
-        "paths": ["backend", "migrations", "alembic.ini"],
-        "attempt": 0
-      }
-    }
-  }
-}
-```
+## Local environment
 
-Review every selected tracked file for sensitive content. The server sends a Git archive of the specified top-level paths to an immutable local runner image. Never store credentials in that image. Install the executable `scripts/isolated-test/hive-isolated-test` at `/usr/local/bin/hive-isolated-test` in a trusted image with the label `io.hivekanban.isolated=v1`, no declared volumes, GNU timeout, Python, project dependencies, Alembic, psycopg and PostgreSQL tools on PATH. Provide a reviewed executable `/usr/local/bin/hive-check` that checks your application against the temporary database, returns zero only on success and accepts the migration revision as its sole argument. The image must support UID and GID 65534. Keep the image and all dependencies local.
+The current adapter handles Python projects with a backend, pinned requirements and numbered Alembic migrations. It reads the existing local release manifest under `~/ops/<repo>-local/`, verifies the release commit and checks that the Dockerfile and dependency file match. It uses the local backend image by ID for dependencies only. The test source comes from a bounded Git archive of the pinned commit. The backend checks the local official PostgreSQL 17 Alpine image and pins both image IDs and the runner digest in the scope. Missing dependencies stop the run before reservation. No per-card image registry, pull or Docker build is required.
 
-## Consequences
+The offline rehearsal checks dependencies, isolation and source syntax without a database. The integrated job starts an empty PostgreSQL instance on private loopback. A second container shares only that network namespace. The backend runner applies the migration, checks the sole migration head, then compares model columns and primary keys with PostgreSQL. The local release images and verified checkout are trusted inputs. The isolated run cannot establish external acceptance or authorise a deployment or broker call.
 
-The job has no host mounts, network or published ports. It runs on a read-only root filesystem with temporary storage, a five-minute command timeout and bounded resources. The backend records the exact plan metadata, source digest, Crew, optional Owner turn and result. The server removes the container by ID and reports success only after cleanup. A disconnected browser does not stop cleanup. After a daemon failure or server crash, check the recorded run ID against the container label `io.hivekanban.run` before manual cleanup. A failed or interrupted attempt never retries automatically. After reviewing the failure, advance the attempt number and approve the new scope.
+## Cleanup and evidence
 
-Local verification wakes the parent for review. It cannot establish external acceptance, change a shared database, authorise a broker or deploy. Trust boundaries remain those of the single-user local API and the reviewed image. The job does not sandbox unrelated executor shell commands.
+Both containers run non-root with read-only root filesystems, bounded temporary storage, resource limits, no host mounts and no published ports. The server records a cleanup obligation before creating resources, checks the run label, exact generated name and full container ID, and confirms removal before returning success. The daemon also removes containers on exit. After interruption the server retries outstanding cleanup after seven minutes, including on restart. It never prunes unrelated resources or retries execution. A receipt wakes the parent for reassessment without changing its authority.

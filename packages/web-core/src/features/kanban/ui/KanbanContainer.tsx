@@ -2570,7 +2570,7 @@ export function KanbanContainer() {
                               isSelected={selectedIssueIds.has(issue.id)}
                               dragDisabled={isMultiSelectActive}
                             >
-                              {planRuns?.[issue.id]?.registered && (
+                              {planRuns?.[issue.id]?.eligible && (
                                 <div className="px-2 pt-1 text-xs font-medium text-normal">
                                   {t('planRun.' + planRuns[issue.id].phase)}
                                 </div>
@@ -3013,7 +3013,7 @@ export function KanbanContainer() {
                                           {childDisplayTitle}
                                         </span>
 
-                                        {planRuns?.[child.id]?.registered && (
+                                        {planRuns?.[child.id]?.eligible && (
                                           <span className="text-xs">
                                             {t(
                                               'planRun.' +

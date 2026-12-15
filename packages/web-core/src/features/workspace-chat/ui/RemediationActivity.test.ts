@@ -4,7 +4,6 @@ import {
   activeTurnLabel,
   childProgress,
   scopeProposalDraft,
-  offlineImageValid,
   grantLabel,
   localStatus,
   deriveDecisionSubmission,
@@ -335,20 +334,6 @@ it('shows the bounded exit and wake condition for a stopped investigation', () =
     'Check mount · Tiếp tục khi source restored'
   );
   expect(localStatus(stopped, false)).toContain('Resume when source restored');
-});
-
-it('accepts only an immutable local SHA-256 image ID for offline setup', () => {
-  const id = 'sha256:' + 'a'.repeat(64);
-  expect(offlineImageValid(' ' + id + ' ')).toBe(true);
-  for (const value of [
-    'latest',
-    'repo@' + id,
-    '--pull=always',
-    id.slice(1),
-    id + ' --network=host',
-    '',
-  ])
-    expect(offlineImageValid(value)).toBe(false);
 });
 
 it('collapses long or multi-line change scope contracts', () => {

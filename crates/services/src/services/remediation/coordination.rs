@@ -40,17 +40,12 @@ async fn references(c: &mut SqliteConnection, issue: Uuid) -> Result<Vec<String>
       ORDER BY i.issue_number LIMIT 16").bind(issue).fetch_all(c).await?)
 }
 
-pub(super) async fn facts(pool: &SqlitePool, issue: Uuid, key: &str) -> Result<Value> {
+pub(super) async fn facts(pool: &SqlitePool, issue: Uuid) -> Result<Value> {
     let mut c = pool.acquire().await?;
-    let project: Uuid = sqlx::query_scalar("SELECT project_id FROM issues WHERE id=?")
-        .bind(issue)
-        .fetch_one(&mut *c)
-        .await?;
-    let registered = delegation::owner::target(&delegation::targets(project), key).is_some();
     Ok(json!({
         "children": children(&mut c, issue).await?,
         "evidence_only": references(&mut c, issue).await?,
-        "offline_target_registered": registered,
+
         "grants_authority": false
     }))
 }

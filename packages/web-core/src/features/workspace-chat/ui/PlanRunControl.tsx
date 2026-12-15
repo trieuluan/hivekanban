@@ -15,6 +15,7 @@ type Preview = {
   target: {
     revision: string;
     image: string;
+    postgres: string;
     migration: string;
     paths: string[];
   };
@@ -87,16 +88,14 @@ export function PlanRunControl({
     [client, issue, project, session, t]
   );
   const allowed =
-    idle &&
-    run.registered &&
-    ['planning', 'awaiting_scope'].includes(run.phase);
+    idle && run.eligible && ['planning', 'awaiting_scope'].includes(run.phase);
   const seen = useRef(reviewScope);
   useEffect(() => {
     if (seen.current === reviewScope) return;
     seen.current = reviewScope;
     if (allowed && !busy) void request();
   }, [reviewScope, allowed, busy, request]);
-  if (!run.registered && (!child || run.phase !== 'plan_only')) return null;
+  if (!run.eligible && (!child || run.phase !== 'plan_only')) return null;
   return (
     <section className="rounded border border-border p-2 text-sm text-normal">
       <div role="status">
@@ -128,7 +127,9 @@ export function PlanRunControl({
           <div className="break-all font-mono text-xs">
             Git {preview.target.revision}
             <br />
-            Image {preview.target.image}
+            Backend {preview.target.image}
+            <br />
+            PostgreSQL {preview.target.postgres}
             <br />
             Tar {preview.archive}
             <br />

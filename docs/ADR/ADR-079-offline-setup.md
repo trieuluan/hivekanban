@@ -1,6 +1,6 @@
 # ADR 079 — One offline check per external reservation
 
-Status — Accepted, 2026-12-14
+Status — Image registration and runner superseded by [ADR-096](ADR-096-isolated-plan-execution.md) on 2026-12-16. The following describes the historical implementation.
 
 ## Context
 

@@ -11,7 +11,7 @@ vi.mock('@/shared/lib/localApiTransport', () => ({
   makeLocalApiRequest: vi.fn(),
 }));
 
-function render(phase: PlanRun['phase'], registered = true, idle = true) {
+function render(phase: PlanRun['phase'], eligible = true, idle = true) {
   return renderToStaticMarkup(
     <QueryClientProvider client={new QueryClient()}>
       <PlanRunControl
@@ -21,13 +21,13 @@ function render(phase: PlanRun['phase'], registered = true, idle = true) {
         child
         idle={idle}
         reviewScope={0}
-        run={{ phase, registered, revision: null }}
+        run={{ phase, eligible, revision: null }}
       />
     </QueryClientProvider>
   );
 }
 describe('isolated plan consent', () => {
-  it('offers preview only on an idle registered target and never executes on mount', () => {
+  it('offers preview only on an idle eligible target and never executes on mount', () => {
     for (const phase of ['awaiting_scope', 'planning'] as const) {
       expect(render(phase)).toContain('planRun.preview');
       expect(render(phase)).not.toContain('planRun.approve');

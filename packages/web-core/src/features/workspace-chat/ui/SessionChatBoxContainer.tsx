@@ -1640,7 +1640,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       if (!detail || detail.workspaceId !== workspaceId) return;
 
       if (
-        linkedRun?.registered &&
+        linkedRun?.eligible &&
         !isAttemptRunning &&
         detail.mode !== 'continue_interrupted'
       ) {
@@ -1826,7 +1826,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     isAttemptRunning,
     isCaptain,
     linkedIssueId,
-    linkedRun?.registered,
+    linkedRun?.eligible,
     onScrollToBottom,
     pendingApproval?.approvalId,
     pendingApproval?.executionProcessId,

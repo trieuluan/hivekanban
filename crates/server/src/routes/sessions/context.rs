@@ -339,8 +339,19 @@ pub(super) async fn owner_inspection(
 pub(super) async fn offline_setup(
     State(deployment): State<DeploymentImpl>,
     Extension(session): Extension<Session>,
+    headers: axum::http::HeaderMap,
     Json(request): Json<remediation::offline::Request>,
 ) -> Result<ResponseJson<ApiResponse<Value>>, ApiError> {
+    if headers.get("sec-fetch-site").and_then(|h| h.to_str().ok()) != Some("same-origin")
+        || headers
+            .get("x-hive-owner-confirm")
+            .and_then(|h| h.to_str().ok())
+            != Some("offline-setup")
+    {
+        return Err(ApiError::BadRequest(
+            "Explicit local confirmation required".into(),
+        ));
+    }
     let result = remediation::offline::run(deployment.db().pool.clone(), session, request)
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;

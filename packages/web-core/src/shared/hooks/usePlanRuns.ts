@@ -10,7 +10,7 @@ export interface PlanRun {
     | 'verified'
     | 'failed'
     | 'interrupted';
-  registered: boolean;
+  eligible: boolean;
   revision: string | null;
 }
 export const planRunsKey = (project: string) => ['plan-runs', project] as const;
