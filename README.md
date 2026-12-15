@@ -181,7 +181,7 @@ For feature requests and bugs, please open an issue on [`trieuluan/hivekanban`](
 
 - [Rust](https://rustup.rs/) (latest stable)
 - [Node.js](https://nodejs.org/) (>=20)
-- [pnpm](https://pnpm.io/) (>=8)
+- [pnpm](https://pnpm.io/) 12 (use the version pinned in `package.json`)
 
 Additional development tools:
 ```bash
@@ -191,7 +191,7 @@ cargo install sqlx-cli
 
 Install dependencies:
 ```bash
-pnpm i
+pnpm install --frozen-lockfile
 ```
 
 ### Running the dev server

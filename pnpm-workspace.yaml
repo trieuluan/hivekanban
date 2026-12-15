@@ -1,10 +1,11 @@
 packages:
   - packages/*
 
-onlyBuiltDependencies:
-  - core-js
-  - electron
-  - esbuild
+allowBuilds:
+  core-js: true
+  electron: true
+  electron-winstaller: true
+  esbuild: true
 
 patchedDependencies:
   '@pierre/diffs@1.1.4': patches/@pierre__diffs@1.1.4.patch
