@@ -30,7 +30,7 @@ pub(super) fn append(message: &mut String, items: &[Review]) {
     if items.is_empty() {
         return;
     }
-    message.push_str("\n[Review due] Inspect changed evidence and direct children. Continue useful work or delegate prerequisites. Respect Owner pauses. Never replay uncertain effects. A plan or process exit alone does not prove acceptance. Trace blockers to their sources. Correct unsupported assumptions in your own assignment and resume within scope. If still blocked, report the missing dependency and resume condition in the Owner’s language.\n");
+    message.push_str("\n[Review due] For EACH receipt call resolve_review(issue, receipt, outcome, summary) after assessing it. Use the issue UUID. A chat report alone leaves the review open. Do not repeat a previous report just to acknowledge it. If a newer event superseded a receipt, never replay actions. Inspect changed evidence and direct children. Continue useful work or delegate prerequisites. Respect Owner pauses. Never replay uncertain effects. A plan or process exit alone does not prove acceptance. Trace blockers to their sources. Correct unsupported assumptions in your own assignment and resume within scope. If still blocked, report the missing dependency and resume condition in the Owner’s language.\n");
     for r in items {
         let key = match r.reason.as_str() {
             "crew" | "obstacle" => "session_id",
@@ -38,13 +38,13 @@ pub(super) fn append(message: &mut String, items: &[Review]) {
             _ => "dependency_issue_id",
         };
         message.push_str(&format!(
-            "\ncard={} issue={} {key}={} historical_result={} previous_turn={} final_reminder={}",
+            "\ncard={} issue={} {key}={} historical_result={} previous_turn={} receipt={}",
             r.card,
             r.issue,
             r.source,
             r.evidence.as_deref().unwrap_or("none"),
             r.turn_status.as_deref().unwrap_or("none"),
-            r.notices == 1
+            r.receipt
         ));
     }
 }
@@ -96,9 +96,205 @@ pub(super) async fn delivered(
     tx.commit().await
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct Decision {
+    pub(crate) workspace: Uuid,
+    pub(crate) receipt: Uuid,
+    pub(crate) outcome: String,
+    pub(crate) summary: String,
+}
+
+// Only the current project Captain may acknowledge a delivered receipt.
+// One atomic statement also handles a retry after a lost HTTP response.
+pub(crate) async fn resolve(
+    pool: &SqlitePool,
+    issue: Uuid,
+    decision: &Decision,
+) -> Result<bool, sqlx::Error> {
+    let summary = decision.summary.trim();
+    if summary.is_empty()
+        || summary.chars().count() > 1000
+        || !matches!(
+            decision.outcome.as_str(),
+            "resolved" | "awaiting_owner" | "blocked" | "delegated" | "waiting"
+        )
+    {
+        return Ok(false);
+    }
+    let result = sqlx::query(
+        "UPDATE captain_reviews AS r SET outcome=?1,summary=?2
+         WHERE r.issue=?3 AND r.receipt=?4 AND r.notices>0
+         AND EXISTS (
+            SELECT 1 FROM execution_processes e JOIN sessions s ON s.id=e.session_id
+            JOIN workspaces w ON w.id=s.workspace_id JOIN issues i ON i.project_id=w.captain_project_id
+            JOIN project_statuses ps ON ps.id=i.status_id AND ps.is_terminal=0 AND ps.hidden=0
+            WHERE e.id=r.review_execution AND e.dropped=0 AND e.status='running'
+              AND w.id=?5 AND w.kind='orchestrator' AND w.archived=0 AND i.id=r.issue
+         )
+         AND NOT EXISTS(SELECT 1 FROM execution_holds h WHERE h.issue IN (r.issue,r.source))
+         AND ((r.outcome=?1 AND r.summary=?2) OR (r.outcome IS NULL AND (
+           ?1 IN ('resolved','awaiting_owner','blocked')
+           OR EXISTS (
+             SELECT 1 FROM issues t JOIN issues parent ON parent.id=r.issue AND parent.project_id=t.project_id
+             JOIN project_statuses ts ON ts.id=t.status_id AND ts.is_terminal=0
+             JOIN issue_workspaces l ON l.issue_id=t.id JOIN sessions s ON s.workspace_id=l.workspace_id
+             WHERE (t.id=r.issue OR t.parent_issue_id=r.issue OR EXISTS(
+               SELECT 1 FROM issue_relationships rel WHERE rel.issue_id=t.id AND rel.related_issue_id=r.issue
+               AND rel.relationship_type='blocking'))
+             AND ((?1='waiting' AND EXISTS(SELECT 1 FROM session_wakeups sw WHERE sw.session_id=s.id AND sw.status='pending'))
+               OR (?1='delegated' AND EXISTS(SELECT 1 FROM execution_processes ep WHERE ep.session_id=s.id
+                    AND ep.status='running' AND ep.run_reason='codingagent' AND ep.dropped=0)))
+           )
+         )))")
+        .bind(&decision.outcome).bind(summary).bind(issue).bind(decision.receipt).bind(decision.workspace)
+        .execute(pool).await?;
+    Ok(result.rows_affected() == 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn review_decisions_are_scoped_idempotent_and_expire_on_new_evidence() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let p = Uuid::new_v4();
+        let captain = Uuid::new_v4();
+        for sql in [
+            "INSERT INTO projects(id,name,key) VALUES(?1,'Test','TST')",
+            "INSERT INTO project_statuses(id,project_id,name,color) VALUES(?1,?1,'Working','#888888'),(?2,?1,'In Review','#aaaaaa')",
+            "INSERT INTO issues(id,project_id,issue_number,simple_id,status_id,title) VALUES(?1,?1,1,'TST-1',?1,'Task')",
+            "INSERT INTO workspaces(id,branch,kind,captain_project_id) VALUES(?2,'watch','orchestrator',?1)",
+            "INSERT INTO workspaces(id,branch) VALUES(?1,'crew')",
+            "INSERT INTO issue_workspaces(id,issue_id,workspace_id) VALUES(?1,?1,?1)",
+            "INSERT INTO sessions(id,workspace_id) VALUES(?1,?1),(?2,?2)",
+            "INSERT INTO execution_processes(id,session_id,status,run_reason) VALUES(?1,?1,'running','codingagent'),(?2,?2,'running','codingagent')",
+            "UPDATE execution_processes SET status='completed' WHERE id=?1",
+        ] {
+            sqlx::query(sql)
+                .bind(p)
+                .bind(captain)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let mut reviews = due(&pool, p).await.unwrap();
+        claim(&pool, &mut reviews).await.unwrap();
+        let mut prompt = String::new();
+        append(&mut prompt, &reviews);
+        let mut d = Decision {
+            workspace: captain,
+            receipt: reviews[0].receipt,
+            outcome: "awaiting_owner".into(),
+            summary: "Evidence reviewed".into(),
+        };
+        assert!(prompt.contains(&d.receipt.to_string()));
+        assert!(!resolve(&pool, p, &d).await.unwrap());
+        delivered(&pool, &reviews, captain).await.unwrap();
+        sqlx::query("UPDATE issues SET status_id=?")
+            .bind(captain)
+            .execute(&pool)
+            .await
+            .unwrap();
+        d.workspace = p;
+        assert!(!resolve(&pool, p, &d).await.unwrap());
+        d.workspace = captain;
+        assert!(!resolve(&pool, Uuid::new_v4(), &d).await.unwrap());
+        for invalid in ["waiting", "delegated", "done"] {
+            d.outcome = invalid.into();
+            assert!(!resolve(&pool, p, &d).await.unwrap());
+        }
+        d.outcome = "awaiting_owner".into();
+        for _ in 0..2 {
+            assert!(resolve(&pool, p, &d).await.unwrap());
+        }
+        d.outcome = "resolved".into();
+        assert!(!resolve(&pool, p, &d).await.unwrap());
+        sqlx::query("UPDATE captain_reviews SET due=0")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(due(&pool, p).await.unwrap().is_empty());
+        let progress = "SELECT progress FROM captain_review_state";
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(progress)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            "awaiting_owner"
+        );
+        sqlx::query("UPDATE execution_processes SET status='running' WHERE id=?")
+            .bind(p)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE execution_processes SET status='completed' WHERE id=?")
+            .bind(p)
+            .execute(&pool)
+            .await
+            .unwrap();
+        d.outcome = "awaiting_owner".into();
+        assert!(!resolve(&pool, p, &d).await.unwrap());
+        let next = due(&pool, p).await.unwrap();
+        assert_eq!(next.len(), 1);
+        assert_ne!(next[0].receipt, d.receipt);
+        assert_eq!(next[0].notices, 0);
+        for outcome in ["waiting", "delegated", "resolved", "blocked"] {
+            let mut batch = due(&pool, p).await.unwrap();
+            claim(&pool, &mut batch).await.unwrap();
+            delivered(&pool, &batch, captain).await.unwrap();
+            d.receipt = batch[0].receipt;
+            d.outcome = outcome.into();
+            if outcome == "waiting" {
+                sqlx::query("INSERT INTO session_wakeups(id,workspace_id,session_id,scheduled_at,wake_at,delay_seconds,reason) VALUES(?1,?1,?1,datetime('now'),datetime('now','+5 minutes'),300,'wait')").bind(p).execute(&pool).await.unwrap();
+            }
+            if outcome == "delegated" {
+                sqlx::query("UPDATE execution_processes SET status='running' WHERE id=?")
+                    .bind(p)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            assert!(resolve(&pool, p, &d).await.unwrap());
+            sqlx::query("UPDATE session_wakeups SET status='fired'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE captain_reviews SET due=0")
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert!(due(&pool, p).await.unwrap().is_empty());
+            sqlx::query("UPDATE execution_processes SET status='running' WHERE id=?")
+                .bind(p)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE execution_processes SET status='completed' WHERE id=?")
+                .bind(p)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE captain_reviews SET notices=2,review_execution=?")
+            .bind(p)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(progress)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            "unconfirmed"
+        );
+        assert!(due(&pool, p).await.unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn durable_review_is_bounded_and_reopens_only_for_new_events() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
@@ -296,9 +492,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    #[ignore = "requires HD_BOARD_READONLY and HD_PARENT_CARD / HD_CHILD_CARD"]
-    async fn archived_evidence_survives_upgrade() {
+    async fn board_snapshot() -> (tempfile::TempDir, SqlitePool) {
         use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
         let source = SqlitePoolOptions::new()
             .max_connections(1)
@@ -324,6 +518,58 @@ mod tests {
             .unwrap();
         sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
 
+        (dir, pool)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires HD_BOARD_READONLY, HD_REVIEW_CARD and HD_OTHER_CARD"]
+    async fn review_upgrade_preserves_board_without_redispatch() {
+        let (dir, pool) = board_snapshot().await;
+        pool.close().await;
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(dir.path().join("snapshot.sqlite")),
+            )
+            .await
+            .unwrap();
+        let main = std::env::var("HD_REVIEW_CARD").unwrap();
+        let other = std::env::var("HD_OTHER_CARD").unwrap();
+        let (project, progress): (Uuid, String) = sqlx::query_as(
+            "SELECT project_id,progress FROM captain_review_state WHERE card=? AND reason='crew'",
+        )
+        .bind(&main)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(progress, "awaiting_owner");
+        let rows:Vec<Uuid>=sqlx::query_scalar("SELECT i.id FROM issues i JOIN project_statuses ps ON i.status_id=ps.id WHERE i.project_id=? AND i.simple_id IN (?,?) AND ps.name='In Review'").bind(project).bind(main).bind(other).fetch_all(&pool).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        sqlx::query("UPDATE captain_reviews SET due=0")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            due(&pool, project)
+                .await
+                .unwrap()
+                .iter()
+                .all(|r| !rows.contains(&r.issue))
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            "ok"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires HD_BOARD_READONLY and HD_PARENT_CARD / HD_CHILD_CARD"]
+    async fn archived_evidence_survives_upgrade() {
+        let (_dir, pool) = board_snapshot().await;
         let (project,parent,child,terminal):(Uuid,Uuid,Uuid,bool)=sqlx::query_as("SELECT p.project_id,p.id,c.id,ps.is_terminal AND cs.is_terminal FROM issues p JOIN issues c ON c.parent_issue_id=p.id AND p.project_id=c.project_id JOIN project_statuses ps ON p.status_id=ps.id JOIN project_statuses cs ON c.status_id=cs.id WHERE p.simple_id=? AND c.simple_id=?")
         .bind(std::env::var("HD_PARENT_CARD").unwrap()).bind(std::env::var("HD_CHILD_CARD").unwrap()).fetch_one(&pool).await.unwrap();
         assert!(terminal);

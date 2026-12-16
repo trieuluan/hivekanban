@@ -11,7 +11,7 @@
 //! There is at most one loop per captain workspace (the global captain and
 //! one per project, ADR-032). Project watchers restore only explicit, still-scoped intent.
 
-mod reviews;
+pub(crate) mod reviews;
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},

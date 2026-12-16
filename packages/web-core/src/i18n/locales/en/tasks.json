@@ -732,8 +732,8 @@
     "needsYou": "Needs you",
     "waitingApproval": "The captain is waiting for your approval.",
     "review": "Review",
-    "moreInReview_one": "+{{count}} more in review",
-    "moreInReview_other": "+{{count}} more in review",
+    "moreInReview_one": "+{{count}} more needing attention",
+    "moreInReview_other": "+{{count}} more needing attention",
     "sleepingUntil": "Sleeping until {{time}}"
   }
 }

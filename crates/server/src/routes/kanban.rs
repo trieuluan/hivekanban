@@ -612,6 +612,17 @@ async fn create_issue(
     Ok(mutated(to_api_issue(issue)))
 }
 
+async fn resolve_review(
+    State(deployment): State<DeploymentImpl>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<crate::captain_loop::reviews::Decision>,
+) -> Result<ResponseJson<ApiResponse<bool>>, ApiError> {
+    if !crate::captain_loop::reviews::resolve(&deployment.db().pool, id, &req).await? {
+        return Err(ApiError::BadRequest("Review no longer current, outside Captain scope, or missing matching work/wakeup. Recheck state without repeating actions.".into()));
+    }
+    Ok(ok(true))
+}
+
 async fn update_issue(
     State(deployment): State<DeploymentImpl>,
     Path(id): Path<Uuid>,
@@ -1192,6 +1203,7 @@ pub fn router(_deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
             "/issues/{id}",
             get(get_issue).patch(update_issue).delete(delete_issue),
         )
+        .route("/issues/{id}/resolve-review", post(resolve_review))
         .route("/issues/{id}/approve", post(approve_issue))
         .route("/issues/{id}/approval-proposal", post(propose_revision))
         .route(

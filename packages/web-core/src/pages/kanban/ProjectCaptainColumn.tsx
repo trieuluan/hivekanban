@@ -1,3 +1,7 @@
+import {
+  requiresReviewAttention,
+  usePlanRuns,
+} from '@/shared/hooks/usePlanRuns';
 import { useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -111,25 +115,17 @@ const AGENT_LABEL: Partial<Record<BaseCodingAgent, string>> = {
  * (one click opens them) and a captain blocked on an approval.
  */
 function NeedsYouStrip({
+  inReview,
   projectId,
   captainWorkspaceId,
 }: {
   projectId: string;
+  inReview: ReturnType<typeof useProjectContext>['issues'];
   captainWorkspaceId: string | null | undefined;
 }) {
   const { t } = useTranslation('tasks');
   const appNavigation = useAppNavigation();
-  const { issues, statuses } = useProjectContext();
   const { activeWorkspaces } = useWorkspaceContext();
-
-  const inReview = useMemo(() => {
-    const reviewIds = new Set(
-      statuses.filter((s) => /review/i.test(s.name)).map((s) => s.id)
-    );
-    return issues
-      .filter((issue) => reviewIds.has(issue.status_id))
-      .sort((a, b) => a.sort_order - b.sort_order);
-  }, [issues, statuses]);
   const captainBlocked = activeWorkspaces.some(
     (ws) => ws.id === captainWorkspaceId && ws.hasPendingApproval
   );
@@ -262,12 +258,30 @@ export function ProjectCaptainColumn({
   const openDialog = () =>
     void SpawnOrchestratorDialog.show({ projectId, projectName });
 
-  const inReviewCount = useMemo(() => {
-    const reviewIds = new Set(
-      statuses.filter((s) => /review/i.test(s.name)).map((s) => s.id)
+  const { data: reviews } = usePlanRuns(projectId, issues.length > 0);
+  const attentionIssues = useMemo(() => {
+    const visible = new Set(
+      statuses.filter((s) => !s.hidden && !s.is_terminal).map((s) => s.id)
     );
-    return issues.filter((issue) => reviewIds.has(issue.status_id)).length;
-  }, [issues, statuses]);
+    const inReview = new Set(
+      statuses
+        .filter((s) => /review|duyệt|nghiệm thu/i.test(s.name))
+        .map((s) => s.id)
+    );
+    const urgent = (id: string) =>
+      requiresReviewAttention(reviews?.[id]?.continuation);
+    return issues
+      .filter(
+        (i) =>
+          visible.has(i.status_id) &&
+          (inReview.has(i.status_id) || urgent(i.id))
+      )
+      .sort(
+        (a, b) =>
+          Number(urgent(b.id)) - Number(urgent(a.id)) ||
+          a.sort_order - b.sort_order
+      );
+  }, [issues, statuses, reviews]);
 
   const captainWorkspace = activeWorkspaces.find(
     (ws) => ws.id === status?.workspace_id
@@ -277,7 +291,7 @@ export function ProjectCaptainColumn({
     captainWorkspace && !captainWorkspace.isRunning
       ? captainWorkspace.pendingWakeupAt
       : undefined;
-  const needsAttentionCount = inReviewCount + (captainBlocked ? 1 : 0);
+  const needsAttentionCount = attentionIssues.length + (captainBlocked ? 1 : 0);
 
   const onDockDragStart = (event: PointerEvent<HTMLElement>) => {
     if (
@@ -588,6 +602,7 @@ export function ProjectCaptainColumn({
       </header>
 
       <NeedsYouStrip
+        inReview={attentionIssues}
         projectId={projectId}
         captainWorkspaceId={status?.workspace_id}
       />

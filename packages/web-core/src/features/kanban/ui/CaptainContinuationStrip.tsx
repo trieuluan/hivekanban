@@ -29,8 +29,10 @@ export function getContinuationTier(
     case 'overdue':
     case 'stopped':
     case 'awaiting_plan':
+    case 'blocked':
+    case 'unconfirmed':
+    case 'awaiting_owner':
       return 'warning';
-    case 'stalled':
     case 'turn_failed':
       return 'error';
   }
@@ -48,6 +50,7 @@ export function resolveVisibleContinuation(options: {
 }
 
 export interface CaptainContinuationStripProps {
+  summary?: string | null;
   continuation: PlanRunContinuation;
   onAction?: (continuation: PlanRunContinuation) => void;
   onViewSubIssues?: () => void;
@@ -65,6 +68,7 @@ interface ContinuationPresentation {
 }
 
 export function CaptainContinuationStrip({
+  summary,
   continuation,
   onAction,
   onViewSubIssues,
@@ -199,20 +203,22 @@ export function CaptainContinuationStrip({
           surfaceClass:
             'border-amber-500/35 bg-amber-500/10 text-amber-200 hover:border-amber-400/55 hover:bg-amber-500/15',
         };
-      case 'stalled':
+      case 'blocked':
+      case 'awaiting_owner':
+      case 'unconfirmed':
         return {
-          fullText: t('continuation.stalled'),
-          shortText: t('continuation.short.stalled'),
+          fullText: t(`continuation.${continuation}`),
+          shortText: t(`continuation.short.${continuation}`),
           actionLabel: openCaptainLabel,
           isViewSubIssuesAction: false,
           icon: (
             <WarningCircleIcon
-              className="size-3.5 shrink-0 text-rose-300"
+              className="size-3.5 shrink-0 text-amber-300"
               weight="fill"
             />
           ),
           surfaceClass:
-            'border-rose-500/40 bg-rose-500/10 text-rose-200 hover:border-rose-400/60 hover:bg-rose-500/15',
+            'border-amber-500/40 bg-amber-500/10 text-amber-200 hover:border-amber-400/60 hover:bg-amber-500/15',
         };
       case 'turn_failed':
         return {
@@ -334,7 +340,14 @@ export function CaptainContinuationStrip({
   );
 
   return (
-    <Tooltip side="top" content={presentation.fullText}>
+    <Tooltip
+      side="top"
+      content={
+        summary
+          ? presentation.fullText + ' · ' + summary
+          : presentation.fullText
+      }
+    >
       {triggerEl}
     </Tooltip>
   );

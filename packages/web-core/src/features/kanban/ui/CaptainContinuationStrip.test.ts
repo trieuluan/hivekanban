@@ -35,7 +35,9 @@ const ALL_CONTINUATIONS: PlanRunContinuation[] = [
   'recheck',
   'reviewing',
   'overdue',
-  'stalled',
+  'unconfirmed',
+  'blocked',
+  'awaiting_owner',
   'stopped',
   'awaiting_plan',
   'turn_failed',
@@ -53,7 +55,8 @@ describe('CaptainContinuationStrip', () => {
     expect(getContinuationTier('stopped')).toBe('warning');
     expect(getContinuationTier('awaiting_plan')).toBe('warning');
 
-    expect(getContinuationTier('stalled')).toBe('error');
+    for (const state of ['unconfirmed', 'awaiting_owner', 'blocked'] as const)
+      expect(getContinuationTier(state)).toBe('warning');
     expect(getContinuationTier('turn_failed')).toBe('error');
   });
 
@@ -92,11 +95,11 @@ describe('CaptainContinuationStrip', () => {
 
     expect(
       resolveVisibleContinuation({
-        continuation: 'stalled',
+        continuation: 'unconfirmed',
         isTerminalStatus: false,
         suppressAwaitingPlan: true,
       })
-    ).toBe('stalled');
+    ).toBe('unconfirmed');
 
     expect(
       resolveVisibleContinuation({
@@ -134,7 +137,7 @@ describe('CaptainContinuationStrip', () => {
         onAction: () => {},
       })
     );
-    expect(recheckHtml).toContain('Captain hẹn kiểm tra lại');
+    expect(recheckHtml).toContain('Đang chờ kết luận review');
     expect(recheckHtml).toContain('data-continuation="recheck"');
     expect(recheckHtml).toContain('data-continuation-tier="auto"');
     expect(recheckHtml).not.toContain('px-2 pt-1');
@@ -157,15 +160,15 @@ describe('CaptainContinuationStrip', () => {
     expect(watcherOffHtml).toContain('Bật Captain');
     expect(watcherOffHtml).toContain('data-continuation-tier="warning"');
 
-    const stalledHtml = renderToStaticMarkup(
+    const unconfirmedHtml = renderToStaticMarkup(
       createElement(CaptainContinuationStrip, {
-        continuation: 'stalled',
+        continuation: 'unconfirmed',
         onAction: () => {},
       })
     );
-    expect(stalledHtml).toContain('border-rose-500/40');
-    expect(stalledHtml).toContain('Mở Captain');
-    expect(stalledHtml).toContain('data-continuation-tier="error"');
+    expect(unconfirmedHtml).toContain('border-amber-500/40');
+    expect(unconfirmedHtml).toContain('Mở Captain');
+    expect(unconfirmedHtml).toContain('data-continuation-tier="warning"');
 
     const compactHtml = renderToStaticMarkup(
       createElement(CaptainContinuationStrip, {

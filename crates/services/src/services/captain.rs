@@ -143,6 +143,7 @@ mod tests {
             "stop_execution",
             "list_memories",
             "upsert_memory",
+            "resolve_review",
             "review_memory_proposal",
             "delete_memory",
             "schedule_wakeup",

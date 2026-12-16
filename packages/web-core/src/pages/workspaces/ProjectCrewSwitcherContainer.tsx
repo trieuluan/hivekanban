@@ -1,3 +1,7 @@
+import {
+  requiresReviewAttention,
+  usePlanRuns,
+} from '@/shared/hooks/usePlanRuns';
 import { TaskOriginLinks } from '@/shared/components/TaskOriginLinks';
 import { indexTaskLinks, workspaceTaskLinks } from '@/shared/lib/taskOrigin';
 import { useCallback, useEffect, useMemo } from 'react';
@@ -43,6 +47,7 @@ export function ProjectCrewSwitcherContainer({
     { enabled: Boolean(projectId && (shouldRender || linkedIssueId)) }
   );
 
+  const { data: reviews } = usePlanRuns(projectId ?? '', shouldRender);
   const issueById = useMemo(() => {
     const map = new Map<string, (typeof projectIssues)[number]>();
     for (const issue of projectIssues) {
@@ -57,7 +62,9 @@ export function ProjectCrewSwitcherContainer({
         const issue = issueId ? issueById.get(issueId) : undefined;
         const label = issue?.simple_id ?? workspace.name ?? workspace.branch;
         const title = issue?.title;
+        const review = issueId ? reviews?.[issueId]?.continuation : undefined;
         const needsAttention =
+          requiresReviewAttention(review) ||
           Boolean(workspace.hasPendingApproval) ||
           workspace.latestProcessStatus === 'failed' ||
           Boolean(workspace.hasUnseenActivity);
@@ -65,7 +72,9 @@ export function ProjectCrewSwitcherContainer({
           ? 'Chờ duyệt'
           : workspace.latestProcessStatus === 'failed'
             ? 'Lỗi'
-            : undefined;
+            : requiresReviewAttention(review)
+              ? 'Cần xem lại'
+              : undefined;
 
         return {
           id: workspace.id,
@@ -78,7 +87,7 @@ export function ProjectCrewSwitcherContainer({
           isFailed: workspace.latestProcessStatus === 'failed',
         };
       }),
-    [crewWorkspaces, issueById, workspaceId]
+    [crewWorkspaces, issueById, workspaceId, reviews]
   );
 
   const activeIssue = linkedIssueId ? issueById.get(linkedIssueId) : undefined;

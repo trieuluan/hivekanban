@@ -47,6 +47,7 @@ mod orchestrator_prompt;
 mod preview;
 mod projects;
 mod repos;
+mod reviews;
 mod sessions;
 mod task_attempts;
 mod wakeups;
@@ -70,6 +71,7 @@ impl McpServer {
             + Self::session_tools_router()
             + Self::context_management_router()
             + Self::approvals_tools_router()
+            + Self::review_tools_router()
             + Self::captain_memories_tools_router()
             + Self::wakeup_tools_router()
             // ADR-016 (reachability amendment): per-tick orchestrator prompt
@@ -90,6 +92,7 @@ impl McpServer {
             // Orchestrators need to answer questions / approve plans (and stop
             // runaway executions) for the headed agents they drive.
             + Self::approvals_tools_router()
+            + Self::review_tools_router()
             + Self::captain_memories_tools_router()
             + Self::wakeup_tools_router()
             // ADR-016: per-tick orchestrator prompt lookup. Kept here as well
@@ -537,6 +540,7 @@ mod tests {
             "list_pending_approvals".to_string(),
             "list_wakeups".to_string(),
             "respond_to_approval".to_string(),
+            "resolve_review".to_string(),
             "review_memory_proposal".to_string(),
             "run_issue_in_workspace".to_string(),
             "run_session_prompt".to_string(),
@@ -629,6 +633,7 @@ mod tests {
             "read_artifact".to_string(),
             "remove_issue_tag".to_string(),
             "respond_to_approval".to_string(),
+            "resolve_review".to_string(),
             "review_memory_proposal".to_string(),
             "run_issue_in_workspace".to_string(),
             "run_session_prompt".to_string(),

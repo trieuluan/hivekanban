@@ -540,18 +540,7 @@ export function KanbanContainer({
   const ownerRequests = useMemo(() => {
     const ids = new Set(pendingRequests);
     for (const [id, run] of Object.entries(planRuns ?? {})) {
-      if (
-        run.continuation &&
-        [
-          'watcher_off',
-          'budget',
-          'overdue',
-          'stalled',
-          'stopped',
-          'awaiting_plan',
-          'turn_failed',
-        ].includes(run.continuation)
-      )
+      if (run.continuation && getContinuationTier(run.continuation) !== 'auto')
         ids.add(id);
     }
     return ids;
@@ -3072,6 +3061,10 @@ export function KanbanContainer({
                                           }
                                           return (
                                             <CaptainContinuationStrip
+                                              summary={
+                                                planRuns?.[child.id]
+                                                  ?.review_summary
+                                              }
                                               continuation={
                                                 visibleChildContinuation
                                               }
@@ -3318,6 +3311,9 @@ export function KanbanContainer({
                               {visibleCardContinuation && (
                                 <div className="mt-2">
                                   <CaptainContinuationStrip
+                                    summary={
+                                      planRuns?.[issue.id]?.review_summary
+                                    }
                                     continuation={visibleCardContinuation}
                                     onAction={handleContinuationAction}
                                     onViewSubIssues={

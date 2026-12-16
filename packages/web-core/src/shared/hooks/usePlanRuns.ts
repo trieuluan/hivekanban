@@ -8,13 +8,25 @@ export type PlanRunContinuation =
   | 'recheck'
   | 'reviewing'
   | 'overdue'
-  | 'stalled'
+  | 'unconfirmed'
+  | 'awaiting_owner'
+  | 'blocked'
   | 'stopped'
   | 'awaiting_plan'
   | 'turn_failed';
 
+export function requiresReviewAttention(state?: PlanRunContinuation) {
+  return (
+    state === 'awaiting_owner' ||
+    state === 'blocked' ||
+    state === 'unconfirmed' ||
+    state === 'turn_failed'
+  );
+}
+
 export interface PlanRun {
   continuation?: PlanRunContinuation;
+  review_summary?: string | null;
 }
 export const planRunsKey = (project: string) => ['plan-runs', project] as const;
 export function usePlanRuns(project: string, enabled: boolean) {

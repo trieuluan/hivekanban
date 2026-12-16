@@ -167,15 +167,15 @@ async fn plan_runs(
         value[id.to_string()] = serde_json::json!({"continuation":"stopped"});
     }
     // Show the most urgent outstanding handoff even on parents without a plan.
-    let rows:Vec<(Uuid,String)>=sqlx::query_as("SELECT issue,progress FROM captain_review_state
-        WHERE project_id=? AND (notices<2 OR review_execution IS NOT NULL)
+    let rows:Vec<(Uuid,String,Option<String>)>=sqlx::query_as("SELECT issue,progress,summary FROM captain_review_state
+        WHERE project_id=? AND progress NOT IN ('resolved','waiting','delegated')
         ORDER BY CASE progress WHEN 'awaiting_plan' THEN 1
-          WHEN 'turn_failed' THEN 2 WHEN 'overdue' THEN 3 WHEN 'stalled' THEN 4 ELSE 5 END,seq DESC")
+          WHEN 'turn_failed' THEN 2 WHEN 'overdue' THEN 3 WHEN 'blocked' THEN 4 WHEN 'unconfirmed' THEN 5 WHEN 'awaiting_owner' THEN 7 ELSE 6 END,seq DESC")
         .bind(q.project_id).fetch_all(&deployment.db().pool).await?;
     let mut waiting = None;
     if rows
         .iter()
-        .any(|(_, state)| matches!(state.as_str(), "queued" | "overdue" | "recheck"))
+        .any(|(_, state, _)| matches!(state.as_str(), "queued" | "overdue" | "recheck"))
     {
         let pool = &deployment.db().pool;
         let captain =
@@ -200,7 +200,7 @@ async fn plan_runs(
             waiting = Some("watcher_off");
         }
     }
-    for (id, mut progress) in rows {
+    for (id, mut progress, summary) in rows {
         if let Some(state) = waiting
             && matches!(progress.as_str(), "queued" | "overdue" | "recheck")
         {
@@ -212,6 +212,7 @@ async fn plan_runs(
         }
         if item["continuation"].is_null() {
             item["continuation"] = progress.into();
+            item["review_summary"] = summary.into();
         }
     }
     Ok(ResponseJson(value))
