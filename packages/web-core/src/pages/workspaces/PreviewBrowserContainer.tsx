@@ -24,11 +24,23 @@ import {
   type ElectronBrowserViewHandle,
 } from '@vibe/ui/components/ElectronBrowserView';
 import { getDesktopBridge } from '@vibe/ui/lib/platform';
+import { LightningIcon, CheckIcon } from '@phosphor-icons/react';
 import {
   InspectButton,
   Picker,
 } from '@/features/workspace-chat/ui/BrowserFeedback';
-import { useCdpBrowser } from './useCdpBrowser';
+import {
+  browserContext,
+  parseBrowserIssueDisplay,
+  scrubBrowserEndpoint,
+  scrubBrowserText,
+} from '@/features/workspace-chat/ui/browserContext';
+import { useInspectModeStore } from '@/features/workspace-chat/model/store/useInspectModeStore';
+import {
+  useCdpBrowser,
+  type ConsoleLogEntry,
+  type NetworkErrorEntry,
+} from './useCdpBrowser';
 import { usePreviewDevServer } from '@/features/workspace/model/hooks/usePreviewDevServer';
 import { usePreviewUrl } from '@/shared/hooks/usePreviewUrl';
 import {
@@ -152,7 +164,21 @@ export function PreviewBrowserContainer({
   const browserViewRef = useRef<ElectronBrowserViewHandle>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const urlInputRef = useRef<HTMLInputElement>(null);
+  const attachTimerRef = useRef<number | undefined>(undefined);
   const [isInspectorOpen, setIsInspectorOpen] = useState(false);
+  const [inspectorFilter, setInspectorFilter] = useState<
+    'all' | 'console' | 'network'
+  >('all');
+  const [justAttachedKey, setJustAttachedKey] = useState<string | null>(null);
+  const feedbackSink = useInspectModeStore(
+    (s) => s.byWorkspace[targetWorkspaceId]
+  );
+
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(attachTimerRef.current);
+    };
+  }, []);
 
   const { previewProxyPort } = useUserSystem();
   const hostId = useHostId();
@@ -738,23 +764,163 @@ export function PreviewBrowserContainer({
     </div>
   );
 
+  const toNetworkIssuePayload = useCallback((err: NetworkErrorEntry) => {
+    const statusPart =
+      err.status !== null && err.status !== undefined
+        ? String(err.status)
+        : scrubBrowserText(err.error_text || 'ERR');
+    const methodPart = (err.method ?? 'GET').toUpperCase();
+    const urlPart = scrubBrowserEndpoint(err.url);
+    return {
+      kind: 'network' as const,
+      title: `${statusPart} ${methodPart} ${urlPart}`,
+      detail: err.error_text ? scrubBrowserText(err.error_text) : '',
+      count: 1,
+    };
+  }, []);
+
+  const toConsoleIssuePayload = useCallback((entry: ConsoleLogEntry) => {
+    const loc = entry.url
+      ? `${scrubBrowserEndpoint(entry.url)}${entry.line_number != null ? `:${entry.line_number}` : ''}`
+      : '';
+    return {
+      kind: 'console' as const,
+      title: scrubBrowserText(entry.text),
+      detail: loc,
+      count: 1,
+    };
+  }, []);
+
+  const actionableDrawerIssues = useMemo(
+    () => [
+      ...cdp.networkErrors.map(toNetworkIssuePayload),
+      ...cdp.consoleLogs
+        .filter(
+          (entry) =>
+            entry.level === 'error' ||
+            entry.level === 'warning' ||
+            entry.level === 'warn'
+        )
+        .map(toConsoleIssuePayload),
+    ],
+    [
+      cdp.consoleLogs,
+      cdp.networkErrors,
+      toConsoleIssuePayload,
+      toNetworkIssuePayload,
+    ]
+  );
+
+  const handleAttachDrawerIssue = useCallback(
+    async (
+      key: string,
+      payload:
+        | ReturnType<typeof toNetworkIssuePayload>
+        | ReturnType<typeof toConsoleIssuePayload>
+    ) => {
+      if (!feedbackSink) return;
+      const text =
+        'Lỗi từ Preview.\n\n' + browserContext('1 lỗi trình duyệt', [payload]);
+      const ok = await feedbackSink.submit(text, [], false).catch(() => false);
+      if (!ok) return;
+      setJustAttachedKey(key);
+      window.clearTimeout(attachTimerRef.current);
+      attachTimerRef.current = window.setTimeout(
+        () => setJustAttachedKey(null),
+        1500
+      );
+    },
+    [feedbackSink]
+  );
+
+  const handleSendDrawerIssues = useCallback(async () => {
+    if (!feedbackSink || actionableDrawerIssues.length === 0) return;
+    const direct = feedbackSink.canSend;
+    const text =
+      (direct ? 'Phân tích, sửa và kiểm thử các lỗi sau.' : 'Lỗi từ Preview.') +
+      '\n\n' +
+      browserContext(
+        `${actionableDrawerIssues.length} lỗi trình duyệt`,
+        actionableDrawerIssues
+      );
+    const ok = await feedbackSink.submit(text, [], direct).catch(() => false);
+    if (ok && !direct) {
+      setJustAttachedKey('all');
+      window.clearTimeout(attachTimerRef.current);
+      attachTimerRef.current = window.setTimeout(
+        () => setJustAttachedKey(null),
+        1500
+      );
+    }
+  }, [actionableDrawerIssues, feedbackSink]);
+
+  const inspectorTotalCount = cdp.consoleLogs.length + cdp.networkErrors.length;
+  const showNetworkRows = inspectorFilter !== 'console';
+  const showConsoleRows = inspectorFilter !== 'network';
+
   const inspectorSlot = (
-    <div className="h-44 shrink-0 border-t border-border bg-secondary/90 flex flex-col overflow-hidden text-xs font-ibm-plex-mono">
-      <div className="flex items-center justify-between px-2.5 py-1 border-b border-border bg-primary/60">
-        <div className="flex items-center gap-3">
-          <span className="font-medium text-normal">
-            Console ({cdp.consoleLogs.length})
-          </span>
-          <span className="font-medium text-normal">
-            Network Errors ({cdp.networkErrors.length})
-          </span>
+    <div className="flex h-48 shrink-0 flex-col overflow-hidden border-t border-border bg-secondary/90 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-primary/70 px-2.5 py-1.5">
+        <div className="inline-flex items-center gap-0.5 rounded-md border border-border bg-secondary/70 p-0.5">
+          {(
+            [
+              ['all', `Tất cả (${inspectorTotalCount})`],
+              ['console', `Console (${cdp.consoleLogs.length})`],
+              ['network', `Mạng (${cdp.networkErrors.length})`],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setInspectorFilter(key)}
+              className={cn(
+                'rounded px-2 py-0.5 text-2xs font-medium transition-colors',
+                inspectorFilter === key
+                  ? 'bg-primary text-high shadow-sm'
+                  : 'text-low hover:text-normal'
+              )}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-        <div className="flex items-center gap-2">
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {feedbackSink && actionableDrawerIssues.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleSendDrawerIssues()}
+              className={cn(
+                'inline-flex items-center gap-1 rounded border px-2 py-0.5 text-2xs font-semibold transition-colors',
+                feedbackSink.canSend
+                  ? 'border-brand bg-brand text-on-brand hover:bg-brand-hover'
+                  : 'border-border bg-primary text-normal hover:text-high'
+              )}
+            >
+              {justAttachedKey === 'all' ? (
+                <>
+                  <CheckIcon className="size-3 text-success" weight="bold" />
+                  <span>Đã đính vào Chat</span>
+                </>
+              ) : (
+                <>
+                  {feedbackSink.canSend && (
+                    <LightningIcon className="size-3" weight="fill" />
+                  )}
+                  <span>
+                    {feedbackSink.canSend
+                      ? `Gửi lỗi sang Chat (${actionableDrawerIssues.length})`
+                      : `+ Đính lỗi sang Chat (${actionableDrawerIssues.length})`}
+                  </span>
+                </>
+              )}
+            </button>
+          )}
           {isElectron && (
             <button
               type="button"
               onClick={() => browserViewRef.current?.openDevTools()}
-              className="px-2 py-0.5 rounded-sm border border-border bg-primary text-normal hover:text-high transition-colors"
+              className="rounded border border-border bg-primary px-2 py-0.5 text-2xs font-medium text-normal transition-colors hover:text-high"
             >
               Mở DevTools (F12)
             </button>
@@ -764,46 +930,135 @@ export function PreviewBrowserContainer({
             onClick={() => {
               void fetchCdpConsoleLogs(true);
               void fetchCdpNetworkErrors(true);
+              if (activeTab) {
+                void desktopBridge?.clearBrowserIssues?.(
+                  targetWorkspaceId,
+                  activeTab.id
+                );
+              }
             }}
-            className="text-low hover:text-normal transition-colors"
+            className="rounded px-1.5 py-0.5 text-2xs text-low transition-colors hover:bg-primary/60 hover:text-high"
           >
-            Clear
+            Xoá log
           </button>
           <button
             type="button"
             onClick={() => setIsInspectorOpen(false)}
-            className="text-low hover:text-normal transition-colors"
+            className="rounded px-1.5 py-0.5 text-2xs text-low transition-colors hover:bg-primary/60 hover:text-high"
           >
-            Close
+            Đóng
           </button>
         </div>
       </div>
-      <div className="flex-1 overflow-y-auto p-2 space-y-1">
-        {cdp.consoleLogs.length === 0 && cdp.networkErrors.length === 0 && (
-          <div className="text-low">
-            Chưa có console log hoặc network error nào.
-          </div>
-        )}
-        {cdp.networkErrors.map((err, idx) => (
-          <div key={`net-${idx}`} className="text-error break-all">
-            [NET {err.status ?? 'ERR'}] {err.method ?? 'GET'} {err.url}{' '}
-            {err.error_text ? `— ${err.error_text}` : ''}
-          </div>
-        ))}
-        {cdp.consoleLogs.map((entry, idx) => (
-          <div
-            key={`con-${idx}`}
-            className={
-              entry.level === 'error'
-                ? 'text-error break-all'
-                : entry.level === 'warning' || entry.level === 'warn'
-                  ? 'text-warning break-all'
-                  : 'text-normal break-all'
-            }
-          >
-            [{entry.level}] {entry.text}
-          </div>
-        ))}
+
+      <div className="flex-1 divide-y divide-border/50 overflow-y-auto">
+        {(showNetworkRows ? cdp.networkErrors.length : 0) === 0 &&
+          (showConsoleRows ? cdp.consoleLogs.length : 0) === 0 && (
+            <div className="p-4 text-center text-2xs text-low">
+              Chưa có console log hoặc network error nào trong mục này.
+            </div>
+          )}
+
+        {showNetworkRows &&
+          cdp.networkErrors.map((err, idx) => {
+            const payload = toNetworkIssuePayload(err);
+            const parsed = parseBrowserIssueDisplay(payload);
+            const rowKey = `net-${idx}`;
+            const badgeClass =
+              parsed.tone === 'warning'
+                ? 'border-warning/35 bg-warning/15 text-warning'
+                : 'border-error/35 bg-error/15 text-error';
+
+            return (
+              <div
+                key={rowKey}
+                className="flex items-start justify-between gap-2 px-2.5 py-1.5 font-ibm-plex-mono text-2xs hover:bg-primary/40"
+              >
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                  <span
+                    className={cn(
+                      'shrink-0 rounded border px-1.5 py-0.5 font-semibold',
+                      badgeClass
+                    )}
+                  >
+                    {parsed.badge}
+                  </span>
+                  {parsed.method && (
+                    <span className="shrink-0 rounded border border-border bg-primary px-1.5 py-0.5 font-medium text-normal">
+                      {parsed.method}
+                    </span>
+                  )}
+                  <span className="min-w-0 font-medium text-high break-words [overflow-wrap:anywhere]">
+                    {parsed.primary}
+                  </span>
+                  {parsed.secondary && (
+                    <span className="truncate text-low">
+                      {parsed.secondary}
+                    </span>
+                  )}
+                </div>
+                {feedbackSink && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleAttachDrawerIssue(rowKey, payload)
+                    }
+                    className="shrink-0 rounded border border-border bg-primary px-2 py-0.5 font-ibm-plex-sans text-2xs font-medium text-normal transition-colors hover:border-brand/50 hover:text-high"
+                  >
+                    {justAttachedKey === rowKey ? '✓ Đã gắn' : '+ Gắn vào Chat'}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+
+        {showConsoleRows &&
+          cdp.consoleLogs.map((entry, idx) => {
+            const payload = toConsoleIssuePayload(entry);
+            const isErr = entry.level === 'error';
+            const isWarn = entry.level === 'warning' || entry.level === 'warn';
+            const rowKey = `con-${idx}`;
+            const badgeClass = isErr
+              ? 'border-error/35 bg-error/15 text-error'
+              : isWarn
+                ? 'border-warning/35 bg-warning/15 text-warning'
+                : 'border-border bg-primary text-low';
+
+            return (
+              <div
+                key={rowKey}
+                className="flex items-start justify-between gap-2 px-2.5 py-1.5 font-ibm-plex-mono text-2xs hover:bg-primary/40"
+              >
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                  <span
+                    className={cn(
+                      'shrink-0 rounded border px-1.5 py-0.5 uppercase font-semibold',
+                      badgeClass
+                    )}
+                  >
+                    {entry.level}
+                  </span>
+                  <span className="min-w-0 text-normal break-words [overflow-wrap:anywhere]">
+                    {payload.title}
+                  </span>
+                  {payload.detail && (
+                    <span className="truncate text-low">{payload.detail}</span>
+                  )}
+                </div>
+                {feedbackSink && (isErr || isWarn) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleAttachDrawerIssue(rowKey, payload)
+                    }
+                    className="shrink-0 rounded border border-border bg-primary px-2 py-0.5 font-ibm-plex-sans text-2xs font-medium text-normal transition-colors hover:border-brand/50 hover:text-high"
+                  >
+                    {justAttachedKey === rowKey ? '✓ Đã gắn' : '+ Gắn vào Chat'}
+                  </button>
+                )}
+              </div>
+            );
+          })}
       </div>
     </div>
   );

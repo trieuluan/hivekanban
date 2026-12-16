@@ -4,7 +4,7 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 if (!process.versions.electron) {
   const tmp = mkdtempSync(
-    path.join(require('node:os').tmpdir(), 'preview-smoke-'),
+    path.join(require('node:os').tmpdir(), 'preview-smoke-')
   );
   try {
     const outfile = path.join(tmp, 'test.cjs');
@@ -21,7 +21,7 @@ if (!process.versions.electron) {
       {
         stdio: 'inherit',
         timeout: 35000,
-      },
+      }
     );
     process.exitCode = result.status ?? 1;
   } finally {
@@ -42,12 +42,12 @@ if (!process.versions.electron) {
               code: 'MISSING_FIELD',
               password: 'PRIVATE',
               name: 'PRIVATE',
-            }),
+            })
           );
         }
         res.setHeader('Content-Type', 'text/html');
         res.end(
-          '<style>body{margin:0}button{width:50vw;height:50vh}</style><button id="checkout">Buy</button>',
+          '<style>body{margin:0}button{width:50vw;height:50vh}</style><button id="checkout">Buy</button>'
         );
       });
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -60,16 +60,16 @@ if (!process.versions.electron) {
       try {
         const attached = new Promise((resolve) =>
           win.webContents.once('did-attach-webview', (_event, wc) =>
-            resolve(wc),
-          ),
+            resolve(wc)
+          )
         );
         await win.loadURL(
           'data:text/html,' +
             encodeURIComponent(
               '<webview style="width:640px;height:400px" src="' +
                 origin +
-                '"></webview>',
-            ),
+                '"></webview>'
+            )
         );
         const wc = await attached;
         if (wc.isLoading())
@@ -82,7 +82,7 @@ if (!process.versions.electron) {
         });
         const pick = () => host.inspectPoint('ws', 'a', 0.2, 0.2, true);
         await wc.executeJavaScript(
-          'checkout.__reactFiber$demo={type:{displayName:"Checkout"},_debugSource:{fileName:"src/Order.tsx",lineNumber:43}}; true',
+          'checkout.__reactFiber$demo={type:{displayName:"Checkout"},_debugSource:{fileName:"src/Order.tsx",lineNumber:43}}; true'
         );
         const hit = await pick();
         assert.equal(hit.selector, '#checkout');
@@ -92,7 +92,7 @@ if (!process.versions.electron) {
         assert.ok(hit.png?.startsWith('iVBOR'));
         assert.equal(
           await host.inspectPoint('other', 'a', 0.2, 0.2, true),
-          null,
+          null
         );
         assert.equal(await host.inspectPoint('ws', 'a', NaN, 0, true), null);
         await wc.executeJavaScript(`for(let n=0;n<2;n++)console.error("sample error", "Bearer PRIVATE");
@@ -101,24 +101,38 @@ if (!process.versions.electron) {
         const rows = host.browserIssues('ws', 'a');
         assert.equal(
           rows.find((row) => row.title.includes('sample error'))?.count,
-          2,
+          2
         );
         assert.ok(
           rows.some(
             (row) =>
               row.title.includes('422 POST') &&
               row.detail.includes('quantity') &&
-              row.response?.includes('MISSING_FIELD'),
+              row.response?.includes('MISSING_FIELD')
           ),
-          JSON.stringify(rows),
+          JSON.stringify(rows)
         );
         assert.ok(!JSON.stringify(rows).includes('PRIVATE'));
         assert.deepEqual(host.browserIssues('ws', 'b'), []);
+        host.clearBrowserIssues('ws', 'a', 'console');
+        assert.equal(
+          host.browserIssues('ws', 'a').some((row) => row.kind === 'console'),
+          false
+        );
+        assert.equal(
+          host.browserIssues('ws', 'a').some((row) => row.kind === 'network'),
+          true
+        );
         await wc.executeJavaScript(
-          'checkout.innerHTML="<input type=password>";true',
+          'checkout.innerHTML="<input type=password>";true'
         );
         assert.ok(!(await pick()).png);
         await wc.loadURL(origin + '/next');
+        assert.deepEqual(host.browserIssues('ws', 'a'), []);
+        await wc.executeJavaScript('console.error("after-nav"); true');
+        await new Promise((r) => setTimeout(r, 120));
+        assert.equal(host.browserIssues('ws', 'a').length, 1);
+        host.clearBrowserIssues('ws', 'a');
         assert.deepEqual(host.browserIssues('ws', 'a'), []);
         console.log('Electron feedback passed');
       } finally {

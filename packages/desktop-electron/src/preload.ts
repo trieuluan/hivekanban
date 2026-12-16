@@ -25,7 +25,9 @@ ipcRenderer.on('desktop:play-sound', (_, sound: string) => {
   if (!/^[A-Z0-9_]+$/.test(sound)) return;
   alertAudio?.pause();
   alertAudio = new Audio('/api/sounds/' + sound);
-  void alertAudio.play().catch((err) => console.warn('Notification audio failed', err));
+  void alertAudio
+    .play()
+    .catch((err) => console.warn('Notification audio failed', err));
 });
 
 const bridge: DesktopBridge = {
@@ -36,9 +38,13 @@ const bridge: DesktopBridge = {
 
   onFullscreenChanged: (cb) =>
     subscribe<boolean>('desktop:fullscreen-changed', cb),
-  notificationHandled: (id) => ipcRenderer.send('desktop:notification-handled', id),
+  notificationHandled: (id) =>
+    ipcRenderer.send('desktop:notification-handled', id),
   onNotificationClicked: (cb) => {
-    const off = subscribe<NotificationTarget>('desktop:notification-clicked', cb);
+    const off = subscribe<NotificationTarget>(
+      'desktop:notification-clicked',
+      cb
+    );
     ipcRenderer.send('desktop:notification-ready');
     return off;
   },
@@ -47,8 +53,11 @@ const bridge: DesktopBridge = {
   restartAndInstallUpdate: () =>
     ipcRenderer.invoke('desktop:install-update-and-restart'),
   openExternal: (url) => ipcRenderer.invoke('desktop:open-external', url),
-  inspectPoint: (...args) => ipcRenderer.invoke('browser:inspect-point', ...args),
+  inspectPoint: (...args) =>
+    ipcRenderer.invoke('browser:inspect-point', ...args),
   browserIssues: (...args) => ipcRenderer.invoke('browser:issues', ...args),
+  clearBrowserIssues: (...args) =>
+    ipcRenderer.invoke('browser:clear-issues', ...args),
   qaLive: (workspaceId, domId) =>
     ipcRenderer.invoke('browser:qa-live', workspaceId, domId),
   qaViewport: (...args) => ipcRenderer.invoke('browser:qa-viewport', ...args),

@@ -108,6 +108,8 @@ import {
 } from '@vibe/ui/components/PierreConversationDiff';
 import { inIframe, openFileInVSCode } from '@/integrations/vscode/bridge';
 import { useDiffViewMode } from '@/shared/stores/useDiffViewStore';
+import { splitBrowserContext } from './browserContext';
+import { BrowserContextMessageCard } from './BrowserContextChips';
 import {
   PIPELINE_END,
   PIPELINE_START,
@@ -1600,7 +1602,11 @@ function UserMessageEntry({
           ? stripPlanModeBlock(content)
           : content;
         const block = extractPipelineBlock(withoutPlan);
-        const body = block ? stripPipelineBlock(withoutPlan) : withoutPlan;
+        const withoutPipeline = block
+          ? stripPipelineBlock(withoutPlan)
+          : withoutPlan;
+        const { blocks: browserBlocks, body } =
+          splitBrowserContext(withoutPipeline);
         return (
           <>
             {isSteeredMidTurn && (
@@ -1626,6 +1632,9 @@ function UserMessageEntry({
                 className={undefined}
                 maxWidth={undefined}
               />
+            )}
+            {browserBlocks.length > 0 && (
+              <BrowserContextMessageCard blocks={browserBlocks} />
             )}
             {block && (
               <PipelineChip

@@ -131,9 +131,17 @@ export interface DesktopBridge {
     tabId: string,
     x: number,
     y: number,
-    full: boolean,
+    full: boolean
   ) => Promise<PointTarget | null>;
-  browserIssues?: (workspaceId: string, tabId: string) => Promise<BrowserIssue[]>;
+  browserIssues?: (
+    workspaceId: string,
+    tabId: string
+  ) => Promise<BrowserIssue[]>;
+  clearBrowserIssues?: (
+    workspaceId: string,
+    tabId: string,
+    kind?: BrowserIssue['kind']
+  ) => Promise<void>;
   qaLive?: (workspaceId: string, domId?: string) => Promise<QaLive[]>;
   qaViewport?: (
     id: string,
@@ -170,7 +178,13 @@ export interface BrowserIssue {
   count: number;
 }
 export interface PointTarget {
-  dom?: { parent?: string; role?: string; type?: string; disabled: boolean; children: string[] };
+  dom?: {
+    parent?: string;
+    role?: string;
+    type?: string;
+    disabled: boolean;
+    children: string[];
+  };
   tag: string;
   x: number;
   y: number;

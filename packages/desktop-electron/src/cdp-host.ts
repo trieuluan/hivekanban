@@ -125,9 +125,19 @@ type RpcEnvelope = {
   workspace_id: string;
   project_key: string;
   request: NetworkRequest & {
-    steps?: Array<{ method: string; params: Record<string, unknown>; delay_ms: number }>;
+    steps?: Array<{
+      method: string;
+      params: Record<string, unknown>;
+      delay_ms: number;
+    }>;
     probe?: string;
-    operation?: { kind: string; accept?: boolean; prompt?: string; url?: string; tab_id?: string };
+    operation?: {
+      kind: string;
+      accept?: boolean;
+      prompt?: string;
+      url?: string;
+      tab_id?: string;
+    };
     qa_id?: string;
     continuing?: boolean;
     result?: string;
@@ -280,7 +290,8 @@ export class CdpDebuggerHost {
     if (this.stopped) return;
     if (
       this.ws &&
-      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
+      (this.ws.readyState === WebSocket.OPEN ||
+        this.ws.readyState === WebSocket.CONNECTING)
     ) {
       return;
     }
@@ -332,11 +343,15 @@ export class CdpDebuggerHost {
     if (existing && existing.webContentsId !== payload.webContentsId)
       this.unregisterWebview(existing);
     if (payload.active) this.activeTabs.set(payload.workspaceId, key);
-    else if (payload.active === false && this.activeTabs.get(payload.workspaceId) === key)
+    else if (
+      payload.active === false &&
+      this.activeTabs.get(payload.workspaceId) === key
+    )
       this.activeTabs.delete(payload.workspaceId);
     if (existing?.webContentsId === payload.webContentsId) return;
     const bound = this.bindings.get(payload.workspaceId);
-    const resume = bound?.key === key && bound.project === payload.projectKey ? bound : null;
+    const resume =
+      bound?.key === key && bound.project === payload.projectKey ? bound : null;
     const session: TabSession = {
       workspaceId: payload.workspaceId,
       tabId: payload.tabId,
@@ -360,7 +375,8 @@ export class CdpDebuggerHost {
     // A late Workbench mount must not tear down an in-flight background open.
     const remember = () => {
       const pin = this.bindings.get(session.workspaceId);
-      if (pin?.wc === wc.id && this.tabs.get(key) === session) pin.url = wc.getURL();
+      if (pin?.wc === wc.id && this.tabs.get(key) === session)
+        pin.url = wc.getURL();
     };
     wc.on('did-navigate', remember);
     wc.on('did-navigate-in-page', remember);
@@ -387,7 +403,10 @@ export class CdpDebuggerHost {
     const key = this.tabKey(payload.workspaceId, payload.tabId);
     const cur = this.tabs.get(key);
     if (!cur) return;
-    if (payload.webContentsId != null && cur.webContentsId !== payload.webContentsId) {
+    if (
+      payload.webContentsId != null &&
+      cur.webContentsId !== payload.webContentsId
+    ) {
       return;
     }
     const wc = webContents.fromId(cur.webContentsId);
@@ -402,7 +421,11 @@ export class CdpDebuggerHost {
     if (pin?.wc === cur.webContentsId) {
       pin.owner = cur.userTookOver;
       pin.signingIn = cur.awaitingSignIn;
-      pin.viewport = { width: cur.viewportWidth, height: cur.viewportHeight, mobile: cur.mobile };
+      pin.viewport = {
+        width: cur.viewportWidth,
+        height: cur.viewportHeight,
+        mobile: cur.mobile,
+      };
       if (!cur.isHiddenFallback && !pin.owner && !pin.signingIn) {
         const detached = {
           consoleLogs: cur.consoleLogs,
@@ -423,14 +446,35 @@ export class CdpDebuggerHost {
     return session?.awaitingSignIn ? [] : (session?.feedback?.list() ?? []);
   }
 
-  async inspectPoint(workspace: string, tab: string, x: number, y: number, full: boolean) {
+  clearBrowserIssues(
+    workspace: string,
+    tab: string,
+    kind?: 'network' | 'console'
+  ) {
+    const session = this.tabs.get(this.tabKey(workspace, tab));
+    if (!session) return;
+    session.feedback?.clear(kind);
+    if (!kind || kind === 'console') session.consoleLogs = [];
+    if (!kind || kind === 'network') session.networkErrors = [];
+    this.emitAgentState(session);
+  }
+
+  async inspectPoint(
+    workspace: string,
+    tab: string,
+    x: number,
+    y: number,
+    full: boolean
+  ) {
     const key = this.tabKey(workspace, tab);
     const session = this.tabs.get(key);
     if (!session?.feedback || session.awaitingSignIn) return null;
     const wc = webContents.fromId(session.webContentsId);
     if (!wc || wc.getType() !== 'webview' || wc.isDestroyed()) return null;
     const point = await inspectPoint(wc, x, y, full);
-    return this.tabs.get(key) === session && !session.awaitingSignIn ? point : null;
+    return this.tabs.get(key) === session && !session.awaitingSignIn
+      ? point
+      : null;
   }
 
   openDevTools(webContentsId: number): void {
@@ -490,7 +534,11 @@ export class CdpDebuggerHost {
       height: tab.viewportHeight,
       mobile: tab.mobile,
     };
-    await this.applyViewportEmulation(tab, tab.surface.page.webContents, { width, height, mobile });
+    await this.applyViewportEmulation(tab, tab.surface.page.webContents, {
+      width,
+      height,
+      mobile,
+    });
     this.emitUiEvent({ type: 'qa_changed', workspaceId: tab.workspaceId });
     return true;
   }
@@ -513,9 +561,12 @@ export class CdpDebuggerHost {
       return false;
     const z = win.webContents.getZoomFactor();
     const [w, h] = win.getContentSize();
-    const [x, y, width, height] = [bounds.x, bounds.y, bounds.width, bounds.height].map((n) =>
-      Math.round(n * z)
-    );
+    const [x, y, width, height] = [
+      bounds.x,
+      bounds.y,
+      bounds.width,
+      bounds.height,
+    ].map((n) => Math.round(n * z));
     if (
       ![x, y, width, height].every(Number.isFinite) ||
       x < 0 ||
@@ -537,7 +588,12 @@ export class CdpDebuggerHost {
     const live: QaLive[] = [];
     for (const [id, t] of this.qaTabs) {
       const q = t.qa;
-      if (!q?.ready || q.mode === 'headless' || t.userTookOver || t.workspaceId !== workspaceId)
+      if (
+        !q?.ready ||
+        q.mode === 'headless' ||
+        t.userTookOver ||
+        t.workspaceId !== workspaceId
+      )
         continue;
       const wc = webContents.fromId(t.webContentsId);
       if (!wc || wc.isDestroyed()) continue;
@@ -554,7 +610,9 @@ export class CdpDebuggerHost {
           })
           .catch(() => null);
         if (Array.isArray(res?.result?.value))
-          dom = res.result.value.filter((v: unknown) => typeof v === 'string').slice(0, 35);
+          dom = res.result.value
+            .filter((v: unknown) => typeof v === 'string')
+            .slice(0, 35);
       }
       if (this.qaTabs.get(id) !== t) continue;
       live.push({
@@ -569,7 +627,9 @@ export class CdpDebuggerHost {
         started: q.started,
         plan: q.plan,
         timeline: q.timeline,
-        logs: t.consoleLogs.slice(-40).map((e) => e.level + ' · ' + e.text.slice(0, 320)),
+        logs: t.consoleLogs
+          .slice(-40)
+          .map((e) => e.level + ' · ' + e.text.slice(0, 320)),
         network: t.network.summary(),
         dom,
       });
@@ -616,14 +676,20 @@ export class CdpDebuggerHost {
         height: tab.viewportHeight,
         jpeg: data,
         count: tabs.length,
-        cursor: c && Date.now() - c.time < 1800 ? { x: c.x, y: c.y, label: c.label } : undefined,
+        cursor:
+          c && Date.now() - c.time < 1800
+            ? { x: c.x, y: c.y, label: c.label }
+            : undefined,
       };
     } catch {
       return null;
     }
   }
 
-  async takeOverQa(id: string, action: 'pause' | 'take' | 'resume' = 'take'): Promise<boolean> {
+  async takeOverQa(
+    id: string,
+    action: 'pause' | 'take' | 'resume' = 'take'
+  ): Promise<boolean> {
     const tab = this.qaTabs.get(id);
     const win = tab?.hiddenWindow;
     const qa = tab?.qa;
@@ -640,7 +706,11 @@ export class CdpDebuggerHost {
     if (action === 'resume') {
       if (qa.phase === 'owner') {
         if (qa.original && tab.surface) {
-          await this.applyViewportEmulation(tab, tab.surface.page.webContents, qa.original);
+          await this.applyViewportEmulation(
+            tab,
+            tab.surface.page.webContents,
+            qa.original
+          );
           qa.original = undefined;
         }
         win.hide();
@@ -660,10 +730,16 @@ export class CdpDebuggerHost {
     tab.dialog = false;
     const wc = webContents.fromId(tab.webContentsId);
     if (wc && !wc.isDestroyed())
-      void wc.executeJavaScript('window.__hiveRestoreDialog?.()').catch(() => {});
+      void wc
+        .executeJavaScript('window.__hiveRestoreDialog?.()')
+        .catch(() => {});
   }
 
-  private pointer(tab: TabSession, pt: { x: number; y: number }, label: string) {
+  private pointer(
+    tab: TabSession,
+    pt: { x: number; y: number },
+    label: string
+  ) {
     if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
     // Only the painted pointer uses physical view coordinates. CDP input
     // stays in CSS pixels even when the native page zoom changes.
@@ -686,7 +762,11 @@ export class CdpDebuggerHost {
 
   private closeQaTabs(workspaceId?: string, key?: string): void {
     for (const [id, tab] of this.qaTabs) {
-      if ((workspaceId && tab.workspaceId !== workspaceId) || (key && key !== id)) continue;
+      if (
+        (workspaceId && tab.workspaceId !== workspaceId) ||
+        (key && key !== id)
+      )
+        continue;
       if (tab.qa?.phase === 'owner' && !this.stopped) {
         tab.surface?.park();
         tab.hiddenWindow?.show();
@@ -698,7 +778,8 @@ export class CdpDebuggerHost {
       this.qaTabs.delete(id);
       clearTimeout(tab.agentHoldTimer);
       if (tab.hiddenWindow && !tab.hiddenWindow.isDestroyed()) {
-        const wc = tab.surface?.page.webContents ?? tab.hiddenWindow.webContents;
+        const wc =
+          tab.surface?.page.webContents ?? tab.hiddenWindow.webContents;
         const partition = wc.session;
         void tab.network.reset(wc).catch(() => {});
         tab.hiddenWindow.destroy();
@@ -721,7 +802,8 @@ export class CdpDebuggerHost {
       this.clearDialog(session);
       session.userTookOver = payload.active;
 
-      if (payload.active && session.agentHoldTimer) clearTimeout(session.agentHoldTimer);
+      if (payload.active && session.agentHoldTimer)
+        clearTimeout(session.agentHoldTimer);
       const wc = webContents.fromId(session.webContentsId);
       session.acknowledgedUrl =
         !payload.active && wc && !wc.isDestroyed() ? wc.getURL() : undefined;
@@ -749,14 +831,16 @@ export class CdpDebuggerHost {
       agentActive: session.agentActive,
       userTookOver: session.userTookOver,
       awaitingSignIn: session.awaitingSignIn,
-      consoleErrorCount: session.consoleLogs.filter((l) => l.level === 'error').length,
+      consoleErrorCount: session.consoleLogs.filter((l) => l.level === 'error')
+        .length,
       networkErrorCount: session.networkErrors.length,
     });
   }
 
   private markAgentBusy(session: TabSession, busy: boolean): void {
     clearTimeout(session.continuation);
-    if (busy && !session.isHiddenFallback) session.previewStarted ??= Date.now();
+    if (busy && !session.isHiddenFallback)
+      session.previewStarted ??= Date.now();
     if (session.isHiddenFallback && !session.surface && session.hiddenWindow) {
       clearTimeout(session.expiry);
       session.expiry = setTimeout(() => {
@@ -779,7 +863,10 @@ export class CdpDebuggerHost {
     }
   }
 
-  private async attachDebugger(session: TabSession, wc: WebContents): Promise<void> {
+  private async attachDebugger(
+    session: TabSession,
+    wc: WebContents
+  ): Promise<void> {
     if (session.debuggerAttached && wc.debugger.isAttached()) return;
     try {
       if (!wc.debugger.isAttached()) {
@@ -787,12 +874,15 @@ export class CdpDebuggerHost {
       }
       session.debuggerAttached = true;
 
-      const listener = (_event: Electron.Event, method: string, params: any) => {
+      const listener = (
+        _event: Electron.Event,
+        method: string,
+        params: any
+      ) => {
         if (session.userTookOver) return;
         if (!session.awaitingSignIn)
           session.feedback?.event(wc, method, params, () => {
-            if (method === 'Runtime.exceptionThrown' || method === 'Network.loadingFinished')
-              this.emitAgentState(session);
+            this.emitAgentState(session);
           });
         session.network.event(wc, method, params);
         if (method === 'Runtime.consoleAPICalled') {
@@ -825,7 +915,9 @@ export class CdpDebuggerHost {
           if (reqId && params?.request?.url) {
             session.pendingRequestMeta.set(reqId, {
               url: String(params.request.url),
-              method: params.request.method ? String(params.request.method) : undefined,
+              method: params.request.method
+                ? String(params.request.method)
+                : undefined,
             });
             if (session.pendingRequestMeta.size > 400) {
               const firstKey = session.pendingRequestMeta.keys().next().value;
@@ -841,7 +933,9 @@ export class CdpDebuggerHost {
               url: String(params?.response?.url ?? meta?.url ?? ''),
               method: meta?.method ?? null,
               status,
-              error_text: params?.response?.statusText ? String(params.response.statusText) : null,
+              error_text: params?.response?.statusText
+                ? String(params.response.statusText)
+                : null,
               timestamp_ms: Date.now(),
             });
           }
@@ -873,10 +967,15 @@ export class CdpDebuggerHost {
         }
       });
 
-      const withTimeout = <T>(p: Promise<T>, ms = 2500): Promise<T | undefined> =>
+      const withTimeout = <T>(
+        p: Promise<T>,
+        ms = 2500
+      ): Promise<T | undefined> =>
         Promise.race([
           p,
-          new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), ms)),
+          new Promise<undefined>((resolve) =>
+            setTimeout(() => resolve(undefined), ms)
+          ),
         ]);
 
       await withTimeout(
@@ -904,7 +1003,10 @@ export class CdpDebuggerHost {
     }
   }
 
-  private pushNetworkError(session: TabSession, entry: NetworkErrorEntry): void {
+  private pushNetworkError(
+    session: TabSession,
+    entry: NetworkErrorEntry
+  ): void {
     session.networkErrors.push(entry);
     if (session.networkErrors.length > MAX_LOGS) {
       session.networkErrors.shift();
@@ -913,7 +1015,8 @@ export class CdpDebuggerHost {
   }
 
   workspaceForWebview(id: number) {
-    return [...this.tabs.values()].find((t) => t.webContentsId === id)?.workspaceId;
+    return [...this.tabs.values()].find((t) => t.webContentsId === id)
+      ?.workspaceId;
   }
 
   private tabLocation(tab: TabSession) {
@@ -922,7 +1025,9 @@ export class CdpDebuggerHost {
     // The tab list can include unrelated Owner pages. Omit credentials, query and fragment.
     try {
       const page = new URL(url);
-      return /^https?:$/.test(page.protocol) ? page.origin + page.pathname : page.protocol;
+      return /^https?:$/.test(page.protocol)
+        ? page.origin + page.pathname
+        : page.protocol;
     } catch {
       return '';
     }
@@ -936,7 +1041,10 @@ export class CdpDebuggerHost {
     };
   }
 
-  private live(tab: TabSession | undefined, project?: string): tab is TabSession {
+  private live(
+    tab: TabSession | undefined,
+    project?: string
+  ): tab is TabSession {
     return (
       !!tab &&
       (!project || tab.projectKey === project) &&
@@ -946,8 +1054,14 @@ export class CdpDebuggerHost {
 
   private bind(tab: TabSession) {
     const wc = webContents.fromId(tab.webContentsId);
-    if (!wc || wc.isDestroyed() || this.tabs.get(this.tabKey(tab.workspaceId, tab.tabId)) !== tab)
-      throw Error('Preview tab detached. List tabs or call preview_open with the intended URL.');
+    if (
+      !wc ||
+      wc.isDestroyed() ||
+      this.tabs.get(this.tabKey(tab.workspaceId, tab.tabId)) !== tab
+    )
+      throw Error(
+        'Preview tab detached. List tabs or call preview_open with the intended URL.'
+      );
     const previous = this.bindings.get(tab.workspaceId);
     // Only an explicit selection (not a late registration) retires an old
     // unattended target. Leave all Owner webviews intact.
@@ -980,15 +1094,22 @@ export class CdpDebuggerHost {
 
   private visibleTabs(workspaceId: string, project?: string) {
     return [...this.tabs.values()].filter(
-      (tab) => tab.workspaceId === workspaceId && !tab.isHiddenFallback && this.live(tab, project)
+      (tab) =>
+        tab.workspaceId === workspaceId &&
+        !tab.isHiddenFallback &&
+        this.live(tab, project)
     );
   }
 
-  private findSessionForWorkspace(workspaceId: string, project?: string): TabSession | null {
+  private findSessionForWorkspace(
+    workspaceId: string,
+    project?: string
+  ): TabSession | null {
     const pin = this.bindings.get(workspaceId);
     if (pin) {
       const tab = this.tabs.get(pin.key);
-      if (!this.live(tab, pin.project) || (project && project !== pin.project)) return null;
+      if (!this.live(tab, pin.project) || (project && project !== pin.project))
+        return null;
       if (pin.wc !== tab.webContentsId) {
         const url = webContents.fromId(tab.webContentsId)!.getURL();
         // Same logical tab is insufficient after a remount with a stale initial URL.
@@ -1001,20 +1122,32 @@ export class CdpDebuggerHost {
       return url && url !== 'about:blank';
     });
     const active = this.activeTabs.get(workspaceId);
-    if (active) return candidates.find((t) => this.tabKey(workspaceId, t.tabId) === active) ?? null;
+    if (active)
+      return (
+        candidates.find((t) => this.tabKey(workspaceId, t.tabId) === active) ??
+        null
+      );
     return candidates.length === 1 ? candidates[0] : null;
   }
 
   // Never send input to a replacement document. Only a fresh observation can
   // reconnect after remount. A background recovery uses the explicit opening
   // URL, never a guessed SPA path, OAuth callback, query string or form target.
-  private async requireTarget(workspaceId: string, projectKey: string, action: string) {
+  private async requireTarget(
+    workspaceId: string,
+    projectKey: string,
+    action: string
+  ) {
     const original = this.bindings.get(workspaceId);
     const deadline = Date.now() + 1200;
     do {
       const target = this.findSessionForWorkspace(workspaceId, projectKey);
       if (target) {
-        if (original && original.wc !== target.webContentsId && action !== 'snapshot')
+        if (
+          original &&
+          original.wc !== target.webContentsId &&
+          action !== 'snapshot'
+        )
           throw Error(
             'STALE_REFERENCE: Preview remounted. Take a new preview_snapshot before continuing.'
           );
@@ -1056,16 +1189,22 @@ export class CdpDebuggerHost {
         URL.canParse(original.url) &&
         page.origin === new URL(original.url).origin
       ) {
-        const fallback = await this.ensureHiddenFallbackSession(workspaceId, projectKey);
+        const fallback = await this.ensureHiddenFallbackSession(
+          workspaceId,
+          projectKey
+        );
         const wc = webContents.fromId(fallback.webContentsId);
         if (!wc || original.owner || fallback.userTookOver)
           throw Error('TARGET_DETACHED: check Preview control');
         this.markAgentBusy(fallback, true);
-        if (original.viewport) await this.applyViewportEmulation(fallback, wc, original.viewport);
+        if (original.viewport)
+          await this.applyViewportEmulation(fallback, wc, original.viewport);
         this.ensureNotTakenOver(fallback);
         if (original.owner || this.tabs.has(original.key)) {
           fallback.hiddenWindow?.destroy();
-          throw Error('TARGET_DETACHED: Preview changed during recovery. Refresh the snapshot.');
+          throw Error(
+            'TARGET_DETACHED: Preview changed during recovery. Refresh the snapshot.'
+          );
         }
         await wc.loadURL(page.href);
         if (
@@ -1074,7 +1213,9 @@ export class CdpDebuggerHost {
           isAuthWallUrl(wc.getURL())
         ) {
           fallback.hiddenWindow?.destroy();
-          throw Error('AUTH_REQUIRED: verify the signed-in Workbench tab before proceeding');
+          throw Error(
+            'AUTH_REQUIRED: verify the signed-in Workbench tab before proceeding'
+          );
         }
         return this.bind(fallback);
       }
@@ -1103,7 +1244,9 @@ export class CdpDebuggerHost {
       width: 1280,
       height: 800,
       webPreferences: {
-        partition: qaKey ? `qa-${qaKey}` : `persist:project-${sanitizeKey(projectKey)}`,
+        partition: qaKey
+          ? `qa-${qaKey}`
+          : `persist:project-${sanitizeKey(projectKey)}`,
         contextIsolation: true,
         sandbox: true,
       },
@@ -1137,13 +1280,19 @@ export class CdpDebuggerHost {
         if (!win.isDestroyed()) win.destroy();
       });
       target.setWindowOpenHandler(() => ({ action: 'deny' }));
-      target.session.setPermissionRequestHandler((_wc, _perm, respond) => respond(false));
+      target.session.setPermissionRequestHandler((_wc, _perm, respond) =>
+        respond(false)
+      );
       target.session.on('will-download', (event) => event.preventDefault());
-      const expiry = setTimeout(() => this.closeQaTabs(workspaceId, qaKey), 100000);
+      const expiry = setTimeout(
+        () => this.closeQaTabs(workspaceId, qaKey),
+        100000
+      );
       win.once('closed', () => {
         clearTimeout(expiry);
         this.qaTabs.delete(qaKey);
-        if (session.qa?.mode !== 'headless') this.emitUiEvent({ type: 'qa_changed', workspaceId });
+        if (session.qa?.mode !== 'headless')
+          this.emitUiEvent({ type: 'qa_changed', workspaceId });
       });
     } else {
       this.tabs.set(key, session);
@@ -1158,20 +1307,31 @@ export class CdpDebuggerHost {
 
   // The renderer creates a blank tab. Only the host navigates it, after
   // the debugger and viewport are ready. Never navigate a manual tab on timeout.
-  private async openPreviewTab(workspaceId: string, projectKey: string, url: string) {
+  private async openPreviewTab(
+    workspaceId: string,
+    projectKey: string,
+    url: string
+  ) {
     // Reuse the exact already-loaded page, without reloading an authenticated SPA.
     const active = this.activeTabs.get(workspaceId);
     const matches = this.visibleTabs(workspaceId, projectKey).filter(
       (t) =>
-        url !== 'about:blank' && webContents.fromId(t.webContentsId)!.getURL() === new URL(url).href
+        url !== 'about:blank' &&
+        webContents.fromId(t.webContentsId)!.getURL() === new URL(url).href
     );
-    const selected = matches.find((t) => this.tabKey(workspaceId, t.tabId) === active);
-    const pinned = matches.find((t) => this.bindings.get(workspaceId)?.wc === t.webContentsId);
+    const selected = matches.find(
+      (t) => this.tabKey(workspaceId, t.tabId) === active
+    );
+    const pinned = matches.find(
+      (t) => this.bindings.get(workspaceId)?.wc === t.webContentsId
+    );
     if (pinned) return pinned;
     if (selected) return selected;
     if (matches.length === 1) return matches[0];
     if (matches.length > 1)
-      throw Error('Multiple Preview tabs match this URL. Use preview_control switch_tab.');
+      throw Error(
+        'Multiple Preview tabs match this URL. Use preview_control switch_tab.'
+      );
     const tabId = 'preview-' + sanitizeKey(projectKey);
     const key = this.tabKey(workspaceId, tabId);
     this.emitUiEvent({
@@ -1229,7 +1389,11 @@ export class CdpDebuggerHost {
     )
       return;
     session.awaitingSignIn = true;
-    this.setUserTakeOver({ workspaceId: session.workspaceId, tabId: session.tabId, active: true });
+    this.setUserTakeOver({
+      workspaceId: session.workspaceId,
+      tabId: session.tabId,
+      active: true,
+    });
   }
 
   private async getStateSnapshot(
@@ -1256,7 +1420,11 @@ export class CdpDebuggerHost {
     }
 
     const currentUrl = wc.getURL() || 'about:blank';
-    if (session.isHiddenFallback && isAuthWallUrl(currentUrl) && session.agentActive) {
+    if (
+      session.isHiddenFallback &&
+      isAuthWallUrl(currentUrl) &&
+      session.agentActive
+    ) {
       session.awaitingSignIn = true;
       this.emitAgentState(session);
     }
@@ -1277,7 +1445,9 @@ export class CdpDebuggerHost {
       mobile: session.mobile,
       can_go_back: wc.canGoBack(),
       can_go_forward: wc.canGoForward(),
-      console_error_count: session.consoleLogs.filter((l) => l.level === 'error').length,
+      console_error_count: session.consoleLogs.filter(
+        (l) => l.level === 'error'
+      ).length,
       network_error_count: session.networkErrors.length,
       agent_active: session.agentActive,
       user_took_over: session.userTookOver,
@@ -1320,17 +1490,26 @@ export class CdpDebuggerHost {
       reset?: boolean;
     }
   ): Promise<void> {
-    if (opts.reset || (opts.width && opts.height) || typeof opts.mobile === 'boolean') {
+    if (
+      opts.reset ||
+      (opts.width && opts.height) ||
+      typeof opts.mobile === 'boolean'
+    ) {
       if (!session.qa) this.restoreZoom(session, wc);
-      session.layoutZoom = !opts.reset && !!opts.zoom_percent && opts.zoom_percent !== 100;
-      const enabled = opts.reset ? false : (opts.mobile ?? Number(opts.width) <= 480);
+      session.layoutZoom =
+        !opts.reset && !!opts.zoom_percent && opts.zoom_percent !== 100;
+      const enabled = opts.reset
+        ? false
+        : (opts.mobile ?? Number(opts.width) <= 480);
       await wc.debugger.sendCommand('Emulation.setTouchEmulationEnabled', {
         enabled,
         maxTouchPoints: 5,
       });
     }
     if (opts.reset) {
-      await wc.debugger.sendCommand('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
+      await wc.debugger
+        .sendCommand('Emulation.clearDeviceMetricsOverride')
+        .catch(() => undefined);
       session.mobile = false;
       return;
     }
@@ -1343,10 +1522,13 @@ export class CdpDebuggerHost {
     ) {
       const w = Math.round(opts.width);
       const h = Math.round(opts.height);
-      const isMobile = typeof opts.mobile === 'boolean' ? opts.mobile : w <= 480;
+      const isMobile =
+        typeof opts.mobile === 'boolean' ? opts.mobile : w <= 480;
       session.surface?.viewport(w, h, isMobile);
       await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
-        ...(session.surface ? { dontSetVisibleSize: true, scale: session.surface.scale } : {}),
+        ...(session.surface
+          ? { dontSetVisibleSize: true, scale: session.surface.scale }
+          : {}),
         width: w,
         height: h,
         deviceScaleFactor: (2 * (opts.zoom_percent ?? 100)) / 100,
@@ -1382,20 +1564,26 @@ export class CdpDebuggerHost {
     target: string,
     probe?: string
   ): Promise<{ x: number; y: number }> {
-    if (!probe) throw Error('Update the preview backend before targeting elements');
+    if (!probe)
+      throw Error('Update the preview backend before targeting elements');
     const res = await wc.debugger.sendCommand('Runtime.evaluate', {
-      expression: probe + '(' + JSON.stringify({ target, condition: 'point' }) + ')',
+      expression:
+        probe + '(' + JSON.stringify({ target, condition: 'point' }) + ')',
       awaitPromise: true,
       returnByValue: true,
     });
     if (res.exceptionDetails || !res.result?.value)
       throw Error(
-        res.exceptionDetails?.exception?.description ?? 'Could not resolve preview target'
+        res.exceptionDetails?.exception?.description ??
+          'Could not resolve preview target'
       );
     return res.result.value;
   }
 
-  private async handleBackendMessage(socket: WebSocket, raw: string): Promise<void> {
+  private async handleBackendMessage(
+    socket: WebSocket,
+    raw: string
+  ): Promise<void> {
     let msg: RpcEnvelope;
     try {
       msg = JSON.parse(raw) as RpcEnvelope;
@@ -1423,12 +1611,18 @@ export class CdpDebuggerHost {
     }
   }
 
-  private async executeRpc(msg: RpcEnvelope, socket?: WebSocket): Promise<unknown> {
+  private async executeRpc(
+    msg: RpcEnvelope,
+    socket?: WebSocket
+  ): Promise<unknown> {
     if (msg.request.qa_id) return this.dispatch(msg);
     // Never let snapshot race a pending open or an explicit tab switch.
     const id = msg.workspace_id;
     const result = (this.pending.get(id) ?? Promise.resolve()).then(() => {
-      if (socket && (socket !== this.ws || socket.readyState !== WebSocket.OPEN))
+      if (
+        socket &&
+        (socket !== this.ws || socket.readyState !== WebSocket.OPEN)
+      )
         throw Error('Preview transport changed before dispatch');
       return this.dispatch(msg);
     });
@@ -1449,7 +1643,8 @@ export class CdpDebuggerHost {
 
     let qa: TabSession | undefined;
     if (request.qa_id !== undefined) {
-      if (!/^[a-f0-9-]{36}$/.test(request.qa_id)) throw new Error('Invalid QA id');
+      if (!/^[a-f0-9-]{36}$/.test(request.qa_id))
+        throw new Error('Invalid QA id');
       const key = this.tabKey(workspaceId, request.qa_id);
       if (request.action === 'qa_close') {
         this.closeQaTabs(workspaceId, key);
@@ -1462,7 +1657,11 @@ export class CdpDebuggerHost {
           )
         )
           throw new Error('User took over the preview');
-        const tab = await this.ensureHiddenFallbackSession(workspaceId, projectKey, key);
+        const tab = await this.ensureHiddenFallbackSession(
+          workspaceId,
+          projectKey,
+          key
+        );
         const mode = request.qa_mode ?? 'headless';
         tab.qa = {
           mode,
@@ -1477,8 +1676,14 @@ export class CdpDebuggerHost {
       qa = this.qaTabs.get(key);
       if (!qa) throw new Error('QA tab closed or taken over');
       this.ensureNotTakenOver(qa);
-      if (request.action === 'qa_result' && qa.qa?.ready && qa.qa.mode !== 'headless') {
-        const snapshot = (await this.qaLive(workspaceId)).find((t) => t.id === key);
+      if (
+        request.action === 'qa_result' &&
+        qa.qa?.ready &&
+        qa.qa.mode !== 'headless'
+      ) {
+        const snapshot = (await this.qaLive(workspaceId)).find(
+          (t) => t.id === key
+        );
         if (snapshot) {
           const wc = webContents.fromId(qa.webContentsId);
           const image = await wc?.debugger
@@ -1490,7 +1695,8 @@ export class CdpDebuggerHost {
             .catch(() => null);
           if (this.qaTabs.get(key) !== qa) return { ok: false };
           this.lastQa.delete(workspaceId);
-          if (this.lastQa.size >= 4) this.lastQa.delete(this.lastQa.keys().next().value!);
+          if (this.lastQa.size >= 4)
+            this.lastQa.delete(this.lastQa.keys().next().value!);
           this.lastQa.set(workspaceId, {
             ...snapshot,
             result: request.result ?? 'BLOCKED',
@@ -1516,9 +1722,14 @@ export class CdpDebuggerHost {
         }
         const paused = state.phase === 'paused' || state.phase === 'owner';
         if (!paused && request.done) state.phase = 'finishing';
-        return { paused, owner: state.phase === 'owner', assisted: !!state.assisted };
+        return {
+          paused,
+          owner: state.phase === 'owner',
+          assisted: !!state.assisted,
+        };
       }
-      if (qa.qa?.phase === 'owner' || qa.qa?.phase === 'paused') throw Error('QA paused');
+      if (qa.qa?.phase === 'owner' || qa.qa?.phase === 'paused')
+        throw Error('QA paused');
     }
 
     if (request.action === 'finish_preview') {
@@ -1550,9 +1761,11 @@ export class CdpDebuggerHost {
     }
     if (!qa && request.action !== 'state') {
       for (const tab of this.tabs.values()) {
-        if (tab.workspaceId === workspaceId && tab.userTookOver) this.ensureNotTakenOver(tab);
+        if (tab.workspaceId === workspaceId && tab.userTookOver)
+          this.ensureNotTakenOver(tab);
       }
-      if (this.bindings.get(workspaceId)?.owner) throw Error('Owner took over Preview');
+      if (this.bindings.get(workspaceId)?.owner)
+        throw Error('Owner took over Preview');
     }
     if (request.action === 'tabs') {
       const op = request.operation!;
@@ -1562,23 +1775,37 @@ export class CdpDebuggerHost {
           ...this.identity(tab),
           url: this.tabLocation(tab),
           title: webContents.fromId(tab.webContentsId)?.getTitle(),
-          selected: this.findSessionForWorkspace(workspaceId, projectKey) === tab,
+          selected:
+            this.findSessionForWorkspace(workspaceId, projectKey) === tab,
         }));
-      if (!tabs.length) throw Error('No Workbench tabs. Use preview_open with the intended URL.');
+      if (!tabs.length)
+        throw Error(
+          'No Workbench tabs. Use preview_open with the intended URL.'
+        );
       if (op.kind === 'new_tab') {
         if (tabs.length >= 16) throw Error('Too many tabs');
         const tabId = 'agent-' + randomUUID();
-        this.emitUiEvent({ type: 'manage_tab', action: 'open', workspaceId, tabId, url: op.url });
+        this.emitUiEvent({
+          type: 'manage_tab',
+          action: 'open',
+          workspaceId,
+          tabId,
+          url: op.url,
+        });
         for (let i = 0; i < 80; i++) {
           const created = this.tabs.get(this.tabKey(workspaceId, tabId));
-          if (this.live(created, projectKey)) return this.identity(this.bind(created));
+          if (this.live(created, projectKey))
+            return this.identity(this.bind(created));
           await new Promise((resolve) => setTimeout(resolve, 50));
         }
         throw Error('Tab did not mount. List tabs before retrying.');
       }
       const tab = tabs.find((t) => t.tabId === op.tab_id);
       if (!tab) throw Error('Unknown tab in this workspace');
-      if (op.kind === 'close_tab' && (!tab.tabId.startsWith('agent-') || tabs.length === 1))
+      if (
+        op.kind === 'close_tab' &&
+        (!tab.tabId.startsWith('agent-') || tabs.length === 1)
+      )
         throw Error('Can only close an extra tab opened by preview_control');
       if (op.kind === 'switch_tab') this.bind(tab);
       this.emitUiEvent({
@@ -1624,7 +1851,8 @@ export class CdpDebuggerHost {
 
     if (request.action === 'open') {
       const targetUrl = request.url || 'about:blank';
-      const session = qa ?? (await this.openPreviewTab(workspaceId, projectKey, targetUrl));
+      const session =
+        qa ?? (await this.openPreviewTab(workspaceId, projectKey, targetUrl));
       session.acknowledgedUrl = undefined;
       const wc = webContents.fromId(session.webContentsId);
       if (!wc || wc.isDestroyed()) throw new Error('WebContents destroyed');
@@ -1639,8 +1867,13 @@ export class CdpDebuggerHost {
       this.ensureNotTakenOver(session);
       const currentUrl = wc.getURL();
       if (currentUrl !== new URL(targetUrl).href) {
-        if (!session.isHiddenFallback && session.tabId !== 'preview-' + sanitizeKey(projectKey))
-          throw Error('Workbench tab navigated during open. Verify the URL before retrying.');
+        if (
+          !session.isHiddenFallback &&
+          session.tabId !== 'preview-' + sanitizeKey(projectKey)
+        )
+          throw Error(
+            'Workbench tab navigated during open. Verify the URL before retrying.'
+          );
         await wc.loadURL(targetUrl);
       }
 
@@ -1681,7 +1914,8 @@ export class CdpDebuggerHost {
         return { errors };
       }
     }
-    const session = qa ?? (await this.requireTarget(workspaceId, projectKey, request.action));
+    const session =
+      qa ?? (await this.requireTarget(workspaceId, projectKey, request.action));
     const wc = webContents.fromId(session.webContentsId);
     if (!wc || wc.isDestroyed()) {
       throw new Error('Active Electron webview session not found');
@@ -1710,10 +1944,13 @@ export class CdpDebuggerHost {
           // Capture only its page, without bringing the parking window forward.
           const frame =
             session.surface && !session.surface.mounted
-              ? wc.capturePage(undefined, { stayHidden: true, stayAwake: true }).then((image) => {
-                  if (image.isEmpty()) throw Error('QA trace frame unavailable');
-                  return { data: image.toJPEG(42).toString('base64') };
-                })
+              ? wc
+                  .capturePage(undefined, { stayHidden: true, stayAwake: true })
+                  .then((image) => {
+                    if (image.isEmpty())
+                      throw Error('QA trace frame unavailable');
+                    return { data: image.toJPEG(42).toString('base64') };
+                  })
               : wc.debugger.sendCommand('Page.captureScreenshot', {
                   format: 'jpeg',
                   quality: 42,
@@ -1724,7 +1961,10 @@ export class CdpDebuggerHost {
             const result = await Promise.race([
               frame,
               new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(Error('Preview trace timed out')), 2500);
+                timer = setTimeout(
+                  () => reject(Error('Preview trace timed out')),
+                  2500
+                );
               }),
             ]);
             this.ensureNotTakenOver(session);
@@ -1738,10 +1978,15 @@ export class CdpDebuggerHost {
           return wc.debugger.sendCommand('Performance.getMetrics');
         }
         if (op.kind === 'accessibility')
-          return wc.debugger.sendCommand('Accessibility.getFullAXTree', { depth: 8 });
+          return wc.debugger.sendCommand('Accessibility.getFullAXTree', {
+            depth: 8,
+          });
         if (op.kind === 'dialog') {
           // Electron rejects window.prompt before issuing a CDP dialog event.
-          const reply = JSON.stringify({ accept: !!op.accept, prompt: op.prompt ?? '' });
+          const reply = JSON.stringify({
+            accept: !!op.accept,
+            prompt: op.prompt ?? '',
+          });
           await wc.executeJavaScript(`(()=>{
             window.__hiveRestoreDialog?.();
             const reply=${reply}, original={}, handlers={};
@@ -1772,7 +2017,10 @@ export class CdpDebuggerHost {
         this.ensureNotTakenOver(session);
         if (!/^https?:/.test(wc.getURL())) throw Error('Open a web page first');
         if (request.action === 'zoom_status')
-          return { ...(await zoomStatus(wc)), layout_emulated: !!session.layoutZoom };
+          return {
+            ...(await zoomStatus(wc)),
+            layout_emulated: !!session.layoutZoom,
+          };
         if (session.mobile || session.layoutZoom)
           throw Error(
             'Reset emulation with preview_resize(reset=true) or use desktop dimensions without zoom_percent'
@@ -1780,12 +2028,16 @@ export class CdpDebuggerHost {
         this.markAgentBusy(session, true);
         const host = new URL(wc.getURL()).hostname;
         const original =
-          session.nativeZoom?.host === host ? session.nativeZoom.original : wc.getZoomFactor();
-        if (typeof request.percent !== 'number') throw Error('Missing native zoom percent');
+          session.nativeZoom?.host === host
+            ? session.nativeZoom.original
+            : wc.getZoomFactor();
+        if (typeof request.percent !== 'number')
+          throw Error('Missing native zoom percent');
         const measured = await setNativeZoom(wc, request.percent, () =>
           this.ensureNotTakenOver(session)
         );
-        if (!session.qa) session.nativeZoom = { host, original, applied: wc.getZoomFactor() };
+        if (!session.qa)
+          session.nativeZoom = { host, original, applied: wc.getZoomFactor() };
         session.surface?.prime();
         if (session.qa?.ready && session.qa.mode !== 'headless')
           this.emitUiEvent({ type: 'qa_changed', workspaceId });
@@ -1870,7 +2122,11 @@ export class CdpDebuggerHost {
       case 'click': {
         this.ensureNotTakenOver(session);
         this.markAgentBusy(session, true);
-        const pt = await this.resolveTargetPoint(wc, request.target ?? '', request.probe);
+        const pt = await this.resolveTargetPoint(
+          wc,
+          request.target ?? '',
+          request.probe
+        );
         this.ensureNotTakenOver(session);
         this.pointer(session, pt, 'Click');
         await input('Input.dispatchMouseEvent', {
@@ -1898,7 +2154,11 @@ export class CdpDebuggerHost {
       case 'hover': {
         this.ensureNotTakenOver(session);
         this.markAgentBusy(session, true);
-        const pt = await this.resolveTargetPoint(wc, request.target ?? '', request.probe);
+        const pt = await this.resolveTargetPoint(
+          wc,
+          request.target ?? '',
+          request.probe
+        );
         this.ensureNotTakenOver(session);
         this.pointer(session, pt, 'Hover');
         await input('Input.dispatchMouseEvent', {
@@ -1912,7 +2172,11 @@ export class CdpDebuggerHost {
       case 'type': {
         this.ensureNotTakenOver(session);
         this.markAgentBusy(session, true);
-        const pt = await this.resolveTargetPoint(wc, request.target ?? '', request.probe);
+        const pt = await this.resolveTargetPoint(
+          wc,
+          request.target ?? '',
+          request.probe
+        );
         this.ensureNotTakenOver(session);
         this.pointer(session, pt, 'Type');
         await input('Input.dispatchMouseEvent', {
@@ -1966,13 +2230,22 @@ export class CdpDebuggerHost {
             throw Error('Unknown input method');
           if (step.method === 'Input.dispatchTouchEvent' && !session.mobile)
             throw Error('Enable mobile emulation before touch gestures');
-          if (step.delay_ms) await new Promise((resolve) => setTimeout(resolve, step.delay_ms));
+          if (step.delay_ms)
+            await new Promise((resolve) => setTimeout(resolve, step.delay_ms));
           this.ensureNotTakenOver(session);
           const params = step.params;
           if (step.method === 'Input.dispatchMouseEvent') {
             const label =
-              params.type === 'mouseMoved' ? (params.buttons ? 'Drag' : 'Move') : 'Click';
-            this.pointer(session, { x: Number(params.x), y: Number(params.y) }, label);
+              params.type === 'mouseMoved'
+                ? params.buttons
+                  ? 'Drag'
+                  : 'Move'
+                : 'Click';
+            this.pointer(
+              session,
+              { x: Number(params.x), y: Number(params.y) },
+              label
+            );
           } else if (
             step.method === 'Input.dispatchTouchEvent' &&
             Array.isArray(params.touchPoints) &&
@@ -2058,7 +2331,10 @@ export class CdpDebuggerHost {
           awaitPromise: true,
         })) as {
           result?: { value?: unknown; description?: string };
-          exceptionDetails?: { text?: string; exception?: { description?: string } };
+          exceptionDetails?: {
+            text?: string;
+            exception?: { description?: string };
+          };
         };
         if (res.exceptionDetails) {
           throw new Error(

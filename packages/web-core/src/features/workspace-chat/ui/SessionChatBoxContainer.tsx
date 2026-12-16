@@ -115,6 +115,7 @@ import {
   useAnimateRunningOutline,
 } from '@/shared/stores/useUiPreferencesStore';
 import { splitBrowserContext, withContext } from './browserContext';
+import { BrowserContextDraftTray } from './BrowserContextChips';
 import { BrowserIssues } from './BrowserFeedback';
 import { attachmentsApi } from '@/shared/lib/api';
 import { buildWorkspaceAttachmentMarkdown } from '@/shared/lib/workspaceAttachments';
@@ -2049,40 +2050,21 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       const { blocks, body } = splitBrowserContext(text);
       return (
         <div className="flex flex-col">
-          {blocks.map((block, index) => (
-            <div
-              key={index}
-              className="mb-1 flex min-w-0 items-start gap-1 text-base"
-            >
-              <details className="min-w-0 rounded-md border border-border bg-secondary px-2 py-1">
-                <summary className="cursor-pointer text-normal">
-                  Preview · {block.label}
-                </summary>
-                <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all text-sm text-low">
-                  {block.detail}
-                </pre>
-              </details>
-              <button
-                type="button"
-                aria-label="Bỏ ngữ cảnh"
-                disabled={disabled}
-                className="text-low hover:text-high"
-                onClick={() =>
-                  onChange(
-                    combineChatImageAttachments(
-                      images,
-                      withContext(
-                        body,
-                        blocks.filter((_, i) => i !== index)
-                      )
-                    )
+          <BrowserContextDraftTray
+            blocks={blocks}
+            disabled={disabled}
+            onRemove={(index) =>
+              onChange(
+                combineChatImageAttachments(
+                  images,
+                  withContext(
+                    body,
+                    blocks.filter((_, i) => i !== index)
                   )
-                }
-              >
-                ×
-              </button>
-            </div>
-          ))}
+                )
+              )
+            }
+          />
           <ChatImageStrip
             images={images}
             executor={executor}

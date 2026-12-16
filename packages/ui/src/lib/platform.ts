@@ -4,7 +4,7 @@ export interface QaLive {
   id: string;
   workspaceId: string;
   name: string;
-  phase: QaFrame["phase"];
+  phase: QaFrame['phase'];
   step: number;
   width: number;
   height: number;
@@ -25,7 +25,7 @@ export interface QaDock {
   height: number;
 }
 export interface QaFrame {
-  phase: "running" | "paused" | "pending" | "owner" | "finishing";
+  phase: 'running' | 'paused' | 'pending' | 'owner' | 'finishing';
   step?: number;
   id: string;
   name: string;
@@ -38,15 +38,15 @@ export interface QaFrame {
 
 export type ElectronBrowserUiEvent =
   | {
-      type: "manage_tab";
-      action: "switch" | "open" | "close";
+      type: 'manage_tab';
+      action: 'switch' | 'open' | 'close';
       tabId: string;
       workspaceId: string;
       url?: string;
     }
-  | { type: "qa_changed"; workspaceId: string }
+  | { type: 'qa_changed'; workspaceId: string }
   | {
-      type: "open_tab";
+      type: 'open_tab';
       workspaceId: string;
       url: string;
       tabId?: string;
@@ -55,7 +55,7 @@ export type ElectronBrowserUiEvent =
       activate?: boolean;
     }
   | {
-      type: "agent_cursor";
+      type: 'agent_cursor';
       workspaceId: string;
       tabId?: string;
       x: number;
@@ -63,7 +63,7 @@ export type ElectronBrowserUiEvent =
       label: string;
     }
   | {
-      type: "agent_state";
+      type: 'agent_state';
       workspaceId: string;
       tabId?: string;
       previewStarted?: number;
@@ -74,13 +74,13 @@ export type ElectronBrowserUiEvent =
       networkErrorCount?: number;
     }
   | {
-      type: "screenshot_saved";
+      type: 'screenshot_saved';
       workspaceId: string;
       name: string;
       path: string;
     }
   | {
-      type: "close_active_tab";
+      type: 'close_active_tab';
       workspaceId: string;
     };
 
@@ -101,7 +101,7 @@ export interface DesktopBridge {
   onFullscreenChanged: (cb: (fs: boolean) => void) => () => void;
   notificationHandled: (id: string) => void;
   onNotificationClicked: (
-    cb: (payload: NotificationTarget) => void,
+    cb: (payload: NotificationTarget) => void
   ) => () => void;
   onUpdateReady: (cb: (payload: { newVersion: string }) => void) => () => void;
   restartAndInstallUpdate: () => Promise<void>;
@@ -111,24 +111,32 @@ export interface DesktopBridge {
     tabId: string,
     x: number,
     y: number,
-    full: boolean,
+    full: boolean
   ) => Promise<PointTarget | null>;
-  browserIssues?: (workspaceId: string, tabId: string) => Promise<BrowserIssue[]>;
+  browserIssues?: (
+    workspaceId: string,
+    tabId: string
+  ) => Promise<BrowserIssue[]>;
+  clearBrowserIssues?: (
+    workspaceId: string,
+    tabId: string,
+    kind?: BrowserIssue['kind']
+  ) => Promise<void>;
   qaLive?: (workspaceId: string, domId?: string) => Promise<QaLive[]>;
   qaViewport?: (
     id: string,
     width: number,
     height: number,
-    mobile: boolean,
+    mobile: boolean
   ) => Promise<boolean>;
   dockQa?: (bounds: QaDock | { id: string }) => Promise<boolean>;
   qaFrame: (
     workspaceId: string | null,
-    index: number,
+    index: number
   ) => Promise<QaFrame | null>;
   takeOverQa: (
     id: string,
-    action?: "take" | "pause" | "resume",
+    action?: 'take' | 'pause' | 'resume'
   ) => Promise<boolean>;
   registerWebview: (payload: {
     workspaceId: string;
@@ -145,7 +153,7 @@ export interface DesktopBridge {
   openWebviewDevTools: (webContentsId: number) => Promise<void>;
   captureWebviewScreenshot: (
     webContentsId: number,
-    fullPage?: boolean,
+    fullPage?: boolean
   ) => Promise<string | null>;
   setBrowserTakeOver: (payload: {
     workspaceId: string;
@@ -160,17 +168,17 @@ export function isMac(): boolean {
     userAgentData?: { platform?: string };
   };
   if (nav.userAgentData?.platform) {
-    return nav.userAgentData.platform === "macOS";
+    return nav.userAgentData.platform === 'macOS';
   }
   return /Mac|iPhone|iPad|iPod/.test(navigator.userAgent);
 }
 
 export function getModifierKey(): string {
-  return isMac() ? "\u2318" : "Ctrl";
+  return isMac() ? '\u2318' : 'Ctrl';
 }
 
 export function getDesktopBridge(): DesktopBridge | null {
-  if (typeof window === "undefined") return null;
+  if (typeof window === 'undefined') return null;
   const w = window as Window & {
     hivekanbanDesktop?: DesktopBridge;
     hivedeckDesktop?: DesktopBridge;
@@ -188,7 +196,7 @@ export function isDesktopMac(): boolean {
 }
 
 export interface BrowserIssue {
-  kind: "network" | "console";
+  kind: 'network' | 'console';
   id: string;
   title: string;
   detail: string;
@@ -196,7 +204,13 @@ export interface BrowserIssue {
   count: number;
 }
 export interface PointTarget {
-  dom?: { parent?: string; role?: string; type?: string; disabled: boolean; children: string[] };
+  dom?: {
+    parent?: string;
+    role?: string;
+    type?: string;
+    disabled: boolean;
+    children: string[];
+  };
   tag: string;
   x: number;
   y: number;
