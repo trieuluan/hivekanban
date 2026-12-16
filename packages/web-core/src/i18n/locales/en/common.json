@@ -415,7 +415,7 @@
     "cleanupFinishedConfirmMessage": "This deletes {{count}} non-pinned workspace(s) linked to Done or Cancelled cards, including their worktrees and git branches. Pinned workspaces are kept.",
     "cleanupFinishedConfirmButton": "Clean up",
     "cleanupFinishedPartialTitle": "Cleanup completed with skipped workspaces",
-    "cleanupFinishedPartialMessage": "Deleted {{deleted}} workspace(s). Skipped {{skipped}} workspace(s) with running processes.",
+    "cleanupFinishedPartialMessage": "Deleted {{deleted}} workspace(s). Skipped {{skipped}} workspace(s) in use or pending verification.",
     "noVisibleStatuses": "All statuses are hidden. Use display settings or switch to another tab to view issues.",
     "noProjectFound": "No project found",
     "noTagsAvailable": "No tags available",

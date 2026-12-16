@@ -1242,6 +1242,12 @@ impl LocalContainerService {
         // session that exited while a tool approval was pending) so the headed
         // bridge's blocked HTTP request returns promptly rather than timing out.
         self.approvals.cancel_for_execution_process(exec_id);
+        services::services::crew_resources::record(&db.pool, exec_id, true).await;
+        if let Err(err) =
+            services::services::crew_resources::retain_scratch(&db.pool, exec_id).await
+        {
+            tracing::warn!(%exec_id,%err,"Could not retain temporary run diagnostics");
+        }
         cleanup_crew_temp(exec_id).await;
         executors::plugins::cleanup_run_skills(&utils::assets::asset_dir(), &exec_id.to_string());
 
@@ -4268,7 +4274,7 @@ impl ContainerService for LocalContainerService {
                 if !captain {
                     prompt.push_str("\nBefore ending your turn, stop temporary verification servers and watchers you started. Preserve pre-existing services, managed previews and services the owner requested to keep running.");
                 }
-                prompt.push_str("\nKeep only deliverables, plans, mockups and their assets, reports and QA evidence in $HIVEKANBAN_ARTIFACTS_DIR. Use $HIVEKANBAN_TEMP_DIR for scratch scripts, caches, service logs and browser profiles (Chrome --user-data-dir=\"$HIVEKANBAN_TEMP_DIR/chrome\"). Stop temporary browsers before finishing. This scratch directory is removed when this execution ends.");
+                prompt.push_str("\nKeep only deliverables, plans, mockups and their assets, reports and QA evidence in $HIVEKANBAN_ARTIFACTS_DIR. Use $HIVEKANBAN_TEMP_DIR for scratch scripts and disposable test data, $HIVEKANBAN_TEMP_DIR/logs for temporary service logs and a private browser profile (Chrome --user-data-dir=\"$HIVEKANBAN_TEMP_DIR/chrome\"). Use ephemeral containers (--rm) for disposable tests where suitable. Tear down only services, tunnels, temporary databases and browsers you created for this run, unless requested to keep them. Leave shared resources alone. Scratch is removed at execution end, subject to diagnostic retention settings.");
                 if env.contains_key("HIVEKANBAN_REQUIRE_PREVIEW_QA") {
                     prompt.push_str("\nProject verification requires a passing native preview_qa plan with zero console and network errors in this turn. Use only authorized targets. Report BLOCKED if no safe target is available.");
                 }
@@ -4543,6 +4549,8 @@ impl ContainerService for LocalContainerService {
         .await;
 
         if has_crew_output {
+            services::services::crew_resources::record(&self.db.pool, execution_process.id, false)
+                .await;
             let temp = crew_temp_path(execution_process.id);
             create_crew_temp(&temp).await.map_err(|e| anyhow!(e))?;
             env.insert("HIVEKANBAN_TEMP_DIR", temp.to_string_lossy());

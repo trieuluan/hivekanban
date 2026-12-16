@@ -219,6 +219,7 @@ async fn main() -> Result<(), HiveKanbanError> {
         tracing::warn!("Captain watchers could not resume: {e}");
     }
     // ADR-050: start the backend session wake-up scheduler.
+    server::routes::resources::spawn(deployment.clone(), shutdown_token.clone());
     server::notifications::spawn(deployment.clone(), shutdown_token.clone());
     server::wakeup_scheduler::spawn(deployment.clone(), shutdown_token.clone());
 

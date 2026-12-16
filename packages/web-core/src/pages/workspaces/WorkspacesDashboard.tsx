@@ -12,6 +12,7 @@ import {
   XIcon,
 } from '@phosphor-icons/react';
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
+import { useOperationsNavigation } from '@/shared/hooks/useOperations';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
 import type { SidebarWorkspace } from '@/shared/hooks/useWorkspaces';
 import { useWorkspaceProjectMembership } from '@/shared/hooks/useWorkspaceProjectMembership';
@@ -64,7 +65,13 @@ export function WorkspacesDashboard() {
     [projects]
   );
 
-  const { data: cleanupPreview, refetch: refetchCleanupPreview } = useQuery({
+  const goToOperations = useOperationsNavigation();
+  const {
+    data: cleanupPreview,
+    error: previewError,
+    refetch: refetchCleanupPreview,
+  } = useQuery({
+    refetchInterval: 60000,
     queryKey: ['workspaces', 'cleanup-finished-preview', projectId ?? 'all'],
     queryFn: () =>
       workspacesApi.cleanupFinished({
@@ -108,14 +115,14 @@ export function WorkspacesDashboard() {
         dry_run: false,
       });
       await invalidateWorkspaces();
-      if (res.skipped_running_count > 0) {
+      if (res.skipped_running_count + res.skipped_usage_count > 0) {
         await ConfirmDialog.show({
           title: t('kanban.cleanupFinishedPartialTitle', {
             defaultValue: 'Cleanup completed with skipped workspaces',
           }),
           message: t('kanban.cleanupFinishedPartialMessage', {
             deleted: res.deleted_count,
-            skipped: res.skipped_running_count,
+            skipped: res.skipped_running_count + res.skipped_usage_count,
             defaultValue:
               'Deleted {{deleted}} workspace(s). Skipped {{skipped}} workspace(s) with running processes.',
           }),
@@ -293,6 +300,21 @@ export function WorkspacesDashboard() {
             </div>
           </div>
 
+          {(previewError || !!cleanupPreview?.skipped_usage_count) && (
+            <button
+              className="text-xs text-brand hover:underline"
+              onClick={() => goToOperations('resources')}
+            >
+              {previewError
+                ? 'Chưa kiểm tra được workspace'
+                : (cleanupPreview?.docker_unavailable
+                    ? 'Docker chưa kết nối'
+                    : 'Cần kiểm tra tài nguyên') +
+                  ' · Giữ ' +
+                  cleanupPreview?.skipped_usage_count +
+                  ' · Xem chi tiết →'}
+            </button>
+          )}
           <button
             type="button"
             disabled={cleanableFinishedCount === 0 || isCleaningFinished}

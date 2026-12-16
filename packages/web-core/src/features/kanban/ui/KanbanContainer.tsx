@@ -989,14 +989,14 @@ export function KanbanContainer({
             dry_run: false,
           });
           refreshWorkspaceCaches();
-          if (res.skipped_running_count > 0) {
+          if (res.skipped_running_count + res.skipped_usage_count > 0) {
             await ConfirmDialog.show({
               title: t('kanban.cleanupFinishedPartialTitle', {
                 defaultValue: 'Cleanup completed with skipped workspaces',
               }),
               message: t('kanban.cleanupFinishedPartialMessage', {
                 deleted: res.deleted_count,
-                skipped: res.skipped_running_count,
+                skipped: res.skipped_running_count + res.skipped_usage_count,
                 defaultValue:
                   'Deleted {{deleted}} workspace(s). Skipped {{skipped}} workspace(s) with running processes.',
               }),

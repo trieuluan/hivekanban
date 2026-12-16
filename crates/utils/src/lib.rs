@@ -104,3 +104,4 @@ pub async fn get_powershell_script()
 
     Ok(script_path)
 }
+pub mod crew_resources;

@@ -1,3 +1,4 @@
+import { size } from './resourceDisplay';
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
@@ -26,6 +27,11 @@ import {
   Tabs,
   Badge,
 } from './Elements';
+import {
+  ResourceSummary,
+  ResourceDetail,
+  type Inventory,
+} from './CrewResources';
 import { Models } from './Models';
 import { IssueActivity } from './IssueActivity';
 import { MemoryHealth, Playbooks } from './Knowledge';
@@ -61,11 +67,7 @@ export function Operations({
         { cancelRefetch: false }
       );
   };
-  useInvalidationSocket(
-    '/api/operations/stream/ws',
-    refresh,
-    screen !== 'resources'
-  );
+  useInvalidationSocket('/api/operations/stream/ws', refresh, true);
   return (
     <div className="@container h-full overflow-auto bg-primary text-normal text-sm">
       <div className="mx-auto flex max-w-[1560px] flex-col gap-4 p-4 @2xl:p-6">
@@ -262,14 +264,6 @@ function Mission() {
   );
 }
 
-const reasons = {
-  protected:
-    'Được giữ lại vì đang ghim, không liên kết thẻ hoặc là workspace hệ thống.',
-  open: 'Thẻ liên kết chưa kết thúc.',
-  busy: 'Có tiến trình hoặc tài nguyên chưa thể xác minh là rảnh.',
-  eligible:
-    'Đủ điều kiện theo kiểm tra dọn workspace hiện tại. Chưa xóa dữ liệu.',
-};
 function Resources() {
   const nav = useAppNavigation();
   const { activeWorkspaces, archivedWorkspaces, isWorkspacesListLoading } =
@@ -281,10 +275,7 @@ function Resources() {
     tab === 2 ? !!w.kind : !w.kind && !!w.isArchived === (tab === 0)
   );
   const w = list.find((x) => x.id === id) ?? list[0];
-  const probe = useSnapshot<{ reason: keyof typeof reasons }>(
-    'workspaces/' + w?.id,
-    false
-  );
+  const inventory = useSnapshot<Inventory>('resources');
   if (isWorkspacesListLoading) return <Loading error={null} />;
   return (
     <>
@@ -296,6 +287,12 @@ function Resources() {
           ['Đang chạy', all.filter((x) => x.isRunning).length],
         ]}
       />
+      {inventory.error && <Loading error={inventory.error} />}
+      {inventory.data ? (
+        <ResourceSummary data={inventory.data} />
+      ) : (
+        !inventory.error && <Empty>Đang đo dung lượng…</Empty>
+      )}
       <div className={split}>
         <Panel
           title={'Workspace · ' + list.length}
@@ -315,6 +312,8 @@ function Resources() {
             >
               <span className="break-all">{x.name || x.branch}</span>
               <span className={mono}>
+                {inventory.data?.usage.sizes[x.id] &&
+                  size(inventory.data.usage.sizes[x.id].bytes) + ' · '}
                 {new Date(x.updatedAt).toLocaleDateString()}
               </span>
             </button>
@@ -345,34 +344,12 @@ function Resources() {
                 {w.filesChanged ?? 'Chưa có dữ liệu'}
               </Detail>
             </Panel>
-            <Panel title="Xem trước dọn dẹp">
-              <div className="p-4 space-y-3">
-                <p>
-                  Chỉ kiểm tra điều kiện. Không thay đổi workspace hay worktree.
-                </p>
-                <button
-                  className={primary}
-                  disabled={probe.isFetching}
-                  onClick={() => void probe.refetch()}
-                >
-                  {probe.isFetching ? 'Đang kiểm tra…' : 'Kiểm tra điều kiện'}
-                </button>
-                {probe.error ? (
-                  <Loading error={probe.error} />
-                ) : (
-                  probe.data &&
-                  !probe.isFetching && (
-                    <p role="status">
-                      {new Date(probe.dataUpdatedAt).toLocaleTimeString()} ·{' '}
-                      {reasons[probe.data.reason]}
-                    </p>
-                  )
-                )}
-                <button className={action} onClick={() => nav.goToWorkspaces()}>
-                  Quản lý trong Spaces
-                </button>
-              </div>
-            </Panel>
+            <ResourceDetail key={w.id} id={w.id} data={inventory.data} />
+            <div>
+              <button className={action} onClick={() => nav.goToWorkspaces()}>
+                Quản lý trong Spaces
+              </button>
+            </div>
           </div>
         )}
       </div>

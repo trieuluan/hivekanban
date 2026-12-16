@@ -152,7 +152,7 @@ impl EventService {
                 handle.set_update_hook(move |hook: sqlx::sqlite::UpdateHookResult<'_>| {
                     if matches!(hook.table,"issues"|"issue_workspaces"|"workspaces"|"project_statuses"|"execution_processes"|"execution_holds"|"captain_reviews"|"pending_git_confirmations"|"session_wakeups") {
                         dirty.fetch_or(1,std::sync::atomic::Ordering::Relaxed);
-                    } else if matches!(hook.table, "projects"|"sessions"|"crew_task_items"|"crew_task_runs"|"remediation_usage"|"project_playbooks"|"project_memories"|"captain_turns"|"captain_acceptances") {
+                    } else if matches!(hook.table, "projects"|"sessions"|"crew_task_items"|"crew_task_runs"|"remediation_usage"|"project_playbooks"|"crew_resource_policy"|"crew_resource_history"|"project_memories"|"captain_turns"|"captain_acceptances") {
                         dirty.fetch_or(2,std::sync::atomic::Ordering::Relaxed);
                     }
                     let runtime_handle = runtime_handle.clone();

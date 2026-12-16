@@ -420,7 +420,7 @@
     "cleanupFinishedConfirmMessage": "Thao tác này xoá {{count}} workspace không ghim thuộc card Done hoặc Cancelled, bao gồm worktree và nhánh git. Workspace đang ghim được giữ lại.",
     "cleanupFinishedConfirmButton": "Dọn sạch",
     "cleanupFinishedPartialTitle": "Đã dọn xong (có workspace bị bỏ qua)",
-    "cleanupFinishedPartialMessage": "Đã xoá {{deleted}} workspace. Bỏ qua {{skipped}} workspace đang có tiến trình chạy.",
+    "cleanupFinishedPartialMessage": "Đã xoá {{deleted}} workspace. Bỏ qua {{skipped}} workspace đang chạy, đang được sử dụng hoặc chưa thể kiểm tra.",
     "noVisibleStatuses": "Tất cả trạng thái đang bị ẩn. Dùng cài đặt hiển thị hoặc chuyển tab khác để xem issue.",
     "noProjectFound": "Không tìm thấy project",
     "noTagsAvailable": "Chưa có tag",

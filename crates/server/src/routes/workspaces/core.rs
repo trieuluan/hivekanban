@@ -41,6 +41,8 @@ pub struct CleanupFinishedWorkspacesRequest {
 pub struct CleanupFinishedWorkspacesResponse {
     pub deleted_count: usize,
     pub skipped_running_count: usize,
+    pub skipped_usage_count: usize,
+    pub docker_unavailable: bool,
 }
 
 pub async fn get_workspaces(
@@ -225,6 +227,8 @@ pub async fn cleanup_finished_workspaces(
 
     let mut deleted_count = 0usize;
     let mut skipped_running_count = 0usize;
+    let mut skipped_usage_count = 0usize;
+    let mounts = utils::worktree_guard::inspect_mounts().await.ok();
 
     for row in candidates {
         if row.workspace.kind.is_some_and(|k| k.is_no_worktree()) {
@@ -234,18 +238,42 @@ pub async fn cleanup_finished_workspaces(
             continue;
         }
 
+        if ExecutionProcess::has_running_non_dev_server_processes_for_workspace(
+            pool,
+            row.workspace.id,
+        )
+        .await?
+        {
+            skipped_running_count += 1;
+            continue;
+        }
         if request.dry_run {
-            if !cleanup_available(pool, &row.workspace).await? {
-                skipped_running_count += 1;
-            } else {
-                deleted_count += 1;
+            if let Some(root) = row
+                .workspace
+                .container_ref
+                .as_deref()
+                .map(std::path::Path::new)
+                && root.try_exists().unwrap_or(true)
+            {
+                let Some(snapshot) = mounts.as_ref() else {
+                    skipped_usage_count += 1;
+                    continue;
+                };
+                if utils::worktree_guard::check_with_mounts(root, snapshot)
+                    .await
+                    .is_err()
+                {
+                    skipped_usage_count += 1;
+                    continue;
+                }
             }
+            deleted_count += 1;
             continue;
         }
 
         match delete_workspace_and_cleanup(&deployment, row.workspace, true).await {
             Ok(()) => deleted_count += 1,
-            Err(ApiError::Conflict(_)) => skipped_running_count += 1,
+            Err(ApiError::Conflict(_)) => skipped_usage_count += 1,
             Err(err) => {
                 tracing::warn!("Failed to clean up finished workspace: {}", err);
             }
@@ -256,6 +284,8 @@ pub async fn cleanup_finished_workspaces(
         CleanupFinishedWorkspacesResponse {
             deleted_count,
             skipped_running_count,
+            skipped_usage_count,
+            docker_unavailable: mounts.is_none(),
         },
     )))
 }

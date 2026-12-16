@@ -52,6 +52,7 @@ pub mod plugins;
 pub mod preview;
 pub mod recurrent;
 pub mod repo;
+pub mod resources;
 pub mod scratch;
 pub mod search;
 pub mod sessions;
@@ -74,6 +75,7 @@ pub fn router(deployment: DeploymentImpl) -> IntoMakeService<Router> {
         .merge(artifacts::router())
         .merge(pipelines::router())
         .merge(operations::router())
+        .merge(resources::router())
         .merge(recurrent::router())
         .merge(kanban::router(&deployment))
         .merge(workspaces::router(&deployment))

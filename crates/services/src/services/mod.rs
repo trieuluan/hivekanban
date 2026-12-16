@@ -6,6 +6,7 @@ pub mod captain_routing;
 pub mod config;
 pub mod container;
 pub mod context_handoff;
+pub mod crew_resources;
 pub mod diff_stream;
 pub mod events;
 pub mod execution_process;

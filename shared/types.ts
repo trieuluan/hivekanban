@@ -723,7 +723,7 @@ push_error: string | null, };
 
 export type CleanupFinishedWorkspacesRequest = { project_id: string | null, dry_run: boolean, };
 
-export type CleanupFinishedWorkspacesResponse = { deleted_count: number, skipped_running_count: number, };
+export type CleanupFinishedWorkspacesResponse = { deleted_count: number, skipped_running_count: number, skipped_usage_count: number, docker_unavailable: boolean, };
 
 export type CommitWorkspaceRequest = { repo_id: string, };
 

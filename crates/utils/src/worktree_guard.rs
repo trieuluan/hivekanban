@@ -79,9 +79,31 @@ fn overlaps(root: &Path, source: &Path) -> bool {
     canonical.starts_with(root) || root.starts_with(&canonical)
 }
 
+#[derive(Default)]
+pub struct Mounts(Vec<(String, PathBuf)>);
+
+impl Mounts {
+    pub fn containers(&self, root: &Path) -> Vec<&str> {
+        self.0
+            .iter()
+            .filter(|(_, p)| overlaps(root, p))
+            .map(|(id, _)| id.as_str())
+            .collect()
+    }
+    pub fn check(&self, root: &Path) -> io::Result<()> {
+        if !self.containers(root).is_empty() {
+            return Err(retained("referenced by a local Docker bind mount"));
+        }
+        Ok(())
+    }
+}
 async fn mounts(root: &Path) -> io::Result<()> {
+    inspect_mounts().await?.check(root)
+}
+pub async fn inspect_mounts() -> io::Result<Mounts> {
+    let mut mounts = Mounts::default();
     let Some((bin, host)) = local_docker().await? else {
-        return Ok(());
+        return Ok(mounts);
     };
     let ids = docker(client(&bin, &host).args(["ps", "-aq", "--no-trunc"])).await?;
     let ids: Vec<_> = ids.split_whitespace().collect();
@@ -92,35 +114,67 @@ async fn mounts(root: &Path) -> io::Result<()> {
         return Err(retained("unknown Docker container ID"));
     }
     for batch in ids.chunks(64) {
-        let lines=docker(client(&bin,&host).args(["inspect","--type","container","--format",r#"{{range .Mounts}}{{if eq .Type "bind"}}{{println (json .Source)}}{{end}}{{end}}"#]).args(batch)).await?;
+        let lines=docker(client(&bin,&host).args(["inspect","--type","container","--format",r#"{{$id := .Id}}{{range .Mounts}}{{if eq .Type "bind"}}{{println $id (json .Source)}}{{end}}{{end}}"#]).args(batch)).await?;
         for line in lines.lines().filter(|l| !l.is_empty()) {
+            let (id, line) = line
+                .split_once(' ')
+                .filter(|(id, _)| batch.contains(id))
+                .ok_or_else(|| retained("invalid container metadata"))?;
             let path: PathBuf =
                 serde_json::from_str(line).map_err(|_| retained("invalid bind mount"))?;
             if !path.is_absolute() {
                 return Err(retained("unknown mount source"));
             }
-            if overlaps(root, &path) {
-                return Err(retained("referenced by a local Docker bind mount"));
-            }
+            mounts.0.push((id[..12].to_owned(), path));
         }
     }
-    Ok(())
+    Ok(mounts)
 }
 
 #[cfg(unix)]
 async fn processes(root: &Path) -> io::Result<()> {
-    let lsof = which::which("lsof")
-        .or_else(|_| which::which("/usr/sbin/lsof"))
-        .map_err(|_| retained("lsof unavailable"))?;
-    let result = output(Command::new(lsof).args(["-nP", "-t", "+D"]).arg(root)).await?;
-    if !result.stdout.is_empty() {
+    if !process_ids(root).await?.is_empty() {
         return Err(retained(
             "a process has an open file or working directory here",
         ));
     }
-    if result.status.code() != Some(1) || !result.stderr.is_empty() {
+    Ok(())
+}
+#[cfg(unix)]
+pub async fn process_ids(root: &Path) -> io::Result<Vec<u32>> {
+    let lsof = which::which("lsof")
+        .or_else(|_| which::which("/usr/sbin/lsof"))
+        .map_err(|_| retained("lsof unavailable"))?;
+    let result = output(Command::new(lsof).args(["-nP", "-t", "+D"]).arg(root)).await?;
+    // macOS lsof +D can return 1 with valid PIDs when only some paths match.
+    // A positive match always blocks cleanup. Only a clean empty exit 1 means idle.
+    if !result.stderr.is_empty()
+        || !matches!(result.status.code(), Some(0 | 1))
+        || (result.stdout.is_empty() && result.status.success())
+    {
         return Err(retained("process scan incomplete"));
     }
+    String::from_utf8_lossy(&result.stdout)
+        .lines()
+        .map(|v| v.parse().map_err(|_| retained("invalid PID")))
+        .collect()
+}
+#[cfg(not(unix))]
+pub async fn process_ids(_: &Path) -> io::Result<Vec<u32>> {
+    Err(retained("process scan unavailable"))
+}
+
+pub async fn check_with_mounts(path: &Path, snapshot: &Mounts) -> io::Result<()> {
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    if path.symlink_metadata()?.is_symlink() {
+        return Err(retained("unexpected symlink"));
+    }
+    let root = path.canonicalize()?;
+    snapshot.check(&root)?;
+    #[cfg(unix)]
+    processes(&root).await?;
     Ok(())
 }
 
@@ -256,4 +310,37 @@ fn worktree_guard_requires_current_runtime_and_existing_sources() {
     assert!(verify_sources("old", "new").is_err());
     assert!(verify_sources("same\n\"/missing-worktree-restore-source\"", "same").is_err());
     assert!(verify_sources("same", "same").is_ok());
+}
+
+/// Read only port numbers from listeners belonging to processes found in the checkout.
+pub async fn listening_ports(pids: &[u32]) -> Vec<u16> {
+    if pids.is_empty() {
+        return vec![];
+    }
+    let ids = pids
+        .iter()
+        .take(128)
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let Ok(result) = output(Command::new("lsof").args([
+        "-nP",
+        "-a",
+        "-p",
+        &ids,
+        "-iTCP",
+        "-sTCP:LISTEN",
+        "-Fn",
+    ]))
+    .await
+    else {
+        return vec![];
+    };
+    let mut ports: Vec<u16> = String::from_utf8_lossy(&result.stdout)
+        .lines()
+        .filter_map(|s| s.strip_prefix('n')?.rsplit_once(':')?.1.parse().ok())
+        .collect();
+    ports.sort_unstable();
+    ports.dedup();
+    ports
 }
