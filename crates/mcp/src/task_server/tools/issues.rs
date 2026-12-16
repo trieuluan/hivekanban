@@ -585,10 +585,42 @@ struct McpListIssuePrioritiesResponse {
     priorities: Vec<String>,
 }
 
+fn resolve_local_artifact_path(
+    artifacts_root: &std::path::Path,
+    issue_id: Uuid,
+    rel_path: &str,
+) -> Option<String> {
+    let relative = std::path::Path::new(rel_path);
+    if relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let canon_root = artifacts_root.canonicalize().ok()?;
+    let issue_root = canon_root.join(issue_id.to_string());
+    if issue_root.symlink_metadata().ok()?.file_type().is_symlink() {
+        return None;
+    }
+    let mut current = issue_root.clone();
+    for component in relative.components() {
+        current.push(component);
+        if current.symlink_metadata().ok()?.file_type().is_symlink() {
+            return None;
+        }
+    }
+    let target = issue_root.join(relative).canonicalize().ok()?;
+    if !target.starts_with(&canon_root) || !target.is_file() {
+        return None;
+    }
+    Some(target.to_string_lossy().into_owned())
+}
+
 #[tool_router(router = issues_tools_router, vis = "pub")]
 impl McpServer {
     #[tool(
-        description = "List generated artifacts for an issue. Compare filenames with the Outputs line in the issue description; URLs are relative to the HiveKanban server."
+        description = "List generated artifacts for an issue. Compare filenames with the Outputs line in the issue description; `path` is relative (for `read_artifact`), `url` is server-relative, and `local_path` (when present) is the verified host-absolute file path for cross-card Crew briefs."
     )]
     async fn list_artifacts(
         &self,
@@ -599,11 +631,33 @@ impl McpServer {
             Ok(files) => files,
             Err(error) => return Ok(McpServer::tool_error(error)),
         };
-        let rows: Vec<_> = files.into_iter().map(|file| {
-            let query: String = reqwest::Url::parse_with_params("http://localhost/", &[("path", &file.path)])
-                .expect("static URL is valid").query().unwrap_or_default().to_owned();
-            serde_json::json!({"path": file.path, "name": file.name, "mime": file.mime, "size": file.size, "execution_id": file.execution_id, "url": format!("/api/issues/{issue_id}/artifacts/file?{query}")})
-        }).collect();
+        let artifacts_root = utils::path::artifacts_dir().ok();
+        let rows: Vec<_> = files
+            .into_iter()
+            .map(|file| {
+                let query: String =
+                    reqwest::Url::parse_with_params("http://localhost/", &[("path", &file.path)])
+                        .expect("static URL is valid")
+                        .query()
+                        .unwrap_or_default()
+                        .to_owned();
+                let mut row = serde_json::json!({
+                    "path": file.path,
+                    "name": file.name,
+                    "mime": file.mime,
+                    "size": file.size,
+                    "execution_id": file.execution_id,
+                    "url": format!("/api/issues/{issue_id}/artifacts/file?{query}"),
+                });
+                if let Some(local_path) = artifacts_root
+                    .as_deref()
+                    .and_then(|root| resolve_local_artifact_path(root, issue_id, &file.path))
+                {
+                    row["local_path"] = serde_json::Value::String(local_path);
+                }
+                row
+            })
+            .collect();
         McpServer::success_compact(&rows)
     }
 
@@ -3822,5 +3876,46 @@ mod tests {
                 serde_json::json!("In Review")
             );
         }
+    }
+
+    #[test]
+    fn resolve_local_artifact_path_verifies_confined_existing_files() {
+        let base =
+            std::env::temp_dir().join(format!("hivekanban-mcp-artifacts-{}", Uuid::new_v4()));
+        let artifacts_root = base.join("artifacts");
+        let outside_dir = base.join("outside");
+        let issue_id = Uuid::new_v4();
+        let ws_dir = artifacts_root.join(issue_id.to_string()).join("ws-1");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let mockup = ws_dir.join("mockup.html");
+        std::fs::write(&mockup, "<html></html>").unwrap();
+        let secret = outside_dir.join("secret.txt");
+        std::fs::write(&secret, "secret").unwrap();
+
+        let resolved = resolve_local_artifact_path(&artifacts_root, issue_id, "ws-1/mockup.html")
+            .expect("real nested artifact should resolve");
+        assert_eq!(resolved, mockup.canonicalize().unwrap().to_string_lossy());
+
+        assert!(
+            resolve_local_artifact_path(&artifacts_root, issue_id, "ws-1/missing.png").is_none()
+        );
+        assert!(
+            resolve_local_artifact_path(&artifacts_root, issue_id, "../outside/secret.txt")
+                .is_none()
+        );
+        assert!(resolve_local_artifact_path(&artifacts_root, issue_id, "/etc/passwd").is_none());
+
+        #[cfg(unix)]
+        {
+            let symlink_path = ws_dir.join("escape.txt");
+            std::os::unix::fs::symlink(&secret, &symlink_path).unwrap();
+            assert!(
+                resolve_local_artifact_path(&artifacts_root, issue_id, "ws-1/escape.txt").is_none()
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

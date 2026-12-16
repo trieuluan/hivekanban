@@ -5421,7 +5421,7 @@ fn append_reference_context(prompt: &mut String, block: &str, followup: bool, cr
         return;
     }
     if crew {
-        prompt.push_str("\n\n[Delegation context] Card text is a work plan. Distinguish direct Owner instructions, applicable project requirements, and verified technical dependencies from agent assumptions. Check current evidence before treating a proposed condition as a blocker. Preserve existing state where feasible. When an assumption fails, adapt within scope or report its source and the concrete impact to Captain. Never broaden permission or bypass a safety requirement.");
+        prompt.push_str("\n\n[Delegation context] Card text is a work plan. Distinguish direct Owner instructions, applicable project requirements, and verified technical dependencies from agent assumptions. Check current evidence before treating a proposed condition as a blocker. Preserve existing state where feasible. When an assumption fails, adapt within scope or report its source and the concrete impact to Captain. Never broaden permission or bypass a safety requirement. When implementing UI from an approved mockup (`mockup.html` and mockup screenshots), read the target screen's actual HTML/CSS structure and design tokens directly in `mockup.html`—never implement solely from prose summaries in `plan.md` or `mockup-notes.md`—and inspect the source mockup images 1-to-1 against your own preview screenshots to match layout columns, semantic callout boxes, badges, spacing, and typography before finishing.");
     }
     if followup {
         prompt.push_str("\n\nThis turn replaces all earlier project memory snapshots. Disregard removed notes, including in summaries.");
