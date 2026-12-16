@@ -1,18 +1,20 @@
 import { useQuery } from '@tanstack/react-query';
 import { makeLocalApiRequest } from '@/shared/lib/localApiTransport';
 
+export type PlanRunContinuation =
+  | 'watcher_off'
+  | 'budget'
+  | 'queued'
+  | 'recheck'
+  | 'reviewing'
+  | 'overdue'
+  | 'stalled'
+  | 'stopped'
+  | 'awaiting_plan'
+  | 'turn_failed';
+
 export interface PlanRun {
-  continuation?:
-    | 'watcher_off'
-    | 'budget'
-    | 'queued'
-    | 'recheck'
-    | 'reviewing'
-    | 'overdue'
-    | 'stalled'
-    | 'stopped'
-    | 'awaiting_plan'
-    | 'turn_failed';
+  continuation?: PlanRunContinuation;
 }
 export const planRunsKey = (project: string) => ['plan-runs', project] as const;
 export function usePlanRuns(project: string, enabled: boolean) {

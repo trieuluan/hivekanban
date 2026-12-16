@@ -1,4 +1,13 @@
-import { usePlanRuns } from '@/shared/hooks/usePlanRuns';
+import {
+  usePlanRuns,
+  type PlanRunContinuation,
+} from '@/shared/hooks/usePlanRuns';
+import {
+  CaptainContinuationStrip,
+  getContinuationTier,
+  resolveVisibleContinuation,
+} from './CaptainContinuationStrip';
+import { SpawnOrchestratorDialog } from '@/shared/dialogs/orchestrator/SpawnOrchestratorDialog';
 import { useOwnerRequests } from '../model/hooks/useOwnerRequests';
 import { TaskOriginLinks } from '@/shared/components/TaskOriginLinks';
 import {
@@ -282,7 +291,11 @@ function getRelationshipPolicyNote(
  * (project list). Must be rendered within both ProjectProvider layers
  * — the per-project one (issues) AND the flat one (project list).
  */
-export function KanbanContainer() {
+export function KanbanContainer({
+  onOpenCaptain,
+}: {
+  onOpenCaptain?: (continuation?: PlanRunContinuation) => void;
+} = {}) {
   const { data: artifacts } = useArtifacts();
   const isMobile = useIsMobile();
   const { t } = useTranslation('common');
@@ -311,6 +324,19 @@ export function KanbanContainer() {
     pullRequests,
     isLoading: projectLoading,
   } = useProjectContext();
+
+  const handleContinuationAction = useCallback(
+    (continuation: PlanRunContinuation) => {
+      if (onOpenCaptain) {
+        onOpenCaptain(continuation);
+        return;
+      }
+      if (projectId) {
+        void SpawnOrchestratorDialog.show({ projectId });
+      }
+    },
+    [onOpenCaptain, projectId]
+  );
 
   // Flat projects layer.
   const { data: projects } = useProjects();
@@ -2526,6 +2552,38 @@ export function KanbanContainer() {
                                   : [];
                           const isSubIssuesExpanded =
                             visibleInlineSubIssues.length > 0;
+                          const isTerminalCardStatus =
+                            isDoneStatus(status) ||
+                            isCancelledStatusName(status.name);
+                          const visibleCardContinuation =
+                            resolveVisibleContinuation({
+                              continuation: planRuns?.[issue.id]?.continuation,
+                              isTerminalStatus: isTerminalCardStatus,
+                              suppressAwaitingPlan:
+                                !effectiveShowSubIssues &&
+                                urgentSubIssues.length > 0,
+                            });
+                          const continuationTier = visibleCardContinuation
+                            ? getContinuationTier(visibleCardContinuation)
+                            : null;
+                          const hasRunningCardWorkspace = issueWorkspaces.some(
+                            (w) => w.isRunning
+                          );
+                          const leftBorderAccentClass = isCancelledStatusName(
+                            status.name
+                          )
+                            ? 'border-l-2 border-l-rose-500/70 opacity-75 hover:opacity-100'
+                            : continuationTier === 'error'
+                              ? 'border-l-2 border-l-rose-500'
+                              : cardPlanWorkflowStatus === 'awaiting_approval'
+                                ? 'border-l-2 border-l-amber-400'
+                                : hasRunningCardWorkspace ||
+                                    visibleCardContinuation === 'reviewing'
+                                  ? 'border-l-2 border-l-sky-500'
+                                  : status.id === reviewStatusId ||
+                                      continuationTier === 'warning'
+                                    ? 'border-l-2 border-l-amber-500'
+                                    : null;
 
                           return (
                             <KanbanCard
@@ -2539,20 +2597,7 @@ export function KanbanContainer() {
                               name={issue.title}
                               className={cn(
                                 'group',
-                                cardPlanWorkflowStatus ===
-                                  'awaiting_approval' &&
-                                  'border-l-2 border-l-amber-400',
-                                issueWorkspaces.some((w) => w.isRunning) &&
-                                  cardPlanWorkflowStatus !==
-                                    'awaiting_approval' &&
-                                  'border-l-2 border-l-sky-500',
-                                !issueWorkspaces.some((w) => w.isRunning) &&
-                                  status.id === reviewStatusId &&
-                                  cardPlanWorkflowStatus !==
-                                    'awaiting_approval' &&
-                                  'border-l-2 border-l-amber-500',
-                                isCancelledStatusName(status.name) &&
-                                  'border-l-2 border-l-rose-500/70 opacity-75 hover:opacity-100',
+                                leftBorderAccentClass,
                                 keyboardIssueId === issue.id &&
                                   'ring-2 ring-brand/60 ring-offset-1 ring-offset-primary',
                                 isCardDimmed &&
@@ -2574,14 +2619,6 @@ export function KanbanContainer() {
                               isSelected={selectedIssueIds.has(issue.id)}
                               dragDisabled={isMultiSelectActive}
                             >
-                              {planRuns?.[issue.id]?.continuation && (
-                                <div className="px-2 pt-1 text-xs font-medium text-normal">
-                                  {t(
-                                    'continuation.' +
-                                      planRuns[issue.id].continuation
-                                  )}
-                                </div>
-                              )}
                               <KanbanCardContent
                                 displayId={issue.simple_id}
                                 title={displayTitle}
@@ -3020,14 +3057,31 @@ export function KanbanContainer() {
                                           {childDisplayTitle}
                                         </span>
 
-                                        {planRuns?.[child.id]?.continuation && (
-                                          <div className="px-2 pt-1 text-xs font-medium text-normal">
-                                            {t(
-                                              'continuation.' +
-                                                planRuns[child.id].continuation
-                                            )}
-                                          </div>
-                                        )}
+                                        {(() => {
+                                          const visibleChildContinuation =
+                                            resolveVisibleContinuation({
+                                              continuation:
+                                                planRuns?.[child.id]
+                                                  ?.continuation,
+                                              isTerminalStatus: childFinished,
+                                              suppressAwaitingPlan:
+                                                childAwaitingPlan,
+                                            });
+                                          if (!visibleChildContinuation) {
+                                            return null;
+                                          }
+                                          return (
+                                            <CaptainContinuationStrip
+                                              continuation={
+                                                visibleChildContinuation
+                                              }
+                                              compact
+                                              onAction={
+                                                handleContinuationAction
+                                              }
+                                            />
+                                          );
+                                        })()}
                                         {childPrimaryWs?.isRunning && (
                                           <div className="flex items-center justify-between gap-2 text-[10px] text-sky-300">
                                             <span className="flex items-center gap-1 truncate">
@@ -3261,8 +3315,40 @@ export function KanbanContainer() {
                                     )}
                                 </div>
                               )}
+                              {visibleCardContinuation && (
+                                <div className="mt-2">
+                                  <CaptainContinuationStrip
+                                    continuation={visibleCardContinuation}
+                                    onAction={handleContinuationAction}
+                                    onViewSubIssues={
+                                      subIssueChildren.length > 0
+                                        ? () => {
+                                            if (!effectiveShowSubIssues) {
+                                              setSubIssueExpansionOverrides(
+                                                (prev) => ({
+                                                  ...prev,
+                                                  [issue.id]: 'all',
+                                                })
+                                              );
+                                            } else {
+                                              appNavigation.goToProjectIssueSubBoard(
+                                                projectId,
+                                                issue.id
+                                              );
+                                            }
+                                          }
+                                        : undefined
+                                    }
+                                  />
+                                </div>
+                              )}
                               {issueWorkspaces.length > 0 && (
-                                <div className="mt-2 flex flex-col gap-1">
+                                <div
+                                  className={cn(
+                                    visibleCardContinuation ? 'mt-1.5' : 'mt-2',
+                                    'flex flex-col gap-1'
+                                  )}
+                                >
                                   {issueWorkspaces.map((workspace) => {
                                     const live = workspace.localWorkspaceId
                                       ? liveTelemetry[

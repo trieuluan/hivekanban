@@ -27,6 +27,8 @@ import { useProjectContext } from '@/shared/hooks/useProjectContext';
 import { useActions } from '@/shared/hooks/useActions';
 import { usePageTitle } from '@/shared/hooks/usePageTitle';
 import { KanbanContainer } from '@/features/kanban/ui/KanbanContainer';
+import type { PlanRunContinuation } from '@/shared/hooks/usePlanRuns';
+import { SpawnOrchestratorDialog } from '@/shared/dialogs/orchestrator/SpawnOrchestratorDialog';
 import { useIsMobile } from '@/shared/hooks/useIsMobile';
 import { useHostId } from '@/shared/providers/HostIdProvider';
 import { ProjectRightSidebarContainer } from './ProjectRightSidebarContainer';
@@ -315,11 +317,15 @@ function ProjectMutationsRegistration({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
-function ProjectKanbanBoard() {
+function ProjectKanbanBoard({
+  onOpenCaptain,
+}: {
+  onOpenCaptain?: (continuation?: PlanRunContinuation) => void;
+}) {
   return (
     <div className="flex h-full min-h-0 w-full flex-col">
       <div className="min-h-0 flex-1">
-        <KanbanContainer />
+        <KanbanContainer onOpenCaptain={onOpenCaptain} />
       </div>
     </div>
   );
@@ -348,6 +354,25 @@ function ProjectKanbanLayout({ projectName }: { projectName: string }) {
     [projectId]
   );
 
+  const handleOpenCaptain = useCallback(
+    (continuation?: PlanRunContinuation) => {
+      if (!projectId) return;
+      if (continuation === 'watcher_off' || isMobile) {
+        void SpawnOrchestratorDialog.show({ projectId, projectName });
+        return;
+      }
+      if (captainMode === 'dock') {
+        handleCaptainModeChange('slideup');
+        return;
+      }
+      const input = document.querySelector<HTMLElement>(
+        '.ship-chat textarea, .ship-chat [contenteditable="true"], .ship-chat'
+      );
+      input?.focus();
+    },
+    [projectId, projectName, isMobile, captainMode, handleCaptainModeChange]
+  );
+
   if (isMobile) {
     return isRightPanelOpen ? (
       <div className="h-full w-full overflow-hidden bg-secondary">
@@ -355,7 +380,7 @@ function ProjectKanbanLayout({ projectName }: { projectName: string }) {
       </div>
     ) : (
       <div className="h-full w-full overflow-hidden bg-primary">
-        <ProjectKanbanBoard />
+        <ProjectKanbanBoard onOpenCaptain={handleOpenCaptain} />
       </div>
     );
   }
@@ -374,7 +399,7 @@ function ProjectKanbanLayout({ projectName }: { projectName: string }) {
       )}
       {/* Board takes the full width; card detail slides over it, captain docks at bottom-left when unpinned. */}
       <div className="relative min-w-0 flex-1 h-full overflow-hidden bg-primary">
-        <ProjectKanbanBoard />
+        <ProjectKanbanBoard onOpenCaptain={handleOpenCaptain} />
         {projectId && captainMode !== 'pinned' && (
           <ProjectCaptainColumn
             key={projectId}
