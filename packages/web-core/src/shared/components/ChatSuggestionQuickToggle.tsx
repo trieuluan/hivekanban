@@ -52,17 +52,20 @@ export function ChatSuggestionQuickToggle({
           aria-label={t('settings.chat.quickToggle.tooltip')}
           title={t('settings.chat.quickToggle.tooltip')}
           className={cn(
-            'inline-flex h-cta items-center gap-1 rounded-sm border px-2 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-brand disabled:cursor-not-allowed disabled:opacity-50',
+            'inline-flex h-cta shrink-0 whitespace-nowrap items-center justify-center gap-1.5 rounded-sm border px-2 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-brand disabled:cursor-not-allowed disabled:opacity-50',
             active
-              ? 'border-brand/40 bg-brand/10 text-brand hover:bg-brand/15'
+              ? 'border-border bg-primary/80 text-high hover:border-brand/50 hover:bg-secondary'
               : 'border-transparent bg-transparent text-low hover:border-border hover:bg-secondary hover:text-normal'
           )}
         >
           <SparkleIcon
-            className="size-3.5 shrink-0"
+            className={cn(
+              'size-3.5 shrink-0',
+              active ? 'text-brand' : 'text-current'
+            )}
             weight={active ? 'fill' : 'regular'}
           />
-          <span className="hidden @[360px]:inline">
+          <span className="hidden @[520px]:inline whitespace-nowrap">
             {t('settings.chat.quickToggle.label')}
           </span>
         </button>

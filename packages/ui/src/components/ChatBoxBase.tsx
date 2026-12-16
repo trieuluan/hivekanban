@@ -77,7 +77,7 @@ export function ChatBoxBase({
   const isDragActive = dropzone?.isDragActive ?? false;
 
   return (
-    <div className="flex w-chat max-w-full flex-col">
+    <div className="@container flex w-chat max-w-full flex-col">
       <div
         {...(dropzone?.getRootProps() ?? {})}
         className={cn(
