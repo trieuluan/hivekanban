@@ -1,3 +1,10 @@
+import { useContext } from 'react';
+import {
+  CaptainAttentionContext,
+  usePlanRuns,
+  attentionGroups,
+} from '@/shared/hooks/usePlanRuns';
+import { priorityCard, conversation } from './suggestionService';
 import { CaptainDecisions } from './CaptainDecisions';
 import { ContextDialog } from './ContextDialog';
 import { compactFocus, historyEvent, type ContextMode } from './contextActions';
@@ -716,7 +723,11 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
   const { uploadFiles, localAttachments, clearUploadedAttachments } =
     useSessionAttachments(workspaceId, sessionId, handleInsertMarkdown);
 
+  const [sentTurn, setSentTurn] = useState('');
+  const latestEntries = useRef(entries);
+  latestEntries.current = entries;
   const resetSentDraft = useCallback(() => {
+    setSentTurn(conversation(latestEntries.current).turn);
     // Invalidate the old attachment list before React commits the empty editor.
     localMessageRef.current = '';
     cancelDebouncedSave();
@@ -888,6 +899,18 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     queryFn: () => kanbanApi.getIssue(linkedIssueId!),
     enabled: Boolean(linkedIssueId),
   });
+
+  const captainAttention = useContext(CaptainAttentionContext);
+  const { data: crewRuns } = usePlanRuns(
+    linkedIssue?.project_id ?? '',
+    !!config?.next_prompt && !isCaptain && !!linkedIssueId
+  );
+  const nextCard = useMemo(() => {
+    if (isCaptain)
+      return captainAttention ? priorityCard(captainAttention) : undefined;
+    if (!linkedIssueId || !crewRuns) return undefined;
+    return priorityCard(attentionGroups(crewRuns, new Set()), linkedIssueId);
+  }, [isCaptain, captainAttention, linkedIssueId, crewRuns]);
 
   const linkedPlanWorkflow = useMemo(
     () => getPlanWorkflowMeta(linkedIssue?.extension_metadata),
@@ -2134,6 +2157,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
                       : (currentWorkspace?.name ?? '')
                   }
                   role={isCaptain ? 'captain' : 'crew'}
+                  card={nextCard}
+                  sentTurn={sentTurn}
                   preferences={config}
                   vi={isVi}
                   next={
@@ -2160,6 +2185,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     },
     [
       config,
+      nextCard,
+      sentTurn,
       isVi,
       effectiveStatus,
       pendingApproval,

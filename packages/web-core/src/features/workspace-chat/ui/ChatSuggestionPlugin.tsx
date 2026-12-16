@@ -21,6 +21,8 @@ import {
   SuggestionService,
   conversation,
   type Preferences,
+  nextContext,
+  type NextCard,
 } from './suggestionService';
 
 const EMPTY_ENTRIES: PatchTypeWithKey[] = [];
@@ -91,6 +93,8 @@ function $draft() {
 }
 
 type Props = {
+  card?: NextCard;
+  sentTurn?: string;
   workspace: string;
   role: 'captain' | 'crew';
   preferences: Preferences;
@@ -101,6 +105,8 @@ type Props = {
 };
 
 export function ChatSuggestionPlugin({
+  card,
+  sentTurn = '',
   workspace,
   role,
   preferences,
@@ -119,11 +125,28 @@ export function ChatSuggestionPlugin({
     () => new SuggestionService(preferences),
     [preferences]
   );
-  const dismissed = useRef('');
-  const trigger = useRef<(() => void) | null>(null);
-  useEffect(() => {
-    if (next) trigger.current?.();
-  }, [entries, next]);
+  const info = useMemo(
+    () => (next ? conversation(entries, card) : undefined),
+    [entries, card, next]
+  );
+  const context = info && nextContext(info, sentTurn);
+  const key =
+    context &&
+    JSON.stringify([
+      info?.turn,
+      context,
+      role,
+      workspace,
+      vi,
+      preferences.suggestion_provider,
+      preferences.suggestion_model,
+      preferences.suggestion_base_url,
+      preferences.suggestion_ai_first,
+      preferences.suggestion_long,
+    ]);
+  const saved = useRef<{ key: string; suffix: string } | null>(null);
+  const currentInfo = useRef(info);
+  currentInfo.current = info;
   useEffect(() => {
     if (isOpen) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -133,7 +156,7 @@ export function ChatSuggestionPlugin({
       | undefined;
     let composing = false;
     let remainder: string | undefined;
-    let turn = '';
+
     const read = () => editor.getEditorState().read($draft);
     function clear() {
       clearTimeout(timer);
@@ -185,31 +208,27 @@ export function ChatSuggestionPlugin({
         !editor.getRootElement()?.getClientRects().length
       )
         return;
-      const { key, text, trailingText } = draft;
+      const { key: elementKey, text, trailingText } = draft;
       if (text) {
         if (!inline || !eligible(trailingText) || !eligible(text)) return;
-      } else {
-        if (!next) return;
-        if (preferences.suggestion_provider !== 'local' && !focused(false)) {
-          return;
-        }
-      }
-      const info = conversation(recent.current);
-      if (!text && (!info.reply || info.turn === dismissed.current)) return;
-      turn = text ? '' : info.turn;
+      } else if (!next) return;
+      const input = text ? conversation(recent.current) : currentInfo.current;
+      if (!input || (!text && !key)) return;
       const controller = new AbortController();
       request = controller;
       try {
         const suffix = await service.suggest(
           text,
-          info,
+          input,
           role,
           workspace,
           vi,
           controller.signal
         );
-        if (controller === request && !controller.signal.aborted)
-          show(key, text, suffix);
+        if (controller === request && !controller.signal.aborted) {
+          if (!text && key && suffix) saved.current = { key, suffix };
+          show(elementKey, text, suffix);
+        }
       } finally {
         if (request === controller) request = undefined;
       }
@@ -217,6 +236,15 @@ export function ChatSuggestionPlugin({
     function schedule() {
       clear();
       if (!focused(true)) return;
+      const draft = read();
+      if (!draft) return;
+      if (!draft.text) {
+        if (!key) return;
+        if (saved.current?.key === key) {
+          show(draft.key, '', saved.current.suffix);
+          return;
+        }
+      } else if (!inline) return;
       const cli = ['claude', 'codex', 'gemini'].includes(
         preferences.suggestion_provider
       );
@@ -226,20 +254,16 @@ export function ChatSuggestionPlugin({
       );
     }
     function refresh() {
-      if (next && read()?.text === '') {
-        const current = conversation(recent.current);
-        if (turn === current.turn && (shown || request) && current.reply)
-          return;
-        schedule();
-      }
+      if (next && !shown && !request && read()?.text === '') schedule();
     }
     const onFocusCheck = () => {
-      if (focused(false)) {
-        schedule();
-      }
+      if (focused(false)) schedule();
+      else refresh();
     };
-    trigger.current = refresh;
-    window.addEventListener('blur', clear);
+    function blur() {
+      if (shown?.text !== '') clear();
+    }
+    window.addEventListener('blur', blur);
     window.addEventListener('focus', onFocusCheck);
     document.addEventListener('visibilitychange', onFocusCheck);
     function startComposition() {
@@ -253,11 +277,11 @@ export function ChatSuggestionPlugin({
     const unregisterRoot = editor.registerRootListener((root, previous) => {
       clear();
       previous?.removeEventListener('focus', refresh);
-      previous?.removeEventListener('blur', clear);
+      previous?.removeEventListener('blur', blur);
       previous?.removeEventListener('compositionstart', startComposition);
       previous?.removeEventListener('compositionend', endComposition);
       root?.addEventListener('focus', refresh);
-      root?.addEventListener('blur', clear);
+      root?.addEventListener('blur', blur);
       root?.addEventListener('compositionstart', startComposition);
       root?.addEventListener('compositionend', endComposition);
       if (root) refresh();
@@ -301,7 +325,7 @@ export function ChatSuggestionPlugin({
       event.preventDefault();
       remainder = shown.suffix.slice(insertion.length);
       clear();
-      if (!draft.text) dismissed.current = turn;
+
       (draft.selection ?? $getRoot().selectEnd()).insertText(insertion);
       return true;
     }
@@ -320,8 +344,7 @@ export function ChatSuggestionPlugin({
       (e) => {
         if (!shown && !request && !timer) return false;
         const visible = !!shown;
-        if (read()?.text === '')
-          dismissed.current = conversation(recent.current).turn;
+        if (read()?.text === '') return false;
         clear();
         if (visible) {
           e.preventDefault();
@@ -333,8 +356,8 @@ export function ChatSuggestionPlugin({
     );
     return () => {
       clear();
-      trigger.current = null;
-      window.removeEventListener('blur', clear);
+
+      window.removeEventListener('blur', blur);
       window.removeEventListener('focus', onFocusCheck);
       document.removeEventListener('visibilitychange', onFocusCheck);
       unregisterUpdate();
@@ -345,6 +368,7 @@ export function ChatSuggestionPlugin({
     };
   }, [
     editor,
+    key,
     isOpen,
     role,
     next,

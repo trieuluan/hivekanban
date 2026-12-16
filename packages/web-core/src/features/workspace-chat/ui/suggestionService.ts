@@ -1,3 +1,4 @@
+import type { AttentionCard } from '@/shared/hooks/usePlanRuns';
 import type { Config } from 'shared/types';
 import type { PatchTypeWithKey } from '@/shared/hooks/useConversationHistory/types';
 import {
@@ -46,16 +47,65 @@ export function extractAssistantExcerpt(markdown: string): string {
   return '';
 }
 
+export type NextCard = Pick<AttentionCard, 'simple_id' | 'title'> & {
+  group: NonNullable<AttentionCard['group']>;
+};
+
+export function priorityCard(
+  groups: Record<'decision' | 'review' | 'suggestion', AttentionCard[]>,
+  issueId?: string
+): NextCard | undefined {
+  for (const group of ['decision', 'review', 'suggestion'] as const) {
+    const card = groups[group].find((c) => !issueId || c.id === issueId);
+    if (card) return { group, simple_id: card.simple_id, title: card.title };
+  }
+}
+
+// Prefer an unresolved point over a status headline. Ignore historical attention
+// summaries, which can outlive the authoritative card state.
+function actionLine(markdown: string) {
+  const lines = markdown
+    .slice(0, 8000)
+    .replace(/```[\s\S]*?```/g, '')
+    .replace(/```[\s\S]*$/, '')
+    .split('\n');
+  let action = '';
+  for (const raw of lines) {
+    const line = extractAssistantExcerpt(raw);
+    if (/^(needs you|cần bạn)\s*:/i.test(line)) break;
+    if (!line || !eligible(line) || /^(active|this tick)\s*:/i.test(line))
+      continue;
+    if (
+      /^(?:done|completed|đã hoàn (?:tất|thành)|xong)|(?:no (?:remaining|further)|nothing left|không còn|không cần thêm|all tests passed|tests passed|đã (?:sửa|khắc phục) (?:xong )?lỗi)/i.test(
+        line
+      ) &&
+      !/\?|\bbut\b|nhưng|vẫn còn/i.test(line)
+    )
+      continue;
+    if (/^(?:0 failed|0 tests? failed|no failures|không còn lỗi)/i.test(line))
+      continue;
+    if (/\?$/.test(line)) return line;
+    if (
+      /\b(?:failed|failing|blocked|unresolved|pending|remaining|next steps?|untested|proposal|proposed|open findings?)\b|thất bại|vẫn lỗi|đang lỗi|gặp lỗi|chưa (?:xong|kiểm|test|hoàn|xử lý)|còn (?:lại|lỗi|thiếu)|bước tiếp theo|đề xuất|đang chặn|bị chặn/i.test(
+        line
+      )
+    )
+      action = line;
+  }
+  return action;
+}
+
 function category(text: string) {
-  if (/fail|lỗi|error|thất bại/i.test(text)) return 'failure';
-  if (/test|kiểm thử|passed/i.test(text)) return 'tests';
+  if (/fail|blocked|lỗi|error|thất bại|bị chặn/i.test(text)) return 'failure';
+  if (/test|kiểm thử|passed|chưa kiểm tra/i.test(text)) return 'tests';
   if (/review|rà soát|đánh giá/i.test(text)) return 'review';
-  if (/plan|kế hoạch|đề xuất/i.test(text)) return 'plan';
+  if (/plan|proposal|proposed|kế hoạch|đề xuất/i.test(text)) return 'plan';
   return '';
 }
 
-export function conversation(entries: PatchTypeWithKey[]) {
+export function conversation(entries: PatchTypeWithKey[], card?: NextCard) {
   let reply = '',
+    action = '',
     turn = '',
     previous = '',
     latest = true,
@@ -75,6 +125,7 @@ export function conversation(entries: PatchTypeWithKey[]) {
       const line = extractAssistantExcerpt(content);
       if (latest) {
         reply = line;
+        action = actionLine(content);
         turn = item.executionProcessId + ':' + item.patchKey;
         latest = false;
       } else if (
@@ -100,16 +151,59 @@ export function conversation(entries: PatchTypeWithKey[]) {
     } else if (['tool_use', 'error_message'].includes(entry_type.type))
       latest = false;
   }
-  return { reply: automatic ? '' : reply, turn, history, learned };
+  return {
+    reply: automatic ? '' : reply,
+    turn,
+    history,
+    learned,
+    action: automatic ? '' : action,
+    card: turn ? card : undefined,
+  };
+}
+
+export function nextContext(
+  info: ReturnType<typeof conversation>,
+  sentTurn: string
+) {
+  if (!info.turn || info.turn === sentTurn) return '';
+  if (info.card) {
+    const { simple_id, group, title } = info.card;
+    return [simple_id, group, safe(title) ? title.slice(0, 100) : '']
+      .join(' ')
+      .trim();
+  }
+  return info.action;
 }
 
 export function localPrompt(
   info: ReturnType<typeof conversation>,
   vi: boolean
 ) {
-  if (!info.reply) return '';
-  if (info.learned) return info.learned;
-  switch (category(info.reply)) {
+  if (info.card) {
+    const id = info.card.simple_id;
+    switch (info.card.group) {
+      case 'decision':
+        return vi
+          ? `Với ${id}, mình cần quyết định gì và có những lựa chọn nào?`
+          : `What decision is needed for ${id} and what are the options?`;
+      case 'review':
+        return vi
+          ? `Đối chiếu kết quả ${id} với yêu cầu và nêu phần còn thiếu nhé`
+          : `Compare ${id} with its requirements and flag any gaps.`;
+      case 'suggestion':
+        return vi
+          ? `Đề xuất cho ${id} giải quyết vấn đề gì?`
+          : `What problem would the suggestion for ${id} solve?`;
+    }
+  }
+  if (!info.action) return '';
+  if (
+    info.learned &&
+    category(info.action) &&
+    category(info.action) === category(info.reply)
+  )
+    return info.learned;
+  switch (category(info.action)) {
     case 'tests':
       return vi
         ? 'Còn trường hợp nào chưa được kiểm thử?'
@@ -127,7 +221,11 @@ export function localPrompt(
         ? 'Ưu tiên xử lý vấn đề nào trước?'
         : 'Which finding should we address first?';
     default:
-      return vi ? 'Bước tiếp theo nên làm gì?' : 'What do you recommend next?';
+      return info.action.endsWith('?')
+        ? vi
+          ? 'Bạn đề xuất lựa chọn nào và vì sao?'
+          : 'Which option do you recommend and why?'
+        : '';
   }
 }
 
@@ -145,6 +243,7 @@ export class SuggestionService {
     signal: AbortSignal
   ) {
     const next = !prefix;
+    if (next && !nextContext(info, '')) return '';
     const {
       suggestion_provider: provider,
       suggestion_model: model,
@@ -160,17 +259,17 @@ export class SuggestionService {
     if (
       signal.aborted ||
       provider === 'local' ||
-      (!aiFirst && fallback && (!next || info.learned))
+      (!aiFirst && fallback && (!next || info.card || info.learned))
     )
       return fallback;
     const context = JSON.stringify({
       role,
       workspace: eligible(workspace) ? workspace.slice(0, 80) : undefined,
       previous: info.history.find(safe)?.slice(0, 220),
-      reply: info.reply,
+      reply: next ? nextContext(info, '') : info.reply,
       language: vi ? 'vi' : 'en',
     });
-    const id = JSON.stringify([info.turn, vi, next ? '' : context, prefix]);
+    const id = JSON.stringify([info.turn, vi, context, prefix]);
     if (this.cache.has(id)) return this.cache.get(id)!;
     const cli = ['claude', 'codex', 'gemini'].includes(provider);
     if (

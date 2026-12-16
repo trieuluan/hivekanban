@@ -1,3 +1,4 @@
+import { createContext } from 'react';
 import { useInvalidationSocket } from './useInvalidationSocket';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { makeLocalApiRequest } from '@/shared/lib/localApiTransport';
@@ -50,6 +51,10 @@ export function attentionGroups(
   }
   return groups;
 }
+
+export const CaptainAttentionContext = createContext<ReturnType<
+  typeof attentionGroups
+> | null>(null);
 
 // Mount once in the Captain panel. The normal query interval also covers
 // disconnected sockets, external writers and time-based transitions.

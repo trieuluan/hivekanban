@@ -1,4 +1,8 @@
-import { attentionGroups, useLivePlanRuns } from '@/shared/hooks/usePlanRuns';
+import {
+  CaptainAttentionContext,
+  attentionGroups,
+  useLivePlanRuns,
+} from '@/shared/hooks/usePlanRuns';
 import { useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -874,12 +878,14 @@ export function ProjectCaptainColumn({
 
       <div className="flex min-h-0 flex-1 flex-col">
         {status?.workspace_id ? (
-          <WorkspaceSessionPanel
-            workspaceId={status.workspace_id}
-            fallbackRepoIds={projectRepoIds}
-            onClose={() => onModeChange('dock')}
-            hideHeader
-          />
+          <CaptainAttentionContext.Provider value={groups}>
+            <WorkspaceSessionPanel
+              workspaceId={status.workspace_id}
+              fallbackRepoIds={projectRepoIds}
+              onClose={() => onModeChange('dock')}
+              hideHeader
+            />
+          </CaptainAttentionContext.Provider>
         ) : (
           <div className="flex flex-1 flex-col items-start justify-center gap-3 px-double text-sm text-low">
             <p className="text-base font-medium text-high">

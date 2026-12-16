@@ -3,6 +3,8 @@ import type { PatchTypeWithKey } from '@/shared/hooks/useConversationHistory/typ
 import {
   conversation,
   localPrompt,
+  nextContext,
+  priorityCard,
   SuggestionService,
   type Preferences,
 } from './suggestionService';
@@ -25,7 +27,7 @@ function history(...texts: string[]) {
     )
   );
 }
-const info = history('check it', 'Tests passed');
+const info = history('check it', 'Integration tests are pending');
 const prefs: Preferences = {
   suggestion_provider: 'router',
   suggestion_model: 'fast',
@@ -37,11 +39,11 @@ afterEach(() => vi.unstubAllGlobals());
 it('learns a prior follow-up for similar replies within this session', () => {
   const a = history(
     'test it',
-    'Tests passed',
+    'Integration tests are pending',
     'show coverage',
     'here it is',
     'test again',
-    'Tests passed'
+    'Integration tests are pending'
   );
   expect(localPrompt(a, false)).toBe('show coverage');
   expect(localPrompt(info, false)).not.toBe('show coverage');
@@ -49,11 +51,11 @@ it('learns a prior follow-up for similar replies within this session', () => {
     localPrompt(
       history(
         'test it',
-        'Tests passed',
+        'Integration tests are pending',
         'deploy now',
         'ready',
         'test it',
-        'Tests passed'
+        'Integration tests are pending'
       ),
       false
     )
@@ -162,7 +164,7 @@ it('extracts excerpts from markdown assistant replies containing backticks, path
   expect(md.reply).toBe(
     'Fixed bug in crates/server/src/routes/chat.rs for issue #123 and all tests passed'
   );
-  expect(localPrompt(md, true)).toMatch(/kiểm thử/);
+  expect(localPrompt(md, true)).toBe('');
 });
 
 it('allows Vietnamese technical phrases like trình duyệt while blocking approval phrases', async () => {
@@ -189,11 +191,11 @@ it('allows Vietnamese technical phrases like trình duyệt while blocking appro
 
   const blocked = history(
     'test it',
-    'Tests passed',
+    'Integration tests are pending',
     'Duyệt PR này luôn',
     'done',
     'test again',
-    'Tests passed'
+    'Integration tests are pending'
   );
   expect(localPrompt(blocked, true)).not.toContain('Duyệt');
 });
@@ -222,4 +224,63 @@ it('does not permanently cache empty transient responses once backoff expires', 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('does not suggest filler after completion or revive a stale Needs you summary', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  for (const reply of [
+    'Tests passed',
+    '0 failed',
+    'Đã hoàn thành. Không còn việc gì.',
+    'Done\n**Needs you:**\n- Review pending',
+    'Thanks!',
+    'Bước tiếp theo: password: abc',
+  ]) {
+    const end = history('check', reply);
+    expect(localPrompt(end, true)).toBe('');
+    expect(
+      await new SuggestionService(prefs).suggest(
+        '',
+        end,
+        'crew',
+        'demo',
+        true,
+        new AbortController().signal
+      )
+    ).toBe('');
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
+it('uses live attention even after a tick and scopes crew to its linked issue', () => {
+  const base = {
+    id: 'a',
+    simple_id: 'ABC-1',
+    title: 'Review UI',
+    group: null,
+    workspaces: [],
+  };
+  const groups = {
+    decision: [base],
+    review: [{ ...base, id: 'b', simple_id: 'ABC-2' }],
+    suggestion: [],
+  };
+  const tick = history('<!-- hivekanban:auto-tick -->', 'This tick: done');
+  const captain = { ...tick, card: priorityCard(groups) };
+  expect(localPrompt(captain, true)).toContain('ABC-1');
+  expect(
+    localPrompt({ ...tick, card: priorityCard(groups, 'b') }, false)
+  ).toContain('ABC-2');
+  expect(priorityCard(groups, 'other')).toBeUndefined();
+  expect(nextContext(captain, captain.turn)).toBe('');
+  expect(nextContext(tick, '')).toBe('');
+});
+it('reads an unresolved point after a status line and skips code blocks', () => {
+  const last = history(
+    'check',
+    'Tests passed\n```\nPassword?\n```\nVẫn lỗi khi đăng nhập'
+  );
+  expect(nextContext(last, '')).toBe('Vẫn lỗi khi đăng nhập');
+  expect(nextContext(last, last.turn)).toBe('');
+  expect(localPrompt(last, true)).toMatch(/nguyên nhân/);
 });
