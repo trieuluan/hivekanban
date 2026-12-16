@@ -63,7 +63,7 @@ struct StartWorkspaceRequest {
     )]
     mcp_servers: Option<Vec<String>>,
     #[schemars(
-        description = "Optional list of on-demand skill names to inject into this workspace's crew sessions. Skills bundled with an enabled on-demand MCP are included automatically."
+        description = "Optional list of on-demand skill names to inject into this workspace's crew sessions. Select dynamically from Available On-Demand Skills for Crew whenever the card's work surface matches across any phase (including implementation, review, or qa, not only design). Skills bundled with an enabled on-demand MCP are included automatically."
     )]
     skills: Option<Vec<String>>,
     #[schemars(

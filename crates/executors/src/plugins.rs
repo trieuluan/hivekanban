@@ -508,10 +508,35 @@ pub fn extract_skill_description(markdown: &str) -> Option<String> {
                     if !joined.is_empty() {
                         return Some(joined);
                     }
-                } else {
-                    let unquoted = value.trim_matches('"').trim_matches('\'').trim();
+                } else if (value.starts_with('"') && value.ends_with('"') && value.len() >= 2)
+                    || (value.starts_with('\'') && value.ends_with('\'') && value.len() >= 2)
+                {
+                    let unquoted = value[1..value.len() - 1].trim();
                     if !unquoted.is_empty() {
                         return Some(unquoted.to_owned());
+                    }
+                } else {
+                    let mut collected = Vec::new();
+                    if !value.is_empty() {
+                        collected.push(value);
+                    }
+                    while let Some(next_line) = lines.peek() {
+                        if next_line.starts_with(' ') || next_line.starts_with('\t') {
+                            collected.push(next_line.trim());
+                            lines.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    let joined = collected
+                        .join(" ")
+                        .trim()
+                        .trim_matches('"')
+                        .trim_matches('\'')
+                        .trim()
+                        .to_owned();
+                    if !joined.is_empty() {
+                        return Some(joined);
                     }
                 }
             }
@@ -2842,6 +2867,8 @@ pub struct OnDemandSkillInfo {
     pub summary: String,
 }
 
+const ON_DEMAND_SKILL_SUMMARY_MAX_CHARS: usize = 360;
+
 pub fn list_on_demand_skills(
     asset_dir: &Path,
     plugins: &[InstalledPlugin],
@@ -2867,7 +2894,18 @@ pub fn list_on_demand_skills(
             }
             let summary: String = descriptions
                 .get(&skill.name)
-                .map(|s| s.trim().chars().take(120).collect())
+                .map(|s| {
+                    let normalized = s.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if normalized.chars().count() <= ON_DEMAND_SKILL_SUMMARY_MAX_CHARS {
+                        normalized
+                    } else {
+                        let truncated: String = normalized
+                            .chars()
+                            .take(ON_DEMAND_SKILL_SUMMARY_MAX_CHARS - 1)
+                            .collect();
+                        format!("{}…", truncated.trim_end())
+                    }
+                })
                 .unwrap_or_default();
             out.push(OnDemandSkillInfo {
                 name: skill.name.clone(),
@@ -2942,8 +2980,65 @@ pub fn extract_prompt_mentions(prompt: &str) -> PromptMentions {
     mentions
 }
 
-/// Resolves `@[plugin:<name>]` and `@[skill:<name>]` mentions in `text` into
-/// `(mcp_server_names, skill_names)` allowed for the given `role` and optional `board`.
+/// Extracts skill names declared on standalone `Skills:` / `Skill:` card directive lines
+/// outside fenced code blocks. Unescapes Lexical `\_` escapes cleanly.
+pub fn extract_skill_directives(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || trimmed.is_empty() {
+            continue;
+        }
+        let stripped = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .unwrap_or(trimmed)
+            .trim_start_matches('*')
+            .trim();
+        let Some((key, value)) = stripped.split_once(':') else {
+            continue;
+        };
+        let clean_key = key.trim().trim_matches('*').trim();
+        if !clean_key.eq_ignore_ascii_case("skills") && !clean_key.eq_ignore_ascii_case("skill") {
+            continue;
+        }
+        let unescaped = value
+            .trim_start_matches(|c| matches!(c, '*' | ' ' | '\t'))
+            .replace("\\_", "_");
+        for part in unescaped.split([',', ';']) {
+            let candidate = part
+                .trim()
+                .trim_matches(|c| matches!(c, '`' | '"' | '\''))
+                .trim();
+            if candidate.is_empty() || candidate.starts_with("@[") {
+                continue;
+            }
+            let token = candidate
+                .split(|c: char| c.is_whitespace() || c == '(')
+                .next()
+                .unwrap_or("")
+                .trim_matches(|c| matches!(c, '`' | '"' | '\''));
+            if !token.is_empty()
+                && token.len() <= 80
+                && token
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+            {
+                push_unique_mention(&mut out, token);
+            }
+        }
+    }
+    out
+}
+
+/// Resolves `@[plugin:<name>]`, `@[skill:<name>]`, and (for `"crew"`) standalone `Skills:`
+/// card directive lines in `text` into `(mcp_server_names, skill_names)` allowed for `role`
+/// and optional `board`.
 pub fn resolve_mentioned_role_on_demand(
     plugins: &[InstalledPlugin],
     text: &str,
@@ -2991,6 +3086,23 @@ pub fn resolve_mentioned_role_on_demand(
         });
         if has_matching_skill {
             push_unique_mention(&mut skills, skill_name);
+        }
+    }
+
+    if role == "crew" {
+        for directive_skill in extract_skill_directives(text) {
+            for plugin in plugins.iter().filter(|p| p.enabled) {
+                for s in &plugin.skills {
+                    if s.enabled
+                        && s.name.eq_ignore_ascii_case(&directive_skill)
+                        && s.roles.iter().any(|item| item == role)
+                        && (s.boards.is_empty()
+                            || board.is_some_and(|b| s.boards.iter().any(|item| item == b)))
+                    {
+                        push_unique_mention(&mut skills, &s.name);
+                    }
+                }
+            }
         }
     }
 
@@ -4333,5 +4445,114 @@ mod tests {
             interactive,
             "Kiểm tra\n\n## Checklist\n- [ ] Check A\n- [ ] Check B\n\ntrong @[file:src/main.rs] cùng @missing_tag"
         );
+    }
+
+    #[test]
+    fn extract_skill_description_supports_multiline_plain_and_on_demand_window() {
+        let md = "---\nname: sample-ui\ndescription: Build responsive web views and interactive\n  component flows. Use when implementing approved UI specs\n  across desktop and mobile viewports.\n---\n# Body\n";
+        let desc = extract_skill_description(md).expect("multiline plain scalar");
+        assert!(desc.contains("Use when implementing approved UI specs"));
+
+        let temp = tempfile::tempdir().unwrap();
+        let plugin_dir = plugin_asset_dir(temp.path(), "custom-ui");
+        fs::create_dir_all(plugin_dir.join("skills/sample-ui")).unwrap();
+        let long_desc = format!(
+            "{} Use when implementing UI components and styling across viewports.",
+            "Design system helper. ".repeat(7)
+        );
+        fs::write(
+            plugin_dir.join("skills/sample-ui/SKILL.md"),
+            format!("---\nname: sample-ui\ndescription: \"{long_desc}\"\n---\n"),
+        )
+        .unwrap();
+
+        let plugins = vec![InstalledPlugin {
+            name: "custom-ui".into(),
+            version: "1.0.0".into(),
+            source: "local".into(),
+            commit: None,
+            tag: None,
+            enabled: true,
+            asset_hash: "h".into(),
+            mcp: vec![],
+            skills: vec![PluginSkillEntry {
+                name: "sample-ui".into(),
+                path: "skills/sample-ui/SKILL.md".into(),
+                roles: vec!["crew".into()],
+                boards: vec![],
+                clis: vec![],
+                enabled: true,
+                injection_mode: McpInjectionMode::OnDemand,
+            }],
+            unsupported: vec![],
+            notes: vec![],
+        }];
+        let listed = list_on_demand_skills(temp.path(), &plugins, "crew", None);
+        assert_eq!(listed.len(), 1);
+        assert!(
+            listed[0]
+                .summary
+                .contains("Use when implementing UI components"),
+            "summary was truncated too early: {}",
+            listed[0].summary
+        );
+    }
+
+    #[test]
+    fn resolve_skill_directives_filters_dynamically_against_installed_crew_skills() {
+        let plugins = vec![InstalledPlugin {
+            name: "crew-tools".into(),
+            version: "1.0.0".into(),
+            source: "local".into(),
+            commit: None,
+            tag: None,
+            enabled: true,
+            asset_hash: "abc".into(),
+            mcp: vec![],
+            skills: vec![
+                PluginSkillEntry {
+                    name: "ui-polish".into(),
+                    path: "skills/ui-polish/SKILL.md".into(),
+                    roles: vec!["crew".into()],
+                    boards: vec![],
+                    clis: vec![],
+                    enabled: true,
+                    injection_mode: McpInjectionMode::OnDemand,
+                },
+                PluginSkillEntry {
+                    name: "my_skill".into(),
+                    path: "skills/my_skill/SKILL.md".into(),
+                    roles: vec!["crew".into()],
+                    boards: vec!["proj-1".into()],
+                    clis: vec![],
+                    enabled: true,
+                    injection_mode: McpInjectionMode::OnDemand,
+                },
+                PluginSkillEntry {
+                    name: "disabled-skill".into(),
+                    path: "skills/disabled-skill/SKILL.md".into(),
+                    roles: vec!["crew".into()],
+                    boards: vec![],
+                    clis: vec![],
+                    enabled: false,
+                    injection_mode: McpInjectionMode::OnDemand,
+                },
+            ],
+            unsupported: vec![],
+            notes: vec![],
+        }];
+
+        let text = "Execution agent: CODEX\n- **Skills:** `UI-Polish`, missing-skill, disabled-skill, `my\\_skill` (ui)\n```md\nSkills: ignored_in_fence\n```\n";
+        let (_, crew_skills) =
+            resolve_mentioned_role_on_demand(&plugins, text, "crew", Some("proj-1"));
+        assert_eq!(crew_skills, vec!["ui-polish", "my_skill"]);
+
+        let (_, other_board) =
+            resolve_mentioned_role_on_demand(&plugins, text, "crew", Some("proj-2"));
+        assert_eq!(other_board, vec!["ui-polish"]);
+
+        let (_, captain_skills) =
+            resolve_mentioned_role_on_demand(&plugins, text, "captain", Some("proj-1"));
+        assert!(captain_skills.is_empty());
     }
 }

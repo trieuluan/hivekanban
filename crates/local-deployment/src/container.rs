@@ -5378,7 +5378,7 @@ fn build_captain_on_demand_section() -> String {
     let on_demand_skills =
         executors::plugins::list_on_demand_skills(&asset_dir, &plugins_for_captain, "crew", None);
     if !on_demand_skills.is_empty() {
-        section.push_str("\n\n## Available On-Demand Skills for Crew\nPass `skills: [\"name\"]` to `start_workspace` when a card needs any of these optional standalone skills:\n");
+        section.push_str("\n\n## Available On-Demand Skills for Crew\nOn every `start_workspace` (across `design`, `implementation`, `review`, and `qa`), match the card's actual work surface and target files against the installed skill descriptions below and pass fitting skills in `skills: [\"name\"]` (never restrict skills only to mockup/design cards; omit skills whose description is strictly for standalone mockups or an unrelated domain):\n");
         for item in &on_demand_skills {
             if item.summary.is_empty() {
                 section.push_str(&format!(
@@ -5394,7 +5394,7 @@ fn build_captain_on_demand_section() -> String {
         }
     }
     if !on_demand.is_empty() || !on_demand_skills.is_empty() {
-        section.push_str("\n\n## Preserving Owner `@[plugin:...]` / `@[skill:...]` Mentions for Crew\nWhen the owner tags a plugin or skill in chat (e.g. `@[plugin:playwright]` or `@[skill:impeccable]`), keep those exact `@[plugin:<name>]` / `@[skill:<name>]` tokens verbatim in the Kanban card's `description` and optionally pass matching `mcp_servers` / `skills` to `start_workspace` — HiveKanban auto-attaches them to the Crew workspace from the card description.\n");
+        section.push_str("\n\n## Preserving Owner `@[plugin:...]` / `@[skill:...]` Mentions and `Skills:` Directives for Crew\nWhen the owner tags a plugin or skill in chat (e.g. `@[plugin:<name>]` or `@[skill:<name>]`), keep those exact tokens verbatim in the Kanban card's `description` and optionally pass matching `mcp_servers` / `skills` to `start_workspace`. Standalone `Skills: <name>, ...` card directive lines for Crew are also resolved dynamically against currently installed enabled Crew skills.\n");
     }
     section.push_str(&services::services::captain_policy::Policy::current().instructions());
     section.push_str("\n");
