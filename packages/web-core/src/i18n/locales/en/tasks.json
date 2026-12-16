@@ -729,11 +729,14 @@
     "emptyTitle": "This project has no captain yet",
     "emptyBody": "Start one and just chat with it: it turns your goals into cards, sends them to agents, watches them work and moves finished cards to In Review. You press Merge.",
     "listening": "Captain is working…",
+    "attention": {
+      "decision": "Decision needed",
+      "review": "Awaiting review",
+      "suggestion": "Suggestions"
+    },
     "needsYou": "Needs you",
     "waitingApproval": "The captain is waiting for your approval.",
     "review": "Review",
-    "moreInReview_one": "+{{count}} more needing attention",
-    "moreInReview_other": "+{{count}} more needing attention",
     "sleepingUntil": "Sleeping until {{time}}",
     "tokenBudget": {
       "label": "24h Tokens",

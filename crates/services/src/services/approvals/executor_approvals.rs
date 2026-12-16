@@ -1,22 +1,19 @@
 use std::{collections::HashMap, sync::Arc};
 
 use async_trait::async_trait;
-use db::{self, DBService, models::execution_process::ExecutionProcess};
 use executors::approvals::{ExecutorApprovalError, ExecutorApprovalService};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use utils::approvals::{ApprovalOutcome, ApprovalRequest, ApprovalStatus, QuestionStatus};
 use uuid::Uuid;
 
-use crate::services::{approvals::Approvals, notification::NotificationService};
+use crate::services::approvals::Approvals;
 
 type ApprovalWaiter = futures::future::Shared<futures::future::BoxFuture<'static, ApprovalOutcome>>;
 
 pub struct ExecutorApprovalBridge {
     policy: Option<executors::command_guard::CrewPolicy>,
     approvals: Approvals,
-    db: DBService,
-    notification_service: NotificationService,
     execution_process_id: Uuid,
     /// Waiters stored between create and wait phases, keyed by approval_id.
     waiters: Mutex<HashMap<String, ApprovalWaiter>>,
@@ -26,15 +23,11 @@ impl ExecutorApprovalBridge {
     pub fn new(
         policy: Option<executors::command_guard::CrewPolicy>,
         approvals: Approvals,
-        db: DBService,
-        notification_service: NotificationService,
         execution_process_id: Uuid,
     ) -> Arc<Self> {
         Arc::new(Self {
             policy,
             approvals,
-            db,
-            notification_service,
             execution_process_id,
             waiters: Mutex::new(HashMap::new()),
         })
@@ -44,7 +37,6 @@ impl ExecutorApprovalBridge {
         &self,
         tool_name: &str,
         details: crate::services::approvals::ApprovalDetails,
-        question_count: Option<usize>,
     ) -> Result<String, ExecutorApprovalError> {
         let request = ApprovalRequest::new(tool_name.to_string(), self.execution_process_id);
 
@@ -61,41 +53,6 @@ impl ExecutorApprovalBridge {
             .lock()
             .await
             .insert(approval_id.clone(), waiter);
-
-        let (workspace_name, workspace_id) =
-            ExecutionProcess::load_context(&self.db.pool, self.execution_process_id)
-                .await
-                .map(|ctx| {
-                    let name = ctx
-                        .workspace
-                        .name
-                        .unwrap_or_else(|| ctx.workspace.branch.clone());
-                    (name, Some(ctx.workspace.id))
-                })
-                .unwrap_or_else(|_| ("Unknown workspace".to_string(), None));
-
-        let (title, message) = if let Some(count) = question_count {
-            if count == 1 {
-                (
-                    format!("Question Asked: {}", workspace_name),
-                    "1 question requires an answer".to_string(),
-                )
-            } else {
-                (
-                    format!("Question Asked: {}", workspace_name),
-                    format!("{} questions require answers", count),
-                )
-            }
-        } else {
-            (
-                format!("Approval Needed: {}", workspace_name),
-                format!("Tool '{}' requires approval", tool_name),
-            )
-        };
-
-        self.notification_service
-            .notify(&title, &message, workspace_id)
-            .await;
 
         Ok(approval_id)
     }
@@ -147,7 +104,6 @@ impl ExecutorApprovalService for ExecutorApprovalBridge {
         self.create_internal(
             tool_name,
             crate::services::approvals::ApprovalDetails::tool(None),
-            None,
         )
         .await
     }
@@ -160,7 +116,6 @@ impl ExecutorApprovalService for ExecutorApprovalBridge {
         self.create_internal(
             tool_name,
             crate::services::approvals::ApprovalDetails::plan(None, plan_content),
-            None,
         )
         .await
     }
@@ -168,12 +123,11 @@ impl ExecutorApprovalService for ExecutorApprovalBridge {
     async fn create_question_approval(
         &self,
         tool_name: &str,
-        question_count: usize,
+        _question_count: usize,
     ) -> Result<String, ExecutorApprovalError> {
         self.create_internal(
             tool_name,
             crate::services::approvals::ApprovalDetails::from_is_question(true),
-            Some(question_count),
         )
         .await
     }

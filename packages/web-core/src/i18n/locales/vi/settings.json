@@ -369,15 +369,24 @@
         "description": "Chọn khi nào và cách nhận thông báo.",
         "sound": {
           "label": "Thông báo bằng âm thanh",
-          "helper": "Phát âm thanh khi workspace chạy xong.",
+          "helper": "Phát âm thanh cho các sự kiện đã chọn.",
           "fileLabel": "Âm thanh",
           "filePlaceholder": "Chọn âm thanh",
-          "fileHelper": "Chọn âm thanh phát khi task xong. Bấm nút loa để nghe thử."
+          "fileHelper": "Chọn âm thanh hoặc nhấn nút loa để nghe thử."
         },
         "push": {
           "label": "Thông báo hệ thống",
-          "helper": "Hiện thông báo hệ thống khi workspace chạy xong."
-        }
+          "helper": "Bấm vào thông báo trên ứng dụng desktop để mở đúng thẻ hoặc workspace."
+        },
+        "quiet": "Chế độ im lặng",
+        "quietHelper": "Tạm tắt cả âm thanh và thông báo hệ thống. Các mục cần bạn xử lý vẫn hiện trên board.",
+        "events": "Nhận thông báo khi",
+        "decisions": "Cần quyết định, trả lời hoặc duyệt kế hoạch và thao tác Git",
+        "reviews": "Thẻ chờ nghiệm thu",
+        "failures": "Lượt chạy thất bại cần chú ý",
+        "completions": "Thẻ hoặc workspace độc lập hoàn thành",
+        "accepted": "Captain tự nghiệm thu thẻ chỉ đọc",
+        "suggestions": "Có đề xuất mới"
       },
       "taskTemplates": {
         "title": "Tag",

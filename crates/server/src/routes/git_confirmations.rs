@@ -258,7 +258,7 @@ async fn resolve_issue_for_workspace(
 }
 
 fn awaiting_owner_message() -> String {
-    "Owner confirmation card posted in chat (no timeout). Do NOT retry or poll this tool, and do NOT move the card to Done yet. List it under Needs you and end your turn cleanly; HiveKanban will execute the git action directly and notify your session when the owner confirms or denies.".to_string()
+    "Owner confirmation card posted in chat (no timeout). Do NOT retry or poll this tool, and do NOT move the card to Done yet. Mention this new decision once and end your turn cleanly; HiveKanban will execute the git action directly and notify your session when the owner confirms or denies.".to_string()
 }
 
 async fn repo_auto_confirms_owner_git_push(

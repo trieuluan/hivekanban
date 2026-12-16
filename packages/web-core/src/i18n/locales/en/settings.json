@@ -369,15 +369,24 @@
         "description": "Control when and how you receive notifications.",
         "sound": {
           "label": "Sound Notifications",
-          "helper": "Play a sound when workspaces finish running.",
+          "helper": "Play a sound for selected events.",
           "fileLabel": "Sound",
           "filePlaceholder": "Select sound",
-          "fileHelper": "Choose the sound to play when tasks complete. Click the volume button to preview."
+          "fileHelper": "Choose a sound and use the speaker button to preview it."
         },
         "push": {
           "label": "Push Notifications",
-          "helper": "Show system notifications when workspaces finish running."
-        }
+          "helper": "Click a desktop notification to open the relevant card or workspace."
+        },
+        "quiet": "Quiet mode",
+        "quietHelper": "Mute sound and system notifications without hiding board decisions.",
+        "events": "Notify me about",
+        "decisions": "Decisions, questions, plan reviews and Git confirmations",
+        "reviews": "Cards ready for review",
+        "failures": "Failures needing attention",
+        "completions": "Completed cards and standalone workspaces",
+        "accepted": "Read-only tasks accepted by Captain",
+        "suggestions": "New suggestions"
       },
       "taskTemplates": {
         "title": "Tags",

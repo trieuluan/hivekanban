@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -26,13 +27,20 @@ const sharedEnv = {
   RUST_LOG: process.env.RUST_LOG || "info",
   ELECTRON_DEV: "1",
 };
+const desktopEnv = {
+  ...sharedEnv,
+  HIVEKANBAN_ELECTRON_SECRET:
+    process.env.HIVEKANBAN_ELECTRON_SECRET ||
+    process.env.HIVEDECK_ELECTRON_SECRET ||
+    randomBytes(24).toString("hex"),
+};
 
 const spawnedChildren = [];
 
-function spawnGroup(cmd, args, cwd) {
+function spawnGroup(cmd, args, cwd, env = sharedEnv) {
   const child = spawn(cmd, args, {
     cwd,
-    env: sharedEnv,
+    env,
     stdio: "inherit",
     detached: process.platform !== "win32",
   });
@@ -225,7 +233,7 @@ async function main() {
     console.log(
       `[electron:dev] Starting Rust backend on :${backendPort} (${backendScript})...`,
     );
-    spawnGroup(pnpmCmd, ["run", backendScript], repoRoot);
+    spawnGroup(pnpmCmd, ["run", backendScript], repoRoot, desktopEnv);
   } else {
     console.log(
       `[electron:dev] Reusing running Rust backend on :${backendPort}`,
@@ -253,7 +261,7 @@ async function main() {
   console.log("[electron:dev] Launching HiveKanban Electron...");
   const electronProc = spawn(resolvedElectronBin, ["."], {
     cwd: __dirname,
-    env: sharedEnv,
+    env: desktopEnv,
     stdio: "inherit",
   });
   spawnedChildren.push(electronProc);

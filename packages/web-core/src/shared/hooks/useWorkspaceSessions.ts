@@ -5,6 +5,16 @@ import { useHostId } from '@/shared/providers/HostIdProvider';
 import { workspaceSessionKeys } from '@/shared/hooks/workspaceSessionKeys';
 import type { Session } from 'shared/types';
 
+// A notification can arrive before routing mounts the target workspace.
+let requested:
+  | { workspace: string; session: string; expires: number }
+  | undefined;
+const listeners = new Set<() => void>();
+export function requestNotificationSession(workspace: string, session: string) {
+  requested = { workspace, session, expires: Date.now() + 15000 };
+  listeners.forEach((fn) => fn());
+}
+
 interface UseWorkspaceSessionsOptions {
   enabled?: boolean;
 }
@@ -58,16 +68,41 @@ export function useWorkspaceSessions(
 
     if (sessions.length > 0) {
       // Sessions are ordered by most recently used, so first is the most recently used
-      // Always select first session when sessions are available for this workspace
-      // Only preserve new session mode within the same workspace
+      // Preserve explicit choices across refreshes within this workspace.
       setSelection((prev) => {
-        if (prev?.mode === 'new' && !workspaceChanged) return prev;
+        if (
+          !workspaceChanged &&
+          (prev?.mode === 'new' ||
+            (prev?.mode === 'existing' &&
+              sessions.some((s) => s.id === prev.sessionId)))
+        )
+          return prev;
         return { mode: 'existing', sessionId: sessions[0].id };
       });
     } else {
       setSelection(undefined);
     }
   }, [workspaceId, sessions]);
+
+  useEffect(() => {
+    const selectRequested = () => {
+      if (
+        !requested ||
+        requested.workspace !== workspaceId ||
+        requested.expires < Date.now()
+      )
+        return;
+      const { session } = requested;
+      if (!sessions.some((s) => s.id === session)) return;
+      requested = undefined;
+      setSelection({ mode: 'existing', sessionId: session });
+    };
+    selectRequested();
+    listeners.add(selectRequested);
+    return () => {
+      listeners.delete(selectRequested);
+    };
+  }, [sessions, workspaceId]);
 
   const isNewSessionMode = selection?.mode === 'new' || sessions.length === 0;
   const selectedSessionId =

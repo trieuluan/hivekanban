@@ -7,6 +7,7 @@ use super::{McpServer, ToolCallResult, ToolError};
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum Outcome {
+    AcceptReadOnly,
     Resolved,
     AwaitingOwner,
     Blocked,
@@ -26,7 +27,7 @@ struct ResolveReview {
 #[tool_router(router = review_tools_router, vis = "pub(super)")]
 impl McpServer {
     #[tool(
-        description = "Acknowledge one current Captain review receipt. No card changes or grants. Use delegated only after starting linked Crew, waiting only after scheduling a linked Crew wakeup. Use awaiting_owner for a decision, blocked for a concrete blocker, resolved for handled evidence."
+        description = "Acknowledge one current Captain review receipt. Only accept_read_only closes a predeclared read-only report after independently verifying every criterion and absence of edits or owner gates. No grants. Use delegated only after starting linked Crew, waiting only after scheduling a linked Crew wakeup. Use awaiting_owner for a decision, blocked for a concrete blocker, resolved for handled evidence."
     )]
     async fn resolve_review(&self, Parameters(req): Parameters<ResolveReview>) -> ToolCallResult {
         let Some(workspace) = self

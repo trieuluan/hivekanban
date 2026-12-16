@@ -936,6 +936,43 @@ export function GeneralSettingsSection() {
             })
           }
         />
+        <SettingsCheckbox
+          id="notifications-quiet"
+          label={t('settings.general.notifications.quiet')}
+          description={t('settings.general.notifications.quietHelper')}
+          checked={draft?.notifications.quiet ?? false}
+          onChange={(quiet) =>
+            updateDraft({ notifications: { ...draft!.notifications, quiet } })
+          }
+        />
+        <div className="space-y-base border-t border-border pt-base">
+          <p className="font-medium text-normal">
+            {t('settings.general.notifications.events')}
+          </p>
+          {(
+            [
+              'decisions',
+              'reviews',
+              'failures',
+              'completions',
+              'accepted',
+              'suggestions',
+            ] as const
+          ).map((key) => (
+            <SettingsCheckbox
+              key={key}
+              id={`notifications-${key}`}
+              label={t(`settings.general.notifications.${key}`)}
+              disabled={draft?.notifications.quiet}
+              checked={draft?.notifications[key] ?? false}
+              onChange={(checked) =>
+                updateDraft({
+                  notifications: { ...draft!.notifications, [key]: checked },
+                })
+              }
+            />
+          ))}
+        </div>
       </SettingsCard>
 
       {/* Task Templates */}

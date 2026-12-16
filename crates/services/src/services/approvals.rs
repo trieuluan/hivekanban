@@ -423,6 +423,28 @@ impl Approvals {
         self.pending.len()
     }
 
+    /// Notification routing needs no tool arguments, plan content or answers.
+    pub fn pending_targets(&self) -> Vec<(String, Uuid, bool)> {
+        let mut targets: Vec<_> = self
+            .pending
+            .iter()
+            .map(|entry| {
+                let p = entry.value();
+                (
+                    p.created_at,
+                    entry.key().clone(),
+                    p.execution_process_id,
+                    p.is_question,
+                )
+            })
+            .collect();
+        targets.sort_unstable_by(|a, b| b.cmp(a));
+        targets
+            .into_iter()
+            .map(|(_, id, execution, question)| (id, execution, question))
+            .collect()
+    }
+
     fn pending_infos(&self) -> Vec<ApprovalInfo> {
         self.pending
             .iter()
@@ -539,6 +561,7 @@ mod tests {
 
         let infos = approvals.pending_infos_for_execution(exec);
         assert_eq!(infos.len(), 1);
+        assert_eq!(approvals.pending_targets(), vec![(id.clone(), exec, true)]);
         assert_eq!(infos[0].kind, ApprovalKind::Question);
         assert!(infos[0].is_question);
         assert_eq!(infos[0].tool_use_id.as_deref(), Some("toolu_1"));

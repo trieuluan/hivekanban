@@ -62,7 +62,7 @@ use uuid::Uuid;
 use crate::services::config::Config;
 use worktree_manager::WorktreeError;
 
-use crate::services::{execution_process, notification::NotificationService, speckit};
+use crate::services::{execution_process, speckit};
 pub type ContainerRef = String;
 
 /// Result of attempting to steer a currently running execution process in-place.
@@ -208,8 +208,6 @@ pub trait ContainerService {
     fn db(&self) -> &DBService;
 
     fn git(&self) -> &GitService;
-
-    fn notification_service(&self) -> &NotificationService;
 
     fn config(&self) -> &Arc<RwLock<Config>>;
 
@@ -365,27 +363,7 @@ pub trait ContainerService {
             .name
             .as_deref()
             .unwrap_or(&ctx.workspace.branch);
-        let title = format!("Workspace Complete: {}", workspace_name);
-        let message = match ctx.execution_process.status {
-            ExecutionProcessStatus::Completed => format!(
-                "✅ '{}' completed successfully\nBranch: {:?}\nExecutor: {:?}",
-                workspace_name, ctx.workspace.branch, ctx.session.executor
-            ),
-            ExecutionProcessStatus::Failed => format!(
-                "❌ '{}' execution failed\nBranch: {:?}\nExecutor: {:?}",
-                workspace_name, ctx.workspace.branch, ctx.session.executor
-            ),
-            _ => {
-                tracing::warn!(
-                    "Tried to notify workspace completion for {} but process is still running!",
-                    ctx.workspace.id
-                );
-                return;
-            }
-        };
-        self.notification_service()
-            .notify(&title, &message, Some(ctx.workspace.id))
-            .await;
+        crate::services::notification::finalized(ctx.execution_process.id);
 
         // Recurrent-routine failure escalation (steady-state failures that
         // reach the monitor). Startup failures — which never make it to a

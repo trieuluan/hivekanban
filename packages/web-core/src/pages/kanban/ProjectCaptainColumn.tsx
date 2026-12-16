@@ -1,7 +1,4 @@
-import {
-  requiresReviewAttention,
-  usePlanRuns,
-} from '@/shared/hooks/usePlanRuns';
+import { attentionGroups, useLivePlanRuns } from '@/shared/hooks/usePlanRuns';
 import { useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -38,7 +35,7 @@ import { ProjectReposDialog } from '@/shared/dialogs/ProjectReposDialog';
 import { ProjectTokenUsageDialog } from '@/shared/dialogs/ProjectTokenUsageDialog';
 import { ReleaseTagDialog } from '@/shared/dialogs/ReleaseTagDialog';
 import { WorkspaceSessionPanel } from './ProjectRightSidebarContainer';
-import { useProjectContext } from '@/shared/hooks/useProjectContext';
+
 import { useProjectTokenUsage } from '@/shared/hooks/useProjectTokenUsage';
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
@@ -120,65 +117,75 @@ const AGENT_LABEL: Partial<Record<BaseCodingAgent, string>> = {
   [BaseCodingAgent.CODEX]: 'Codex',
 };
 
-/**
- * What waits on the owner, pinned above the captain chat: cards in review
- * (one click opens them) and a captain blocked on an approval.
- */
 function NeedsYouStrip({
-  inReview,
+  groups,
   projectId,
-  captainWorkspaceId,
+  captainBlocked,
 }: {
+  groups: ReturnType<typeof attentionGroups>;
   projectId: string;
-  inReview: ReturnType<typeof useProjectContext>['issues'];
-  captainWorkspaceId: string | null | undefined;
+  captainBlocked: boolean;
 }) {
   const { t } = useTranslation('tasks');
   const appNavigation = useAppNavigation();
-  const { activeWorkspaces } = useWorkspaceContext();
-  const captainBlocked = activeWorkspaces.some(
-    (ws) => ws.id === captainWorkspaceId && ws.hasPendingApproval
-  );
-
-  if (inReview.length === 0 && !captainBlocked) return null;
+  const urgent = captainBlocked || groups.decision.length > 0;
+  if (!urgent && !groups.review.length && !groups.suggestion.length)
+    return null;
   return (
     <BorderBeam
-      active={captainBlocked || inReview.length > 0}
+      active={urgent}
       tone="warning"
-      className="mx-2 my-1.5"
+      className="mx-2 my-1.5 min-h-0"
       innerClassName="bg-secondary"
     >
       <section
         aria-label={t('captain.needsYou')}
-        className="flex flex-col gap-1 bg-warning/5 px-base py-half animate-in fade-in-0 slide-in-from-top-1 duration-200 motion-reduce:animate-none"
+        aria-live="polite"
+        className="max-h-44 overflow-y-auto px-base py-half"
       >
-        <p className="text-xs font-medium text-warning">
-          {t('captain.needsYou')}
-        </p>
-        {captainBlocked && (
-          <p className="text-xs text-normal">{t('captain.waitingApproval')}</p>
-        )}
-        {inReview.slice(0, 3).map((issue) => (
-          <button
-            key={issue.id}
-            type="button"
-            onClick={() => appNavigation.goToProjectIssue(projectId, issue.id)}
-            className="group flex min-w-0 items-center gap-1.5 rounded-sm px-1 py-0.5 -mx-1 text-left text-xs text-normal hover:bg-secondary"
-          >
-            <span className="shrink-0 font-ibm-plex-mono text-low">
-              {issue.simple_id}
-            </span>
-            <span className="truncate">{issue.title}</span>
-            <span className="ml-auto shrink-0 text-low group-hover:text-normal">
-              {t('captain.review')} →
-            </span>
-          </button>
-        ))}
-        {inReview.length > 3 && (
-          <p className="text-xs text-low">
-            {t('captain.moreInReview', { count: inReview.length - 3 })}
-          </p>
-        )}
+        {(['decision', 'review', 'suggestion'] as const).map((group) => {
+          const blocked = group === 'decision' && captainBlocked;
+          if (!blocked && !groups[group].length) return null;
+          return (
+            <div key={group} className="flex flex-col gap-1 py-1">
+              <p
+                className={cn(
+                  'text-xs font-medium',
+                  group === 'decision'
+                    ? 'text-error'
+                    : group === 'review'
+                      ? 'text-warning'
+                      : 'text-low'
+                )}
+              >
+                {t(`captain.attention.${group}`)}
+              </p>
+              {blocked && (
+                <p className="text-xs text-normal">
+                  {t('captain.waitingApproval')}
+                </p>
+              )}
+              {groups[group].map((issue) => (
+                <button
+                  key={issue.id}
+                  type="button"
+                  onClick={() =>
+                    appNavigation.goToProjectIssue(projectId, issue.id)
+                  }
+                  className="group flex min-w-0 items-center gap-1.5 rounded-sm px-1 py-0.5 -mx-1 text-left text-xs text-normal hover:bg-secondary"
+                >
+                  <span className="shrink-0 font-ibm-plex-mono text-low">
+                    {issue.simple_id}
+                  </span>
+                  <span className="truncate">{issue.title}</span>
+                  <span className="ml-auto shrink-0 text-low group-hover:text-normal">
+                    {t('captain.review')} →
+                  </span>
+                </button>
+              ))}
+            </div>
+          );
+        })}
       </section>
     </BorderBeam>
   );
@@ -201,7 +208,7 @@ export function ProjectCaptainColumn({
 }) {
   const { t, i18n } = useTranslation('tasks');
   const locale = i18n?.language || 'vi';
-  const { issues, statuses } = useProjectContext();
+
   const { activeWorkspaces } = useWorkspaceContext();
   const { data: tokenUsage } = useProjectTokenUsage(projectId);
 
@@ -299,30 +306,17 @@ export function ProjectCaptainColumn({
     };
   }, [tokenUsage, locale]);
 
-  const { data: reviews } = usePlanRuns(projectId, issues.length > 0);
-  const attentionIssues = useMemo(() => {
-    const visible = new Set(
-      statuses.filter((s) => !s.hidden && !s.is_terminal).map((s) => s.id)
-    );
-    const inReview = new Set(
-      statuses
-        .filter((s) => /review|duyệt|nghiệm thu/i.test(s.name))
-        .map((s) => s.id)
-    );
-    const urgent = (id: string) =>
-      requiresReviewAttention(reviews?.[id]?.continuation);
-    return issues
-      .filter(
-        (i) =>
-          visible.has(i.status_id) &&
-          (inReview.has(i.status_id) || urgent(i.id))
-      )
-      .sort(
-        (a, b) =>
-          Number(urgent(b.id)) - Number(urgent(a.id)) ||
-          a.sort_order - b.sort_order
-      );
-  }, [issues, statuses, reviews]);
+  const { data: reviews } = useLivePlanRuns(projectId);
+  const groups = useMemo(
+    () =>
+      attentionGroups(
+        reviews,
+        new Set(
+          activeWorkspaces.filter((w) => w.hasPendingApproval).map((w) => w.id)
+        )
+      ),
+    [reviews, activeWorkspaces]
+  );
 
   const captainWorkspace = activeWorkspaces.find(
     (ws) => ws.id === status?.workspace_id
@@ -332,7 +326,8 @@ export function ProjectCaptainColumn({
     captainWorkspace && !captainWorkspace.isRunning
       ? captainWorkspace.pendingWakeupAt
       : undefined;
-  const needsAttentionCount = attentionIssues.length + (captainBlocked ? 1 : 0);
+  const needsAttentionCount =
+    groups.decision.length + groups.review.length + (captainBlocked ? 1 : 0);
 
   const onDockDragStart = (event: PointerEvent<HTMLElement>) => {
     if (
@@ -776,9 +771,9 @@ export function ProjectCaptainColumn({
       )}
 
       <NeedsYouStrip
-        inReview={attentionIssues}
+        groups={groups}
         projectId={projectId}
-        captainWorkspaceId={status?.workspace_id}
+        captainBlocked={captainBlocked}
       />
 
       {repos && !hasRepo && (

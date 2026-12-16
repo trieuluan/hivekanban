@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
   DesktopBridge,
+  NotificationTarget,
   ElectronBrowserUiEvent,
   RegisterWebviewPayload,
   SetTakeOverPayload,
@@ -22,12 +23,15 @@ const bridge: DesktopBridge = {
   platform: process.platform,
   readClipboardText: () => ipcRenderer.invoke('desktop:read-clipboard-text'),
   isWindowFullscreen: () => ipcRenderer.invoke('desktop:is-fullscreen'),
-  showNotification: (payload) =>
-    ipcRenderer.invoke('desktop:show-notification', payload),
+
   onFullscreenChanged: (cb) =>
     subscribe<boolean>('desktop:fullscreen-changed', cb),
-  onNotificationClicked: (cb) =>
-    subscribe<{ deeplinkPath: string }>('desktop:notification-clicked', cb),
+  notificationHandled: (id) => ipcRenderer.send('desktop:notification-handled', id),
+  onNotificationClicked: (cb) => {
+    const off = subscribe<NotificationTarget>('desktop:notification-clicked', cb);
+    ipcRenderer.send('desktop:notification-ready');
+    return off;
+  },
   onUpdateReady: (cb) =>
     subscribe<{ newVersion: string }>('desktop:update-installed', cb),
   restartAndInstallUpdate: () =>

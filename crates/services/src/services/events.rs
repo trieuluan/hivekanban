@@ -23,6 +23,14 @@ pub mod types;
 pub use patches::{execution_process_patch, scratch_patch, workspace_patch};
 pub use types::{EventError, EventPatch, EventPatchInner, HookTables, RecordTypes};
 
+// Coalesced invalidations only. Consumers always re-read their own project.
+static ATTENTION: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
+
+pub fn attention_changes() -> tokio::sync::watch::Receiver<()> {
+    ATTENTION.subscribe()
+}
+
 #[derive(Clone)]
 pub struct EventService {
     msg_store: Arc<MsgStore>,
@@ -118,7 +126,22 @@ impl EventService {
                     }
                 });
 
+                let dirty = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let pending = dirty.clone();
+                let rolled_back = dirty.clone();
+                handle.set_rollback_hook(move || {
+                    rolled_back.store(false, std::sync::atomic::Ordering::Relaxed)
+                });
+                handle.set_commit_hook(move || {
+                    if pending.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                        ATTENTION.send_replace(());
+                    }
+                    true
+                });
                 handle.set_update_hook(move |hook: sqlx::sqlite::UpdateHookResult<'_>| {
+                    if matches!(hook.table,"issues"|"issue_workspaces"|"workspaces"|"project_statuses"|"execution_processes"|"execution_holds"|"captain_reviews"|"pending_git_confirmations"|"session_wakeups") {
+                        dirty.store(true,std::sync::atomic::Ordering::Relaxed);
+                    }
                     let runtime_handle = runtime_handle.clone();
                     let entry_count_for_hook = entry_count_for_hook.clone();
                     let msg_store_for_hook = msg_store_for_hook.clone();
@@ -322,4 +345,37 @@ impl EventService {
     pub fn msg_store(&self) -> &Arc<MsgStore> {
         &self.msg_store
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn attention_only_refreshes_committed_changes() {
+    let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let hook = EventService::create_hook(
+        Arc::new(MsgStore::new()),
+        Arc::new(RwLock::new(0)),
+        DBService { pool: pool.clone() },
+    );
+    let mut db = pool.acquire().await.unwrap();
+    hook(&mut db).await.unwrap();
+    sqlx::query("CREATE TABLE issues(id INTEGER PRIMARY KEY)")
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    let mut changes = attention_changes();
+    sqlx::raw_sql("BEGIN; INSERT INTO issues DEFAULT VALUES; ROLLBACK;")
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    assert!(!changes.has_changed().unwrap());
+    sqlx::raw_sql("BEGIN; INSERT INTO issues DEFAULT VALUES;")
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    assert!(!changes.has_changed().unwrap());
+    sqlx::query("COMMIT").execute(&mut *db).await.unwrap();
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+    sqlx::query("SELECT 1").execute(&mut *db).await.unwrap();
+    assert!(!changes.has_changed().unwrap());
 }

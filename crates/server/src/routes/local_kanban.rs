@@ -156,27 +156,21 @@ async fn fb_statuses(
     Ok(ResponseJson(json!({ "project_statuses": rows })))
 }
 
+pub(crate) mod attention;
 async fn plan_runs(
     State(deployment): State<DeploymentImpl>,
     Query(q): Query<ProjectScope>,
 ) -> Result<ResponseJson<Value>, ApiError> {
-    let mut value = serde_json::json!({});
-    let held:Vec<Uuid>=sqlx::query_scalar("SELECT DISTINCT h.issue FROM execution_holds h JOIN issues i ON i.id=h.issue WHERE i.project_id=?")
-        .bind(q.project_id).fetch_all(&deployment.db().pool).await?;
-    for id in held {
-        value[id.to_string()] = serde_json::json!({"continuation":"stopped"});
-    }
-    // Show the most urgent outstanding handoff even on parents without a plan.
-    let rows:Vec<(Uuid,String,Option<String>)>=sqlx::query_as("SELECT issue,progress,summary FROM captain_review_state
-        WHERE project_id=? AND progress NOT IN ('resolved','waiting','delegated')
-        ORDER BY CASE progress WHEN 'awaiting_plan' THEN 1
-          WHEN 'turn_failed' THEN 2 WHEN 'overdue' THEN 3 WHEN 'blocked' THEN 4 WHEN 'unconfirmed' THEN 5 WHEN 'awaiting_owner' THEN 7 ELSE 6 END,seq DESC")
-        .bind(q.project_id).fetch_all(&deployment.db().pool).await?;
-    let mut waiting = None;
-    if rows
-        .iter()
-        .any(|(_, state, _)| matches!(state.as_str(), "queued" | "overdue" | "recheck"))
-    {
+    let mut value = attention_snapshot(&deployment.db().pool, q.project_id).await?;
+    if value.as_object().is_some_and(|cards| {
+        cards.values().any(|v| {
+            matches!(
+                v["continuation"].as_str(),
+                Some("queued" | "overdue" | "recheck")
+            )
+        })
+    }) {
+        let mut waiting = None;
         let pool = &deployment.db().pool;
         let captain =
             db::models::workspace::Workspace::find_captain(pool, Some(q.project_id)).await?;
@@ -199,13 +193,48 @@ async fn plan_runs(
         } else {
             waiting = Some("watcher_off");
         }
-    }
-    for (id, mut progress, summary) in rows {
         if let Some(state) = waiting
-            && matches!(progress.as_str(), "queued" | "overdue" | "recheck")
+            && let Some(cards) = value.as_object_mut()
         {
-            progress = state.into();
+            for card in cards.values_mut() {
+                if matches!(
+                    card["continuation"].as_str(),
+                    Some("queued" | "overdue" | "recheck")
+                ) {
+                    card["continuation"] = state.into();
+                }
+            }
         }
+    }
+    Ok(ResponseJson(value))
+}
+
+pub(crate) async fn attention_snapshot(
+    pool: &SqlitePool,
+    project: Uuid,
+) -> Result<Value, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let result = attention_in(&mut tx, Some(project)).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+pub(crate) async fn attention_in(
+    tx: &mut sqlx::SqliteConnection,
+    project: Option<Uuid>,
+) -> Result<Value, sqlx::Error> {
+    let mut value = serde_json::json!({});
+    let held:Vec<Uuid>=sqlx::query_scalar("SELECT DISTINCT h.issue FROM execution_holds h JOIN issues i ON i.id=h.issue WHERE (?1 IS NULL OR i.project_id=?1)")
+        .bind(project).fetch_all(&mut *tx).await?;
+    for id in held {
+        value[id.to_string()] = serde_json::json!({"continuation":"stopped"});
+    }
+    // Show the most urgent outstanding handoff even on parents without a plan.
+    let rows:Vec<(Uuid,String,Option<String>)>=sqlx::query_as("SELECT issue,progress,summary FROM captain_review_state
+        WHERE (?1 IS NULL OR project_id=?1) AND progress NOT IN ('resolved','waiting','delegated')
+        ORDER BY CASE progress WHEN 'awaiting_plan' THEN 1
+          WHEN 'turn_failed' THEN 2 WHEN 'overdue' THEN 3 WHEN 'blocked' THEN 4 WHEN 'unconfirmed' THEN 5 WHEN 'awaiting_owner' THEN 0 ELSE 6 END,seq DESC")
+        .bind(project).fetch_all(&mut *tx).await?;
+    for (id, progress, summary) in rows {
         let item = &mut value[id.to_string()];
         if item.is_null() {
             *item = serde_json::json!({});
@@ -215,7 +244,8 @@ async fn plan_runs(
             item["review_summary"] = summary.into();
         }
     }
-    Ok(ResponseJson(value))
+    attention::project(tx, project, &mut value).await?;
+    Ok(value)
 }
 
 async fn fb_issues(
@@ -1367,6 +1397,11 @@ pub(crate) async fn merge_and_update_issue(
         } else {
             metadata = incoming;
         }
+    }
+    if metadata.get("read_only_criteria") != existing.extension_metadata.get("read_only_criteria") {
+        return Err(ApiError::BadRequest(
+            "Read-only criteria must be declared at creation".into(),
+        ));
     }
     super::workspaces::origin::normalize(
         pool,

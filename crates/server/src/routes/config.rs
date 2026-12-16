@@ -160,7 +160,7 @@ async fn update_config(
             // write never blocks an async worker thread while holding it.
             crate::middleware::origin::set_allowed_origins(&new_config.allowed_origins);
 
-            // Track config events when fields transition from false → true and run side effects
+            crate::notifications::settings_changed();
 
             ResponseJson(ApiResponse::success(new_config))
         }

@@ -5,7 +5,6 @@ import {
   ipcMain,
   Menu,
   nativeImage,
-  Notification,
   shell,
 } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -14,6 +13,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { autoUpdater } from "electron-updater";
+import { DesktopNotifications } from "./notifications";
 import { CdpDebuggerHost } from "./cdp-host";
 import type {
   RegisterWebviewPayload,
@@ -24,6 +24,14 @@ import type {
 let mainWindow: BrowserWindow | null = null;
 let backendProcess: ChildProcessWithoutNullStreams | null = null;
 let isQuitting = false;
+let windowUrl = "";
+function ensureWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    mainWindow = createMainWindow(windowUrl);
+  }
+  return mainWindow;
+}
+const notifications = new DesktopNotifications(() => mainWindow, ensureWindow);
 const isDev = process.env.ELECTRON_DEV === "1";
 
 app.setName("HiveKanban");
@@ -236,6 +244,10 @@ function createMainWindow(startUrl: string): BrowserWindow {
     return { action: "deny" };
   });
 
+  notifications.loading();
+  win.webContents.on("did-start-navigation", (_e, _url, sameDocument, mainFrame) => {
+    if (mainFrame && !sameDocument) notifications.loading();
+  });
   void win.loadURL(startUrl);
   return win;
 }
@@ -325,32 +337,6 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     "desktop:is-fullscreen",
     () => mainWindow?.isFullScreen() ?? false,
-  );
-
-  ipcMain.handle(
-    "desktop:show-notification",
-    (
-      _e,
-      payload: { title: string; body: string; deeplinkPath?: string | null },
-    ) => {
-      if (!Notification.isSupported()) return;
-      const n = new Notification({
-        title: payload.title,
-        body: payload.body,
-      });
-      n.on("click", () => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.show();
-          mainWindow.focus();
-          if (payload.deeplinkPath) {
-            mainWindow.webContents.send("desktop:notification-clicked", {
-              deeplinkPath: payload.deeplinkPath,
-            });
-          }
-        }
-      });
-      n.show();
-    },
   );
 
   ipcMain.handle("desktop:open-external", (_e, rawUrl: string) => {
@@ -451,6 +437,7 @@ function setupAutoUpdater(): void {
 
 app.on("before-quit", () => {
   isQuitting = true;
+  notifications.stop();
   cdpHost.stop();
   if (backendProcess && !backendProcess.killed) {
     backendProcess.kill("SIGTERM");
@@ -458,7 +445,8 @@ app.on("before-quit", () => {
 });
 
 app.on("activate", () => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
+  if (windowUrl && !isQuitting) {
+    const mainWindow = ensureWindow();
     mainWindow.show();
     mainWindow.focus();
   }
@@ -478,14 +466,18 @@ void app.whenReady().then(async () => {
   if (isDev) {
     const frontendPort = Number(process.env.FRONTEND_PORT || 3001);
     const backendPort = Number(process.env.BACKEND_PORT || 3002);
-    mainWindow = createMainWindow(`http://localhost:${frontendPort}`);
+    windowUrl = `http://localhost:${frontendPort}`;
+    ensureWindow();
+    notifications.start(backendPort, electronSecret);
     cdpHost.start(backendPort);
     return;
   }
 
   try {
     const { port, url } = await startEmbeddedServer();
-    mainWindow = createMainWindow(url);
+    windowUrl = url;
+    ensureWindow();
+    notifications.start(port, electronSecret);
     cdpHost.start(port);
     setupAutoUpdater();
   } catch (err) {

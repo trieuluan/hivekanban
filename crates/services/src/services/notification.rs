@@ -1,168 +1,102 @@
-use std::sync::{Arc, OnceLock};
-
-use async_trait::async_trait;
-use tokio::sync::RwLock;
-use utils::{self, command_ext::NoWindowExt};
+use crate::services::config::SoundFile;
+use std::sync::OnceLock;
+use utils::command_ext::NoWindowExt;
 use uuid::Uuid;
 
-use crate::services::config::{Config, SoundFile};
-
-/// Trait for sending push notifications. Implementations can use
-/// platform-specific OS commands or desktop app notifications.
-#[async_trait]
-pub trait PushNotifier: Send + Sync + 'static {
-    async fn send(&self, title: &str, message: &str, workspace_id: Option<Uuid>);
+// Only final executions reach here. The server resolves current ownership and
+// suppresses intermediate Crew and automatic Captain activity.
+static FINISHED: std::sync::LazyLock<tokio::sync::broadcast::Sender<Uuid>> =
+    std::sync::LazyLock::new(|| tokio::sync::broadcast::channel(256).0);
+pub fn finalized(execution: Uuid) {
+    let _ = FINISHED.send(execution);
+}
+pub fn completions() -> tokio::sync::broadcast::Receiver<Uuid> {
+    FINISHED.subscribe()
 }
 
-/// Global push notifier set before server startup (optional desktop override).
-/// Falls back to `DefaultPushNotifier` if not set.
-static GLOBAL_PUSH_NOTIFIER: OnceLock<Arc<dyn PushNotifier>> = OnceLock::new();
-
-/// Register a custom push notifier globally. Must be called before the server
-/// starts (i.e., before `LocalDeployment::new()`).
-pub fn set_global_push_notifier(notifier: Arc<dyn PushNotifier>) {
-    let _ = GLOBAL_PUSH_NOTIFIER.set(notifier);
-}
-
-/// Get the global push notifier, or `DefaultPushNotifier` if none was set.
-pub fn get_global_push_notifier() -> Arc<dyn PushNotifier> {
-    GLOBAL_PUSH_NOTIFIER
-        .get()
-        .cloned()
-        .unwrap_or_else(|| Arc::new(DefaultPushNotifier))
-}
-
-/// Default push notifier using platform-specific OS commands.
-/// Used when no custom desktop push notifier is registered.
-pub struct DefaultPushNotifier;
-
-/// Cache for WSL root path from PowerShell
 static WSL_ROOT_PATH_CACHE: OnceLock<Option<String>> = OnceLock::new();
 
-#[async_trait]
-impl PushNotifier for DefaultPushNotifier {
-    async fn send(&self, title: &str, message: &str, _workspace_id: Option<Uuid>) {
-        if cfg!(target_os = "macos") {
-            send_macos_notification(title, message).await;
-        } else if cfg!(target_os = "linux") && !utils::is_wsl2() {
-            send_linux_notification(title, message).await;
-        } else if cfg!(target_os = "windows") || (cfg!(target_os = "linux") && utils::is_wsl2()) {
-            send_windows_notification(title, message).await;
-        }
+pub async fn fallback(title: &str, message: &str) {
+    if cfg!(target_os = "macos") {
+        send_macos_notification(title, message).await;
+    } else if cfg!(target_os = "linux") && !utils::is_wsl2() {
+        send_linux_notification(title, message).await;
+    } else if cfg!(target_os = "windows") || (cfg!(target_os = "linux") && utils::is_wsl2()) {
+        send_windows_notification(title, message).await;
     }
 }
-
-/// Service for handling cross-platform notifications including sound alerts and push notifications
-#[derive(Clone)]
-pub struct NotificationService {
-    config: Arc<RwLock<Config>>,
-    push_notifier: Arc<dyn PushNotifier>,
-}
-
-impl std::fmt::Debug for NotificationService {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NotificationService")
-            .field("config", &self.config)
-            .finish()
-    }
-}
-
-impl NotificationService {
-    pub fn new(config: Arc<RwLock<Config>>) -> Self {
-        Self {
-            config,
-            push_notifier: get_global_push_notifier(),
+pub async fn play_sound_notification(sound_file: &SoundFile) {
+    let file_path = match sound_file.get_path().await {
+        Ok(path) => path,
+        Err(e) => {
+            tracing::error!("Failed to create cached sound file: {}", e);
+            return;
         }
-    }
+    };
 
-    /// Send both sound and push notifications if enabled.
-    /// `workspace_id` is forwarded to the push notifier so the desktop app can emit a
-    /// navigation event when the notification is clicked.
-    pub async fn notify(&self, title: &str, message: &str, workspace_id: Option<Uuid>) {
-        let config = self.config.read().await.notifications.clone();
-
-        if config.sound_enabled {
-            Self::play_sound_notification(&config.sound_file).await;
-        }
-
-        if config.push_enabled {
-            self.push_notifier.send(title, message, workspace_id).await;
-        }
-    }
-
-    /// Play a system sound notification across platforms
-    async fn play_sound_notification(sound_file: &SoundFile) {
-        let file_path = match sound_file.get_path().await {
-            Ok(path) => path,
-            Err(e) => {
-                tracing::error!("Failed to create cached sound file: {}", e);
-                return;
-            }
-        };
-
-        // Use platform-specific sound notification
-        // Note: spawn() calls are intentionally not awaited - sound notifications should be fire-and-forget
-        if cfg!(target_os = "macos") {
-            let _ = tokio::process::Command::new("afplay")
-                .arg(&file_path)
+    // Use platform-specific sound notification
+    // Note: spawn() calls are intentionally not awaited - sound notifications should be fire-and-forget
+    if cfg!(target_os = "macos") {
+        let _ = tokio::process::Command::new("afplay")
+            .arg(&file_path)
+            .spawn();
+    } else if cfg!(target_os = "linux") && !utils::is_wsl2() {
+        // Try different Linux audio players
+        if tokio::process::Command::new("paplay")
+            .arg(&file_path)
+            .spawn()
+            .is_ok()
+        {
+            // Success with paplay
+        } else if tokio::process::Command::new("aplay")
+            .arg(&file_path)
+            .spawn()
+            .is_ok()
+        {
+            // Success with aplay
+        } else {
+            // Try system bell as fallback
+            let _ = tokio::process::Command::new("echo")
+                .arg("-e")
+                .arg("\\a")
                 .spawn();
-        } else if cfg!(target_os = "linux") && !utils::is_wsl2() {
-            // Try different Linux audio players
-            if tokio::process::Command::new("paplay")
-                .arg(&file_path)
-                .spawn()
-                .is_ok()
-            {
-                // Success with paplay
-            } else if tokio::process::Command::new("aplay")
-                .arg(&file_path)
-                .spawn()
-                .is_ok()
-            {
-                // Success with aplay
-            } else {
-                // Try system bell as fallback
-                let _ = tokio::process::Command::new("echo")
-                    .arg("-e")
-                    .arg("\\a")
-                    .spawn();
-            }
-        } else if cfg!(target_os = "windows") || (cfg!(target_os = "linux") && utils::is_wsl2()) {
-            // Convert WSL path to Windows path if in WSL2
-            let file_path = if utils::is_wsl2() {
-                if let Some(windows_path) = wsl_to_windows_path(&file_path).await {
-                    windows_path
-                } else {
-                    file_path.to_string_lossy().to_string()
-                }
+        }
+    } else if cfg!(target_os = "windows") || (cfg!(target_os = "linux") && utils::is_wsl2()) {
+        // Convert WSL path to Windows path if in WSL2
+        let file_path = if utils::is_wsl2() {
+            if let Some(windows_path) = wsl_to_windows_path(&file_path).await {
+                windows_path
             } else {
                 file_path.to_string_lossy().to_string()
-            };
+            }
+        } else {
+            file_path.to_string_lossy().to_string()
+        };
 
-            let _ = tokio::process::Command::new("powershell.exe")
-                .arg("-c")
-                .arg(format!(
-                    r#"(New-Object Media.SoundPlayer "{file_path}").PlaySync()"#
-                ))
-                .no_window()
-                .spawn();
-        }
+        let _ = tokio::process::Command::new("powershell.exe")
+            .arg("-c")
+            .arg(format!(
+                r#"(New-Object Media.SoundPlayer "{file_path}").PlaySync()"#
+            ))
+            .no_window()
+            .spawn();
     }
 }
 
-// --- Platform-specific push notification helpers (used by DefaultPushNotifier) ---
-
-/// Send macOS notification using osascript
+// Use argv for untrusted card titles rather than interpolating AppleScript.
 async fn send_macos_notification(title: &str, message: &str) {
-    let script = format!(
-        r#"display notification "{message}" with title "{title}" sound name "Glass""#,
-        message = message.replace('"', r#"\""#),
-        title = title.replace('"', r#"\""#)
-    );
-
     let _ = tokio::process::Command::new("osascript")
-        .arg("-e")
-        .arg(script)
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display notification (item 2 of argv) with title (item 1 of argv)",
+            "-e",
+            "end run",
+            "--",
+            title,
+            message,
+        ])
         .spawn();
 }
 

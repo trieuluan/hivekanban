@@ -104,19 +104,24 @@ export type ElectronBrowserUiEvent =
       workspaceId: string;
     };
 
+export interface NotificationTarget {
+  id: string;
+  kind: string;
+  workspace: string | null;
+  session: string | null;
+  project: string | null;
+  issue: string | null;
+}
+
 export interface DesktopBridge {
   isElectron: true;
   platform: string;
   readClipboardText: () => Promise<string>;
   isWindowFullscreen: () => Promise<boolean>;
-  showNotification: (payload: {
-    title: string;
-    body: string;
-    deeplinkPath?: string | null;
-  }) => Promise<void>;
   onFullscreenChanged: (cb: (fs: boolean) => void) => () => void;
+  notificationHandled: (id: string) => void;
   onNotificationClicked: (
-    cb: (payload: { deeplinkPath: string }) => void
+    cb: (payload: NotificationTarget) => void
   ) => () => void;
   onUpdateReady: (cb: (payload: { newVersion: string }) => void) => () => void;
   restartAndInstallUpdate: () => Promise<void>;

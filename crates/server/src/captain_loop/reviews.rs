@@ -1,4 +1,5 @@
 // Review requests survive a Captain restart. A notice is never an execution grant.
+mod acceptance;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
@@ -45,7 +46,7 @@ pub(super) fn append(message: &mut String, items: &[Review]) {
         return;
     }
     message.push_str("\n[Review due] For EACH receipt call resolve_review(issue, receipt, outcome, summary) after assessing it. Use the issue UUID. A chat report alone leaves the review open. Do not repeat a previous report just to acknowledge it. If a newer event superseded a receipt, never replay actions. Inspect changed evidence and direct children. Continue useful work or delegate prerequisites. Respect Owner pauses. Never replay uncertain effects. A plan or process exit alone does not prove acceptance. Trace blockers to their sources. Correct unsupported assumptions in your own assignment and resume within scope. If still blocked, report the missing dependency and resume condition in the Owner’s language.\n");
-    message.push_str("\nCompare the current card and original Owner intent against all evidence, including omitted criteria. Preserve required coverage in every handoff. For actionable partial results resume the existing session with concrete missing steps, then acknowledge delegated. Reconcile uncertain effects before any retry. Do not invent per-turn limits or request permission twice. Retry only with new evidence, a changed approach or a recoverable dependency. Respect stops, approvals, budgets and holds. Ask only for a missing decision or access. Do not count a checkpoint as completion.\n");
+    message.push_str("\nCompare the current card and original Owner intent against all evidence, including omitted criteria. Preserve required coverage in every handoff. For actionable partial results resume the existing session with concrete missing steps, then acknowledge delegated. Reconcile uncertain effects before any retry. Do not invent per-turn limits or request permission twice. Retry only with new evidence, a changed approach or a recoverable dependency. Respect stops, approvals, budgets and holds. Ask only for a missing decision or access. Do not count a checkpoint as completion. For predeclared read_only_criteria independently inspect all evidence and the full request. If complete with no edits or Owner gate, resolve_review with accept_read_only directly before changing status or description. Otherwise preserve gaps and continue actionable work. Do not use ordinary status changes to bypass a rejected acceptance.\n");
     for r in items {
         let key = match r.reason.as_str() {
             "crew" | "obstacle" => "session_id",
@@ -128,6 +129,12 @@ pub(crate) async fn resolve(
     decision: &Decision,
 ) -> Result<bool, sqlx::Error> {
     let summary = decision.summary.trim();
+    if decision.outcome == "accept_read_only"
+        && !summary.is_empty()
+        && summary.chars().count() <= 1000
+    {
+        return acceptance::accept(pool, issue, decision).await;
+    }
     if summary.is_empty()
         || summary.chars().count() > 1000
         || !matches!(
@@ -170,8 +177,7 @@ pub(crate) async fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn review_decisions_are_scoped_idempotent_and_expire_on_new_evidence() {
+    async fn fixture() -> (SqlitePool, Uuid, Uuid) {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -198,6 +204,153 @@ mod tests {
                 .await
                 .unwrap();
         }
+        (pool, p, captain)
+    }
+
+    #[tokio::test]
+    async fn read_only_receipt_requires_full_current_evidence() {
+        let (pool, p, captain) = fixture().await;
+        let done = Uuid::new_v4();
+        sqlx::query("INSERT INTO project_statuses(id,project_id,name,color,is_terminal) VALUES(?,?,'Done','#aaa',1)").bind(done).bind(p).execute(&pool).await.unwrap();
+        let mut items = due(&pool, p).await.unwrap();
+        claim(&pool, &mut items).await.unwrap();
+        delivered(&pool, &items, captain).await.unwrap();
+        let mut d = Decision {
+            workspace: captain,
+            receipt: items[0].receipt,
+            outcome: "accept_read_only".into(),
+            summary: "Report checked independently".into(),
+        };
+        assert!(!resolve(&pool, p, &d).await.unwrap());
+        sqlx::query("UPDATE issues SET extension_metadata=json_object('read_only_criteria',json_array('desktop','keyboard'))").execute(&pool).await.unwrap();
+        let contract = serde_json::json!({"objective":"Task","description":null,"read_only_criteria":["desktop","keyboard"]});
+        services::services::task_progress::start(&pool, p, p, p, p, &contract.to_string())
+            .await
+            .unwrap();
+        for sql in [
+            "INSERT INTO crew_task_items VALUES(?1,'desktop','verified','report page 1')",
+            "INSERT INTO crew_task_items VALUES(?1,'keyboard','pending','only first section')",
+            "UPDATE crew_task_items SET state='verified',detail='full flow page 2' WHERE criterion='keyboard' AND execution=?1",
+        ] {
+            assert!(!resolve(&pool, p, &d).await.unwrap());
+            sqlx::query(sql).bind(p).execute(&pool).await.unwrap();
+        }
+        d.workspace = p;
+        assert!(!resolve(&pool, p, &d).await.unwrap());
+        d.workspace = captain;
+        for (apply, revert) in [
+            (
+                "INSERT INTO execution_holds(issue,reason) VALUES(?,'owner_pause')",
+                "DELETE FROM execution_holds",
+            ),
+            (
+                "UPDATE issues SET extension_metadata=json_set(extension_metadata,'$.plan_workflow.status','awaiting_approval') WHERE id=?",
+                "UPDATE issues SET extension_metadata=json_remove(extension_metadata,'$.plan_workflow')",
+            ),
+            (
+                "INSERT INTO crew_task_items VALUES(?,'other','uncertain','unresolved')",
+                "DELETE FROM crew_task_items WHERE criterion='other'",
+            ),
+        ] {
+            sqlx::query(apply).bind(p).execute(&pool).await.unwrap();
+            assert!(!resolve(&pool, p, &d).await.unwrap());
+            sqlx::query(revert).execute(&pool).await.unwrap();
+        }
+        // Git evidence must match the actual workspace, including untracked edits.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample");
+        std::fs::create_dir(&path).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgSign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "initial",
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(&path)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let sha = git::GitService::new()
+            .get_head_commit(&path)
+            .unwrap()
+            .as_oid()
+            .to_string();
+        sqlx::query("UPDATE workspaces SET container_ref=? WHERE id=?")
+            .bind(dir.path().to_str())
+            .bind(p)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO repos(id,path,name,display_name) VALUES(?,?,'sample','Sample')")
+            .bind(p)
+            .bind(path.to_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO workspace_repos(id,workspace_id,repo_id,target_branch) VALUES(?1,?1,?1,'main')").bind(p).execute(&pool).await.unwrap();
+        assert!(!resolve(&pool, p, &d).await.unwrap());
+        sqlx::query("INSERT INTO execution_process_repo_states(id,execution_process_id,repo_id,before_head_commit,after_head_commit) VALUES(?1,?1,?1,?2,?2)").bind(p).bind(sha).execute(&pool).await.unwrap();
+        let edit = path.join("unexpected.txt");
+        std::fs::write(&edit, "untracked").unwrap();
+        assert!(!resolve(&pool, p, &d).await.unwrap());
+        std::fs::remove_file(edit).unwrap();
+        assert!(resolve(&pool, p, &d).await.unwrap());
+        assert!(resolve(&pool, p, &d).await.unwrap());
+        let row:(Uuid,bool,i64)=sqlx::query_as("SELECT status_id,approval_at IS NULL AND approval_scope IS NULL,(SELECT count(*) FROM captain_acceptances) FROM issues").fetch_one(&pool).await.unwrap();
+        assert_eq!(row, (done, true, 1));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires HD_BOARD_READONLY with BOTT-136 and 137"]
+    async fn needs_you_snapshot() {
+        use crate::routes::local_kanban::attention_snapshot;
+        let (_dir, pool) = board_snapshot().await;
+        let (pid,a,b):(Uuid,Uuid,Uuid)=sqlx::query_as("SELECT i.project_id,i.id,j.id FROM issues i JOIN issues j ON j.project_id=i.project_id WHERE i.simple_id='BOTT-136' AND j.simple_id='BOTT-137'").fetch_one(&pool).await.unwrap();
+        let data = attention_snapshot(&pool, pid).await.unwrap();
+        assert_eq!(data[a.to_string()]["attention"]["group"], "review");
+        let plan:String=sqlx::query_scalar("SELECT json_extract(extension_metadata,'$.plan_workflow.status') FROM issues WHERE id=?").bind(b).fetch_one(&pool).await.unwrap();
+        if plan == "awaiting_approval" {
+            assert_eq!(data[b.to_string()]["attention"]["group"], "decision");
+        } else {
+            assert_eq!(plan, "planning");
+            assert!(data[b.to_string()]["attention"]["group"].is_null());
+        }
+        sqlx::query("UPDATE issues SET status_id=(SELECT id FROM project_statuses WHERE name='In Progress' AND project_id=?),extension_metadata=json_set(extension_metadata,'$.plan_workflow.status','planning') WHERE id=?").bind(pid).bind(b).execute(&pool).await.unwrap();
+        let data = attention_snapshot(&pool, pid).await.unwrap();
+        assert!(data[b.to_string()]["attention"]["group"].is_null());
+        for id in [a, b] {
+            let eligible:bool=sqlx::query_scalar("SELECT json_type(extension_metadata,'$.read_only_criteria') IS 'array' FROM issues WHERE id=?").bind(id).fetch_one(&pool).await.unwrap();
+            assert!(!eligible);
+        }
+        sqlx::query("UPDATE issues SET extension_metadata=json_set(extension_metadata,'$.plan_workflow.status','awaiting_approval') WHERE id=?").bind(b).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE issues SET status_id=(SELECT id FROM project_statuses WHERE name='Done' AND project_id=?) WHERE id=?").bind(pid).bind(a).execute(&pool).await.unwrap();
+        let data = attention_snapshot(&pool, pid).await.unwrap();
+        assert!(data[a.to_string()].is_null());
+        crate::notifications::verify_review_snapshot(&pool, a, b).await;
+        assert_eq!(data[b.to_string()]["attention"]["group"], "decision");
+        sqlx::query("UPDATE issues SET extension_metadata=json_set(extension_metadata,'$.plan_workflow.status','approved') WHERE id=?").bind(b).execute(&pool).await.unwrap();
+        let data = attention_snapshot(&pool, pid).await.unwrap();
+        assert!(data[b.to_string()]["attention"]["group"].is_null());
+    }
+    #[tokio::test]
+    async fn review_decisions_are_scoped_idempotent_and_expire_on_new_evidence() {
+        let (pool, p, captain) = fixture().await;
         let mut reviews = due(&pool, p).await.unwrap();
         claim(&pool, &mut reviews).await.unwrap();
         let mut prompt = String::new();

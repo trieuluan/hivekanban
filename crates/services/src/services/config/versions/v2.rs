@@ -153,7 +153,16 @@ impl From<v1::GitHubConfig> for GitHubConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(default)]
 pub struct NotificationConfig {
+    pub quiet: bool,
+    pub decisions: bool,
+    pub reviews: bool,
+    pub failures: bool,
+    pub completions: bool,
+    pub accepted: bool,
+    pub suggestions: bool,
+
     pub sound_enabled: bool,
     pub push_enabled: bool,
     pub sound_file: SoundFile,
@@ -164,7 +173,8 @@ impl From<v1::Config> for NotificationConfig {
         Self {
             sound_enabled: old.sound_alerts,
             push_enabled: old.push_notifications,
-            sound_file: SoundFile::from(old.sound_file), // Now SCREAMING_SNAKE_CASE
+            sound_file: SoundFile::from(old.sound_file),
+            ..Self::default()
         }
     }
 }
@@ -175,6 +185,13 @@ impl Default for NotificationConfig {
             sound_enabled: true,
             push_enabled: true,
             sound_file: SoundFile::CowMooing,
+            quiet: false,
+            decisions: true,
+            reviews: true,
+            failures: true,
+            completions: true,
+            accepted: false,
+            suggestions: false,
         }
     }
 }

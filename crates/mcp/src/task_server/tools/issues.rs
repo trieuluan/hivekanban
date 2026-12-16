@@ -43,6 +43,10 @@ struct DelegationNotes {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct McpCreateIssueRequest {
+    /// Captain only. Standalone observation/report with no changes or explicit owner gate. List every required evidence criterion before dispatch. Never for implementation, plans or operations.
+    read_only_criteria: Option<Vec<String>>,
+    /// Optional idea only. Do not dispatch until requested.
+    suggestion: Option<bool>,
     #[schemars(
         description = "Separate reported goal, sources and unverified checks when delegating. Do not invent prerequisites or copy secrets."
     )]
@@ -295,6 +299,10 @@ struct IssueDetails {
     plan_workflow: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     task_origin: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    read_only_criteria: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suggestion: Option<bool>,
     #[schemars(
         description = "Pending persistent zero-timeout git confirmation awaiting owner approval in chat (`id`, `action_kind`, `expected_head_sha`, `status`, `created_at`), omitted when none"
     )]
@@ -678,6 +686,8 @@ impl McpServer {
     async fn create_issue(
         &self,
         Parameters(McpCreateIssueRequest {
+            read_only_criteria,
+            suggestion,
             handoff,
             task_origin,
             project_id,
@@ -752,6 +762,31 @@ impl McpServer {
             serde_json::json!({})
         };
 
+        if let Some(criteria) = read_only_criteria {
+            if self.orchestrator_session_id().is_none()
+                || plan_first == Some(true)
+                || suggestion == Some(true)
+                || parent_issue_id.is_some()
+                || task_origin.is_some()
+                || !(1..=64).contains(&criteria.len())
+                || criteria
+                    .iter()
+                    .any(|s| s.is_empty() || s.trim() != s || s.len() > 256)
+                || criteria
+                    .iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    != criteria.len()
+            {
+                return Ok(Self::tool_error(ToolError::message(
+                    "Read-only acceptance needs a standalone Captain assignment and 1–64 distinct, trimmed evidence criteria (max 256 bytes each).",
+                )));
+            }
+            extension_metadata["read_only_criteria"] = serde_json::json!(criteria);
+        }
+        if suggestion == Some(true) {
+            extension_metadata["suggestion"] = true.into();
+        }
         if let Some(notes) = handoff {
             extension_metadata["delegation_notes"] = serde_json::json!(notes);
         }
@@ -1606,6 +1641,11 @@ impl McpServer {
             approval_revision: issue.approval_revision.clone(),
             approval_scope: issue.approval_scope.clone(),
             approval_at: issue.approval_at.map(|date| date.to_rfc3339()),
+            read_only_criteria: issue.extension_metadata.get("read_only_criteria").cloned(),
+            suggestion: issue
+                .extension_metadata
+                .get("suggestion")
+                .and_then(|v| v.as_bool()),
             task_origin: issue.extension_metadata.get("task_origin").cloned(),
             plan_workflow: issue.extension_metadata.get("plan_workflow").cloned(),
             pending_git_confirmation,
@@ -2514,6 +2554,8 @@ mod tests {
             approval_at: None,
             plan_workflow: None,
             task_origin: None,
+            read_only_criteria: None,
+            suggestion: None,
             pending_git_confirmation: None,
             created_at: issue.created_at.to_rfc3339(),
             updated_at: issue.updated_at.to_rfc3339(),

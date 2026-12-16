@@ -65,6 +65,10 @@ pub mod workspaces;
 pub fn router(deployment: DeploymentImpl) -> IntoMakeService<Router> {
     let protected_api_routes = Router::new()
         .route("/health", get(health::health_check))
+        .route(
+            "/notifications/desktop/ws",
+            get(crate::notifications::stream),
+        )
         .merge(config::router())
         .merge(artifacts::router())
         .merge(pipelines::router())

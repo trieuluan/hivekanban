@@ -54,7 +54,6 @@ use services::services::{
     diff_stream::{self, DiffStreamHandle},
     execution_process,
     file::FileService,
-    notification::NotificationService,
     pipeline_stage::spawn_pipeline_stage_tracker,
     queued_message::QueuedMessageService,
 };
@@ -114,7 +113,6 @@ pub struct LocalContainerService {
     file_service: FileService,
     approvals: Approvals,
     queued_message_service: QueuedMessageService,
-    notification_service: NotificationService,
     llm_inspector: services::services::llm_inspector::LlmInspector,
 }
 
@@ -609,7 +607,6 @@ impl LocalContainerService {
         let exit_monitor_handles = Arc::new(RwLock::new(HashMap::new()));
         let workspace_touch_times = Arc::new(RwLock::new(HashMap::new()));
         let deferred_nested_cleanup_repos = Arc::new(tokio::sync::Mutex::new(HashSet::new()));
-        let notification_service = NotificationService::new(config.clone());
 
         let container = LocalContainerService {
             db,
@@ -628,7 +625,6 @@ impl LocalContainerService {
             file_service,
             approvals,
             queued_message_service,
-            notification_service,
             llm_inspector,
         };
 
@@ -3389,10 +3385,6 @@ impl ContainerService for LocalContainerService {
         &self.git
     }
 
-    fn notification_service(&self) -> &NotificationService {
-        &self.notification_service
-    }
-
     fn config(&self) -> &Arc<RwLock<Config>> {
         &self.config
     }
@@ -3809,17 +3801,14 @@ impl ContainerService for LocalContainerService {
         } else {
             None
         };
-        let approvals_service: Arc<dyn ExecutorApprovalService> =
-            match executor_action.base_executor() {
-                Some(_) => ExecutorApprovalBridge::new(
-                    policy,
-                    self.approvals.clone(),
-                    self.db.clone(),
-                    self.notification_service.clone(),
-                    execution_process.id,
-                ),
-                None => Arc::new(NoopExecutorApprovalService {}),
-            };
+        let approvals_service: Arc<dyn ExecutorApprovalService> = match executor_action
+            .base_executor()
+        {
+            Some(_) => {
+                ExecutorApprovalBridge::new(policy, self.approvals.clone(), execution_process.id)
+            }
+            None => Arc::new(NoopExecutorApprovalService {}),
+        };
 
         if let Some((issue_id, _)) = artifact_issue {
             let dir = utils::path::artifacts_dir()?
@@ -3859,13 +3848,12 @@ impl ContainerService for LocalContainerService {
             && let Ok(Some(issue)) = Issue::find_by_id(&self.db.pool, issue_id).await
         {
             delegation_notes = issue.extension_metadata.get("delegation_notes").cloned();
-            assignment = Some(
-                serde_json::json!({
-                    "objective": issue.title,
-                    "description": issue.description,
-                })
-                .to_string(),
-            );
+            let mut baseline =
+                serde_json::json!({"objective":issue.title,"description":issue.description});
+            if let Some(criteria) = issue.extension_metadata.get("read_only_criteria") {
+                baseline["read_only_criteria"] = criteria.clone();
+            }
+            assignment = Some(baseline.to_string());
             if let Some(desc) = issue.description.as_deref() {
                 memory_mention_source.push('\n');
                 memory_mention_source.push_str(desc);
@@ -4257,7 +4245,7 @@ impl ContainerService for LocalContainerService {
                             prompt.push_str(&context);
                         }
                         if available_mcp.iter().any(|s| s == "hivekanban-wakeup") {
-                            prompt.push_str(&format!("\nFor multi-step work use report_progress with execution {run} to checkpoint criteria, pending work and evidence as you go. Use stable names. A checkpoint is not a stopping point. If unavailable, include evidence and remaining work in the final summary and continue normally."));
+                            prompt.push_str(&format!("\nFor multi-step work use report_progress with execution {run} to checkpoint criteria, pending work and evidence as you go. Use stable names. When read_only_criteria are declared, observe only, keep reports in artifacts, and report_progress for every exact criterion with concrete evidence. Mark gaps pending, never verified. A checkpoint is not a stopping point. If unavailable, include evidence and remaining work in the final summary and continue normally."));
                         }
                     }
                 }

@@ -618,7 +618,7 @@ async fn resolve_review(
     Json(req): Json<crate::captain_loop::reviews::Decision>,
 ) -> Result<ResponseJson<ApiResponse<bool>>, ApiError> {
     if !crate::captain_loop::reviews::resolve(&deployment.db().pool, id, &req).await? {
-        return Err(ApiError::BadRequest("Review no longer current, outside Captain scope, or missing matching work/wakeup. Recheck state without repeating actions.".into()));
+        return Err(ApiError::BadRequest("Review no longer current, outside Captain scope, or missing matching work/wakeup. Read-only acceptance needs a current standalone assignment, full verified criteria, unchanged repositories and no pending gate. Recheck state without repeating actions.".into()));
     }
     Ok(ok(true))
 }
@@ -1203,6 +1203,10 @@ async fn merge_ready_sub_issues_handler(
 
 pub fn router(_deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
     Router::new()
+        .route(
+            "/plan-runs/stream/ws",
+            get(super::local_kanban::attention::stream),
+        )
         .route("/projects", get(list_projects))
         .route(
             "/projects/{id}/workspace-lineage",

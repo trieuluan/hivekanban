@@ -10,6 +10,7 @@
   "scripts": {
     "build": "node build.mjs",
     "check": "tsc --noEmit",
+    "test:notifications": "node tests/notifications.mjs",
     "dev": "node dev-runner.mjs",
     "dev:window-only": "pnpm run build && ELECTRON_DEV=1 electron .",
     "pack:app": "pnpm run build && electron-builder --dir",

@@ -1233,7 +1233,7 @@ export type RunRoutineResponse = {
  */
 spawned: boolean, workspace_id: string | null, };
 
-export type NotificationConfig = { sound_enabled: boolean, push_enabled: boolean, sound_file: SoundFile, };
+export type NotificationConfig = { quiet: boolean, decisions: boolean, reviews: boolean, failures: boolean, completions: boolean, accepted: boolean, suggestions: boolean, sound_enabled: boolean, push_enabled: boolean, sound_file: SoundFile, };
 
 export enum ThemeMode { LIGHT = "LIGHT", DARK = "DARK", SYSTEM = "SYSTEM" }
 
