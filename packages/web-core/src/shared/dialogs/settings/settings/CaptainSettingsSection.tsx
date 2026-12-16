@@ -1,3 +1,9 @@
+import {
+  displayBudget,
+  parseBudget,
+  units,
+  type BudgetDraft,
+} from './tokenBudget';
 import { CaptainPromptWarning } from './CaptainPromptWarning';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -54,7 +60,6 @@ export function CaptainSettingsSection() {
   const { t, i18n } = useTranslation('settings', {
     keyPrefix: 'settings.captain',
   });
-  const vi = i18n.language.startsWith('vi');
   const { setDirty } = useSettingsDirty();
   const client = useQueryClient();
   const [settings, setSettings] = useState<Settings>();
@@ -65,7 +70,13 @@ export function CaptainSettingsSection() {
   const [tab, setTab] = useState<(typeof tabs)[number]>('routing');
   const [prompt, setPrompt] = useState<string>();
   const [attempt, retry] = useState(0);
-  const dirty = !isEqual(form, settings?.current);
+  const [drafts, setDrafts] = useState<
+    Partial<Record<keyof Remediation, BudgetDraft>>
+  >({});
+  const invalidBudget = Object.values(drafts).some(
+    (d) => parseBudget(d) === null
+  );
+  const dirty = invalidBudget || !isEqual(form, settings?.current);
   useEffect(() => {
     const controller = new AbortController();
     setError(false);
@@ -155,8 +166,13 @@ export function CaptainSettingsSection() {
     </label>
   );
   const rem = form.remediation;
-  const updateRem = (patch: Partial<Remediation>) =>
-    change({ remediation: { ...rem, ...patch } });
+  const editBudget = (key: keyof Remediation, draft: BudgetDraft) => {
+    setDrafts((prev) => ({ ...prev, [key]: draft }));
+    const tokens = parseBudget(draft);
+    if (tokens !== null) change({ remediation: { ...rem, [key]: tokens } });
+    else setSaved(false);
+  };
+  const numberFormat = new Intl.NumberFormat(i18n.language);
   const rules = form.rules;
   const patchRules = (patch: Partial<Rules>) =>
     change({ rules: { ...rules, ...patch } });
@@ -191,7 +207,7 @@ export function CaptainSettingsSection() {
       }}
       onSubmit={async (e) => {
         e.preventDefault();
-        if (!dirty || saving) return;
+        if (!dirty || saving || invalidBudget) return;
         setSaving(true);
         setError(false);
         try {
@@ -414,50 +430,124 @@ export function CaptainSettingsSection() {
           data-panel="repair"
           className="space-y-3"
         >
-          <div className="space-y-2 py-3">
-            <h4 className={heading}>
-              {vi
-                ? 'Ngân sách token trong 24 giờ'
-                : 'Rolling 24h token budgets'}
-            </h4>
-            <p className="text-xs text-low">
-              {vi
-                ? '0 là không giới hạn. Kiểm tra giữa các lượt theo số liệu đã nhận, bỏ qua cache đọc. Lượt Captain cho nhiều thẻ chỉ tính vào workspace.'
-                : '0 means unlimited. Checked between turns using reported usage, excluding cache reads. Multi-card Captain turns count only toward the workspace.'}
-            </p>
-            {(
-              [
-                ['card_tokens', vi ? 'Tổng mỗi thẻ' : 'Per card'],
-                ['crew_tokens', vi ? 'Crew mỗi thẻ' : 'Crew per card'],
-                ['captain_tokens', 'Captain / workspace'],
-              ] as const
-            ).map(([key, label]) => (
-              <label key={key} className={row}>
-                {label}
-                <input
-                  type="number"
-                  min={0}
-                  max={1000000000}
-                  value={rem[key] ?? 0}
-                  className="float-right w-32 rounded border border-border bg-secondary px-2"
-                  onChange={(e) =>
-                    updateRem({
-                      [key]: Math.min(
-                        1000000000,
-                        Math.max(0, Math.floor(Number(e.target.value) || 0))
-                      ),
-                    })
-                  }
-                />
-              </label>
-            ))}
-          </div>
+          <h3 className={heading}>{t('budgetTitle')}</h3>
+          <section className={card}>
+            {(['card_tokens', 'crew_tokens', 'captain_tokens'] as const).map(
+              (key) => {
+                const draft = drafts[key] ?? displayBudget(rem[key] ?? 0);
+                const tokens = parseBudget(draft);
+                const id = 'budget-' + key;
+                return (
+                  <div key={key} className={row + ' flex-wrap'}>
+                    <div className="min-w-0 flex-[999_1_12rem]">
+                      <label
+                        htmlFor={id + '-unit'}
+                        className="block text-normal"
+                      >
+                        {t(key)}
+                      </label>
+                      <p className="mt-1 text-xs text-low">{t(`${key}Hint`)}</p>
+                    </div>
+                    <div className="min-w-0 flex-[1_1_14rem]">
+                      <div className="flex items-center gap-2">
+                        {draft.unit !== 'unlimited' && (
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            aria-label={t(key)}
+                            aria-describedby={id + '-result'}
+                            aria-invalid={tokens === null}
+                            placeholder="0"
+                            className={
+                              field +
+                              ' min-w-0 flex-1 text-right tabular-nums focus-visible:ring-2 focus-visible:ring-brand aria-invalid:border-error'
+                            }
+                            value={draft.amount}
+                            onFocus={(e) => e.currentTarget.select()}
+                            onChange={(e) =>
+                              editBudget(key, {
+                                ...draft,
+                                amount: e.target.value,
+                              })
+                            }
+                          />
+                        )}
+                        <select
+                          id={id + '-unit'}
+                          value={draft.unit}
+                          aria-label={t('unitFor', { label: t(key) })}
+                          className={
+                            field +
+                            (draft.unit === 'unlimited'
+                              ? ' w-full'
+                              : ' w-28 shrink-0')
+                          }
+                          onChange={(e) => {
+                            const unit = units.find(
+                              (u) => u === e.target.value
+                            );
+                            if (unit)
+                              editBudget(
+                                key,
+                                tokens === null && unit !== 'unlimited'
+                                  ? { ...draft, unit }
+                                  : displayBudget(tokens ?? 0, unit)
+                              );
+                          }}
+                        >
+                          {units.map((u) => (
+                            <option key={u} value={u}>
+                              {t(`budgetUnits.${u}`)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {draft.unit !== 'unlimited' && (
+                        <p
+                          id={id + '-result'}
+                          aria-live="polite"
+                          className={
+                            'mt-1 text-right text-xs tabular-nums ' +
+                            (tokens === null ? 'text-error' : 'text-low')
+                          }
+                        >
+                          {tokens === null
+                            ? t('budgetInvalid')
+                            : t('budgetValue', {
+                                value: numberFormat.format(tokens),
+                              })}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+            )}
+          </section>
+          <p
+            id="captain-budget-hint"
+            className="text-xs leading-relaxed text-low"
+          >
+            {t('budgetHint')}
+          </p>
         </div>
+        {invalidBudget && tab !== 'repair' && (
+          <button
+            type="button"
+            className="text-xs text-error underline"
+            onClick={() => setTab('repair')}
+          >
+            {t('budgetFix')}
+          </button>
+        )}
         <footer className={row}>
           <button
             type="button"
             className="text-low hover:text-normal"
-            onClick={() => change(settings.defaults)}
+            onClick={() => {
+              setDrafts({});
+              change(settings.defaults);
+            }}
           >
             {t('reset')}
           </button>
@@ -468,7 +558,7 @@ export function CaptainSettingsSection() {
           )}
           <button
             type="submit"
-            disabled={!dirty}
+            disabled={!dirty || invalidBudget}
             className="rounded-md bg-brand px-4 py-2 font-medium text-on-brand disabled:opacity-50"
           >
             {t('save')}
