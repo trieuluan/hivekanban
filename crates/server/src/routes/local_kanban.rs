@@ -222,6 +222,21 @@ pub(crate) async fn attention_in(
     tx: &mut sqlx::SqliteConnection,
     project: Option<Uuid>,
 ) -> Result<Value, sqlx::Error> {
+    attention_with_cards(tx, project, |_| {}).await
+}
+pub(crate) async fn attention_with_cards(
+    tx: &mut sqlx::SqliteConnection,
+    project: Option<Uuid>,
+    visit: impl FnMut(attention::OpenCard),
+) -> Result<Value, sqlx::Error> {
+    let mut value = continuations(tx, project).await?;
+    attention::project(tx, project, &mut value, visit).await?;
+    Ok(value)
+}
+pub(crate) async fn continuations(
+    tx: &mut sqlx::SqliteConnection,
+    project: Option<Uuid>,
+) -> Result<Value, sqlx::Error> {
     let mut value = serde_json::json!({});
     let held:Vec<Uuid>=sqlx::query_scalar("SELECT DISTINCT h.issue FROM execution_holds h JOIN issues i ON i.id=h.issue WHERE (?1 IS NULL OR i.project_id=?1)")
         .bind(project).fetch_all(&mut *tx).await?;
@@ -244,7 +259,6 @@ pub(crate) async fn attention_in(
             item["review_summary"] = summary.into();
         }
     }
-    attention::project(tx, project, &mut value).await?;
     Ok(value)
 }
 

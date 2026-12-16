@@ -1,3 +1,4 @@
+import { useOperationsNavigation } from '@/shared/hooks/useOperations';
 import { useEffect, useMemo, useState } from 'react';
 import { useParams } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -79,6 +80,7 @@ const EMPTY_FORM: AddOrEditFormState = {
 };
 
 export function ProjectMemoriesPage() {
+  const ops = useOperationsNavigation();
   const { projectId } = useParams({ strict: false }) as { projectId?: string };
   const appNavigation = useAppNavigation();
   const queryClient = useQueryClient();
@@ -351,6 +353,15 @@ export function ProjectMemoriesPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="rounded border px-3 py-1 text-brand hover:bg-secondary"
+              onClick={() =>
+                ops('memory', scope === 'project' ? projectId : undefined)
+              }
+            >
+              Memory Health
+            </button>
             {/* Scope switcher */}
             {projectId && (
               <div className="inline-flex rounded border border-border bg-primary p-0.5 text-xs">

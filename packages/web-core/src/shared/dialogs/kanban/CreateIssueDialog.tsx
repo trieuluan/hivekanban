@@ -1,3 +1,4 @@
+import { usePreset } from '@/shared/hooks/useOperations';
 import {
   useCallback,
   useEffect,
@@ -92,6 +93,7 @@ const CreateIssueDialogImpl = NiceModal.create<CreateIssueDialogProps>(
     const modal = useModal();
     const { t } = useTranslation('common');
     const [showAdvanced] = useShowAdvanced();
+    const { data: playbook } = usePreset(showAdvanced ? undefined : projectId);
     const { profiles } = useUserSystem();
 
     const titleInputRef = useRef<HTMLInputElement | null>(null);
@@ -411,13 +413,18 @@ const CreateIssueDialogImpl = NiceModal.create<CreateIssueDialogProps>(
 
             <label className="flex items-start justify-between gap-3 rounded-md border border-border bg-secondary/40 px-3 py-2.5 cursor-pointer hover:border-amber-500/40 transition-colors">
               <div className="flex items-start gap-2 min-w-0">
-                <ClipboardTextIcon className="size-4 text-amber-300 shrink-0 mt-0.5" weight="bold" />
+                <ClipboardTextIcon
+                  className="size-4 text-amber-300 shrink-0 mt-0.5"
+                  weight="bold"
+                />
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-high">
                     📋 Lên Plan trước khi Code (Plan-First)
                   </div>
                   <p className="text-[11px] text-low leading-snug mt-0.5">
-                    Agent khảo sát codebase và xuất <code>plan.md</code> lên Right Workbench chờ duyệt trước khi viết code trên cùng thẻ này.
+                    Agent khảo sát codebase và xuất <code>plan.md</code> lên
+                    Right Workbench chờ duyệt trước khi viết code trên cùng thẻ
+                    này.
                   </p>
                 </div>
               </div>
@@ -433,8 +440,9 @@ const CreateIssueDialogImpl = NiceModal.create<CreateIssueDialogProps>(
               />
             </label>
 
-            {showAdvanced && (
+            {(showAdvanced || playbook) && (
               <PipelineSection
+                playbookProject={projectId}
                 profiles={profiles}
                 disabled={isSubmitting}
                 expanded

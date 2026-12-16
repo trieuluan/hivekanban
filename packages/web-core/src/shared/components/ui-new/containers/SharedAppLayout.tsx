@@ -1,3 +1,4 @@
+import { useOperationsNavigation } from '@/shared/hooks/useOperations';
 import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Outlet } from '@tanstack/react-router';
@@ -105,6 +106,7 @@ import {
 export function SharedAppLayout() {
   const { t } = useTranslation();
   const appNavigation = useAppNavigation();
+  const ops = useOperationsNavigation();
   const currentDestination = useCurrentAppDestination();
   const { issueId: activeIssueId } = useCurrentKanbanRouteState();
   const isMobile = useIsMobile();
@@ -899,6 +901,7 @@ export function SharedAppLayout() {
           showAdvanced ? handleOrchestratorQuickAction : undefined
         }
         onSelectOrchestratorPrompt={handleSelectOrchestratorPrompt}
+        onPlaybooks={(id) => ops('playbooks', id)}
         onSelectProjectMemories={handleSelectProjectMemories}
         onCreateChildBoard={showAdvanced ? handleCreateChildBoard : undefined}
         onDeleteProject={handleDeleteProject}
@@ -1176,6 +1179,7 @@ export function SharedAppLayout() {
                               handleSelectOrchestratorPrompt(id);
                               setIsDrawerOpen(false);
                             }}
+                            onPlaybooks={(id) => ops('playbooks', id)}
                             onSelectProjectMemories={(id) => {
                               handleSelectProjectMemories(id);
                               setIsDrawerOpen(false);

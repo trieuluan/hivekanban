@@ -204,6 +204,17 @@ pub(crate) async fn delete_workspace_and_cleanup(
     Ok(())
 }
 
+pub(crate) async fn cleanup_available(
+    pool: &sqlx::SqlitePool,
+    workspace: &Workspace,
+) -> Result<bool, ApiError> {
+    Ok(
+        !ExecutionProcess::has_running_non_dev_server_processes_for_workspace(pool, workspace.id)
+            .await?
+            && check_cleanup_usage(workspace).await.is_ok(),
+    )
+}
+
 pub async fn cleanup_finished_workspaces(
     State(deployment): State<DeploymentImpl>,
     Json(request): Json<CleanupFinishedWorkspacesRequest>,
@@ -224,13 +235,7 @@ pub async fn cleanup_finished_workspaces(
         }
 
         if request.dry_run {
-            if ExecutionProcess::has_running_non_dev_server_processes_for_workspace(
-                pool,
-                row.workspace.id,
-            )
-            .await?
-                || check_cleanup_usage(&row.workspace).await.is_err()
-            {
+            if !cleanup_available(pool, &row.workspace).await? {
                 skipped_running_count += 1;
             } else {
                 deleted_count += 1;

@@ -1,3 +1,4 @@
+import { useOperationsNavigation, usePreset } from '@/shared/hooks/useOperations';
 import { TaskOriginLinks } from '@/shared/components/TaskOriginLinks';
 import { indexTaskLinks } from '@/shared/lib/taskOrigin';
 import {
@@ -209,6 +210,7 @@ export function KanbanIssuePanelContainer({
   const { t } = useTranslation('common');
   const [showAdvanced] = useShowAdvanced();
   const appNavigation = useAppNavigation();
+  const ops = useOperationsNavigation();
   const routeState = useCurrentKanbanRouteState();
 
   const { openWorkspaceCreateFromState } = useProjectWorkspaceCreateDraft();
@@ -250,6 +252,9 @@ export function KanbanIssuePanelContainer({
   );
   const issueComposer = useKanbanIssueComposer(issueComposerKey);
   const kanbanCreateMode = issueComposer !== null;
+  const { data: playbook } = usePreset(
+    !showAdvanced && kanbanCreateMode ? projectId : undefined
+  );
   const createComposerInitial = issueComposer?.initial ?? null;
   const kanbanCreateDefaultStatusId = createComposerInitial?.statusId ?? null;
   const kanbanCreateDefaultPriority = createComposerInitial?.priority ?? null;
@@ -1439,10 +1444,11 @@ export function KanbanIssuePanelContainer({
             )
       }
       renderPipeline={
-        !showAdvanced
+        !showAdvanced && !playbook
           ? undefined
           : () => (
               <PipelineSection
+                playbookProject={mode === 'edit' ? undefined : projectId}
                 // PipelineSection seeds its internal state from `initialSelection`
                 // only on mount (lazy useState initializers). The panel itself
                 // isn't remounted when the operator switches between cards, so key
@@ -1473,6 +1479,18 @@ export function KanbanIssuePanelContainer({
       }
       renderWorkspacesSection={(issueId) => (
         <>
+          <div className="flex flex-wrap gap-2 p-3">
+            {(['progress', 'timeline'] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => ops(v, issueId)}
+                className="rounded-md border px-3 py-1.5 text-sm text-normal hover:text-brand"
+              >
+                {v === 'progress' ? 'Task Progress' : 'Execution Timeline'}
+              </button>
+            ))}
+          </div>
           <IssueWorkspacesSectionContainer issueId={issueId} />
           <IssueDocumentsSection issueId={issueId} />
         </>

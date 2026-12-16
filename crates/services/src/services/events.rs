@@ -31,6 +31,13 @@ pub fn attention_changes() -> tokio::sync::watch::Receiver<()> {
     ATTENTION.subscribe()
 }
 
+static OPERATIONS: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
+
+pub fn operations_changes() -> tokio::sync::watch::Receiver<()> {
+    OPERATIONS.subscribe()
+}
+
 #[derive(Clone)]
 pub struct EventService {
     msg_store: Arc<MsgStore>,
@@ -126,21 +133,27 @@ impl EventService {
                     }
                 });
 
-                let dirty = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let dirty = Arc::new(std::sync::atomic::AtomicU8::new(0));
                 let pending = dirty.clone();
                 let rolled_back = dirty.clone();
                 handle.set_rollback_hook(move || {
-                    rolled_back.store(false, std::sync::atomic::Ordering::Relaxed)
+                    rolled_back.store(0, std::sync::atomic::Ordering::Relaxed)
                 });
                 handle.set_commit_hook(move || {
-                    if pending.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    let flags = pending.swap(0, std::sync::atomic::Ordering::Relaxed);
+                    if flags != 0 {
+                        OPERATIONS.send_replace(());
+                    }
+                    if flags & 1 != 0 {
                         ATTENTION.send_replace(());
                     }
                     true
                 });
                 handle.set_update_hook(move |hook: sqlx::sqlite::UpdateHookResult<'_>| {
                     if matches!(hook.table,"issues"|"issue_workspaces"|"workspaces"|"project_statuses"|"execution_processes"|"execution_holds"|"captain_reviews"|"pending_git_confirmations"|"session_wakeups") {
-                        dirty.store(true,std::sync::atomic::Ordering::Relaxed);
+                        dirty.fetch_or(1,std::sync::atomic::Ordering::Relaxed);
+                    } else if matches!(hook.table, "projects"|"sessions"|"crew_task_items"|"crew_task_runs"|"remediation_usage"|"project_playbooks"|"project_memories"|"captain_turns"|"captain_acceptances") {
+                        dirty.fetch_or(2,std::sync::atomic::Ordering::Relaxed);
                     }
                     let runtime_handle = runtime_handle.clone();
                     let entry_count_for_hook = entry_count_for_hook.clone();
@@ -363,6 +376,23 @@ async fn attention_only_refreshes_committed_changes() {
         .await
         .unwrap();
     let mut changes = attention_changes();
+    let mut operations = operations_changes();
+    sqlx::query("CREATE TABLE crew_task_items(id INTEGER PRIMARY KEY)")
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    sqlx::raw_sql("BEGIN; INSERT INTO crew_task_items DEFAULT VALUES; ROLLBACK;")
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    assert!(!operations.has_changed().unwrap());
+    sqlx::query("INSERT INTO crew_task_items DEFAULT VALUES")
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    assert!(operations.has_changed().unwrap());
+    operations.borrow_and_update();
+    assert!(!changes.has_changed().unwrap());
     sqlx::raw_sql("BEGIN; INSERT INTO issues DEFAULT VALUES; ROLLBACK;")
         .execute(&mut *db)
         .await
@@ -375,6 +405,7 @@ async fn attention_only_refreshes_committed_changes() {
     assert!(!changes.has_changed().unwrap());
     sqlx::query("COMMIT").execute(&mut *db).await.unwrap();
     assert!(changes.has_changed().unwrap());
+    assert!(operations.has_changed().unwrap());
     changes.borrow_and_update();
     sqlx::query("SELECT 1").execute(&mut *db).await.unwrap();
     assert!(!changes.has_changed().unwrap());

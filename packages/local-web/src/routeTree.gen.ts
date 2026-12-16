@@ -21,6 +21,7 @@ import { Route as WorkspacesWorkspaceIdVscodeRouteImport } from './routes/worksp
 import { Route as AppWorkspacesCreateRouteImport } from './routes/_app.workspaces_.create'
 import { Route as AppWorkspacesWorkspaceIdRouteImport } from './routes/_app.workspaces_.$workspaceId'
 import { Route as AppProjectsProjectIdRouteImport } from './routes/_app.projects.$projectId'
+import { Route as AppOperationsScreenRouteImport } from './routes/_app.operations.$screen'
 import { Route as AppProjectsProjectIdOrchestratorPromptRouteImport } from './routes/_app.projects.$projectId_.orchestrator-prompt'
 import { Route as AppProjectsProjectIdMemoriesRouteImport } from './routes/_app.projects.$projectId_.memories'
 import { Route as AppHostsHostIdWorkspacesRouteImport } from './routes/_app.hosts.$hostId.workspaces'
@@ -96,6 +97,11 @@ const AppWorkspacesWorkspaceIdRoute =
 const AppProjectsProjectIdRoute = AppProjectsProjectIdRouteImport.update({
   id: '/projects/$projectId',
   path: '/projects/$projectId',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppOperationsScreenRoute = AppOperationsScreenRouteImport.update({
+  id: '/operations/$screen',
+  path: '/operations/$screen',
   getParentRoute: () => AppRoute,
 } as any)
 const AppProjectsProjectIdOrchestratorPromptRoute =
@@ -201,6 +207,7 @@ export interface FileRoutesByFullPath {
   '/common-tasks': typeof AppCommonTasksRoute
   '/router': typeof AppRouterRoute
   '/workspaces': typeof AppWorkspacesRoute
+  '/operations/$screen': typeof AppOperationsScreenRoute
   '/projects/$projectId': typeof AppProjectsProjectIdRoute
   '/workspaces/$workspaceId': typeof AppWorkspacesWorkspaceIdRoute
   '/workspaces/create': typeof AppWorkspacesCreateRoute
@@ -229,6 +236,7 @@ export interface FileRoutesByTo {
   '/common-tasks': typeof AppCommonTasksRoute
   '/router': typeof AppRouterRoute
   '/workspaces': typeof AppWorkspacesRoute
+  '/operations/$screen': typeof AppOperationsScreenRoute
   '/projects/$projectId': typeof AppProjectsProjectIdRoute
   '/workspaces/$workspaceId': typeof AppWorkspacesWorkspaceIdRoute
   '/workspaces/create': typeof AppWorkspacesCreateRoute
@@ -259,6 +267,7 @@ export interface FileRoutesById {
   '/_app/common-tasks': typeof AppCommonTasksRoute
   '/_app/router': typeof AppRouterRoute
   '/_app/workspaces': typeof AppWorkspacesRoute
+  '/_app/operations/$screen': typeof AppOperationsScreenRoute
   '/_app/projects/$projectId': typeof AppProjectsProjectIdRoute
   '/_app/workspaces_/$workspaceId': typeof AppWorkspacesWorkspaceIdRoute
   '/_app/workspaces_/create': typeof AppWorkspacesCreateRoute
@@ -289,6 +298,7 @@ export interface FileRouteTypes {
     | '/common-tasks'
     | '/router'
     | '/workspaces'
+    | '/operations/$screen'
     | '/projects/$projectId'
     | '/workspaces/$workspaceId'
     | '/workspaces/create'
@@ -317,6 +327,7 @@ export interface FileRouteTypes {
     | '/common-tasks'
     | '/router'
     | '/workspaces'
+    | '/operations/$screen'
     | '/projects/$projectId'
     | '/workspaces/$workspaceId'
     | '/workspaces/create'
@@ -346,6 +357,7 @@ export interface FileRouteTypes {
     | '/_app/common-tasks'
     | '/_app/router'
     | '/_app/workspaces'
+    | '/_app/operations/$screen'
     | '/_app/projects/$projectId'
     | '/_app/workspaces_/$workspaceId'
     | '/_app/workspaces_/create'
@@ -459,6 +471,13 @@ declare module '@tanstack/react-router' {
       path: '/projects/$projectId'
       fullPath: '/projects/$projectId'
       preLoaderRoute: typeof AppProjectsProjectIdRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/operations/$screen': {
+      id: '/_app/operations/$screen'
+      path: '/operations/$screen'
+      fullPath: '/operations/$screen'
+      preLoaderRoute: typeof AppOperationsScreenRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/projects/$projectId_/orchestrator-prompt': {
@@ -575,6 +594,7 @@ interface AppRouteChildren {
   AppCommonTasksRoute: typeof AppCommonTasksRoute
   AppRouterRoute: typeof AppRouterRoute
   AppWorkspacesRoute: typeof AppWorkspacesRoute
+  AppOperationsScreenRoute: typeof AppOperationsScreenRoute
   AppProjectsProjectIdRoute: typeof AppProjectsProjectIdRoute
   AppWorkspacesWorkspaceIdRoute: typeof AppWorkspacesWorkspaceIdRoute
   AppWorkspacesCreateRoute: typeof AppWorkspacesCreateRoute
@@ -600,6 +620,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppCommonTasksRoute: AppCommonTasksRoute,
   AppRouterRoute: AppRouterRoute,
   AppWorkspacesRoute: AppWorkspacesRoute,
+  AppOperationsScreenRoute: AppOperationsScreenRoute,
   AppProjectsProjectIdRoute: AppProjectsProjectIdRoute,
   AppWorkspacesWorkspaceIdRoute: AppWorkspacesWorkspaceIdRoute,
   AppWorkspacesCreateRoute: AppWorkspacesCreateRoute,

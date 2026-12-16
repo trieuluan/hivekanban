@@ -73,6 +73,7 @@ interface SidebarProps {
   /** ADR-016: opens the per-project orchestrator-prompt editor pane.
    *  Triggered by the tree's `+` menu item and the prompt row's click. */
   onSelectOrchestratorPrompt?: (projectId: string) => void;
+  onPlaybooks?: (projectId: string) => void;
   onSelectProjectMemories?: (projectId: string) => void;
   /** ADR-016: project id whose prompt editor is currently open. Drives
    *  the rendered row's `aria-current` and active styling. */
@@ -115,6 +116,7 @@ export function Sidebar({
   onDeleteProject,
   onManageRepos,
   onSelectOrchestratorPrompt,
+  onPlaybooks,
   onSelectProjectMemories,
   headerActions,
   bottomActions,
@@ -208,6 +210,7 @@ export function Sidebar({
           onDeleteProject={onDeleteProject}
           onManageRepos={onManageRepos}
           onSelectOrchestratorPrompt={onSelectOrchestratorPrompt}
+          onPlaybooks={onPlaybooks}
           onSelectProjectMemories={onSelectProjectMemories}
         />
 

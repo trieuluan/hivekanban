@@ -1,3 +1,4 @@
+import { useOperationsNavigation } from '@/shared/hooks/useOperations';
 import { useMemo, useState } from 'react';
 import { create, useModal } from '@ebay/nice-modal-react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -147,6 +148,7 @@ function issueWorstPct(
 const ProjectTokenUsageDialogImpl = create<ProjectTokenUsageDialogProps>(
   ({ projectId, projectName, focusIssueId }) => {
     const modal = useModal();
+    const ops = useOperationsNavigation();
     const { t, i18n } = useTranslation('common');
     const locale = i18n.language || 'vi';
     const numFmt = useMemo(() => new Intl.NumberFormat(locale), [locale]);
@@ -306,6 +308,17 @@ const ProjectTokenUsageDialogImpl = create<ProjectTokenUsageDialogProps>(
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  modal.hide();
+                  ops('models');
+                }}
+              >
+                Model Intelligence
+              </Button>
               <Button
                 type="button"
                 variant="outline"

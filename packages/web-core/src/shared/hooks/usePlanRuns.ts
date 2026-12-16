@@ -1,9 +1,6 @@
-import { useEffect } from 'react';
+import { useInvalidationSocket } from './useInvalidationSocket';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  makeLocalApiRequest,
-  openLocalApiWebSocket,
-} from '@/shared/lib/localApiTransport';
+import { makeLocalApiRequest } from '@/shared/lib/localApiTransport';
 
 export type PlanRunContinuation =
   | 'watcher_off'
@@ -58,38 +55,11 @@ export function attentionGroups(
 // disconnected sockets, external writers and time-based transitions.
 export function useLivePlanRuns(project: string) {
   const client = useQueryClient();
-  useEffect(() => {
-    if (!project) return;
-    let disposed = false;
-    let socket: WebSocket | undefined;
-    let timer: ReturnType<typeof setTimeout>;
-    const retry = () => {
-      if (!disposed) timer = setTimeout(connect, 3000);
-    };
-    async function connect() {
-      try {
-        const ws = await openLocalApiWebSocket('/api/plan-runs/stream/ws');
-        if (disposed) {
-          ws.close();
-          return;
-        }
-        socket = ws;
-        ws.onclose = retry;
-        ws.onmessage = () => {
-          if (!disposed)
-            void client.invalidateQueries({ queryKey: planRunsKey(project) });
-        };
-      } catch {
-        retry();
-      }
-    }
-    void connect();
-    return () => {
-      disposed = true;
-      clearTimeout(timer);
-      socket?.close();
-    };
-  }, [client, project]);
+  useInvalidationSocket(
+    '/api/plan-runs/stream/ws',
+    () => void client.invalidateQueries({ queryKey: planRunsKey(project) }),
+    !!project
+  );
   return usePlanRuns(project, true);
 }
 export interface PlanRun {

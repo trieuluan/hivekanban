@@ -1,3 +1,4 @@
+import { usePreset } from '@/shared/hooks/useOperations';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -49,6 +50,7 @@ export interface PipelineInitialSelection {
 }
 
 interface PipelineSectionProps {
+  playbookProject?: string;
   /** Available executor profiles, keyed by `BaseCodingAgent`. */
   profiles: Record<string, unknown> | null;
   /** Disabled while the card is being submitted. */
@@ -82,6 +84,7 @@ interface PipelineSectionProps {
 const NO_PIPELINE = '__none__';
 
 export function PipelineSection({
+  playbookProject,
   profiles,
   disabled,
   expanded: expandedProp,
@@ -94,6 +97,7 @@ export function PipelineSection({
     [profiles]
   );
 
+  const { data: preset } = usePreset(playbookProject);
   const hasInitialSelection = initialSelection != null;
 
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
@@ -159,7 +163,6 @@ export function PipelineSection({
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Recompose the block whenever the selection settles. A pipeline change sets
@@ -256,6 +259,28 @@ export function PipelineSection({
       {expanded && (
         <>
           <p className="text-xs text-low">{t('cardPipeline.description')}</p>
+          {preset && (
+            <button
+              type="button"
+              className="rounded border p-2 text-brand disabled:opacity-50"
+              disabled={
+                disabled ||
+                !pipelines.some(
+                  (p) =>
+                    p.id === preset.pipeline &&
+                    preset.stages.every((id) =>
+                      p.stages.some((s) => s.id === id)
+                    )
+                )
+              }
+              onClick={() => {
+                handleSelectPipeline(preset.pipeline);
+                setEnabledIds(new Set(preset.stages));
+              }}
+            >
+              Dùng playbook · {preset.pipeline} ({preset.stages.length})
+            </button>
+          )}
 
           <div className="space-y-half">
             <label className="text-xs text-low block">

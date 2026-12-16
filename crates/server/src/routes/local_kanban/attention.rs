@@ -8,8 +8,13 @@ use uuid::Uuid;
 // No project data on this channel. Subscribe before the initial invalidation
 // so a change during connection setup can't be missed.
 pub(crate) async fn stream(ws: SignedWsUpgrade) -> impl axum::response::IntoResponse {
+    invalidations(ws, services::services::events::attention_changes()).await
+}
+pub(crate) async fn invalidations(
+    ws: SignedWsUpgrade,
+    mut changes: tokio::sync::watch::Receiver<()>,
+) -> impl axum::response::IntoResponse {
     ws.on_upgrade(|mut socket| async move {
-        let mut changes=services::services::events::attention_changes();
         changes.mark_changed();
         loop {
             tokio::select! {
@@ -46,10 +51,20 @@ struct Card {
     workspaces: String,
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct OpenCard {
+    id: Uuid,
+    project: Uuid,
+    simple_id: String,
+    title: String,
+    status: String,
+}
+
 pub(super) async fn project(
     pool: &mut SqliteConnection,
     project: Option<Uuid>,
     value: &mut Value,
+    mut visit: impl FnMut(OpenCard),
 ) -> Result<(), sqlx::Error> {
     let cards:Vec<Card>=sqlx::query_as("SELECT i.id,i.project_id,p.name project_name,
       (SELECT w.id FROM issue_workspaces l JOIN workspaces w ON w.id=l.workspace_id WHERE l.issue_id=i.id AND w.archived=0 ORDER BY w.created_at DESC LIMIT 1) active_workspace,i.simple_id,i.title,s.name,i.extension_metadata metadata,
@@ -107,6 +122,13 @@ pub(super) async fn project(
             };
             value[key]["attention"] = json!({"reason":reason,"project":c.project_id,"project_name":c.project_name,"workspace":c.active_workspace,"id":c.id,"simple_id":c.simple_id,"title":c.title,"group":group,"workspaces":c.workspaces.split(',').filter_map(|v|Uuid::parse_str(v).ok()).collect::<Vec<_>>()});
         }
+        visit(OpenCard {
+            id: c.id,
+            project: c.project_id,
+            simple_id: c.simple_id,
+            title: c.title,
+            status: c.name,
+        });
     }
     Ok(())
 }

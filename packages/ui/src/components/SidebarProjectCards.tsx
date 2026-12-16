@@ -56,6 +56,7 @@ export interface SidebarProjectCardsProps {
   onDeleteProject?: (projectId: string) => void;
   onManageRepos?: (projectId: string) => void;
   onSelectOrchestratorPrompt?: (projectId: string) => void;
+  onPlaybooks?: (projectId: string) => void;
   onSelectProjectMemories?: (projectId: string) => void;
 }
 
@@ -81,6 +82,7 @@ export function SidebarProjectCards({
   onDeleteProject,
   onManageRepos,
   onSelectOrchestratorPrompt,
+  onPlaybooks,
   onSelectProjectMemories,
   activeProjectMemoriesId,
 }: SidebarProjectCardsProps) {
@@ -311,6 +313,13 @@ export function SidebarProjectCards({
                         onSelect={() => onSelectOrchestratorPrompt(project.id)}
                       >
                         Prompt Thuyền trưởng
+                      </DropdownMenuItem>
+                    )}
+                    {onPlaybooks && (
+                      <DropdownMenuItem
+                        onSelect={() => onPlaybooks(project.id)}
+                      >
+                        Project Playbooks
                       </DropdownMenuItem>
                     )}
                     {onSelectProjectMemories && (

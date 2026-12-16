@@ -46,6 +46,7 @@ pub mod local_mcp_registry;
 pub mod mcp_http;
 pub mod memories;
 pub mod nine_router;
+mod operations;
 pub mod pipelines;
 pub mod plugins;
 pub mod preview;
@@ -72,6 +73,7 @@ pub fn router(deployment: DeploymentImpl) -> IntoMakeService<Router> {
         .merge(config::router())
         .merge(artifacts::router())
         .merge(pipelines::router())
+        .merge(operations::router())
         .merge(recurrent::router())
         .merge(kanban::router(&deployment))
         .merge(workspaces::router(&deployment))
