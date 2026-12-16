@@ -516,18 +516,6 @@ pub async fn create_and_start_workspace(
                 skills = Some(merged);
             }
         }
-        let mentioned_memories =
-            executors::plugins::extract_prompt_mentions(&mention_source).memories;
-        if !mentioned_memories.is_empty()
-            && let Err(e) =
-                Workspace::set_selected_memories(pool, workspace.id, &mentioned_memories).await
-        {
-            tracing::warn!(
-                "failed to save mentioned project memories for workspace {}: {}",
-                workspace.id,
-                e
-            );
-        }
     }
 
     if let Some(ref servers) = mcp_servers

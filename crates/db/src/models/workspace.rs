@@ -1050,45 +1050,6 @@ impl Workspace {
         tx.commit().await?;
         Ok(())
     }
-
-    pub async fn get_selected_memories(
-        pool: &SqlitePool,
-        workspace_id: Uuid,
-    ) -> Result<Vec<String>, sqlx::Error> {
-        sqlx::query_scalar::<_, String>(
-            "SELECT memory_slug FROM workspace_memories WHERE workspace_id = ?1 ORDER BY memory_slug",
-        )
-        .bind(workspace_id)
-        .fetch_all(pool)
-        .await
-    }
-
-    pub async fn set_selected_memories(
-        pool: &SqlitePool,
-        workspace_id: Uuid,
-        memory_slugs: &[String],
-    ) -> Result<(), sqlx::Error> {
-        let mut tx = pool.begin().await?;
-        sqlx::query("DELETE FROM workspace_memories WHERE workspace_id = ?1")
-            .bind(workspace_id)
-            .execute(&mut *tx)
-            .await?;
-        for slug in memory_slugs {
-            let trimmed = slug.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            sqlx::query(
-                "INSERT OR IGNORE INTO workspace_memories (workspace_id, memory_slug) VALUES (?1, ?2)",
-            )
-            .bind(workspace_id)
-            .bind(trimmed)
-            .execute(&mut *tx)
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]

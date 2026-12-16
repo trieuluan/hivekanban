@@ -2291,7 +2291,13 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
                   weight="duotone"
                 />
                 <span className="shrink-0 font-semibold text-high">
-                  {isVi ? 'Đã nhớ' : 'Saved'}
+                  {lastLearnedMemory.memory.status === 'proposed'
+                    ? isVi
+                      ? 'Đề xuất AI · Chờ duyệt'
+                      : 'AI proposal · Pending review'
+                    : isVi
+                      ? 'Đã nhớ'
+                      : 'Saved'}
                 </span>
                 <span
                   title={`@[memory:${lastLearnedMemory.memory.slug}]`}

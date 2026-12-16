@@ -31,6 +31,9 @@ type MemoryScopeTab = 'project' | 'global';
 type MemoryViewTab = 'proposals' | 'active' | 'preview';
 
 const CATEGORY_OPTIONS: Array<{ value: MemoryCategory; label: string }> = [
+  { value: 'constraint', label: 'Owner constraint' },
+  { value: 'procedure', label: 'Procedure' },
+  { value: 'fact', label: 'Fact (verify before use)' },
   { value: 'convention', label: 'Convention' },
   { value: 'pitfall', label: 'Pitfall' },
   { value: 'architecture', label: 'Architecture' },
@@ -39,6 +42,9 @@ const CATEGORY_OPTIONS: Array<{ value: MemoryCategory; label: string }> = [
 ];
 
 const CATEGORY_BADGE_CLASSES: Record<MemoryCategory, string> = {
+  constraint: 'border-brand text-brand',
+  procedure: 'border-border text-normal',
+  fact: 'border-sky-500/40 text-sky-300',
   convention: 'border-border bg-panel text-normal',
   pitfall: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
   architecture: 'border-sky-500/40 bg-sky-500/10 text-sky-300',
@@ -116,6 +122,12 @@ export function ProjectMemoriesPage() {
     enabled: scope === 'global',
   });
 
+  const globalProposals = useQuery({
+    queryKey: ['memories', 'global-proposals'],
+    queryFn: () => memoriesApi.listGlobal({ status: 'proposed' }),
+    enabled: scope === 'global',
+  });
+
   const globalResolvedQuery = useQuery({
     queryKey: ['memories', 'global-resolved'],
     queryFn: () => memoriesApi.resolveGlobal(),
@@ -140,8 +152,8 @@ export function ProjectMemoriesPage() {
     if (scope === 'project') {
       return projectPageQuery.data?.proposals ?? [];
     }
-    return [];
-  }, [scope, projectPageQuery.data]);
+    return globalProposals.data ?? [];
+  }, [scope, projectPageQuery.data, globalProposals.data]);
 
   const resolved =
     scope === 'project'
@@ -408,25 +420,23 @@ export function ProjectMemoriesPage() {
         {/* Budget meter & tabs */}
         <div className="mx-auto mt-base flex max-w-5xl flex-wrap items-center justify-between gap-base">
           <div className="flex items-center gap-1">
-            {scope === 'project' && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('proposals')}
-                className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                  activeTab === 'proposals'
-                    ? 'bg-panel text-high border border-border'
-                    : 'text-low hover:text-normal'
-                }`}
-              >
-                <SparkleIcon className="h-3.5 w-3.5 text-brand" />
-                Proposals
-                {proposals.length > 0 && (
-                  <span className="rounded bg-brand/20 px-1.5 py-0.5 font-ibm-plex-mono text-[11px] text-brand">
-                    {proposals.length}
-                  </span>
-                )}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setActiveTab('proposals')}
+              className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                activeTab === 'proposals'
+                  ? 'bg-panel text-high border border-border'
+                  : 'text-low hover:text-normal'
+              }`}
+            >
+              <SparkleIcon className="h-3.5 w-3.5 text-brand" />
+              Proposals
+              {proposals.length > 0 && (
+                <span className="rounded bg-brand/20 px-1.5 py-0.5 font-ibm-plex-mono text-[11px] text-brand">
+                  {proposals.length}
+                </span>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => setActiveTab('active')}
@@ -653,7 +663,7 @@ export function ProjectMemoriesPage() {
           ) : null}
 
           {/* Proposals Tab */}
-          {!isLoading && activeTab === 'proposals' && scope === 'project' && (
+          {!isLoading && activeTab === 'proposals' && (
             <div className="flex flex-col gap-base">
               {proposals.length === 0 ? (
                 <div className="rounded border border-border bg-secondary p-double text-center text-xs text-low">
@@ -678,7 +688,7 @@ export function ProjectMemoriesPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="rounded border border-brand/40 bg-brand/10 px-2 py-0.5 font-ibm-plex-mono text-[11px] text-brand">
-                            @{proposal.slug}
+                            @{proposal.slug} · {proposal.source}
                           </span>
                           <span
                             className={`rounded border px-2 py-0.5 text-[11px] ${CATEGORY_BADGE_CLASSES[proposal.category]}`}
@@ -807,7 +817,9 @@ export function ProjectMemoriesPage() {
                               }
                               className="rounded border border-border bg-primary px-2 py-1 text-xs text-high"
                             >
-                              {CATEGORY_OPTIONS.map((opt) => (
+                              {CATEGORY_OPTIONS.filter(
+                                (opt) => opt.value !== 'constraint'
+                              ).map((opt) => (
                                 <option key={opt.value} value={opt.value}>
                                   {opt.label}
                                 </option>
@@ -990,6 +1002,14 @@ export function ProjectMemoriesPage() {
                         <p className="whitespace-pre-wrap text-xs leading-relaxed text-high">
                           {memory.content}
                         </p>
+                        <MemoryHistory
+                          memory={memory}
+                          attached={
+                            !!resolved?.always_memories.some(
+                              (r) => r.memory.id === memory.id
+                            )
+                          }
+                        />
                         {memory.rationale && (
                           <p className="text-[11px] text-low">
                             Why: {memory.rationale}
@@ -1127,6 +1147,57 @@ export function ProjectMemoriesPage() {
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+function MemoryHistory({
+  memory,
+  attached,
+}: {
+  memory: ProjectMemory;
+  attached: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const history = useQuery({
+    queryKey: ['memories', 'versions', memory.id],
+    queryFn: () => memoriesApi.history(memory.id),
+    enabled: open,
+  });
+  return (
+    <div className="space-y-1 text-xs text-low">
+      <p>
+        {memory.source} · {new Date(memory.updated_at).toLocaleString()} ·{' '}
+        {memory.category === 'constraint'
+          ? 'Explicit owner limit'
+          : 'Reference only'}{' '}
+        ·{' '}
+        {attached
+          ? 'Included by default'
+          : memory.inject_mode === 'always'
+            ? 'Available on request (budget)'
+            : 'On request or card mention'}
+      </p>
+      {memory.possibly_clipped && (
+        <p className="text-warning">
+          Legacy note may be incomplete. Check its source before relying on it.
+        </p>
+      )}
+      <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+        <summary className="cursor-pointer">Version history</summary>
+        {history.isLoading && 'Loading…'}
+        {history.isError && 'History unavailable'}
+        {history.data?.map((v) => (
+          <div className="border-t border-border py-2" key={v.version}>
+            <strong>
+              {v.recorded} · {v.source} · {v.category} · {v.status} ·{' '}
+              {v.inject_mode}
+            </strong>
+            <p className="whitespace-pre-wrap">{v.content}</p>
+            {v.rationale && <p>{v.rationale}</p>}
+          </div>
+        ))}
+      </details>
     </div>
   );
 }

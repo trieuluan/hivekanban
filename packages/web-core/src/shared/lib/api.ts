@@ -2226,6 +2226,21 @@ function buildMemoryQueryString(filter?: {
 }
 
 export const memoriesApi = {
+  history: async (id: string) =>
+    handleApiResponse<
+      Array<{
+        version: number;
+        source: string;
+        category: string;
+        content: string;
+        rationale: string | null;
+        status: string;
+        inject_mode: string;
+        recorded: string;
+      }>
+    >(
+      await makeRequest('/api/memories/' + encodeURIComponent(id) + '/history')
+    ),
   getCounts: async (): Promise<ProjectMemoryCountsResponse> => {
     const response = await makeRequest('/api/memories/counts');
     return handleApiResponse<ProjectMemoryCountsResponse>(response);

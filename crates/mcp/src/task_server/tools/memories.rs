@@ -21,7 +21,7 @@ struct McpListMemoriesRequest {
     #[serde(default)]
     status: Option<String>,
     #[schemars(
-        description = "Filter by category: 'convention', 'pitfall', 'architecture', 'command', or 'preference'."
+        description = "Filter by category: 'convention', 'pitfall', 'architecture', 'command', 'procedure', 'fact' or 'preference'."
     )]
     #[serde(default)]
     category: Option<String>,
@@ -32,7 +32,9 @@ struct McpListMemoriesRequest {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct McpUpsertMemoryRequest {
-    #[schemars(description = "Project/board ID to save into. Omit to save into Global scope.")]
+    #[schemars(
+        description = "Use your current project ID. Project agents cannot publish global notes."
+    )]
     #[serde(default)]
     project_id: Option<Uuid>,
     #[schemars(
@@ -40,11 +42,11 @@ struct McpUpsertMemoryRequest {
     )]
     slug: String,
     #[schemars(
-        description = "One of: 'convention', 'pitfall', 'architecture', 'command', 'preference'."
+        description = "One of: 'convention', 'pitfall', 'architecture', 'command', 'procedure', 'fact', 'preference'."
     )]
     #[serde(default)]
     category: Option<String>,
-    #[schemars(description = "Concise durable rule (1-5 sentences, <= 1000 chars).")]
+    #[schemars(description = "Concise durable rule (1-5 sentences, keep all qualifications).")]
     content: String,
     #[schemars(
         description = "Injection mode: 'always' (auto-injected into all runs up to budget) or 'on_demand' (attached via @[memory:slug] or search_memories). Default: 'always'."
@@ -92,7 +94,7 @@ struct McpSearchMemoriesRequest {
     #[serde(default)]
     query: Option<String>,
     #[schemars(
-        description = "Optional category filter: 'convention', 'pitfall', 'architecture', 'command', 'preference'."
+        description = "Optional category filter: 'convention', 'pitfall', 'architecture', 'command', 'procedure', 'fact', 'preference'."
     )]
     #[serde(default)]
     category: Option<String>,
@@ -105,7 +107,7 @@ struct McpProposeMemoryRequest {
     )]
     slug: String,
     #[schemars(
-        description = "Category: 'pitfall', 'convention', 'architecture', 'command', or 'preference'."
+        description = "Category: 'pitfall', 'convention', 'architecture', 'command', 'procedure', 'fact' or 'preference'."
     )]
     #[serde(default)]
     category: Option<String>,
@@ -167,6 +169,18 @@ fn collect_filter_params<'a>(
     pairs
 }
 
+impl McpServer {
+    fn memory_request(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match self
+            .default_workspace_id
+            .or_else(|| self.scoped_workspace_id())
+        {
+            Some(id) => request.query(&[("agent_workspace", id)]),
+            None => request,
+        }
+    }
+}
+
 #[tool_router(router = captain_memories_tools_router, vis = "pub(super)")]
 impl McpServer {
     #[tool(
@@ -183,11 +197,13 @@ impl McpServer {
         );
         if let Some(pid) = req.project_id {
             let url = self.url(&format!("/api/projects/{pid}/memories"));
-            let page: ProjectMemoriesPageWire =
-                match self.send_json(self.client.get(&url).query(&params)).await {
-                    Ok(v) => v,
-                    Err(e) => return Ok(Self::tool_error(e)),
-                };
+            let page: ProjectMemoriesPageWire = match self
+                .send_json(self.memory_request(self.client.get(&url)).query(&params))
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => return Ok(Self::tool_error(e)),
+            };
             let status_filter = req.status.as_deref().and_then(MemoryStatus::from_str_lossy);
             let direct = if status_filter == Some(MemoryStatus::Proposed) {
                 Vec::new()
@@ -212,11 +228,13 @@ impl McpServer {
             })
         } else {
             let url = self.url("/api/memories/global");
-            let direct: Vec<ProjectMemory> =
-                match self.send_json(self.client.get(&url).query(&params)).await {
-                    Ok(v) => v,
-                    Err(e) => return Ok(Self::tool_error(e)),
-                };
+            let direct: Vec<ProjectMemory> = match self
+                .send_json(self.memory_request(self.client.get(&url)).query(&params))
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => return Ok(Self::tool_error(e)),
+            };
             McpServer::success(&ListMemoriesToolResponse {
                 scope: "global".to_string(),
                 direct,
@@ -253,7 +271,9 @@ impl McpServer {
             "inject_mode": inject_mode,
             "source": "captain"
         });
-        let saved: ProjectMemory = match self.send_json(self.client.post(&url).json(&payload)).await
+        let saved: ProjectMemory = match self
+            .send_json(self.memory_request(self.client.post(&url)).json(&payload))
+            .await
         {
             Ok(m) => m,
             Err(e) => return Ok(Self::tool_error(e)),
@@ -277,11 +297,13 @@ impl McpServer {
                     "content": req.content,
                     "inject_mode": req.inject_mode.as_deref().and_then(MemoryInjectMode::from_str_lossy),
                 });
-                let approved: ProjectMemory =
-                    match self.send_json(self.client.post(&url).json(&payload)).await {
-                        Ok(m) => m,
-                        Err(e) => return Ok(Self::tool_error(e)),
-                    };
+                let approved: ProjectMemory = match self
+                    .send_json(self.memory_request(self.client.post(&url)).json(&payload))
+                    .await
+                {
+                    Ok(m) => m,
+                    Err(e) => return Ok(Self::tool_error(e)),
+                };
                 McpServer::success(&ReviewMemoryProposalToolResponse {
                     decision: "approve".to_string(),
                     memory_id: req.memory_id,
@@ -289,8 +311,11 @@ impl McpServer {
                 })
             }
             "reject" => {
-                let url = self.url(&format!("/api/memories/{}", req.memory_id));
-                if let Err(e) = self.send_empty_json(self.client.delete(&url)).await {
+                let url = self.url(&format!("/api/memories/{}/agent", req.memory_id));
+                if let Err(e) = self
+                    .send_empty_json(self.memory_request(self.client.delete(&url)))
+                    .await
+                {
                     return Ok(Self::tool_error(e));
                 }
                 McpServer::success(&ReviewMemoryProposalToolResponse {
@@ -311,8 +336,11 @@ impl McpServer {
         &self,
         Parameters(req): Parameters<McpDeleteMemoryRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        let url = self.url(&format!("/api/memories/{}", req.memory_id));
-        if let Err(e) = self.send_empty_json(self.client.delete(&url)).await {
+        let url = self.url(&format!("/api/memories/{}/agent?active=1", req.memory_id));
+        if let Err(e) = self
+            .send_empty_json(self.memory_request(self.client.delete(&url)))
+            .await
+        {
             return Ok(Self::tool_error(e));
         }
         McpServer::success(&DeleteMemoryToolResponse {
@@ -337,11 +365,13 @@ impl McpServer {
         };
         let params = collect_filter_params(None, req.category.as_deref(), req.query.as_deref());
         let url = self.url(&format!("/api/workspaces/{ws_id}/memories/search"));
-        let items: Vec<ResolvedMemoryItem> =
-            match self.send_json(self.client.get(&url).query(&params)).await {
-                Ok(v) => v,
-                Err(e) => return Ok(Self::tool_error(e)),
-            };
+        let items: Vec<ResolvedMemoryItem> = match self
+            .send_json(self.memory_request(self.client.get(&url)).query(&params))
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => return Ok(Self::tool_error(e)),
+        };
         McpServer::success(&items)
     }
 
@@ -364,11 +394,13 @@ impl McpServer {
             "rationale": req.rationale,
             "inject_mode": "on_demand"
         });
-        let proposed: ProjectMemory =
-            match self.send_json(self.client.post(&url).json(&payload)).await {
-                Ok(v) => v,
-                Err(e) => return Ok(Self::tool_error(e)),
-            };
+        let proposed: ProjectMemory = match self
+            .send_json(self.memory_request(self.client.post(&url)).json(&payload))
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => return Ok(Self::tool_error(e)),
+        };
         McpServer::success(&proposed)
     }
 }

@@ -30,8 +30,23 @@ enum SplitMode {
     Verification,
     FollowUp,
 }
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+struct DelegationNotes {
+    goal: String,
+    #[serde(default)]
+    constraint_sources: Vec<String>,
+    #[serde(default)]
+    assumptions_to_check: Vec<String>,
+    #[serde(default)]
+    evidence_refs: Vec<String>,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct McpCreateIssueRequest {
+    #[schemars(
+        description = "Separate reported goal, sources and unverified checks when delegating. Do not invent prerequisites or copy secrets."
+    )]
+    handoff: Option<DelegationNotes>,
     #[schemars(
         description = "Independent split only. Full source commit SHA. verification pins an isolated non-shipping branch. follow_up waits for that commit on the project default. For required code use parent_issue_id instead."
     )]
@@ -663,6 +678,7 @@ impl McpServer {
     async fn create_issue(
         &self,
         Parameters(McpCreateIssueRequest {
+            handoff,
             task_origin,
             project_id,
             title,
@@ -736,6 +752,9 @@ impl McpServer {
             serde_json::json!({})
         };
 
+        if let Some(notes) = handoff {
+            extension_metadata["delegation_notes"] = serde_json::json!(notes);
+        }
         if let Some(origin) = task_origin {
             extension_metadata["task_origin"] = serde_json::json!(origin);
         }

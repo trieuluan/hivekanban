@@ -30,7 +30,7 @@ pub(super) fn append(message: &mut String, items: &[Review]) {
     if items.is_empty() {
         return;
     }
-    message.push_str("\n[Review due] Inspect changed evidence and direct children. Continue useful work or delegate prerequisites. Respect Owner pauses. Never replay uncertain effects. A plan or process exit alone does not prove acceptance. If blocked, report the missing dependency and resume condition in the Owner’s language.\n");
+    message.push_str("\n[Review due] Inspect changed evidence and direct children. Continue useful work or delegate prerequisites. Respect Owner pauses. Never replay uncertain effects. A plan or process exit alone does not prove acceptance. Trace blockers to their sources. Correct unsupported assumptions in your own assignment and resume within scope. If still blocked, report the missing dependency and resume condition in the Owner’s language.\n");
     for r in items {
         let key = match r.reason.as_str() {
             "crew" | "obstacle" => "session_id",

@@ -483,7 +483,6 @@ pub const ROUTER_PROVIDER_ID: &str = "hivekanban_9router";
 /// instructions, and strips them from the child's environment.
 pub const CAPTAIN_MCP_URL_ENV: &str = "HIVEKANBAN_CODEX_CAPTAIN_MCP_URL";
 pub const CAPTAIN_INSTRUCTIONS_ENV: &str = "HIVEKANBAN_CODEX_CAPTAIN_INSTRUCTIONS";
-pub const PROJECT_MEMORY_ENV: &str = "HIVEKANBAN_CODEX_PROJECT_MEMORY";
 /// Name of the MCP server entry the captain's tools are served under.
 pub const CAPTAIN_MCP_SERVER: &str = "hivekanban";
 
@@ -800,15 +799,6 @@ impl Codex {
                 });
             }
         }
-        if let Some(project_memory) = env.vars.get(PROJECT_MEMORY_ENV) {
-            let trimmed = project_memory.trim();
-            if !trimmed.is_empty() {
-                params.developer_instructions = Some(match params.developer_instructions.take() {
-                    Some(d) if !d.trim().is_empty() => format!("{d}\n\n{trimmed}"),
-                    _ => trimmed.to_string(),
-                });
-            }
-        }
         // The owner's per-CLI choices for headless runs (ADR-038).
         for (key, value) in Self::codex_extension_overrides(env) {
             params
@@ -1014,7 +1004,6 @@ impl Codex {
         process.env_remove(ROUTER_BASE_URL_ENV);
         process.env_remove(CAPTAIN_MCP_URL_ENV);
         process.env_remove(CAPTAIN_INSTRUCTIONS_ENV);
-        process.env_remove(PROJECT_MEMORY_ENV);
 
         let mut child = process.group_spawn_no_window()?;
 

@@ -20,17 +20,17 @@ key: string | null, color: string, sort_order: bigint, parent_id: string | null,
  */
 orchestrator_prompt: string, created_at: Date, updated_at: Date, };
 
-export type MemoryCategory = "convention" | "pitfall" | "architecture" | "command" | "preference";
+export type MemoryCategory = "convention" | "pitfall" | "architecture" | "command" | "preference" | "procedure" | "fact" | "constraint";
 
 export type MemoryInjectMode = "always" | "on_demand";
 
 export type MemoryStatus = "active" | "proposed";
 
-export type MemorySource = "owner_learn" | "captain" | "crew";
+export type MemorySource = "owner_learn" | "distilled" | "captain" | "crew";
 
 export type MemoryScopeKind = "global" | "project" | "board";
 
-export type ProjectMemory = { id: string, project_id: string | null, slug: string, category: MemoryCategory, content: string, rationale: string | null, inject_mode: MemoryInjectMode, status: MemoryStatus, source: MemorySource, source_cli: string | null, source_issue_id: string | null, source_workspace_id: string | null, created_at: Date, updated_at: Date, };
+export type ProjectMemory = { possibly_clipped: boolean, id: string, project_id: string | null, slug: string, category: MemoryCategory, content: string, rationale: string | null, inject_mode: MemoryInjectMode, status: MemoryStatus, source: MemorySource, source_cli: string | null, source_issue_id: string | null, source_workspace_id: string | null, created_at: Date, updated_at: Date, };
 
 export type ResolvedMemoryItem = { memory: ProjectMemory, scope_kind: MemoryScopeKind, scope_name: string, overridden_lower_count: number, };
 
@@ -50,7 +50,7 @@ export type ProposeWorkspaceMemoryRequest = { slug: string, category: MemoryCate
 
 export type ProjectMemoriesPageResponse = { project_id: string, project_name: string, direct: Array<ProjectMemory>, inherited: Array<ResolvedMemoryItem>, proposals: Array<ProjectMemory>, resolved: ResolvedProjectMemories, };
 
-export type LearnMemoryMode = "direct" | "distilled9_router" | "distilled_fallback";
+export type LearnMemoryMode = "direct" | "distilled9_router";
 
 export type LearnMemoryRequest = { instruction: string | null, source_cli: string | null, inject_mode: MemoryInjectMode | null, scope_global: boolean | null, };
 
