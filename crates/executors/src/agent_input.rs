@@ -1,4 +1,4 @@
-//! Per-turn image inputs. Only the workspace's associated upload records may supply bytes.
+//! Per-turn image inputs. Only validated workspace uploads and scoped artifacts supply bytes.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader, Limits};
 use regex::Regex;
@@ -104,7 +104,7 @@ impl NativeImage {
 }
 
 static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"!\[(?:\\.|[^\]\\\r\n])*\]\((\.vibe-attachments/[^/\\()\s]+|/api/attachments/[a-fA-F0-9-]+/file)\)").unwrap()
+    Regex::new(r"!\[(?:\\.|[^\]\\\r\n])*\]\((\.vibe-attachments/[^/\\()\s]+|/api/attachments/[a-fA-F0-9-]+/file|/api/issues/[a-fA-F0-9-]+/artifacts/file\?path=[^&\s()#]+)\)").unwrap()
 });
 
 impl AgentInput {
@@ -123,7 +123,33 @@ impl AgentInput {
         !prompt.trim_start().starts_with('/') && IMAGE.is_match(prompt)
     }
 
-    // Paths are supplied by the upload service, never resolved from arbitrary model text.
+    /// Only parse explicit local Markdown image links from list_artifacts.
+    /// The deployment must still check workspace and filesystem ownership.
+    pub fn artifact_images(
+        prompt: &str,
+    ) -> impl Iterator<Item = (&str, uuid::Uuid, uuid::Uuid, String)> {
+        IMAGE
+            .captures_iter(prompt)
+            .filter_map(|cap| {
+                let raw = cap.get(1)?.as_str();
+                if raw.len() > 4096 {
+                    return None;
+                }
+                let (issue, _) = raw.strip_prefix("/api/issues/")?.split_once('/')?;
+                let url = reqwest::Url::parse(&format!("http://localhost{raw}")).ok()?;
+                let (_, path) = url.query_pairs().next()?;
+                let (owner, rel) = path.split_once('/')?;
+                Some((
+                    raw,
+                    issue.parse().ok()?,
+                    owner.parse().ok()?,
+                    rel.to_owned(),
+                ))
+            })
+            .take(MAX_IMAGES)
+    }
+
+    // Paths are supplied by the deployment, never resolved from arbitrary model text.
     pub async fn prepare(prompt: String, allowed: HashMap<String, PathBuf>) -> Self {
         if allowed.is_empty() || !Self::has_images(&prompt) {
             return Self {
@@ -172,7 +198,11 @@ impl AgentInput {
                 total += image.bytes.len();
                 images.push(image);
                 seen.insert(path, images.len());
-                format!("[Image {}]", images.len())
+                if caps[1].starts_with("/api/issues/") {
+                    format!("[Image {}] (source {})", images.len(), &caps[1])
+                } else {
+                    format!("[Image {}]", images.len())
+                }
             })
             .into_owned();
         Self { text, images }
@@ -246,6 +276,24 @@ pub(crate) fn redact_images(line: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artifact_images_preserve_source_and_reject_external_urls() {
+        let issue = uuid::Uuid::new_v4();
+        let owner = uuid::Uuid::new_v4();
+        let url = format!("/api/issues/{issue}/artifacts/file?path={owner}%2Fmock+up.png");
+        let prompt = format!("![source]({url}) ![x](https://example.org{url}) [link]({url})");
+        assert_eq!(
+            AgentInput::artifact_images(&prompt).collect::<Vec<_>>(),
+            vec![(url.as_str(), issue, owner, "mock up.png".to_string())]
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("mock up.png");
+        image::RgbImage::new(8, 8).save(&file).unwrap();
+        let input = AgentInput::resolve(&prompt, &HashMap::from([(url.clone(), file)]));
+        assert_eq!(input.images.len(), 1);
+        assert!(input.text.starts_with(&format!("[Image 1] (source {url})")));
+    }
 
     #[test]
     fn bounded_native_copy_keeps_original_and_markdown_order() {

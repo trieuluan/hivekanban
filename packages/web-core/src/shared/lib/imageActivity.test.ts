@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import type { NormalizedEntry } from 'shared/types';
-import { activityUrl, imageActivity, imageDelivery } from './imageActivity';
+import { imageActivity, imageDelivery } from './imageActivity';
+import { activityUrl } from './imagePath';
 
 function tool(name: string, value: unknown) {
   return {
@@ -65,7 +66,7 @@ it('handles MCP text envelopes and multiple QA cases without opening remote resu
     })
   ).toBeNull();
 });
-it('routes artifact paths only to the current workspace and rejects traversal', () => {
+it('keeps legacy artifacts local and rejects traversal', () => {
   for (const dir of ['issue/ws', 'ws/ws', 'ws'])
     expect(
       activityUrl('ws', undefined, '/root/artifacts/' + dir + '/one two.png')
@@ -81,4 +82,15 @@ it('routes artifact paths only to the current workspace and rejects traversal', 
     'a\\..\\b.png',
   ])
     expect(activityUrl('ws', 's', path)).toBeNull();
+});
+
+it('distinguishes a failed read from an unavailable chat preview', () => {
+  const read = {
+    ...tool('view_image', null),
+    action_type: { action: 'file_read' as const, path: 'missing.png' },
+  };
+  expect(imageActivity({ ...read, status: { status: 'failed' } })?.kind).toBe(
+    'readFailed'
+  );
+  expect(imageActivity({ ...read, status: { status: 'created' } })).toBeNull();
 });

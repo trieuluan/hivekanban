@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use axum::{
@@ -47,40 +47,13 @@ fn io_error(error: std::io::Error) -> Error {
 }
 
 fn resolve(issue_dir: &Path, path: &str) -> Result<PathBuf, Error> {
-    let relative = Path::new(path);
-    if relative.as_os_str().is_empty()
-        || !relative
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)))
-    {
-        return Err((StatusCode::BAD_REQUEST, "Invalid artifact path".into()));
-    }
-    if !issue_dir
-        .symlink_metadata()
-        .map_err(io_error)?
-        .file_type()
-        .is_dir()
-    {
-        return Err((StatusCode::BAD_REQUEST, "Invalid issue directory".into()));
-    }
-    let root = issue_dir.canonicalize().map_err(io_error)?;
-    let mut current = root.clone();
-    for component in relative.components() {
-        current.push(component);
-        if current
-            .symlink_metadata()
-            .map_err(io_error)?
-            .file_type()
-            .is_symlink()
-        {
-            return Err((StatusCode::BAD_REQUEST, "Invalid artifact path".into()));
+    utils::path::resolve_artifact_file(issue_dir, path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::InvalidInput {
+            (StatusCode::BAD_REQUEST, error.to_string())
+        } else {
+            io_error(error)
         }
-    }
-    let target = root.join(relative).canonicalize().map_err(io_error)?;
-    if !target.starts_with(&root) || !target.is_file() {
-        return Err((StatusCode::BAD_REQUEST, "Invalid artifact path".into()));
-    }
-    Ok(target)
+    })
 }
 
 // Only skip runtime trees. A file named Preferences, a .log report or a
@@ -686,6 +659,31 @@ fn sandboxed_preview_response(mut response: Response, target: &Path) -> Response
     response
 }
 
+async fn scoped_image(
+    AxumPath((viewer, issue, owner, path)): AxumPath<(Uuid, Uuid, Uuid, String)>,
+    State(deployment): State<crate::DeploymentImpl>,
+    request: Request,
+) -> Result<Response, Error> {
+    let root = utils::path::artifacts_dir().map_err(io_error)?;
+    let target = IssueWorkspace::scoped_image_path(
+        &deployment.db().pool,
+        &root,
+        viewer,
+        issue,
+        owner,
+        &path,
+    )
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Image lookup failed".to_string(),
+        )
+    })?
+    .ok_or((StatusCode::NOT_FOUND, "Image unavailable".to_string()))?;
+    serve_preview(target, request).await
+}
+
 async fn preview_file(
     AxumPath((workspace_id, rel_path)): AxumPath<(Uuid, String)>,
     State(deployment): State<crate::DeploymentImpl>,
@@ -733,6 +731,10 @@ async fn preview_file(
         return Err((StatusCode::NOT_FOUND, "Artifact not found".into()));
     };
 
+    serve_preview(target, request).await
+}
+
+async fn serve_preview(target: PathBuf, request: Request) -> Result<Response, Error> {
     let response = ServeFile::new(&target)
         .oneshot(request.map(Body::new))
         .await
@@ -745,6 +747,7 @@ async fn preview_file(
 
 pub fn preview_router(deployment: &crate::DeploymentImpl) -> Router {
     Router::new()
+        .route("/image/{viewer}/{issue}/{owner}/{*path}", get(scoped_image))
         .route("/{workspace_id}/{*rel_path}", get(preview_file))
         .layer(axum::middleware::from_fn(
             crate::middleware::log_server_errors,
@@ -759,6 +762,99 @@ mod tests {
         body::to_bytes,
         http::{Request, header},
     };
+
+    #[tokio::test]
+    async fn scoped_images_require_project_and_exact_source() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE workspaces(id BLOB, kind TEXT, captain_project_id BLOB);
+            CREATE TABLE issues(id BLOB, project_id BLOB);
+            CREATE TABLE issue_workspaces(issue_id BLOB, workspace_id BLOB);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let [issue, owner, viewer, captain, other, project] =
+            std::array::from_fn(|_| Uuid::new_v4());
+        for (id, card) in [(viewer, viewer), (owner, issue)] {
+            sqlx::query("INSERT INTO workspaces VALUES (?,NULL,NULL)")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO issues VALUES (?,?)")
+                .bind(card)
+                .bind(project)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO issue_workspaces VALUES (?,?)")
+                .bind(card)
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for (id, scope) in [(captain, project), (other, other)] {
+            sqlx::query("INSERT INTO workspaces VALUES (?,'orchestrator',?)")
+                .bind(id)
+                .bind(scope)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(issue.to_string()).join(owner.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a.png", "a.html"] {
+            std::fs::write(dir.join(name), b"fixture").unwrap();
+        }
+        for user in [viewer, captain, owner] {
+            assert_eq!(
+                IssueWorkspace::scoped_image_path(&pool, tmp.path(), user, issue, owner, "a.png")
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                dir.join("a.png").canonicalize().unwrap()
+            );
+        }
+        for (user, src, ws, name) in [
+            (other, issue, owner, "a.png"),
+            (viewer, viewer, owner, "a.png"),
+            (viewer, issue, viewer, "a.png"),
+            (viewer, issue, owner, "a.html"),
+            (viewer, issue, owner, "../a.png"),
+            (viewer, issue, owner, "missing.png"),
+        ] {
+            assert!(
+                IssueWorkspace::scoped_image_path(&pool, tmp.path(), user, src, ws, name)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("a.png"), dir.join("link.png")).unwrap();
+            assert!(
+                IssueWorkspace::scoped_image_path(
+                    &pool,
+                    tmp.path(),
+                    viewer,
+                    issue,
+                    owner,
+                    "link.png"
+                )
+                .await
+                .unwrap()
+                .is_none()
+            );
+        }
+    }
 
     #[test]
     fn selected_delete_checks_version_and_preserves_neighbors() {

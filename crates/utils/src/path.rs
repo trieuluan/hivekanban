@@ -212,6 +212,46 @@ pub fn expand_tilde(path_str: &str) -> std::path::PathBuf {
     shellexpand::tilde(path_str).as_ref().into()
 }
 
+/// Resolve one existing artifact without walking symlinks or escaping its root.
+pub fn resolve_artifact_file(issue_dir: &Path, path: &str) -> std::io::Result<PathBuf> {
+    let relative = Path::new(path);
+    if relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Invalid artifact path",
+        ));
+    }
+    if !issue_dir.symlink_metadata()?.file_type().is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Invalid issue directory",
+        ));
+    }
+    let root = issue_dir.canonicalize()?;
+    let mut current = root.clone();
+    for component in relative.components() {
+        current.push(component);
+        if current.symlink_metadata()?.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Invalid artifact path",
+            ));
+        }
+    }
+    let target = root.join(relative).canonicalize()?;
+    if !target.starts_with(&root) || !target.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Invalid artifact path",
+        ));
+    }
+    Ok(target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

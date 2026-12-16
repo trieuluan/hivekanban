@@ -3,8 +3,8 @@ import { useTranslation } from 'react-i18next';
 import type { ToolStatus } from 'shared/types';
 import { ChatToolSummary } from '@vibe/ui/components/ChatToolSummary';
 import { openInWorkbench } from '@/shared/stores/useWorkbenchInspectorStore';
+import { activityUrl } from '@/shared/lib/imagePath';
 import {
-  activityUrl,
   type imageActivity,
   type imageDelivery,
 } from '@/shared/lib/imageActivity';
@@ -59,7 +59,8 @@ export function ViewImageEntry({
   const { t } = useTranslation('common');
   const [loadError, setLoadError] = useState(false);
 
-  const imageUrl = activityUrl(workspaceId, sessionId, path);
+  const failed = kind === 'readFailed';
+  const imageUrl = failed ? null : activityUrl(workspaceId, sessionId, path);
   return (
     <div className="flex flex-col gap-2">
       <ChatToolSummary
@@ -69,8 +70,13 @@ export function ViewImageEntry({
         expanded
         status={status}
         toolName={toolName}
-        actionType={kind === 'read' ? 'file_read' : 'tool'}
+        actionType={kind === 'read' || failed ? 'file_read' : 'tool'}
       />
+      {kind === 'read' && toolName === 'view_image' && (
+        <div className="pl-7 text-xs text-low">
+          {t('conversation.viewImage.readReceipt')}
+        </div>
+      )}
       {imageUrl && (
         <div className="flex flex-col gap-1.5 pl-7">
           {loadError ? (
@@ -133,7 +139,7 @@ export function ViewImageEntry({
           )}
         </div>
       )}
-      {!imageUrl && (
+      {!imageUrl && !failed && (
         <div className="pl-7 text-xs text-destructive">
           {t('conversation.viewImage.unsafePath')}
         </div>

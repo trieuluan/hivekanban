@@ -40,6 +40,52 @@ pub struct NonPinnedLinkedWorkspace {
 }
 
 impl IssueWorkspace {
+    // An image referenced from another card must resolve under its original
+    // issue/workspace pair, never via preview_file's legacy fallback candidates.
+    pub async fn scoped_image_path(
+        pool: &sqlx::SqlitePool,
+        root: &std::path::Path,
+        viewer: Uuid,
+        issue: Uuid,
+        owner: Uuid,
+        path: &str,
+    ) -> Result<Option<std::path::PathBuf>, sqlx::Error> {
+        let ext = std::path::Path::new(path)
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !matches!(
+            ext.as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif" | "bmp" | "ico" | "tiff" | "tif"
+        ) || path.contains('\\')
+            || path.split('/').any(|s| matches!(s, "" | "." | ".."))
+        {
+            return Ok(None);
+        }
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+            SELECT 1 FROM issue_workspaces src
+            JOIN issues source ON source.id = src.issue_id
+            JOIN workspaces viewer ON viewer.id = ?
+            LEFT JOIN issue_workspaces dst ON dst.workspace_id = viewer.id
+            LEFT JOIN issues card ON card.id = dst.issue_id
+            WHERE src.workspace_id = ? AND src.issue_id = ?
+              AND source.project_id = CASE WHEN viewer.kind = 'orchestrator'
+                  THEN viewer.captain_project_id ELSE card.project_id END
+        )",
+        )
+        .bind(viewer)
+        .bind(owner)
+        .bind(issue)
+        .fetch_one(pool)
+        .await?;
+        if !allowed {
+            return Ok(None);
+        }
+        Ok(utils::path::resolve_artifact_file(root, &format!("{issue}/{owner}/{path}")).ok())
+    }
+
     /// Link a workspace to an issue, replacing any existing link for that
     /// workspace (a workspace belongs to at most one issue).
     pub async fn link(

@@ -1102,6 +1102,21 @@ fn handle_direct_item_started(
         _ => {}
     }
 }
+// Codex emits ImageView after reading bytes. Neither this nor a successful
+// preview is a receipt from the provider or proof of a visual comparison.
+fn image_read_entry(path: &str, worktree: &str) -> NormalizedEntry {
+    let path = make_path_relative(path, worktree);
+    NormalizedEntry {
+        timestamp: None,
+        entry_type: NormalizedEntryType::ToolUse {
+            tool_name: "view_image".into(),
+            action_type: ActionType::FileRead { path: path.clone() },
+            status: ToolStatus::Success,
+        },
+        content: path,
+        metadata: Some(serde_json::json!({"image_read":"file_read","delivery":"unconfirmed"})),
+    }
+}
 
 fn handle_direct_item_completed(
     notification: AppItemCompletedNotification,
@@ -1252,22 +1267,10 @@ fn handle_direct_item_completed(
             }
         }
         AppThreadItem::ImageView { path, .. } => {
-            let relative_path = make_path_relative(&path.to_string(), worktree_path);
             add_normalized_entry(
                 msg_store,
                 entry_index,
-                NormalizedEntry {
-                    timestamp: None,
-                    entry_type: NormalizedEntryType::ToolUse {
-                        tool_name: "view_image".to_string(),
-                        action_type: ActionType::FileRead {
-                            path: relative_path.clone(),
-                        },
-                        status: ToolStatus::Success,
-                    },
-                    content: relative_path,
-                    metadata: None,
-                },
+                image_read_entry(&path.to_string(), worktree_path),
             );
         }
         AppThreadItem::ExitedReviewMode { review, .. } => {
@@ -2221,23 +2224,10 @@ pub fn normalize_logs(
                 EventMsg::ViewImageToolCall(ViewImageToolCallEvent { call_id: _, path }) => {
                     state.assistant = None;
                     state.thinking = None;
-                    let path_str = path.to_string();
-                    let relative_path = make_path_relative(&path_str, &worktree_path_str);
                     add_normalized_entry(
                         &msg_store,
                         &entry_index,
-                        NormalizedEntry {
-                            timestamp: None,
-                            entry_type: NormalizedEntryType::ToolUse {
-                                tool_name: "view_image".to_string(),
-                                action_type: ActionType::FileRead {
-                                    path: relative_path.clone(),
-                                },
-                                status: ToolStatus::Success,
-                            },
-                            content: relative_path.to_string(),
-                            metadata: None,
-                        },
+                        image_read_entry(&path.to_string(), &worktree_path_str),
                     );
                 }
                 EventMsg::PlanUpdate(UpdatePlanArgs { plan, explanation }) => {
@@ -2765,6 +2755,18 @@ mod tests {
     use crate::logs::{
         ActionType, NormalizedEntryType, utils::patch::extract_normalized_entry_from_patch,
     };
+
+    #[test]
+    fn image_read_keeps_external_source_without_claiming_delivery() {
+        let path = "/tmp/artifacts/source/owner/mock.png";
+        let entry = image_read_entry(path, "/tmp/crew");
+        assert_eq!(entry.content, path);
+        assert_eq!(entry.metadata.unwrap()["delivery"], "unconfirmed");
+        assert_eq!(
+            image_read_entry("/tmp/crew/app.png", "/tmp/crew").content,
+            "app.png"
+        );
+    }
 
     fn latest_normalized_entries(msg_store: &MsgStore) -> Vec<NormalizedEntry> {
         let mut entries = BTreeMap::new();

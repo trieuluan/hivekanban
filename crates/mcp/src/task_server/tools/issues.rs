@@ -590,31 +590,12 @@ fn resolve_local_artifact_path(
     issue_id: Uuid,
     rel_path: &str,
 ) -> Option<String> {
-    let relative = std::path::Path::new(rel_path);
-    if relative.as_os_str().is_empty()
-        || !relative
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)))
-    {
+    if std::path::Path::new(rel_path).is_absolute() {
         return None;
     }
-    let canon_root = artifacts_root.canonicalize().ok()?;
-    let issue_root = canon_root.join(issue_id.to_string());
-    if issue_root.symlink_metadata().ok()?.file_type().is_symlink() {
-        return None;
-    }
-    let mut current = issue_root.clone();
-    for component in relative.components() {
-        current.push(component);
-        if current.symlink_metadata().ok()?.file_type().is_symlink() {
-            return None;
-        }
-    }
-    let target = issue_root.join(relative).canonicalize().ok()?;
-    if !target.starts_with(&canon_root) || !target.is_file() {
-        return None;
-    }
-    Some(target.to_string_lossy().into_owned())
+    utils::path::resolve_artifact_file(artifacts_root, &format!("{issue_id}/{rel_path}"))
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 #[tool_router(router = issues_tools_router, vis = "pub")]

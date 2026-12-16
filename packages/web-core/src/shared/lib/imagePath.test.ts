@@ -4,7 +4,7 @@ import {
   isImagePath,
   isImageRead,
   workspaceFileImageUrl,
-  workspaceImageUrl,
+  activityUrl,
 } from './imagePath';
 
 describe('imagePath', () => {
@@ -26,12 +26,10 @@ describe('imagePath', () => {
     expect(hasParentSegment('/tmp/a..b.png')).toBe(false);
   });
   it('encodes the url', () => {
-    expect(workspaceImageUrl('w', 's', '/tmp/a b.png')).toBe(
+    expect(activityUrl('w', 's', '/tmp/a b.png')).toBe(
       '/api/workspaces/w/files?path=%2Ftmp%2Fa%20b.png&session_id=s'
     );
-    expect(
-      workspaceFileImageUrl('w', '.vibe-attachments/my shot.png')
-    ).toBe(
+    expect(workspaceFileImageUrl('w', '.vibe-attachments/my shot.png')).toBe(
       '/api/workspaces/w/files?path=.vibe-attachments%2Fmy%20shot.png'
     );
     expect(
@@ -40,4 +38,20 @@ describe('imagePath', () => {
       '/api/workspaces/w/files?path=.vibe-attachments%2Fmy%20shot.png&session_id=s'
     );
   });
+});
+
+it('uses the original issue and workspace in both chat and workbench', () => {
+  const issue = '10000000-0000-4000-a000-000000000001',
+    owner = '20000000-0000-4000-a000-000000000002',
+    viewer = '30000000-0000-4000-a000-000000000003';
+  const base = `/home/dev/artifacts/${issue}/${owner}`;
+  const path = base + '/screens/artifacts/a #1.png';
+  const url = `/api/artifact-preview/image/${viewer}/${issue}/${owner}/screens/artifacts/a%20%231.png`;
+  expect(activityUrl(viewer, undefined, path)).toBe(url);
+  expect(workspaceFileImageUrl(viewer, path)).toBe(url);
+  expect(activityUrl(viewer, 'session', path.replaceAll('/', '\\'))).toBe(url);
+  for (const rel of ['../a.png', './a.png', 'a.html', 'a.svg', '/a.png']) {
+    expect(activityUrl(viewer, 'session', base + '/' + rel)).toBeNull();
+    expect(workspaceFileImageUrl(viewer, base + '/' + rel)).toBe('');
+  }
 });

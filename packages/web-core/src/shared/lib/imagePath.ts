@@ -16,12 +16,55 @@ export function hasParentSegment(path: string): boolean {
   return path.split(/[\\/]/).some((part) => part === '..');
 }
 
-export function workspaceImageUrl(
-  workspaceId: string,
-  sessionId: string,
+const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
+
+export function safeImagePath(path: string) {
+  return (
+    path.length > 0 &&
+    path.length <= 4096 &&
+    !hasParentSegment(path) &&
+    !/^(?:[a-z][\w+.-]*:|[\\/]{2})/i.test(
+      path.replace(/^[A-Za-z]:[\\/]/, '')
+    ) &&
+    !Array.from(path).some((c) => c.charCodeAt(0) < 32)
+  );
+}
+
+// undefined means a regular workspace file. A malformed artifact must
+// never fall through to the general file reader.
+function artifactImageUrl(
+  viewer: string,
   path: string
-): string {
-  return `/api/workspaces/${encodeURIComponent(workspaceId)}/files?path=${encodeURIComponent(path)}&session_id=${encodeURIComponent(sessionId)}`;
+): string | null | undefined {
+  const normalized = path.replaceAll('\\', '/');
+  if (!/^(?:\/|[a-z]:\/)/i.test(normalized)) return undefined;
+  const marker = '/artifacts/';
+  // An artifact may itself live in an artifacts/ subdirectory.
+  const index = normalized.indexOf(marker);
+  if (index < 0) return undefined;
+  const parts = normalized.slice(index + marker.length).split('/');
+  if (parts.some((part) => !part || part === '.') || !isImagePath(path))
+    return null;
+  const [issue, owner, ...rest] = parts;
+  if (uuid.test(issue) && uuid.test(owner) && issue !== owner) {
+    if (!uuid.test(viewer) || !rest.length) return null;
+    return (
+      '/api/artifact-preview/image/' +
+      [viewer, ...parts].map(encodeURIComponent).join('/')
+    );
+  }
+  // Legacy flat and workspace/workspace artifacts stay local.
+  const local = owner === viewer ? parts.slice(1) : parts;
+  if (local[0] !== viewer || local.length < 2) return null;
+  return '/api/artifact-preview/' + local.map(encodeURIComponent).join('/');
+}
+
+export function activityUrl(
+  workspace: string,
+  session: string | undefined,
+  path: string
+) {
+  return resolveImage(workspace, path, session, true);
 }
 
 export function workspaceFileImageUrl(
@@ -29,9 +72,27 @@ export function workspaceFileImageUrl(
   path: string,
   sessionId?: string | null
 ): string {
-  const basePath = `/api/workspaces/${encodeURIComponent(workspaceId)}/files?path=${encodeURIComponent(path)}${
-    sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ''
-  }`;
+  return resolveImage(workspaceId, path, sessionId, false) ?? '';
+}
+
+function resolveImage(
+  workspaceId: string,
+  path: string,
+  sessionId: string | null | undefined,
+  requireSession: boolean
+) {
+  if (!workspaceId || !safeImagePath(path)) return null;
+  const artifact = artifactImageUrl(workspaceId, path);
+  if (
+    artifact === null ||
+    (artifact === undefined && requireSession && !sessionId)
+  )
+    return null;
+  const basePath =
+    artifact ??
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/files?path=${encodeURIComponent(path)}${
+      sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ''
+    }`;
   const hostId = getCurrentHostId();
   if (!hostId) return basePath;
   return `/api/host/${hostId}${basePath.slice('/api'.length)}`;

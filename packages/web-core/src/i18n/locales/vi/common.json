@@ -101,6 +101,8 @@
     "emptyDescription": "Gửi tin nhắn đầu tiên để bắt đầu.",
     "viewImage": {
       "unavailable": "Không lưu được ảnh đã tạo vào Artifacts",
+      "readFailed": "Không đọc được ảnh · {{path}}",
+      "readReceipt": "CLI đã đọc tệp. Chưa xác nhận đối chiếu hình ảnh.",
       "read": "Đã đọc ảnh · {{path}}",
       "write": "Đã lưu ảnh · {{path}}",
       "screenshot": "Ảnh chụp · {{path}}",
@@ -111,7 +113,7 @@
       "links": "{{amount}} ảnh qua đường dẫn",
       "diagnostic": "Sự kiện CLI chưa nhận diện",
       "openImage": "Mở ảnh",
-      "loadError": "Không tải được ảnh",
+      "loadError": "Không tải được bản xem trước trong chat",
       "unsafePath": "Đường dẫn ảnh không hợp lệ"
     }
   },

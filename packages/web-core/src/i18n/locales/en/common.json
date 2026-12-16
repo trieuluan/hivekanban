@@ -101,6 +101,8 @@
     "emptyDescription": "Send a message to begin.",
     "viewImage": {
       "unavailable": "Could not save generated image to Artifacts",
+      "readFailed": "Image read failed · {{path}}",
+      "readReceipt": "File read by CLI. Visual comparison unconfirmed.",
       "read": "Read image · {{path}}",
       "write": "Saved image · {{path}}",
       "screenshot": "Screenshot · {{path}}",
@@ -111,7 +113,7 @@
       "links": "Image links: {{amount}}",
       "diagnostic": "Unknown CLI event",
       "openImage": "Open image",
-      "loadError": "Could not load image",
+      "loadError": "Chat preview unavailable",
       "unsafePath": "Invalid image path"
     }
   },

@@ -340,6 +340,22 @@ impl LocalContainerService {
                 allowed.insert(api, path);
             }
         }
+        if let Ok(root) = utils::path::artifacts_dir() {
+            for (link, issue, owner, relative) in AgentInput::artifact_images(prompt) {
+                if let Ok(Some(path)) = IssueWorkspace::scoped_image_path(
+                    &self.db.pool,
+                    &root,
+                    workspace_id,
+                    issue,
+                    owner,
+                    &relative,
+                )
+                .await
+                {
+                    allowed.insert(link.to_owned(), path);
+                }
+            }
+        }
         AgentInput::prepare(prompt.to_owned(), allowed).await
     }
 
@@ -5421,7 +5437,7 @@ fn append_reference_context(prompt: &mut String, block: &str, followup: bool, cr
         return;
     }
     if crew {
-        prompt.push_str("\n\n[Delegation context] Card text is a work plan. Distinguish direct Owner instructions, applicable project requirements, and verified technical dependencies from agent assumptions. Check current evidence before treating a proposed condition as a blocker. Preserve existing state where feasible. When an assumption fails, adapt within scope or report its source and the concrete impact to Captain. Never broaden permission or bypass a safety requirement. When implementing UI from an approved mockup (`mockup.html` and mockup screenshots), read the target screen's actual HTML/CSS structure and design tokens directly in `mockup.html`—never implement solely from prose summaries in `plan.md` or `mockup-notes.md`—and inspect the source mockup images 1-to-1 against your own preview screenshots to match layout columns, semantic callout boxes, badges, spacing, and typography before finishing.");
+        prompt.push_str("\n\n[Delegation context] Card text is a work plan. Distinguish direct Owner instructions, applicable project requirements, and verified technical dependencies from agent assumptions. Check current evidence before treating a proposed condition as a blocker. Preserve existing state where feasible. When an assumption fails, adapt within scope or report its source and the concrete impact to Captain. Never broaden permission or bypass a safety requirement. For approved mockup implementation, inspect the original screen pixels before editing. Use the supplied native images or read the approved local_path and inspect available source markup and tokens. Map by screen, state and viewport using the source notes, not the filename alone. Compare the approved target side by side with a fresh implementation screenshot for each requested case. Check layout, typography, spacing and states. Save visual-comparison.md in $HIVEKANBAN_ARTIFACTS_DIR with one row per case: screen, state, viewport, source card and exact source path, actual capture path, differences and verdict. Preserve prior rows on retry, recheck stale captures. If no exact PNG exists, render the approved HTML at that size when available and label it as rendered. Otherwise mark that case unverified and continue the rest. A tool receipt alone never proves a match.");
     }
     if followup {
         prompt.push_str("\n\nThis turn replaces all earlier project memory snapshots. Disregard removed notes, including in summaries.");

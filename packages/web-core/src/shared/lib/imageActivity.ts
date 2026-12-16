@@ -1,10 +1,5 @@
 import type { NormalizedEntry } from 'shared/types';
-import {
-  hasParentSegment,
-  isImagePath,
-  isImageRead,
-  workspaceImageUrl,
-} from './imagePath';
+import { safeImagePath, isImagePath, isImageRead } from './imagePath';
 
 type Tool = Extract<NormalizedEntry['entry_type'], { type: 'tool_use' }>;
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -43,39 +38,6 @@ export function imageDelivery(entry: NormalizedEntry) {
   };
 }
 
-function safe(path: string) {
-  return (
-    path.length > 0 &&
-    path.length <= 4096 &&
-    !hasParentSegment(path) &&
-    !/^(?:[a-z][\w+.-]*:|[\\/]{2})/i.test(
-      path.replace(/^[A-Za-z]:[\\/]/, '')
-    ) &&
-    !Array.from(path).some((c) => c.charCodeAt(0) < 32)
-  );
-}
-
-export function activityUrl(
-  workspace: string,
-  session: string | undefined,
-  path: string
-) {
-  if (!workspace || !safe(path)) return null;
-  const normalized = path.replaceAll('\\', '/');
-  const marker = '/artifacts/';
-  const index = normalized.lastIndexOf(marker);
-  if (index >= 0 && /^(?:\/|[a-z]:\/)/i.test(normalized)) {
-    const parts = normalized.slice(index + marker.length).split('/');
-    const [id, ...rest] = parts.slice(parts[1] === workspace ? 1 : 0);
-    if (id !== workspace || !rest.length || rest.some((p) => !p || p === '.'))
-      return null;
-    return (
-      '/api/artifact-preview/' + [id, ...rest].map(encodeURIComponent).join('/')
-    );
-  }
-  return session ? workspaceImageUrl(workspace, session, path) : null;
-}
-
 // Only inspect known tool result fields. Inputs can name a file even when
 // nothing was written. MCP can wrap its JSON in a list of text blocks.
 function outputPaths(value: unknown) {
@@ -92,7 +54,7 @@ function outputPaths(value: unknown) {
         } catch {
           return;
         }
-      } else if (isImagePath(text) && safe(text)) paths.add(text);
+      } else if (isImagePath(text) && safeImagePath(text)) paths.add(text);
     } else if (Array.isArray(node)) {
       for (const child of node.slice(0, 24)) visit(child, depth + 1);
     } else if (record(node)) {
@@ -119,6 +81,12 @@ function outputPaths(value: unknown) {
 }
 
 export function imageActivity(tool: Tool) {
+  if (
+    tool.status.status === 'failed' &&
+    tool.action_type.action === 'file_read' &&
+    isImageRead(tool.tool_name, 'file_read', tool.action_type.path)
+  )
+    return { kind: 'readFailed' as const, paths: [tool.action_type.path] };
   if (tool.status.status !== 'success') return null;
   const action = tool.action_type;
   if (
