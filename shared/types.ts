@@ -1106,7 +1106,9 @@ export type DirectoryListResponse = { entries: Array<DirectoryEntry>, current_pa
 
 export type SearchMode = "taskform" | "settings";
 
-export type Config = { config_version: string, theme: ThemeMode, executor_profile: ExecutorProfileId, disclaimer_acknowledged: boolean, onboarding_acknowledged: boolean, remote_onboarding_acknowledged: boolean, notifications: NotificationConfig, editor: EditorConfig, github: GitHubConfig, workspace_dir: string | null, last_app_version: string | null, show_release_notes: boolean, language: UiLanguage, git_branch_prefix: string, showcases: ShowcaseState, pr_auto_description_enabled: boolean, pr_auto_description_prompt: string | null, commit_reminder_enabled: boolean, commit_reminder_prompt: string | null, send_message_shortcut: SendMessageShortcut, chat_suggestions: boolean, chat_suggestions_router: boolean, chat_suggestion_delay_ms: number, host_nickname: string | null, 
+export type SuggestionProvider = "local" | "router" | "openai" | "ollama" | "claude" | "codex" | "gemini";
+
+export type Config = { config_version: string, theme: ThemeMode, executor_profile: ExecutorProfileId, disclaimer_acknowledged: boolean, onboarding_acknowledged: boolean, remote_onboarding_acknowledged: boolean, notifications: NotificationConfig, editor: EditorConfig, github: GitHubConfig, workspace_dir: string | null, last_app_version: string | null, show_release_notes: boolean, language: UiLanguage, git_branch_prefix: string, showcases: ShowcaseState, pr_auto_description_enabled: boolean, pr_auto_description_prompt: string | null, commit_reminder_enabled: boolean, commit_reminder_prompt: string | null, send_message_shortcut: SendMessageShortcut, chat_suggestions: boolean, suggestion_provider: SuggestionProvider, next_prompt: boolean, suggestion_model: string, suggestion_base_url: string, suggestion_long: boolean, suggestion_ai_first: boolean, chat_suggestion_delay_ms: number, host_nickname: string | null, 
 /**
  * Terminal emulator used to attach to interactive agent sessions.
  */

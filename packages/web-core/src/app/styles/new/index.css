@@ -1145,3 +1145,13 @@ body.dnd-dragging * {
   pointer-events: none;
   user-select: none;
 }
+
+[contenteditable][data-chat-suggestion]::after {
+  position: absolute;
+  inset: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[contenteditable][data-chat-suggestion] ~ .editor-placeholder {
+  visibility: hidden;
+}

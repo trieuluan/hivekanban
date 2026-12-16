@@ -259,6 +259,7 @@ fn generate_types_content() -> String {
         services::services::filesystem::DirectoryEntry::decl(),
         services::services::filesystem::DirectoryListResponse::decl(),
         services::services::file_search::SearchMode::decl(),
+        services::services::config::SuggestionProvider::decl(),
         services::services::config::Config::decl(),
         services::services::config::PipelineStep::decl(),
         services::services::pipelines::Pipeline::decl(),

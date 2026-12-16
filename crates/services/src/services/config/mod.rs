@@ -80,6 +80,7 @@ pub enum ConfigError {
     ValidationError(String),
 }
 
+pub use versions::v9::SuggestionProvider;
 pub type Config = versions::v9::Config;
 pub type PipelineStep = versions::v9::PipelineStep;
 pub type NotificationConfig = versions::v9::NotificationConfig;

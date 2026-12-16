@@ -1,3 +1,7 @@
+import {
+  ChatSuggestionSettings,
+  validSuggestionSettings,
+} from './ChatSuggestionSettings';
 import { CaptainPromptWarning } from './CaptainPromptWarning';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -158,6 +162,7 @@ export function GeneralSettingsSection() {
   const { config, loading, updateAndSaveConfig, profiles } = useUserSystem();
 
   const [draft, setDraft] = useState(() => (config ? cloneDeep(config) : null));
+  const [suggestionKey, setSuggestionKey] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -230,8 +235,8 @@ export function GeneralSettingsSection() {
 
   const hasUnsavedChanges = useMemo(() => {
     if (!draft || !config) return false;
-    return !isEqual(draft, config);
-  }, [draft, config]);
+    return suggestionKey !== null || !isEqual(draft, config);
+  }, [draft, config, suggestionKey]);
 
   // Sync dirty state to context for unsaved changes confirmation
   useEffect(() => {
@@ -279,6 +284,19 @@ export function GeneralSettingsSection() {
     setSuccess(false);
 
     try {
+      if (suggestionKey !== null && draft.suggestion_provider === 'openai') {
+        const response = await fetch('/api/chat-suggestions/key', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            base_url: draft.suggestion_base_url,
+            key: suggestionKey,
+          }),
+        });
+        if (!response.ok || !(await response.json()).data)
+          throw new Error('Could not save credential');
+        setSuggestionKey(null);
+      }
       await updateAndSaveConfig(draft);
       setTheme(draft.theme);
       setDirty(false);
@@ -293,6 +311,7 @@ export function GeneralSettingsSection() {
   };
 
   const handleDiscard = () => {
+    setSuggestionKey(null);
     if (!config) return;
     setDraft(cloneDeep(config));
     setDirty(false);
@@ -966,43 +985,13 @@ export function GeneralSettingsSection() {
             }
           />
         </SettingsField>
-        <SettingsCheckbox
-          id="chat-suggestions"
-          label={t('settings.general.messageInput.suggestions')}
-          description={t('settings.general.messageInput.suggestionHelp')}
-          checked={draft?.chat_suggestions ?? false}
-          onChange={(value) => updateDraft({ chat_suggestions: value })}
-        />
-        {draft?.chat_suggestions && (
-          <>
-            <SettingsField
-              label={t('settings.general.messageInput.suggestionDelay')}
-            >
-              <SettingsSelect
-                value={String(draft.chat_suggestion_delay_ms ?? 500)}
-                options={[400, 500, 600].map((ms) => ({
-                  value: String(ms),
-                  label: ms + ' ms',
-                }))}
-                onChange={(value) =>
-                  updateDraft({ chat_suggestion_delay_ms: Number(value) })
-                }
-              />
-            </SettingsField>
-            <SettingsCheckbox
-              id="chat-suggestions-router"
-              label={t('settings.general.messageInput.suggestionRouter')}
-              description={t(
-                draft.nine_router.roles.fast?.trim()
-                  ? 'settings.general.messageInput.suggestionPrivacy'
-                  : 'settings.general.messageInput.suggestionNoModel'
-              )}
-              checked={draft.chat_suggestions_router ?? false}
-              onChange={(value) =>
-                updateDraft({ chat_suggestions_router: value })
-              }
-            />
-          </>
+        {draft && (
+          <ChatSuggestionSettings
+            draft={draft}
+            update={updateDraft}
+            apiKey={suggestionKey}
+            setKey={setSuggestionKey}
+          />
         )}
       </SettingsCard>
 
@@ -1039,7 +1028,13 @@ export function GeneralSettingsSection() {
       <SettingsSaveBar
         show={hasUnsavedChanges}
         saving={saving}
-        saveDisabled={!!branchPrefixError || !!allowedOriginsError}
+        saveDisabled={
+          !!(suggestionKey && !suggestionKey.trim()) ||
+          !draft ||
+          !validSuggestionSettings(draft) ||
+          !!branchPrefixError ||
+          !!allowedOriginsError
+        }
         onSave={handleSave}
         onDiscard={handleDiscard}
       />

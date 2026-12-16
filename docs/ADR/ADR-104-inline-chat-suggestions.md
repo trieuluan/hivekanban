@@ -32,3 +32,19 @@ Local matches depend on session history. Model suggestions can incur provider
 charges and expose draft content to that provider. Input filters are best
 effort. Cancellation prevents stale suggestions from appearing but cannot
 recall a request already delivered to a provider.
+
+## Extension for next messages and selectable providers
+
+The empty editor and inline completion have independent switches. The empty
+editor can display a complete follow-up after an idle assistant turn. The
+local heuristic looks for the user's follow-up to a similar reply in the
+current session. It falls back to a short question. No learned profile is
+written to disk.
+
+One provider selection applies to both modes. Existing Fast opt-ins migrate
+to HiveRouter. Local remains the default. Compatible HTTP endpoints receive
+only bounded completion requests. API keys are stored as a separate local
+file bound to the exact endpoint, outside the general settings response.
+CLI completions run one at a time with a cooldown, a temporary working
+directory and tool restrictions. CLI startup and provider-side costs vary.
+No mode sends the suggested message or authorizes an action.

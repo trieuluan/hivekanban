@@ -2132,7 +2132,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
             workspaceId={workspaceId}
             sessionId={sessionId}
             composerPlugin={
-              config?.chat_suggestions &&
+              config &&
+              (config.chat_suggestions || config.next_prompt) &&
               sessionId &&
               !isNewSessionMode &&
               !blocks.length &&
@@ -2140,12 +2141,27 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
               !localAttachments?.length ? (
                 <ChatSuggestionPlugin
                   key={sessionId}
-                  workspace={currentWorkspace?.name ?? ''}
-                  role={isCaptain ? 'captain' : 'crew'}
-                  router={
-                    config.chat_suggestions_router &&
-                    !!config.nine_router.roles.fast?.trim()
+                  workspace={
+                    linkedIssue
+                      ? [
+                          linkedIssue.simple_id,
+                          linkedIssue.completed_at ? 'completed' : 'open',
+                          linkedIssue.title,
+                        ].join(' ')
+                      : (currentWorkspace?.name ?? '')
                   }
+                  role={isCaptain ? 'captain' : 'crew'}
+                  preferences={config}
+                  vi={isVi}
+                  next={
+                    config.next_prompt &&
+                    effectiveStatus === 'idle' &&
+                    !pendingApproval &&
+                    !isQueued &&
+                    !currentWorkspace?.hasPendingApproval &&
+                    !currentWorkspace?.isArchived
+                  }
+                  inline={config.chat_suggestions}
                   delay={config.chat_suggestion_delay_ms}
                 />
               ) : null
@@ -2160,12 +2176,13 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       );
     },
     [
-      config?.send_message_shortcut,
-      config?.chat_suggestions,
-      config?.chat_suggestions_router,
-      config?.nine_router.roles.fast,
-      config?.chat_suggestion_delay_ms,
-      currentWorkspace?.name,
+      config,
+      isVi,
+      effectiveStatus,
+      pendingApproval,
+      isQueued,
+      currentWorkspace,
+      linkedIssue,
       isNewSessionMode,
       isCaptain,
       sessionId,

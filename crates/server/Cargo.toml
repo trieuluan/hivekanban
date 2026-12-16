@@ -56,12 +56,12 @@ tokio-tungstenite.workspace = true
 bytes.workspace = true
 futures.workspace = true
 tower = { version = "0.5.3", features = ["util"] }
+tempfile.workspace = true
 
 [build-dependencies]
 dotenv.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 tower = { version = "0.5.3", features = ["util"] }
 
 [features]

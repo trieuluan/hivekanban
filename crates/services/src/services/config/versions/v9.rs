@@ -12,6 +12,35 @@ pub use v8::{
 
 use crate::services::config::versions::v8;
 
+#[derive(Default, Clone, Copy, Debug, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestionProvider {
+    #[default]
+    Local,
+    Router,
+    Openai,
+    Ollama,
+    Claude,
+    Codex,
+    Gemini,
+}
+
+fn suggestion_provider<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<SuggestionProvider, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Choice {
+        Current(SuggestionProvider),
+        Legacy(bool),
+    }
+    Ok(match Choice::deserialize(d)? {
+        Choice::Current(provider) => provider,
+        Choice::Legacy(true) => SuggestionProvider::Router,
+        Choice::Legacy(false) => SuggestionProvider::Local,
+    })
+}
+
 fn default_suggestion_delay() -> u16 {
     500
 }
@@ -104,8 +133,22 @@ pub struct Config {
     pub send_message_shortcut: SendMessageShortcut,
     #[serde(default)]
     pub chat_suggestions: bool,
+    #[serde(
+        default,
+        alias = "chat_suggestions_router",
+        deserialize_with = "suggestion_provider"
+    )]
+    pub suggestion_provider: SuggestionProvider,
     #[serde(default)]
-    pub chat_suggestions_router: bool,
+    pub next_prompt: bool,
+    #[serde(default)]
+    pub suggestion_model: String,
+    #[serde(default)]
+    pub suggestion_base_url: String,
+    #[serde(default)]
+    pub suggestion_long: bool,
+    #[serde(default)]
+    pub suggestion_ai_first: bool,
     #[serde(default = "default_suggestion_delay")]
     pub chat_suggestion_delay_ms: u16,
     #[serde(default)]
@@ -166,7 +209,12 @@ impl Config {
             theme_variant: default_theme_variant(),
             allowed_origins: Vec::new(),
             chat_suggestions: false,
-            chat_suggestions_router: false,
+            suggestion_provider: Default::default(),
+            next_prompt: false,
+            suggestion_model: String::new(),
+            suggestion_base_url: String::new(),
+            suggestion_long: false,
+            suggestion_ai_first: false,
             chat_suggestion_delay_ms: default_suggestion_delay(),
             nine_router: Default::default(),
             pipeline_steps: None,
@@ -229,7 +277,12 @@ impl Default for Config {
             theme_variant: default_theme_variant(),
             allowed_origins: Vec::new(),
             chat_suggestions: false,
-            chat_suggestions_router: false,
+            suggestion_provider: Default::default(),
+            next_prompt: false,
+            suggestion_model: String::new(),
+            suggestion_base_url: String::new(),
+            suggestion_long: false,
+            suggestion_ai_first: false,
             chat_suggestion_delay_ms: default_suggestion_delay(),
             nine_router: Default::default(),
             pipeline_steps: None,

@@ -1,6 +1,7 @@
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { useTypeaheadOpen } from '@vibe/ui/components/TypeaheadOpenContext';
 import {
+  $getRoot,
   $getSelection,
   $isRangeSelection,
   $isTextNode,
@@ -10,21 +11,24 @@ import {
   KEY_ESCAPE_COMMAND,
   KEY_TAB_COMMAND,
 } from 'lexical';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useMemo } from 'react';
 import { useEntries } from '../model/contexts/EntriesContext';
+import { eligible, firstWord } from './chatSuggestions';
 import {
-  isAutoTickMessage,
-  isGitConfirmationMessage,
-  isScheduledWakeupMessage,
-} from '../model/autoTick';
-import {
-  eligible,
-  localSuffix,
-  cleanSuffix,
-  firstWord,
-} from './chatSuggestions';
+  SuggestionService,
+  conversation,
+  type Preferences,
+} from './suggestionService';
 
 function $draft() {
+  const root = $getRoot();
+  const first = root.getFirstChild();
+  if (
+    root.getChildrenSize() === 1 &&
+    $isParagraphNode(first) &&
+    first.isEmpty()
+  )
+    return { key: root.getKey(), text: '', selection: null };
   const selection = $getSelection();
   if (!$isRangeSelection(selection) || !selection.isCollapsed()) return;
   const node = selection.anchor.getNode();
@@ -48,14 +52,20 @@ function $draft() {
 type Props = {
   workspace: string;
   role: 'captain' | 'crew';
-  router: boolean;
+  preferences: Preferences;
+  next: boolean;
+  inline: boolean;
+  vi: boolean;
   delay: number;
 };
 
 export function ChatSuggestionPlugin({
   workspace,
   role,
-  router,
+  preferences,
+  next,
+  inline,
+  vi,
   delay,
 }: Props) {
   const [editor] = useLexicalComposerContext();
@@ -63,9 +73,17 @@ export function ChatSuggestionPlugin({
   const { entries } = useEntries();
   const recent = useRef(entries);
   recent.current = entries;
+  const service = useMemo(
+    () => new SuggestionService(preferences),
+    [preferences]
+  );
+  const dismissed = useRef('');
+  const trigger = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (next) trigger.current?.();
+  }, [entries, next]);
   useEffect(() => {
     if (isOpen) return;
-    const cache = new Map<string, string>();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let request: AbortController | undefined;
     let shown:
@@ -73,7 +91,7 @@ export function ChatSuggestionPlugin({
       | undefined;
     let composing = false;
     let remainder: string | undefined;
-    let retryAfter = 0;
+    let turn = '';
     const read = () => editor.getEditorState().read($draft);
     function clear() {
       clearTimeout(timer);
@@ -83,11 +101,13 @@ export function ChatSuggestionPlugin({
       shown?.element.removeAttribute('data-chat-suggestion');
       shown = undefined;
     }
-    function focused() {
+    function focused(empty = false) {
       const root = editor.getRootElement();
       return (
         !!root &&
-        root === root.ownerDocument.activeElement &&
+        root.ownerDocument.hasFocus() &&
+        !root.ownerDocument.hidden &&
+        (empty || root === root.ownerDocument.activeElement) &&
         editor.isEditable() &&
         !composing &&
         !editor.isComposing()
@@ -99,7 +119,7 @@ export function ChatSuggestionPlugin({
       if (
         !suffix ||
         !element ||
-        !focused() ||
+        !focused(!text) ||
         current?.key !== key ||
         current.text !== text
       )
@@ -110,84 +130,58 @@ export function ChatSuggestionPlugin({
 
     async function suggest() {
       timer = undefined;
-      if (!focused()) return;
       const draft = read();
-      if (!draft || !eligible(draft.text)) return;
+      if (
+        !draft ||
+        !focused(!draft.text) ||
+        !editor.getRootElement()?.getClientRects().length
+      )
+        return;
       const { key, text } = draft;
-      const past: string[] = [];
-      let reply = '';
-      const list = recent.current;
-      for (
-        let i = list.length - 1;
-        i >= Math.max(0, list.length - 80) && past.length < 12;
-        i--
-      ) {
-        const entry = list[i];
-        if (entry.type !== 'NORMALIZED_ENTRY') continue;
-        const { content, entry_type } = entry.content;
-        if (entry_type.type === 'assistant_message' && !reply) {
-          const excerpt = content.slice(0, 320).split('\n')[0];
-          if (eligible(excerpt)) reply = excerpt;
-        }
-        if (
-          entry_type.type === 'user_message' &&
-          eligible(content) &&
-          !isAutoTickMessage(content) &&
-          !isScheduledWakeupMessage(content) &&
-          !isGitConfirmationMessage(content)
-        )
-          past.push(content);
-      }
-      const local = localSuffix(text, past);
-      if (local) {
-        show(key, text, local);
-        return;
-      }
-      if (!router || Date.now() < retryAfter) return;
-      const context = JSON.stringify({
-        role,
-        workspace: eligible(workspace) ? workspace.slice(0, 80) : undefined,
-        previous: past[0]?.slice(0, 220),
-        reply,
-      });
-      const id = JSON.stringify([context, text]);
-      if (cache.has(id)) {
-        show(key, text, cache.get(id)!);
-        return;
-      }
+      if (text ? !inline || !eligible(text) : !next) return;
+      const info = conversation(recent.current);
+      if (!text && (!info.reply || info.turn === dismissed.current)) return;
+      turn = text ? '' : info.turn;
       const controller = new AbortController();
       request = controller;
-      const timeout = setTimeout(() => controller.abort(), 3000);
       try {
-        const response = await fetch('/api/chat-suggestions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({ prefix: text, context }),
-        });
-        if (!response.ok) throw new Error('unavailable');
-        const result = await response.json();
-        if (controller.signal.aborted || controller !== request) return;
-        const suffix = cleanSuffix(
+        const suffix = await service.suggest(
           text,
-          typeof result.data === 'string' ? result.data : ''
+          info,
+          role,
+          workspace,
+          vi,
+          controller.signal
         );
-        if (cache.size >= 32) cache.delete(cache.keys().next().value!);
-        cache.set(id, suffix);
-        show(key, text, suffix);
-      } catch {
-        if (request === controller) retryAfter = Date.now() + 15000;
+        if (controller === request && !controller.signal.aborted)
+          show(key, text, suffix);
       } finally {
-        clearTimeout(timeout);
         if (request === controller) request = undefined;
       }
     }
-
     function schedule() {
       clear();
-      if (focused())
-        timer = setTimeout(suggest, Math.min(600, Math.max(400, delay || 500)));
+      if (!focused(true)) return;
+      const cli = ['claude', 'codex', 'gemini'].includes(
+        preferences.suggestion_provider
+      );
+      timer = setTimeout(
+        suggest,
+        cli ? 1000 : Math.min(600, Math.max(400, delay || 500))
+      );
     }
+    function refresh() {
+      if (next && read()?.text === '') {
+        const current = conversation(recent.current);
+        if (turn === current.turn && (shown || request) && current.reply)
+          return;
+        schedule();
+      }
+    }
+    trigger.current = refresh;
+    window.addEventListener('blur', clear);
+    window.addEventListener('focus', schedule);
+    document.addEventListener('visibilitychange', schedule);
     function startComposition() {
       composing = true;
       clear();
@@ -204,6 +198,7 @@ export function ChatSuggestionPlugin({
       root?.addEventListener('blur', clear);
       root?.addEventListener('compositionstart', startComposition);
       root?.addEventListener('compositionend', endComposition);
+      if (root) refresh();
     });
     const unregisterUpdate = editor.registerUpdateListener(
       ({ dirtyLeaves, dirtyElements, editorState, prevEditorState }) => {
@@ -215,7 +210,9 @@ export function ChatSuggestionPlugin({
           return;
         }
         if (dirtyLeaves.size || dirtyElements.size) schedule();
-        else if (
+        else if (next && read()?.text === '') {
+          if (!shown && !request && !timer) refresh();
+        } else if (
           !editorState
             .read($getSelection)
             ?.is(prevEditorState.read($getSelection))
@@ -242,7 +239,8 @@ export function ChatSuggestionPlugin({
       event.preventDefault();
       remainder = shown.suffix.slice(insertion.length);
       clear();
-      draft.selection.insertText(insertion);
+      if (!draft.text) dismissed.current = turn;
+      (draft.selection ?? $getRoot().selectEnd()).insertText(insertion);
       return true;
     }
     const tab = editor.registerCommand(
@@ -260,6 +258,8 @@ export function ChatSuggestionPlugin({
       (e) => {
         if (!shown && !request && !timer) return false;
         const visible = !!shown;
+        if (read()?.text === '')
+          dismissed.current = conversation(recent.current).turn;
         clear();
         if (visible) {
           e.preventDefault();
@@ -271,12 +271,27 @@ export function ChatSuggestionPlugin({
     );
     return () => {
       clear();
+      trigger.current = null;
+      window.removeEventListener('blur', clear);
+      window.removeEventListener('focus', schedule);
+      document.removeEventListener('visibilitychange', schedule);
       unregisterUpdate();
       unregisterRoot();
       tab();
       right();
       escape();
     };
-  }, [editor, isOpen, role, router, delay, workspace]);
+  }, [
+    editor,
+    isOpen,
+    role,
+    next,
+    inline,
+    vi,
+    preferences,
+    service,
+    delay,
+    workspace,
+  ]);
   return null;
 }
