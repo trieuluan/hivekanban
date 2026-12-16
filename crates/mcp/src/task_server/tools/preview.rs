@@ -293,7 +293,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Open or navigate to a live URL or artifact:// HTML mockup inside the HiveKanban workspace Chromium CDP Preview Browser."
+        description = "Open the requested live URL or artifact:// mockup in this workspace. Desktop reuses an exact matching Workbench tab or opens a dedicated target. Check returned URL, connection and tab_id. For an existing signed-in page at another path, list tabs with preview_control and switch_tab instead of reloading."
     )]
     async fn preview_open(
         &self,
@@ -370,7 +370,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Capture interactive DOM elements with compact refs (e1, e2, ...) and coordinates from the Preview Browser."
+        description = "Capture the bound Preview tab with compact element refs. Verify URL and tab_id before actions. If detached, list workspace tabs and switch to the exact target, or call preview_open with the requested URL. Never interact with an unrelated page."
     )]
     async fn preview_snapshot(
         &self,

@@ -70,6 +70,9 @@ if (!process.versions.electron) {
         (await rpc('eval', { expression })).value;
       const probe = '(' + readFileSync(process.env.PROBE_PATH, 'utf8') + ')';
       try {
+        assert.equal((await rpc('state')).connection, 'unbound');
+        assert.deepEqual(await rpc('tabs', { operation: { kind: 'tabs' } }), []);
+        await assert.rejects(rpc('snapshot'), /No connected/);
         await rpc('open', {
           url: origin,
           width: 320,
@@ -396,6 +399,8 @@ if (!process.versions.electron) {
         await assert.rejects(qa('snapshot'), /closed/);
         await assert.rejects(qa('qa_start'), /took over/);
         assert.equal(host.qaTabs.size, 0);
+        // Mounting a Workbench no longer implicitly cancels Owner takeover.
+        host.setUserTakeOver({ workspaceId: 'smoke', active: false });
         const { BrowserWindow } = require('electron');
         const windows = new Map();
         const mount = async (tabId) => {
@@ -409,7 +414,38 @@ if (!process.versions.electron) {
             webContentsId: win.webContents.id,
           });
         };
+        const background = await rpc('open', { url: origin + '/background' });
         await mount('owner');
+        const afterMount = await rpc('snapshot');
+        assert.equal(afterMount.url, origin + '/background');
+        assert.equal(afterMount.web_contents_id, background.web_contents_id);
+        assert.equal(afterMount.connection, 'background');
+        const owner = windows.get('owner').webContents;
+        await owner.executeJavaScript(
+          "document.body.innerHTML='<button>Signed in</button>'"
+        );
+        const reused = await rpc('open', { url: origin });
+        assert.equal(reused.web_contents_id, owner.id);
+        assert.equal((await rpc('snapshot')).elements[0].label, 'Signed in');
+        await assert.rejects(
+          host.executeRpc({
+            workspace_id: 'another',
+            project_key: 'test',
+            request: { action: 'snapshot' },
+          }),
+          /No connected/
+        );
+        await assert.rejects(
+          host.executeRpc({
+            workspace_id: 'smoke',
+            project_key: 'other',
+            request: { action: 'snapshot' },
+          }),
+          /No connected/
+        );
+        host.setUserTakeOver({ workspaceId: 'smoke', active: true });
+        await assert.rejects(rpc('snapshot'), /took over/);
+        host.setUserTakeOver({ workspaceId: 'smoke', active: false });
         host.emitUiEvent = (event) => {
           if (event.type !== 'manage_tab') return;
           if (event.action === 'open') void mount(event.tabId);
@@ -419,6 +455,12 @@ if (!process.versions.electron) {
           rpc('tabs', { operation: { kind, ...opts } });
         const { tab_id } = await tabs('new_tab', { url: origin });
         assert.equal((await tabs('tabs')).length, 2);
+        assert.equal((await rpc('open', { url: origin })).tab_id, tab_id);
+        await windows.get(tab_id).loadURL(origin + '/test?key=omit#private');
+        assert.equal(
+          (await tabs('tabs')).find((t) => t.tab_id === tab_id).url,
+          origin + '/test'
+        );
         await tabs('switch_tab', { tab_id: 'owner' });
         assert.equal(
           (await tabs('tabs')).find((t) => t.selected).tab_id,
@@ -460,7 +502,36 @@ if (!process.versions.electron) {
             void mount(agentTab);
           }
         };
-        await rpc('open', { url: origin + '/dashboard' });
+        const [opened, captured] = await Promise.all([
+          rpc('open', { url: origin + '/dashboard' }),
+          rpc('snapshot'),
+        ]);
+        assert.equal(opened.tab_id, agentTab);
+        assert.equal(captured.url, origin + '/dashboard');
+        assert.equal(captured.web_contents_id, opened.web_contents_id);
+        const gone = require('node:events').once(
+          windows.get(agentTab).webContents,
+          'destroyed'
+        );
+        windows.get(agentTab).destroy();
+        await gone;
+        assert.equal((await rpc('state')).connection, 'detached');
+        await mount(agentTab);
+        await assert.rejects(rpc('snapshot'), /No connected/);
+        await windows.get(agentTab).loadURL(origin + '/dashboard');
+        const restored = await rpc('snapshot');
+        assert.equal(restored.tab_id, agentTab);
+        assert.notEqual(restored.web_contents_id, opened.web_contents_id);
+        assert.equal(restored.url, opened.url);
+        host.unregisterWebview({
+          workspaceId: 'smoke',
+          tabId: agentTab,
+          webContentsId: opened.web_contents_id,
+        });
+        assert.equal(
+          (await rpc('snapshot')).web_contents_id,
+          restored.web_contents_id
+        );
         assert.equal(wc.getURL(), origin + '/');
         assert.equal(latest.tabId, agentTab);
         assert.ok(latest.previewStarted);

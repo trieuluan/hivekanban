@@ -436,7 +436,29 @@ function WebviewTabSurface({
 }: WebviewTabSurfaceProps) {
   const elRef = useRef<ElectronWebviewElement | null>(null);
   const initialTab = useRef(tab);
-  const initialSrcRef = useRef(tab.initialUrl || 'about:blank');
+  // A remount should restore the tab's last document, not the original seed page.
+  const initialSrcRef = useRef(
+    /^https?:\/\//i.test(tab.url) ? tab.url : tab.initialUrl || 'about:blank'
+  );
+  const readyRef = useRef(false);
+  const activeRef = useRef(isActive);
+  activeRef.current = isActive;
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    const view = elRef.current;
+    if (!bridge || !view || !readyRef.current) return;
+    try {
+      void bridge.registerWebview({
+        workspaceId,
+        projectKey,
+        tabId: tab.id,
+        webContentsId: view.getWebContentsId(),
+        active: isActive,
+      });
+    } catch {
+      // The first dom-ready will register it once Electron assigns an ID.
+    }
+  }, [isActive, workspaceId, projectKey, tab.id]);
   const lastHandledSeqRef = useRef<number>(tab.navTarget?.seq ?? 0);
   const onTabUpdateRef = useRef(onTabUpdate);
   onTabUpdateRef.current = onTabUpdate;
@@ -497,6 +519,7 @@ function WebviewTabSurface({
       try {
         const wcId = wv.getWebContentsId();
         registeredWcId = wcId;
+        readyRef.current = true;
         onRegisteredRef.current(wcId);
         if (bridge) {
           void bridge.registerWebview({
@@ -504,6 +527,7 @@ function WebviewTabSurface({
             tabId: tab.id,
             projectKey,
             webContentsId: wcId,
+            active: activeRef.current,
           });
         }
       } catch {
@@ -567,6 +591,7 @@ function WebviewTabSurface({
           webContentsId: registeredWcId,
         });
       }
+      readyRef.current = false;
       onRegisteredRef.current(null);
     };
   }, [workspaceId, projectKey, tab.id]);

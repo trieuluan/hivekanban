@@ -77,11 +77,9 @@ impl ElectronHostBridge {
         project_key: &str,
         request: Value,
     ) -> Result<Value, String> {
-        let tx = self
-            .outbound_tx
-            .read()
-            .await
-            .clone()
+        let outbound = self.outbound_tx.read().await;
+        let tx = outbound
+            .as_ref()
             .ok_or_else(|| "Electron browser host is not connected".to_string())?;
 
         let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
@@ -99,6 +97,7 @@ impl ElectronHostBridge {
             return Err("Failed to send command to Electron browser host".to_string());
         }
 
+        drop(outbound);
         match tokio::time::timeout(Duration::from_secs(15), resp_rx).await {
             Ok(Ok(res)) => res,
             Ok(Err(_)) => Err("Electron browser host channel dropped".to_string()),
@@ -145,7 +144,16 @@ async fn electron_host_ws(ws: SignedWsUpgrade, headers: HeaderMap) -> impl IntoR
     ws.on_upgrade(|mut socket| async move {
         let bridge = electron_host_bridge().clone();
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-        *bridge.outbound_tx.write().await = Some(tx);
+        let sender = tx.downgrade();
+        {
+            let mut outbound = bridge.outbound_tx.write().await;
+            if outbound.is_some() {
+                for (_, waiter) in bridge.pending.lock().await.drain() {
+                    let _ = waiter.send(Err("Electron host changed; verify Preview target".into()));
+                }
+            }
+            *outbound = Some(tx);
+        }
         let mut resets = services::services::browser_cdp::session::subscribe_preview_resets();
         tracing::info!("Electron CDP browser host connected");
 
@@ -160,7 +168,8 @@ async fn electron_host_ws(ws: SignedWsUpgrade, headers: HeaderMap) -> impl IntoR
                         break;
                     }
                 }
-                Some(outbound) = rx.recv() => {
+                outbound = rx.recv() => {
+                    let Some(outbound) = outbound else { break };
                     if socket.send(Message::Text(outbound.into())).await.is_err() {
                         break;
                     }
@@ -191,7 +200,14 @@ async fn electron_host_ws(ws: SignedWsUpgrade, headers: HeaderMap) -> impl IntoR
             }
         }
 
-        *bridge.outbound_tx.write().await = None;
+        // A late close from an older socket cannot clear the new connection.
+        let mut outbound = bridge.outbound_tx.write().await;
+        if !sender.upgrade().is_some_and(|old| {
+            outbound.as_ref().is_some_and(|active| active.same_channel(&old))
+        }) {
+            return;
+        }
+        *outbound = None;
         let mut pending = bridge.pending.lock().await;
         for (_id, waiter) in pending.drain() {
             let _ = waiter.send(Err("Electron browser host disconnected".to_string()));
@@ -635,6 +651,15 @@ async fn handle_browser_ws(
     Ok(())
 }
 
+fn ensure_standalone_available() -> Result<(), ApiError> {
+    if std::env::var("HIVEKANBAN_ELECTRON_SECRET").is_ok_and(|s| !s.is_empty()) {
+        return Err(ApiError::BadRequest(
+            "Electron Preview is disconnected. Reconnect Workbench before retrying.".into(),
+        ));
+    }
+    Ok(())
+}
+
 async fn get_browser_state(
     Extension(workspace): Extension<Workspace>,
     State(deployment): State<DeploymentImpl>,
@@ -649,6 +674,7 @@ async fn get_browser_state(
             .map_err(|e| ApiError::BadRequest(format!("Invalid Electron browser state: {e}")))?;
         return Ok(Json(ApiResponse::success(snapshot)));
     }
+    ensure_standalone_available()?;
     let session = global_manager()
         .get_or_create_session(workspace.id, &project_key)
         .await
@@ -1262,6 +1288,7 @@ async fn browser_rpc(
         return Ok(Json(ApiResponse::success(resp)));
     }
 
+    ensure_standalone_available()?;
     if matches!(
         req,
         BrowserRpcRequest::Zoom { .. } | BrowserRpcRequest::ZoomStatus
@@ -1287,6 +1314,7 @@ async fn browser_rpc(
                 .unwrap_or_else(|| url.clone());
             return Ok(Json(ApiResponse::success(BrowserRpcResponse::State(
                 BrowserStateSnapshot {
+                    target: None,
                     workspace_id: workspace.id,
                     project_key,
                     engine_status: services::services::browser_cdp::EngineStatus::Idle,
@@ -1559,6 +1587,24 @@ async fn standalone_rpc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_preserves_electron_identity_without_changing_standalone_snapshots() {
+        let mut snap = json!({"url":"https://example.org/", "title":"dashboard",
+            "viewport_width":1440,"viewport_height":900,"elements":[]});
+        let parsed: SnapshotResult = serde_json::from_value(snap.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), snap);
+        snap["tab_id"] = json!("owner");
+        snap["connection"] = json!("workbench");
+        snap["web_contents_id"] = json!(37);
+        snap["workspace_id"] = json!(Uuid::new_v4());
+        snap["project_key"] = json!("project");
+        let parsed: SnapshotResult = serde_json::from_value(snap.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(BrowserRpcResponse::Snapshot(parsed)).unwrap(),
+            snap
+        );
+    }
 
     #[test]
     fn preview_wire_contract() {

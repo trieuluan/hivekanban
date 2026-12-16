@@ -2,6 +2,7 @@ export interface RegisterWebviewPayload {
   workspaceId: string;
   tabId: string;
   projectKey: string;
+  active?: boolean;
   webContentsId: number;
 }
 

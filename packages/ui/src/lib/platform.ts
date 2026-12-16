@@ -129,6 +129,7 @@ export interface DesktopBridge {
     workspaceId: string;
     tabId: string;
     projectKey: string;
+    active?: boolean;
     webContentsId: number;
   }) => Promise<void>;
   unregisterWebview: (payload: {

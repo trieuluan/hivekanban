@@ -51,24 +51,5 @@ export function useManagedPreview(
     };
   }, [previewWorkspace, isMobile, setMobileTab]);
 
-  useEffect(() => {
-    if (!previewWorkspace) return;
-    const id = previewWorkspace;
-    return () => {
-      // Leaving the workspace destroys its webviews. A new workspace must not
-      // inherit the previous target's running or owner-control indicators.
-      const store = useBrowserTabsStore.getState();
-      for (const tab of store.tabsByWorkspace[id] ?? []) {
-        if (tab.projectKey || tab.backgrounded) store.closeTab(id, tab.id);
-        else if (keepsPreviewAlive(tab))
-          store.updateTab(id, tab.id, {
-            previewStarted: undefined,
-            userTookOver: false,
-            agentControlled: false,
-            awaitingSignIn: false,
-          });
-      }
-    };
-  }, [previewWorkspace]);
   return keepPreview;
 }

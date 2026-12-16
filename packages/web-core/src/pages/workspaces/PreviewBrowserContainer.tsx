@@ -207,8 +207,7 @@ export function PreviewBrowserContainer({
 
   // Ensure at least one browser tab exists for this workspace
   useEffect(() => {
-    const seedUrl =
-      (hasOverride ? overrideUrl : urlInfo?.url) ?? 'https://www.google.com';
+    const seedUrl = (hasOverride ? overrideUrl : urlInfo?.url) ?? 'about:blank';
     ensureInitialTab(targetWorkspaceId, seedUrl);
   }, [
     ensureInitialTab,

@@ -125,7 +125,20 @@ pub struct ElementBox {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreviewTarget {
+    pub tab_id: Option<String>,
+    pub web_contents_id: Option<u32>,
+    pub connection: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotResult {
+    #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<PreviewTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
     pub url: String,
     pub title: String,
     pub viewport_width: u32,
@@ -135,6 +148,8 @@ pub struct SnapshotResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserStateSnapshot {
+    #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<PreviewTarget>,
     pub workspace_id: Uuid,
     pub project_key: String,
     pub engine_status: EngineStatus,
@@ -900,6 +915,7 @@ impl WorkspaceBrowserSession {
             .filter(|e| e.level == "error" || e.level == "assert")
             .count();
         BrowserStateSnapshot {
+            target: None,
             workspace_id: self.workspace_id,
             project_key: self.project_key.clone(),
             engine_status: st.engine_status.clone(),
