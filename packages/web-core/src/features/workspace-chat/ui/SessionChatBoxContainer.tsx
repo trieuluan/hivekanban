@@ -1,10 +1,12 @@
 import { useContext } from 'react';
 import {
   CaptainAttentionContext,
+  SelectedWorkspaceProject,
   usePlanRuns,
   attentionGroups,
 } from '@/shared/hooks/usePlanRuns';
 import { priorityCard, conversation } from './suggestionService';
+import { recordFollowUp } from './ownerFollowUps';
 import { CaptainDecisions } from './CaptainDecisions';
 import { ContextDialog } from './ContextDialog';
 import { compactFocus, historyEvent, type ContextMode } from './contextActions';
@@ -901,16 +903,49 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
   });
 
   const captainAttention = useContext(CaptainAttentionContext);
-  const { data: crewRuns } = usePlanRuns(
-    linkedIssue?.project_id ?? '',
-    !!config?.next_prompt && !isCaptain && !!linkedIssueId
+  const selectedProject = useContext(SelectedWorkspaceProject);
+  const suggestionProject = isCaptain
+    ? selectedProject && selectedProject.workspaceId === workspaceId
+      ? selectedProject.projectId
+      : ''
+    : (linkedIssue?.project_id ?? '');
+  const { data: attentionRuns } = usePlanRuns(
+    suggestionProject,
+    !!config?.next_prompt && (isCaptain ? !captainAttention : !!linkedIssueId)
   );
   const nextCard = useMemo(() => {
-    if (isCaptain)
-      return captainAttention ? priorityCard(captainAttention) : undefined;
-    if (!linkedIssueId || !crewRuns) return undefined;
-    return priorityCard(attentionGroups(crewRuns, new Set()), linkedIssueId);
-  }, [isCaptain, captainAttention, linkedIssueId, crewRuns]);
+    if (isCaptain && captainAttention) return priorityCard(captainAttention);
+    if ((!isCaptain && !linkedIssueId) || !attentionRuns) return undefined;
+    const pending = new Set(
+      allWorkspaces.filter((w) => w.hasPendingApproval).map((w) => w.id)
+    );
+    return priorityCard(
+      attentionGroups(attentionRuns, pending),
+      isCaptain ? undefined : (linkedIssueId ?? undefined)
+    );
+  }, [
+    isCaptain,
+    captainAttention,
+    linkedIssueId,
+    attentionRuns,
+    allWorkspaces,
+  ]);
+
+  const predictionScope =
+    config?.next_prompt && workspaceId && !isNewSessionMode
+      ? isCaptain
+        ? 'captain:' + workspaceId
+        : 'crew:' + (linkedIssue?.project_id ?? workspaceId)
+      : '';
+  const captureFollowUp = useCallback(
+    (text: string) => {
+      if (!predictionScope || nextCard) return;
+      const { stage, action } = conversation(latestEntries.current);
+      if (!stage || action.endsWith('?')) return;
+      return () => recordFollowUp(predictionScope, stage, text);
+    },
+    [predictionScope, nextCard]
+  );
 
   const linkedPlanWorkflow = useMemo(
     () => getPlanWorkflowMeta(linkedIssue?.extension_metadata),
@@ -1105,9 +1140,12 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
 
       onScrollToBottom('auto');
 
+      const learn =
+        !standalone && !isSlashCommand ? captureFollowUp(message) : undefined;
       const success = await send(prompt);
       if (standalone) return success;
       if (success) {
+        learn?.();
         void refreshQueueStatus();
         resetSentDraft();
         if (isNewSessionMode) {
@@ -1135,6 +1173,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       executorConfig?.variant,
       onScrollToBottom,
       send,
+      captureFollowUp,
       refreshQueueStatus,
       reviewMarkdown,
       resetSentDraft,
@@ -1230,7 +1269,9 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     setIsSendingLiveInput(true);
     setLiveSendError(null);
     try {
+      const learn = captureFollowUp(text);
       await executionProcessesApi.sendInput(headedLiveProcess.id, text);
+      learn?.();
       resetSentDraft();
       if (scratchData) {
         void clearDraft().catch(() => {});
@@ -1244,6 +1285,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     localMessage,
     isSendingLiveInput,
     headedLiveProcess,
+    captureFollowUp,
     resetSentDraft,
     scratchData,
     clearDraft,
@@ -2147,6 +2189,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
               !localAttachments?.length ? (
                 <ChatSuggestionPlugin
                   key={sessionId}
+                  sessionId={sessionId}
                   workspace={
                     linkedIssue
                       ? [
@@ -2157,6 +2200,10 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
                       : (currentWorkspace?.name ?? '')
                   }
                   role={isCaptain ? 'captain' : 'crew'}
+                  scope={predictionScope}
+                  nativeSession={
+                    effectiveExecutor === BaseCodingAgent.CLAUDE_CODE
+                  }
                   card={nextCard}
                   sentTurn={sentTurn}
                   preferences={config}
@@ -2186,6 +2233,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     [
       config,
       nextCard,
+      predictionScope,
+      effectiveExecutor,
       sentTurn,
       isVi,
       effectiveStatus,

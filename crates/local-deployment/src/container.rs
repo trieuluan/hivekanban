@@ -3767,6 +3767,9 @@ impl ContainerService for LocalContainerService {
         let repo_context = RepoContext::new(current_dir.clone(), repo_names);
 
         let config = self.config.read().await;
+        let native_prompt_suggestions = config.next_prompt
+            && config.suggestion_provider == services::services::config::SuggestionProvider::Claude
+            && config.suggestion_model.trim().is_empty();
         let commit_reminder_enabled = config.commit_reminder_enabled;
         let commit_reminder_prompt = config
             .commit_reminder_prompt
@@ -3796,6 +3799,7 @@ impl ContainerService for LocalContainerService {
             ExecutorActionType::CodingAgentInitialRequest(_)
                 | ExecutorActionType::CodingAgentFollowUpRequest(_)
         );
+        env.native_prompt_suggestions = is_coding_agent_request && native_prompt_suggestions;
         let artifact_issue = if is_coding_agent_request {
             IssueWorkspace::find_issue_and_project_by_workspace(&self.db.pool, workspace.id).await?
         } else {

@@ -94,6 +94,9 @@ function $draft() {
 
 type Props = {
   card?: NextCard;
+  sessionId?: string;
+  scope?: string;
+  nativeSession?: boolean;
   sentTurn?: string;
   workspace: string;
   role: 'captain' | 'crew';
@@ -106,6 +109,9 @@ type Props = {
 
 export function ChatSuggestionPlugin({
   card,
+  sessionId,
+  scope = '',
+  nativeSession = false,
   sentTurn = '',
   workspace,
   role,
@@ -122,18 +128,20 @@ export function ChatSuggestionPlugin({
   const recent = useRef(entries);
   recent.current = entries;
   const service = useMemo(
-    () => new SuggestionService(preferences),
-    [preferences]
+    () => new SuggestionService(preferences, sessionId),
+    [preferences, sessionId]
   );
   const info = useMemo(
-    () => (next ? conversation(entries, card) : undefined),
-    [entries, card, next]
+    () => (next ? conversation(entries, card, scope) : undefined),
+    [entries, card, scope, next]
   );
   const context = info && nextContext(info, sentTurn);
   const key =
     context &&
     JSON.stringify([
       info?.turn,
+      nativeSession,
+      scope,
       context,
       role,
       workspace,
@@ -223,7 +231,8 @@ export function ChatSuggestionPlugin({
           role,
           workspace,
           vi,
-          controller.signal
+          controller.signal,
+          nativeSession
         );
         if (controller === request && !controller.signal.aborted) {
           if (!text && key && suffix) saved.current = { key, suffix };
@@ -245,6 +254,15 @@ export function ChatSuggestionPlugin({
           return;
         }
       } else if (!inline) return;
+      if (
+        !draft.text &&
+        (currentInfo.current?.card ||
+          currentInfo.current?.native ||
+          currentInfo.current?.habit)
+      ) {
+        void suggest();
+        return;
+      }
       const cli = ['claude', 'codex', 'gemini'].includes(
         preferences.suggestion_provider
       );
@@ -368,6 +386,7 @@ export function ChatSuggestionPlugin({
     };
   }, [
     editor,
+    nativeSession,
     key,
     isOpen,
     role,

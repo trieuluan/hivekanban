@@ -395,6 +395,12 @@ export function ChatSuggestionSettings({
             )}
           </div>
 
+          {p === 'claude' && d.next_prompt && !d.suggestion_model.trim() && (
+            <p className="text-xs text-low">
+              {t('settings.chat.suggestions.nativeClaude')}
+            </p>
+          )}
+
           {/* CLI Latency Warning when inline typing is enabled */}
           {cli && d.chat_suggestions && (
             <div className="flex items-start gap-2 rounded-sm border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">

@@ -14,6 +14,7 @@ import {
 } from '@/shared/lib/api';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { useWorkspacesContext } from '@/shared/hooks/useWorkspacesContext';
+import { SelectedWorkspaceProject } from '@/shared/hooks/usePlanRuns';
 import { useWorkspaceProjectContext } from '@/shared/hooks/useWorkspaceProjectContext';
 import { orchestratorStatusKey } from '@/shared/dialogs/orchestrator/SpawnOrchestratorDialog';
 import type { CaptainState } from '@vibe/ui/components/outliner/types';
@@ -980,6 +981,18 @@ export function SharedAppLayout() {
     ]
   );
 
+  const selectedProject = useMemo(
+    () =>
+      workspaceId && workspaceProjectId
+        ? { workspaceId, projectId: workspaceProjectId }
+        : null,
+    [workspaceId, workspaceProjectId]
+  );
+  const routeContent = (
+    <SelectedWorkspaceProject.Provider value={selectedProject}>
+      <Outlet />
+    </SelectedWorkspaceProject.Provider>
+  );
   return (
     <SyncErrorProvider>
       <DragProvider onDrop={handleCrossSurfaceDragEnd}>
@@ -1052,7 +1065,7 @@ export function SharedAppLayout() {
                       </div>
                       <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                         {isSplitDesktopWorkspaceRoute ? (
-                          <Outlet />
+                          routeContent
                         ) : (
                           <>
                             {desktopCenterHeader}
@@ -1060,7 +1073,7 @@ export function SharedAppLayout() {
                               key={surfaceTransitionKey}
                               className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden animate-in fade-in-0 duration-150 ease-out motion-reduce:animate-none"
                             >
-                              <Outlet />
+                              {routeContent}
                             </div>
                           </>
                         )}
@@ -1070,7 +1083,7 @@ export function SharedAppLayout() {
                     <>
                       {desktopCenterHeader}
                       <div className="relative flex-1 min-h-0 overflow-hidden pb-[env(safe-area-inset-bottom)]">
-                        <Outlet />
+                        {routeContent}
                       </div>
                     </>
                   )
@@ -1087,7 +1100,7 @@ export function SharedAppLayout() {
                             />
                           )}
                           <div className="relative flex-1 min-h-0 overflow-hidden">
-                            <Outlet />
+                            {routeContent}
                           </div>
                         </div>
                       </>
@@ -1100,7 +1113,7 @@ export function SharedAppLayout() {
                           onOpenDrawer={() => setIsDrawerOpen(true)}
                         />
                         <div className="flex-1 min-h-0 overflow-hidden">
-                          <Outlet />
+                          {routeContent}
                         </div>
                       </div>
                     )}

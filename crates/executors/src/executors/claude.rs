@@ -893,6 +893,23 @@ pub const CAPTAIN_ALLOWED_TOOLS: &str =
     "mcp__hivekanban,Read,Glob,Grep,NotebookRead,WebFetch,WebSearch,TodoWrite,Skill,ToolSearch";
 pub const CAPTAIN_DISALLOWED_TOOLS: &str = "Bash,Edit,Write,MultiEdit,NotebookEdit";
 
+fn should_request_prediction(args: &[String], prompt: &str) -> bool {
+    // Only the standard, current Claude CLI supports this flag reliably.
+    args.iter()
+        .any(|arg| arg == "@anthropic-ai/claude-code@latest")
+        && !args
+            .iter()
+            .any(|arg| arg.starts_with("--prompt-suggestions"))
+        && ![
+            "auto-tick",
+            "scheduled-wakeup",
+            "git-confirmation",
+            "startup",
+        ]
+        .iter()
+        .any(|tag| prompt.contains(&format!(":{tag} -->")))
+}
+
 /// Extra flags for a captain run. Headless runs take the prompt on stdin, so
 /// nothing positional can be swallowed. The captain's `--mcp-config` is
 /// added by [`crate::extensions::claude_args`], which folds it into a strict
@@ -1067,6 +1084,14 @@ impl ClaudeCode {
     ) -> Result<SpawnedChild, ExecutorError> {
         let (program_path, mut args) = command_parts.into_resolved().await?;
         let captain = captain_args(env);
+        if env.native_prompt_suggestions
+            && !env.planning_crew
+            && !env.captain_read_only
+            && !self.plan.unwrap_or(false)
+            && should_request_prediction(&args, prompt)
+        {
+            args.push("--prompt-suggestions".into());
+        }
         if env.captain_read_only || self.plan.unwrap_or(false) || self.approvals.unwrap_or(false) {
             args.retain(|a| a != "--dangerously-skip-permissions");
         }
@@ -3334,6 +3359,28 @@ impl ClaudeLogProcessor {
                 }
             }
             ClaudeJson::Unknown { data } => {
+                if data.get("type").and_then(|v| v.as_str()) == Some("prompt_suggestion") {
+                    if let Some(text) = data
+                        .get("suggestion")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        && !text.is_empty()
+                        && text.chars().count() <= 160
+                        && !text.chars().any(char::is_control)
+                        && data.get("parent_tool_use_id").is_none_or(|v| v.is_null())
+                    {
+                        patches.push(ConversationPatch::add_normalized_entry(
+                            entry_index_provider.next(),
+                            NormalizedEntry {
+                                timestamp: None,
+                                entry_type: NormalizedEntryType::TurnComplete,
+                                content: String::new(),
+                                metadata: Some(serde_json::json!({"prompt_suggestion": text})),
+                            },
+                        ));
+                    }
+                    return patches;
+                }
                 if data
                     .get("type")
                     .and_then(|v| v.as_str())
@@ -4401,6 +4448,48 @@ mod tests {
         // (false, _): option off -> never appended, regardless of resume.
         assert_eq!(build_headed_seed_prompt(BASE, false, false, BRANCH), BASE);
         assert_eq!(build_headed_seed_prompt(BASE, false, true, BRANCH), BASE);
+    }
+
+    #[test]
+    fn native_prompt_suggestion_is_hidden_and_scoped() {
+        let mut args = vec!["@anthropic-ai/claude-code@latest".to_string(), "-p".into()];
+        assert!(super::should_request_prediction(&args, "check"));
+        assert!(!super::should_request_prediction(
+            &args,
+            "<!-- hivekanban:auto-tick -->"
+        ));
+        assert!(!super::should_request_prediction(&[], "check"));
+        args.push("--prompt-suggestions=false".into());
+        assert!(!super::should_request_prediction(&args, "check"));
+        let mut processor = ClaudeLogProcessor::new();
+        let idx = EntryIndexProvider::test_new();
+        for (payload, valid) in [
+            (
+                r#"{"type":"prompt_suggestion","suggestion":"Review the patch"}"#,
+                true,
+            ),
+            (r#"{"type":"prompt_suggestion","suggestion":"x\ny"}"#, false),
+            (
+                r#"{"type":"prompt_suggestion","suggestion":"child","parent_tool_use_id":"a"}"#,
+                false,
+            ),
+        ] {
+            let event: ClaudeJson = serde_json::from_str(payload).unwrap();
+            let entries = patches_to_entries(&processor.normalize_entries(&event, "/repo", &idx));
+            if valid {
+                assert!(matches!(
+                    entries[0].entry_type,
+                    NormalizedEntryType::TurnComplete
+                ));
+                assert_eq!(
+                    entries[0].metadata.as_ref().unwrap()["prompt_suggestion"],
+                    "Review the patch"
+                );
+                assert!(entries[0].content.is_empty());
+            } else {
+                assert!(entries.is_empty());
+            }
+        }
     }
 
     #[test]

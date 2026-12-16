@@ -1,3 +1,4 @@
+import { preferredFollowUp, stageOf } from './ownerFollowUps';
 import type { AttentionCard } from '@/shared/hooks/usePlanRuns';
 import type { Config } from 'shared/types';
 import type { PatchTypeWithKey } from '@/shared/hooks/useConversationHistory/types';
@@ -103,7 +104,13 @@ function category(text: string) {
   return '';
 }
 
-export function conversation(entries: PatchTypeWithKey[], card?: NextCard) {
+export function conversation(
+  entries: PatchTypeWithKey[],
+  card?: NextCard,
+  scope = ''
+) {
+  let native = '';
+  let stage: ReturnType<typeof stageOf>;
   let reply = '',
     action = '',
     turn = '',
@@ -126,6 +133,10 @@ export function conversation(entries: PatchTypeWithKey[], card?: NextCard) {
       if (latest) {
         reply = line;
         action = actionLine(content);
+        stage = stageOf(content.slice(-2000));
+        const prediction = item.nativeSuggestion?.trim();
+        if (prediction && safe(prediction) && !secretOrBidi.test(prediction))
+          native = prediction;
         turn = item.executionProcessId + ':' + item.patchKey;
         latest = false;
       } else if (
@@ -151,7 +162,16 @@ export function conversation(entries: PatchTypeWithKey[], card?: NextCard) {
     } else if (['tool_use', 'error_message'].includes(entry_type.type))
       latest = false;
   }
+  if (automatic || !turn) {
+    stage = undefined;
+    native = '';
+  }
+  const habit =
+    card || action.endsWith('?') ? '' : preferredFollowUp(scope, stage);
   return {
+    stage,
+    native,
+    habit,
     reply: automatic ? '' : reply,
     turn,
     history,
@@ -172,7 +192,7 @@ export function nextContext(
       .join(' ')
       .trim();
   }
-  return info.action;
+  return info.native || info.habit || info.action;
 }
 
 export function localPrompt(
@@ -196,6 +216,7 @@ export function localPrompt(
           : `What problem would the suggestion for ${id} solve?`;
     }
   }
+  if (info.habit) return info.habit;
   if (!info.action) return '';
   if (
     info.learned &&
@@ -229,19 +250,28 @@ export function localPrompt(
   }
 }
 
+// Share only next-turn results across editor remounts. Never retain typed drafts here.
+const predictions = new Map<string, { value: string; expires: number }>();
+
 export class SuggestionService {
+  private lastPrediction = '';
   private cache = new Map<string, string>();
   private retryAfter = 0;
   private lastCli = 0;
-  constructor(private prefs: Preferences) {}
+  constructor(
+    private prefs: Preferences,
+    private sessionId?: string
+  ) {}
   async suggest(
     prefix: string,
     info: ReturnType<typeof conversation>,
     role: string,
     workspace: string,
     vi: boolean,
-    signal: AbortSignal
+    signal: AbortSignal,
+    nativeSession = false
   ) {
+    if (signal.aborted) return '';
     const next = !prefix;
     if (next && !nextContext(info, '')) return '';
     const {
@@ -252,21 +282,36 @@ export class SuggestionService {
       suggestion_ai_first: aiFirst,
     } = this.prefs;
     const limit = long ? 160 : 96;
+    if (next) {
+      if (
+        info.native &&
+        info.native.length <= limit &&
+        (!info.card ||
+          info.native.split(/[^\w-]+/).includes(info.card.simple_id))
+      )
+        return info.native;
+      if (info.habit && !info.card) return info.habit;
+      if (!info.action && !info.card) return '';
+    }
     const local = next
       ? localPrompt(info, vi)
       : localSuffix(prefix, info.history);
     const fallback = local.length <= limit && safe(prefix + local) ? local : '';
     if (
-      signal.aborted ||
+      (next &&
+        (info.card ||
+          (info.learned && fallback) ||
+          (provider === 'claude' && !model.trim() && nativeSession))) ||
       provider === 'local' ||
-      (!aiFirst && fallback && (!next || info.card || info.learned))
+      (!aiFirst && fallback)
     )
       return fallback;
     const context = JSON.stringify({
       role,
       workspace: eligible(workspace) ? workspace.slice(0, 80) : undefined,
       previous: info.history.find(safe)?.slice(0, 220),
-      reply: next ? nextContext(info, '') : info.reply,
+      reply: eligible(info.reply) ? info.reply : undefined,
+      unresolved: next ? info.action : undefined,
       language: vi ? 'vi' : 'en',
     });
     const id = JSON.stringify([info.turn, vi, context, prefix]);
@@ -277,6 +322,32 @@ export class SuggestionService {
       (cli && this.lastCli > 0 && Date.now() - this.lastCli < 4000)
     )
       return fallback;
+    // Only one paid prediction per turn, including cancelled requests and
+    // providers returning no answer. Typing completions keep a separate cache.
+    let prediction: { value: string; expires: number } | undefined;
+    if (next && this.sessionId) {
+      const key = JSON.stringify([
+        this.sessionId,
+        role,
+        info.turn,
+        provider,
+        model,
+        base_url,
+        long,
+        aiFirst,
+        vi,
+      ]);
+      const cached = predictions.get(key);
+      if (cached && cached.expires > Date.now()) return cached.value;
+      prediction = { value: fallback, expires: Date.now() + 600000 };
+      if (predictions.size >= 32)
+        predictions.delete(predictions.keys().next().value!);
+      predictions.set(key, prediction);
+    }
+    if (next) {
+      if (this.lastPrediction === info.turn) return fallback;
+      this.lastPrediction = info.turn;
+    }
     if (cli) this.lastCli = Date.now();
     let result = fallback;
     let shouldCache = false;
@@ -310,6 +381,7 @@ export class SuggestionService {
       if (!signal.aborted) this.retryAfter = Date.now() + 15000;
     }
     if (signal.aborted) return '';
+    if (prediction) prediction.value = result;
     if (shouldCache) {
       if (this.cache.size >= 32)
         this.cache.delete(this.cache.keys().next().value!);

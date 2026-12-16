@@ -96,7 +96,10 @@ it('requests once per turn and falls back on unsafe output', async () => {
     json: async () => ({ data: 'deploy now' }),
   });
   vi.stubGlobal('fetch', fetch);
-  const service = new SuggestionService(prefs);
+  const service = new SuggestionService({
+    ...prefs,
+    suggestion_ai_first: true,
+  });
   const suggest = () =>
     service.suggest(
       '',
@@ -283,4 +286,140 @@ it('reads an unresolved point after a status line and skips code blocks', () => 
   expect(nextContext(last, '')).toBe('Vẫn lỗi khi đăng nhập');
   expect(nextContext(last, last.turn)).toBe('');
   expect(localPrompt(last, true)).toMatch(/nguyên nhân/);
+});
+
+it('uses native or scoped attention without asking a second model', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const svc = new SuggestionService({ ...prefs, suggestion_ai_first: true });
+  const input = { ...info, native: 'Review ABC-10', action: '' };
+  const suggest = (ctx: typeof info) =>
+    svc.suggest(
+      '',
+      ctx,
+      'captain',
+      'demo',
+      false,
+      new AbortController().signal
+    );
+  expect(await suggest(input)).toBe('Review ABC-10');
+  expect(
+    await suggest({
+      ...input,
+      card: { group: 'decision', simple_id: 'ABC-1', title: 'Review' },
+    })
+  ).toContain('decision');
+  expect(await suggest({ ...input, turn: '' })).toBe('');
+  expect(fetch).not.toHaveBeenCalled();
+});
+it('skips the extra Claude CLI spawn on a native session even if the CLI declines', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const svc = new SuggestionService({
+    ...prefs,
+    suggestion_provider: 'claude',
+    suggestion_model: '',
+  });
+  expect(
+    await svc.suggest(
+      '',
+      info,
+      'crew',
+      'demo',
+      false,
+      new AbortController().signal,
+      true
+    )
+  ).toMatch(/tests/);
+  expect(fetch).not.toHaveBeenCalled();
+});
+it('never pays again for an empty prediction on the same turn', async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValue({ ok: true, json: async () => ({ data: '' }) });
+  vi.stubGlobal('fetch', fetch);
+  vi.useFakeTimers();
+  try {
+    const service = new SuggestionService({
+      ...prefs,
+      suggestion_ai_first: true,
+    });
+    const ask = (turn: string) =>
+      service.suggest(
+        '',
+        { ...info, turn },
+        'crew',
+        'demo',
+        false,
+        new AbortController().signal
+      );
+    await ask('a');
+    vi.advanceTimersByTime(6000);
+    await ask('a');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await ask('b');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('ignores unsafe native output and automated messages', () => {
+  const predict = (text: string, user = 'check') =>
+    conversation([
+      {
+        type: 'NORMALIZED_ENTRY',
+        executionProcessId: 'p',
+        patchKey: '1',
+        content: {
+          entry_type: { type: 'user_message' },
+          timestamp: null,
+          content: user,
+        },
+      },
+      {
+        type: 'NORMALIZED_ENTRY',
+        executionProcessId: 'p',
+        patchKey: '2',
+        content: {
+          entry_type: { type: 'assistant_message' },
+          timestamp: null,
+          content: 'Checked',
+        },
+        nativeSuggestion: text,
+      },
+    ]);
+  expect(predict('Review changes').native).toBe('Review changes');
+  for (const unsafe of [
+    'push now',
+    'password: foo',
+    'x\ny',
+    'ok deploy',
+    'x\u202ey',
+  ])
+    expect(predict(unsafe).native).toBe('');
+  expect(
+    predict('Review changes', '<!-- hivekanban:auto-tick -->').native
+  ).toBe('');
+});
+
+it('uses local actions first and shares paid results only within a session', async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValue({
+      ok: true,
+      json: async () => ({ data: 'Check integration tests again' }),
+    });
+  vi.stubGlobal('fetch', fetch);
+  const ask = (session: string, aiFirst: boolean) =>
+    new SuggestionService(
+      { ...prefs, suggestion_ai_first: aiFirst },
+      session
+    ).suggest('', info, 'crew', 'demo', false, new AbortController().signal);
+  expect(await ask('a', false)).toBe(localPrompt(info, false));
+  expect(fetch).not.toHaveBeenCalled();
+  expect(await ask('a', true)).toBe('Check integration tests again');
+  expect(await ask('a', true)).toBe('Check integration tests again');
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await ask('b', true);
+  expect(fetch).toHaveBeenCalledTimes(2);
 });

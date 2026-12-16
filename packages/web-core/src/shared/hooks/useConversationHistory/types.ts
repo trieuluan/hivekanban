@@ -7,6 +7,7 @@ import {
 
 export type PatchTypeWithKey = PatchType & {
   patchKey: string;
+  nativeSuggestion?: string;
   executionProcessId: string;
 };
 

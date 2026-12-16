@@ -92,6 +92,8 @@ pub struct ExecutionEnv {
     pub captain_read_only: bool,
     // Internal flags only. Never sourced from profile variables.
     pub planning_crew: bool,
+    /// Opt in to the executor’s own next-prompt event for interactive owner requests.
+    pub native_prompt_suggestions: bool,
 }
 
 impl std::fmt::Debug for ExecutionEnv {
@@ -134,6 +136,7 @@ impl ExecutionEnv {
             captain_read_only: false,
 
             planning_crew: false,
+            native_prompt_suggestions: false,
         }
     }
 

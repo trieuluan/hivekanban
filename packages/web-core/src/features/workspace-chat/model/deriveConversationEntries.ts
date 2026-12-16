@@ -63,6 +63,39 @@ function appendAgentTurnEntries(
   }
 
   turnEntries.push(...turn.visibleEntries);
+  // Keep native predictions out of the transcript. Only annotate the final
+  // assistant reply from this same completed execution, never an earlier turn.
+  if (turn.kind === 'agent_idle' && !turn.failedOrKilled) {
+    const raw = turn.process.rawEntries;
+    for (let i = raw.length - 1; i >= 0; i--) {
+      const item = raw[i];
+      if (item.type !== 'NORMALIZED_ENTRY') continue;
+      const type = item.content.entry_type.type;
+      if (
+        type === 'assistant_message' ||
+        type === 'user_message' ||
+        type === 'tool_use'
+      )
+        break;
+      if (type !== 'turn_complete') continue;
+      const metadata = (
+        item.content as { metadata?: { prompt_suggestion?: unknown } }
+      ).metadata;
+      const text = metadata?.prompt_suggestion;
+      if (typeof text !== 'string' || !text || text.length > 320) break;
+      const index = turnEntries.findLastIndex(
+        (e) =>
+          e.type === 'NORMALIZED_ENTRY' &&
+          e.content.entry_type.type === 'assistant_message'
+      );
+      if (
+        index >= 0 &&
+        turnEntries[index].executionProcessId === item.executionProcessId
+      )
+        turnEntries[index] = { ...turnEntries[index], nativeSuggestion: text };
+      break;
+    }
+  }
 
   if (turn.shouldEmitLoading) {
     turnEntries.push(makeLoadingPatch(turn.process.executionProcess.id));

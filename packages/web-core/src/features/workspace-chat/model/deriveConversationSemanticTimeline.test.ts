@@ -125,3 +125,52 @@ it('hides the wait footer between headed turns without ending the process', () =
   entries.push(makeUserEntry('proc-1:3', 'another turn'));
   expect(derive().hasRunningProcess).toBe(true);
 });
+
+it('forwards a native suggestion only on the completed reply without rendering a new message', () => {
+  const process = makeExecutionProcess('proc-1');
+  const entries: PatchTypeWithKey[] = [
+    {
+      type: 'NORMALIZED_ENTRY',
+      executionProcessId: process.id,
+      patchKey: 'reply',
+      content: {
+        timestamp: null,
+        entry_type: { type: 'assistant_message' },
+        content: 'Finished.',
+      },
+    },
+    {
+      type: 'NORMALIZED_ENTRY',
+      executionProcessId: process.id,
+      patchKey: 'hidden',
+      content: {
+        timestamp: null,
+        entry_type: { type: 'turn_complete' },
+        content: '',
+        ...{ metadata: { prompt_suggestion: 'Check coverage' } },
+      },
+    },
+  ];
+  const derive = (status: ExecutionProcessStatus) =>
+    deriveConversationEntries({
+      source: {
+        executionProcessState: {
+          'proc-1': { executionProcess: process, entries },
+        },
+        liveExecutionProcesses: [{ ...process, status }],
+      },
+      scriptOutputCache: new Map(),
+    }).entries;
+  expect(
+    derive(ExecutionProcessStatus.running).some((e) => e.nativeSuggestion)
+  ).toBe(false);
+  expect(
+    derive(ExecutionProcessStatus.failed).some((e) => e.nativeSuggestion)
+  ).toBe(false);
+  const completed = derive(ExecutionProcessStatus.completed);
+  expect(completed.some((e) => e.patchKey === 'hidden')).toBe(false);
+  expect(completed.find((e) => e.patchKey === 'reply')?.nativeSuggestion).toBe(
+    'Check coverage'
+  );
+  expect(entries[0].nativeSuggestion).toBeUndefined();
+});

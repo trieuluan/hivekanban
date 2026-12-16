@@ -52,6 +52,10 @@ export function attentionGroups(
   return groups;
 }
 
+export const SelectedWorkspaceProject = createContext<{
+  workspaceId: string;
+  projectId: string;
+} | null>(null);
 export const CaptainAttentionContext = createContext<ReturnType<
   typeof attentionGroups
 > | null>(null);
