@@ -30,15 +30,15 @@ const IDLE_PROJECT_REAP_SECS: u64 = 15 * 60;
 
 // The desktop bridge subscribes only while connected. Avoid starting a browser
 // (or creating a new tab) when a non-browser Crew run ends.
-static RESET_PREVIEW: std::sync::LazyLock<broadcast::Sender<Uuid>> =
+static RESET_PREVIEW: std::sync::LazyLock<broadcast::Sender<(Uuid, bool)>> =
     std::sync::LazyLock::new(|| broadcast::channel(128).0);
 
-pub fn subscribe_preview_resets() -> broadcast::Receiver<Uuid> {
+pub fn subscribe_preview_resets() -> broadcast::Receiver<(Uuid, bool)> {
     RESET_PREVIEW.subscribe()
 }
 
-pub async fn finish_preview(workspace_id: Uuid) {
-    let _ = RESET_PREVIEW.send(workspace_id);
+pub async fn finish_preview(workspace_id: Uuid, continuing: bool) {
+    let _ = RESET_PREVIEW.send((workspace_id, continuing));
     if let Some(slot) = GLOBAL_MANAGER
         .get()
         .and_then(|mgr| mgr.workspace_sessions.get(&workspace_id).map(|v| v.clone()))
@@ -1010,7 +1010,7 @@ impl WorkspaceBrowserSession {
             }
         }
         if took_over {
-            let _ = RESET_PREVIEW.send(self.workspace_id);
+            let _ = RESET_PREVIEW.send((self.workspace_id, false));
             let _ = self.reset_routes().await;
         }
         self.broadcast_state().await;
@@ -1775,6 +1775,7 @@ impl BrowserCdpManager {
             .clone();
         let mut slot = lock.lock().await;
         if let Some(existing) = slot.as_ref()
+            && existing.project_key == project_key
             && existing.is_alive().await
         {
             return Ok(Arc::clone(existing));

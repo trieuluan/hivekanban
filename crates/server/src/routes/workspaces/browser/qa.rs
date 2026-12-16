@@ -145,6 +145,7 @@ impl Tab<'_> {
                 &self.bridge,
                 tab.session.clone(),
                 req,
+                false,
             )
             .await
         } else {
@@ -539,7 +540,7 @@ pub(super) async fn run(
             tab.execute(case, plan.record, &paused).await
         };
         let cancelled = async {
-            while let Ok(other) = resets.recv().await {
+            while let Ok((other, _)) = resets.recv().await {
                 if other == id {
                     break;
                 }

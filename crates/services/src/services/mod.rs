@@ -29,4 +29,5 @@ pub mod recurrent;
 pub mod remediation;
 pub mod repo;
 pub mod speckit;
+pub mod task_progress;
 pub mod verification;

@@ -237,3 +237,47 @@ impl McpServer {
         })
     }
 }
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+struct ProgressItem {
+    /// Stable, short criterion name. Reuse it across turns.
+    criterion: String,
+    /// pending, working, verified, waiting, blocked, owner or uncertain
+    state: String,
+    /// Concrete evidence or remaining step. No secrets.
+    detail: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+struct ProgressReport {
+    execution: Uuid,
+    items: Vec<ProgressItem>,
+}
+
+#[tool_router(router = progress_tools_router, vis = "pub(super)")]
+impl McpServer {
+    #[tool(
+        description = "Checkpoint changed criteria in the current assignment. Up to 64 items, names up to 256 bytes and details up to 1024 bytes. This does not end the turn or change permissions. Continue actionable work."
+    )]
+    async fn report_progress(
+        &self,
+        Parameters(report): Parameters<ProgressReport>,
+    ) -> ToolCallResult {
+        let Some(workspace) = self
+            .default_workspace_id
+            .filter(|_| matches!(self.mode(), McpMode::Wakeup))
+        else {
+            return Ok(Self::tool_error(ToolError::message(
+                "A bound Crew workspace is required",
+            )));
+        };
+        let url = self.url(&format!("/api/workspaces/{workspace}/task-progress"));
+        match self
+            .send_json::<bool>(self.client.post(&url).json(&report))
+            .await
+        {
+            Ok(saved) => McpServer::success(&saved),
+            Err(e) => Ok(Self::tool_error(e)),
+        }
+    }
+}

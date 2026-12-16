@@ -14,16 +14,30 @@ pub(super) struct Review {
     evidence: Option<String>,
 
     turn_status: Option<String>,
+    #[sqlx(skip)]
+    checkpoint: String,
 }
 
 pub(super) async fn due(pool: &SqlitePool, project: Uuid) -> Result<Vec<Review>, sqlx::Error> {
-    sqlx::query_as(
+    let mut items: Vec<Review> = sqlx::query_as(
         "SELECT * FROM captain_review_state WHERE project_id=?1 AND due<=unixepoch()
       AND progress IN ('queued','recheck','overdue') ORDER BY due,seq LIMIT 8",
     )
     .bind(project)
     .fetch_all(pool)
-    .await
+    .await?;
+    for item in &mut items {
+        if matches!(item.reason.as_str(),"crew"|"obstacle")
+            && let Some(ws)=sqlx::query_scalar::<_,Uuid>("SELECT s.workspace_id FROM sessions s JOIN issue_workspaces l ON l.workspace_id=s.workspace_id WHERE s.id=? AND l.issue_id=?")
+            .bind(item.source).bind(item.issue).fetch_optional(pool).await?
+        {
+            item.checkpoint = services::services::task_progress::context(pool,ws,item.issue,project,2400).await.unwrap_or_else(|error|{
+                tracing::warn!(%error,"Could not read task progress");
+                " Progress unavailable. Inspect the card and last execution.".into()
+            });
+        }
+    }
+    Ok(items)
 }
 
 pub(super) fn append(message: &mut String, items: &[Review]) {
@@ -31,6 +45,7 @@ pub(super) fn append(message: &mut String, items: &[Review]) {
         return;
     }
     message.push_str("\n[Review due] For EACH receipt call resolve_review(issue, receipt, outcome, summary) after assessing it. Use the issue UUID. A chat report alone leaves the review open. Do not repeat a previous report just to acknowledge it. If a newer event superseded a receipt, never replay actions. Inspect changed evidence and direct children. Continue useful work or delegate prerequisites. Respect Owner pauses. Never replay uncertain effects. A plan or process exit alone does not prove acceptance. Trace blockers to their sources. Correct unsupported assumptions in your own assignment and resume within scope. If still blocked, report the missing dependency and resume condition in the Owner’s language.\n");
+    message.push_str("\nCompare the current card and original Owner intent against all evidence, including omitted criteria. Preserve required coverage in every handoff. For actionable partial results resume the existing session with concrete missing steps, then acknowledge delegated. Reconcile uncertain effects before any retry. Do not invent per-turn limits or request permission twice. Retry only with new evidence, a changed approach or a recoverable dependency. Respect stops, approvals, budgets and holds. Ask only for a missing decision or access. Do not count a checkpoint as completion.\n");
     for r in items {
         let key = match r.reason.as_str() {
             "crew" | "obstacle" => "session_id",
@@ -46,6 +61,7 @@ pub(super) fn append(message: &mut String, items: &[Review]) {
             r.turn_status.as_deref().unwrap_or("none"),
             r.receipt
         ));
+        message.push_str(&r.checkpoint);
     }
 }
 
@@ -489,6 +505,156 @@ mod tests {
                 .await
                 .unwrap(),
             0
+        );
+    }
+
+    #[tokio::test]
+    async fn task_progress_survives_followup_but_not_revision_or_project_change() {
+        use services::services::task_progress::*;
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let id = Uuid::new_v4();
+        for sql in [
+            "INSERT INTO projects(id,name,key) VALUES(?1,'Test','TST')",
+            "INSERT INTO project_statuses(id,project_id,name,color) VALUES(?1,?1,'Working','#888888')",
+            "INSERT INTO issues(id,project_id,issue_number,simple_id,status_id,title) VALUES(?1,?1,1,'TST-1',?1,'Task')",
+            "INSERT INTO workspaces(id,branch) VALUES(?1,'crew')",
+            "INSERT INTO issue_workspaces(id,issue_id,workspace_id) VALUES(?1,?1,?1)",
+            "INSERT INTO sessions(id,workspace_id) VALUES(?1,?1)",
+        ] {
+            sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+        }
+        let item = |criterion: &str, state: &str| Item {
+            criterion: criterion.into(),
+            state: state.into(),
+            detail: "evidence".into(),
+        };
+        for (n, task) in ["build and test", "build and test", "new research"]
+            .iter()
+            .enumerate()
+        {
+            let execution = Uuid::new_v4();
+            sqlx::query("INSERT INTO execution_processes(id,session_id,status,run_reason) VALUES(?,?,'running','codingagent')").bind(execution).bind(id).execute(&pool).await.unwrap();
+            if n == 2 {
+                sqlx::query("UPDATE issues SET title=? WHERE id=?")
+                    .bind(task)
+                    .bind(id)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                assert!(context(&pool, id, id, id, 2400).await.unwrap().is_empty());
+            }
+            start(&pool, execution, id, id, id, task).await.unwrap();
+            let report = || Report {
+                execution,
+                items: vec![item("CLI build", "verified"), item("API test", "pending")],
+            };
+            assert!(!record(&pool, Uuid::new_v4(), report()).await.unwrap());
+            if n == 0 {
+                assert!(record(&pool, id, report()).await.unwrap());
+                assert!(
+                    !record(
+                        &pool,
+                        id,
+                        Report {
+                            execution,
+                            items: vec![item("deploy", "verified"), item("deploy", "owner")]
+                        }
+                    )
+                    .await
+                    .unwrap()
+                );
+            }
+            if n == 1 {
+                assert!(
+                    context(&pool, id, id, id, 2400)
+                        .await
+                        .unwrap()
+                        .contains("API test")
+                );
+                assert!(
+                    record(
+                        &pool,
+                        id,
+                        Report {
+                            execution,
+                            items: vec![item("API test", "verified")]
+                        }
+                    )
+                    .await
+                    .unwrap()
+                );
+            }
+            sqlx::query("UPDATE execution_processes SET status='completed' WHERE id=?")
+                .bind(execution)
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(has_pending(&pool, execution).await.unwrap(), n == 0);
+            assert!(!record(&pool, id, report()).await.unwrap());
+            assert!(
+                context(&pool, id, id, Uuid::new_v4(), 2400)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            let mut prompt = String::new();
+            append(&mut prompt, &due(&pool, id).await.unwrap());
+            if n == 0 {
+                assert!(prompt.contains("progress=partial"))
+            }
+            if n == 1 {
+                assert!(prompt.contains("progress=verify_coverage") && prompt.contains("CLI build"))
+            }
+            if n == 2 {
+                assert!(!prompt.contains("CLI build"))
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires HD_BOARD_READONLY and HD_TASK_CARDS"]
+    async fn progress_upgrade_preserves_real_tasks() {
+        let (_dir, pool) = board_snapshot().await;
+        for key in std::env::var("HD_TASK_CARDS").unwrap().split(',') {
+            let (issue,ws,project,execution,description):(Uuid,Uuid,Uuid,Uuid,String)=sqlx::query_as(
+                "SELECT i.id,l.workspace_id,i.project_id,e.id,coalesce(i.description,'') FROM issues i JOIN issue_workspaces l ON l.issue_id=i.id
+                 JOIN sessions s ON s.workspace_id=l.workspace_id JOIN execution_processes e ON e.session_id=s.id
+                 WHERE i.simple_id=? AND e.run_reason='codingagent' ORDER BY e.started_at DESC LIMIT 1"
+            ).bind(key).fetch_one(&pool).await.unwrap();
+            let before: i64 = sqlx::query_scalar("SELECT count(*) FROM captain_reviews")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            services::services::task_progress::start(
+                &pool,
+                execution,
+                ws,
+                issue,
+                project,
+                &description,
+            )
+            .await
+            .unwrap();
+            let intact:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM crew_task_runs r JOIN issues i ON r.issue=i.id WHERE r.execution=? AND r.contract=coalesce(i.description,'') AND (SELECT count(*) FROM captain_reviews)=?)").bind(execution).bind(before).fetch_one(&pool).await.unwrap();
+            assert!(intact);
+            assert!(
+                services::services::task_progress::context(&pool, ws, issue, project, 2400)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            "ok"
         );
     }
 

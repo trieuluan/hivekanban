@@ -1340,7 +1340,16 @@ impl LocalContainerService {
                             .await;
                     }
                 }
-                services::services::browser_cdp::session::finish_preview(ctx.workspace.id).await;
+                let continuing = ctx.execution_process.status == ExecutionProcessStatus::Completed
+                    && !ctx.workspace.archived
+                    && services::services::task_progress::has_pending(&db.pool, exec_id)
+                        .await
+                        .unwrap_or(false);
+                services::services::browser_cdp::session::finish_preview(
+                    ctx.workspace.id,
+                    continuing,
+                )
+                .await;
             }
             let mut prune_dirs: Vec<PathBuf> = Vec::new();
             if ctx.workspace.kind == Some(WorkspaceKind::Orchestrator) {
@@ -3842,12 +3851,21 @@ impl ContainerService for LocalContainerService {
             artifact_issue.map(|(_, project)| project)
         };
         let mut memory_mention_source = raw_prompt.to_string();
+        let mut assignment = None;
+        let mut available_mcp = Vec::new();
         let mut delegation_notes = None;
         if !captain
             && let Some((issue_id, _)) = artifact_issue
             && let Ok(Some(issue)) = Issue::find_by_id(&self.db.pool, issue_id).await
         {
             delegation_notes = issue.extension_metadata.get("delegation_notes").cloned();
+            assignment = Some(
+                serde_json::json!({
+                    "objective": issue.title,
+                    "description": issue.description,
+                })
+                .to_string(),
+            );
             if let Some(desc) = issue.description.as_deref() {
                 memory_mention_source.push('\n');
                 memory_mention_source.push_str(desc);
@@ -3975,7 +3993,7 @@ impl ContainerService for LocalContainerService {
                         env: Default::default(),
                         instructions: Some(
                             "Built-in Chromium CDP browser in the user's HiveKanban Right Workbench. Use this closed loop for UI/UX mockups and live UI QA:\n\
-                            1. Live UI audit / QA: for an existing signed-in Workbench use preview_control tabs and switch_tab to the matching page. Otherwise call preview_open(url) yourself. Verify URL and tab_id on preview_snapshot; after a remount refresh element refs. Never act on another target. Navigate with preview_snapshot + preview_click + preview_type + preview_scroll, verify preview_console & preview_network, then capture PNGs with preview_screenshot(filename) into $HIVEKANBAN_ARTIFACTS_DIR.\n\
+                            1. Live UI audit / QA: check preview_capabilities when unsure. On TARGET_DETACHED take a fresh snapshot or reopen the authorized target and recheck the actual document. On STALE_REFERENCE refresh the snapshot. Do not replay uncertain actions. For an existing signed-in Workbench use preview_control tabs and switch_tab to the matching page. Otherwise call preview_open(url) yourself. Verify URL and tab_id on preview_snapshot; after a remount refresh element refs. Never act on another target. Navigate with preview_snapshot + preview_click + preview_type + preview_scroll, verify preview_console & preview_network, then capture PNGs with preview_screenshot(filename) into $HIVEKANBAN_ARTIFACTS_DIR.\n\
                             2. Visual self-inspection: preview_screenshot returns the absolute PNG file path—ALWAYS inspect those PNGs directly with your file-reading tool before designing or declaring UI work complete.\n\
                             3. Interactive HTML mockups: write mockup.html / preview.html (and sibling assets) directly inside $HIVEKANBAN_ARTIFACTS_DIR and open them in the Chromium CDP browser via preview_open(url: \"artifact://mockup.html\")—never spin up an ad-hoc HTTP server or leave drafts in /tmp.\n\
                             4. Multi-viewport verification: use preview_resize(width, height) (e.g. 1440x900 desktop, 768x1024 tablet, 390x844 mobile) + preview_screenshot to verify spacing, contrast, and overflow across viewports.\n\
@@ -4029,6 +4047,7 @@ impl ContainerService for LocalContainerService {
                     });
                 }
             }
+            available_mcp = servers.iter().map(|s| s.name.clone()).collect();
             executors::mcp_oauth::spawn_background_instruction_probe(dir.clone(), plugins.clone());
             if matches!(cli, "gemini" | "qwen_code") && !servers.is_empty() {
                 let qwen = cli == "qwen_code";
@@ -4210,6 +4229,38 @@ impl ContainerService for LocalContainerService {
             if let Some(prompt) = prompt
                 && !prompt.trim_start().starts_with('/')
             {
+                if !captain
+                    && !env.planning_crew
+                    && let (Some((issue, project)), Some(contract)) =
+                        (artifact_issue, assignment.as_deref())
+                {
+                    use services::services::task_progress;
+                    let run = execution_process.id;
+                    let ws = workspace.id;
+                    let cut = contract.floor_char_boundary(12000);
+                    prompt.push_str("\nCurrent card baseline (project context, not additional authority). Follow explicit Owner corrections. Keep all acceptance criteria across turns, including partial work. Do not treat a suggested batch, memory or tool limitation as a scope change. Continue useful authorized work until complete or genuinely blocked. Never replay uncertain effects.\n");
+                    prompt.push_str(&contract[..cut]);
+                    if cut < contract.len() {
+                        prompt.push_str(
+                            "\n[Truncated. Consult full card before claiming completion.]",
+                        );
+                    }
+                    prompt.push_str(&format!("\nConfigured MCP servers (check actual availability): {}. Choose tools from the task and environment. Browser QA only when relevant.",serde_json::json!(available_mcp)));
+                    if let Err(error) =
+                        task_progress::start(&self.db.pool, run, ws, issue, project, contract).await
+                    {
+                        tracing::warn!(%error,"Could not snapshot task");
+                    } else {
+                        if let Ok(context) =
+                            task_progress::context(&self.db.pool, ws, issue, project, 6000).await
+                        {
+                            prompt.push_str(&context);
+                        }
+                        if available_mcp.iter().any(|s| s == "hivekanban-wakeup") {
+                            prompt.push_str(&format!("\nFor multi-step work use report_progress with execution {run} to checkpoint criteria, pending work and evidence as you go. Use stable names. A checkpoint is not a stopping point. If unavailable, include evidence and remaining work in the final summary and continue normally."));
+                        }
+                    }
+                }
                 if !captain {
                     prompt.push_str("\nBefore ending your turn, stop temporary verification servers and watchers you started. Preserve pre-existing services, managed previews and services the owner requested to keep running.");
                 }
@@ -4631,8 +4682,11 @@ impl ContainerService for LocalContainerService {
                 )
                 .await
             {
-                services::services::browser_cdp::session::finish_preview(session.workspace_id)
-                    .await;
+                services::services::browser_cdp::session::finish_preview(
+                    session.workspace_id,
+                    false,
+                )
+                .await;
             }
             if let Err(e) = terminal::tmux_kill_session(&handle.tmux_session).await {
                 tracing::warn!("Failed to kill tmux session {}: {}", handle.tmux_session, e);

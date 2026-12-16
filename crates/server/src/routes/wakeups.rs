@@ -49,8 +49,25 @@ pub struct CancelWakeupsResponse {
     pub cancelled_count: u64,
 }
 
+async fn report_progress(
+    State(deployment): State<DeploymentImpl>,
+    Path(workspace): Path<Uuid>,
+    Json(report): Json<services::services::task_progress::Report>,
+) -> Result<Json<ApiResponse<bool>>, ApiError> {
+    if !services::services::task_progress::record(&deployment.db().pool, workspace, report).await? {
+        return Err(ApiError::BadRequest(
+            "Invalid progress or superseded Crew execution".into(),
+        ));
+    }
+    Ok(Json(ApiResponse::success(true)))
+}
+
 pub fn router() -> Router<DeploymentImpl> {
     Router::new()
+        .route(
+            "/workspaces/{workspace_id}/task-progress",
+            post(report_progress),
+        )
         .route(
             "/sessions/{session_id}/wakeups",
             get(list_session_wakeups)

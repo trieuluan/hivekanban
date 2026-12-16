@@ -71,7 +71,10 @@ if (!process.versions.electron) {
       const probe = '(' + readFileSync(process.env.PROBE_PATH, 'utf8') + ')';
       try {
         assert.equal((await rpc('state')).connection, 'unbound');
-        assert.deepEqual(await rpc('tabs', { operation: { kind: 'tabs' } }), []);
+        assert.deepEqual(
+          await rpc('tabs', { operation: { kind: 'tabs' } }),
+          []
+        );
         await assert.rejects(rpc('snapshot'), /No connected/);
         await rpc('open', {
           url: origin,
@@ -414,6 +417,40 @@ if (!process.versions.electron) {
             webContentsId: win.webContents.id,
           });
         };
+        // Workbench gone between turns: don't repeat input. A fresh snapshot
+        // may recover the previously opened origin in a separate background tab.
+        const recovering = (action, args = {}) =>
+          host.executeRpc({
+            workspace_id: 'recovering',
+            project_key: 'test',
+            request: { action, ...args },
+          });
+        const temp = new BrowserWindow({ show: false });
+        await temp.loadURL(origin);
+        await host.registerWebview({
+          workspaceId: 'recovering',
+          projectKey: 'test',
+          tabId: 'source',
+          webContentsId: temp.webContents.id,
+          active: true,
+        });
+        await recovering('open', { url: origin });
+        const old = await recovering('snapshot');
+        const closed = require('node:events').once(
+          temp.webContents,
+          'destroyed'
+        );
+        temp.destroy();
+        await closed;
+        await assert.rejects(
+          recovering('click', { target: old.elements[0].ref_id, probe }),
+          /TARGET_DETACHED/
+        );
+        const fresh = await recovering('snapshot');
+        assert.equal(fresh.connection, 'background');
+        assert.equal(fresh.url, origin + '/');
+        assert.notEqual(fresh.web_contents_id, old.web_contents_id);
+        assert.notEqual(fresh.elements[0].ref_id, old.elements[0].ref_id);
         const background = await rpc('open', { url: origin + '/background' });
         await mount('owner');
         const afterMount = await rpc('snapshot');
@@ -516,10 +553,24 @@ if (!process.versions.electron) {
         windows.get(agentTab).destroy();
         await gone;
         assert.equal((await rpc('state')).connection, 'detached');
+        assert.ok(Array.isArray((await rpc('console')).entries));
+        assert.ok(Array.isArray((await rpc('network')).errors));
         await mount(agentTab);
         await assert.rejects(rpc('snapshot'), /No connected/);
         await windows.get(agentTab).loadURL(origin + '/dashboard');
+        await rpc('state');
+        await assert.rejects(
+          rpc('click', { target: '#layers', probe }),
+          /STALE_REFERENCE/
+        );
         const restored = await rpc('snapshot');
+        assert.notEqual(
+          restored.elements[0].ref_id,
+          captured.elements[0].ref_id
+        );
+        await rpc('finish_preview', { continuing: true });
+        assert.ok(latest.previewStarted);
+        assert.equal(latest.agentActive, false);
         assert.equal(restored.tab_id, agentTab);
         assert.notEqual(restored.web_contents_id, opened.web_contents_id);
         assert.equal(restored.url, opened.url);

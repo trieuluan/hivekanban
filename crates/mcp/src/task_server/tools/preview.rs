@@ -5,6 +5,11 @@ use uuid::Uuid;
 use super::{McpServer, ToolCallResult};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct PreviewCapabilities {
+    workspace_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct McpPreviewOpenRequest {
     #[schemars(
         description = "URL to open in the HiveKanban Preview Browser (e.g. http://localhost:5173, https://github.com/..., or artifact://mockup.html for an HTML mockup in $HIVEKANBAN_ARTIFACTS_DIR)"
@@ -263,6 +268,19 @@ impl McpServer {
 
 #[tool_router(router = preview_tools_router, vis = "pub(super)")]
 impl McpServer {
+    #[tool(
+        description = "Discover the current browser route and supported controls without launching a browser. Availability does not imply authentication or authorization. For iframe resize use preview_open with explicit viewport dimensions."
+    )]
+    async fn preview_capabilities(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(req): rmcp::handler::server::wrapper::Parameters<
+            PreviewCapabilities,
+        >,
+    ) -> ToolCallResult {
+        self.call_browser(req.workspace_id, "capabilities", serde_json::json!({}))
+            .await
+    }
+
     #[tool(
         description = "Native Preview forms, dialog, files, metrics, accessibility, storage and desktop tabs. Targets accept CSS, role=button|Save, text=Save, label=Email and iframe or open shadow paths like iframe >>> my-form >>> label=Email. Use dialog before triggering. Storage writes only qa_ keys on loopback. Never provide secrets."
     )]

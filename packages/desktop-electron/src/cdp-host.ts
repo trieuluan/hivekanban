@@ -101,6 +101,7 @@ interface TabSession {
   dialog?: boolean;
   debuggerAttached: boolean;
   agentHoldTimer?: NodeJS.Timeout;
+  continuation?: NodeJS.Timeout;
   layoutZoom?: boolean;
   nativeZoom?: { host: string; original: number; applied: number };
   qa?: {
@@ -128,6 +129,7 @@ type RpcEnvelope = {
     probe?: string;
     operation?: { kind: string; accept?: boolean; prompt?: string; url?: string; tab_id?: string };
     qa_id?: string;
+    continuing?: boolean;
     result?: string;
     plan?: string[];
     timeline?: QaLive['timeline'];
@@ -198,8 +200,16 @@ export class CdpDebuggerHost {
       url: string;
       owner: boolean;
       signingIn: boolean;
+      opened?: string;
+      detached?: {
+        consoleLogs: ConsoleLogEntry[];
+        networkErrors: NetworkErrorEntry[];
+        until: number;
+      };
+      viewport?: { width: number; height: number; mobile: boolean };
     }
   >();
+  private snapshotSequence = 0;
   private activeTabs = new Map<string, string>();
   private pending = new Map<string, Promise<void>>();
 
@@ -238,6 +248,7 @@ export class CdpDebuggerHost {
       this.ws = null;
     }
     for (const session of this.tabs.values()) {
+      clearTimeout(session.continuation);
       if (session.hiddenWindow && !session.hiddenWindow.isDestroyed()) {
         session.hiddenWindow.close();
       }
@@ -386,10 +397,23 @@ export class CdpDebuggerHost {
       this.activeTabs.delete(payload.workspaceId);
     if (cur.agentHoldTimer) clearTimeout(cur.agentHoldTimer);
     if (cur.expiry) clearTimeout(cur.expiry);
+    clearTimeout(cur.continuation);
     const pin = this.bindings.get(payload.workspaceId);
     if (pin?.wc === cur.webContentsId) {
       pin.owner = cur.userTookOver;
       pin.signingIn = cur.awaitingSignIn;
+      pin.viewport = { width: cur.viewportWidth, height: cur.viewportHeight, mobile: cur.mobile };
+      if (!cur.isHiddenFallback && !pin.owner && !pin.signingIn) {
+        const detached = {
+          consoleLogs: cur.consoleLogs,
+          networkErrors: cur.networkErrors,
+          until: Date.now() + 120000,
+        };
+        pin.detached = detached;
+        setTimeout(() => {
+          if (pin.detached === detached) pin.detached = undefined;
+        }, 120000).unref();
+      }
       if (wc && !wc.isDestroyed()) pin.url = wc.getURL() || pin.url;
     }
   }
@@ -689,6 +713,7 @@ export class CdpDebuggerHost {
     if (pin && (!payload.tabId || payload.tabId === pin.tabId)) {
       pin.owner = payload.active;
       if (!payload.active) pin.signingIn = false;
+      else pin.detached = undefined;
     }
     for (const session of this.tabs.values()) {
       if (session.workspaceId !== payload.workspaceId) continue;
@@ -730,6 +755,7 @@ export class CdpDebuggerHost {
   }
 
   private markAgentBusy(session: TabSession, busy: boolean): void {
+    clearTimeout(session.continuation);
     if (busy && !session.isHiddenFallback) session.previewStarted ??= Date.now();
     if (session.isHiddenFallback && !session.surface && session.hiddenWindow) {
       clearTimeout(session.expiry);
@@ -922,7 +948,25 @@ export class CdpDebuggerHost {
     const wc = webContents.fromId(tab.webContentsId);
     if (!wc || wc.isDestroyed() || this.tabs.get(this.tabKey(tab.workspaceId, tab.tabId)) !== tab)
       throw Error('Preview tab detached. List tabs or call preview_open with the intended URL.');
+    const previous = this.bindings.get(tab.workspaceId);
+    // Only an explicit selection (not a late registration) retires an old
+    // unattended target. Leave all Owner webviews intact.
+    if (previous && previous.wc !== wc.id) {
+      const retired = this.tabs.get(previous.key);
+      if (
+        retired?.isHiddenFallback &&
+        retired.webContentsId === previous.wc &&
+        !retired.userTookOver &&
+        !retired.awaitingSignIn &&
+        !retired.hiddenWindow?.isDestroyed()
+      )
+        retired.hiddenWindow?.destroy();
+    }
     this.bindings.set(tab.workspaceId, {
+      opened:
+        previous?.tabId === tab.tabId && previous.project === tab.projectKey
+          ? previous.opened
+          : undefined,
       key: this.tabKey(tab.workspaceId, tab.tabId),
       project: tab.projectKey,
       tabId: tab.tabId,
@@ -949,7 +993,6 @@ export class CdpDebuggerHost {
         const url = webContents.fromId(tab.webContentsId)!.getURL();
         // Same logical tab is insufficient after a remount with a stale initial URL.
         if (!pin.url || pin.url !== url) return null;
-        return this.bind(tab);
       }
       return tab;
     }
@@ -962,16 +1005,82 @@ export class CdpDebuggerHost {
     return candidates.length === 1 ? candidates[0] : null;
   }
 
-  private async requireTarget(workspaceId: string, projectKey: string) {
+  // Never send input to a replacement document. Only a fresh observation can
+  // reconnect after remount. A background recovery uses the explicit opening
+  // URL, never a guessed SPA path, OAuth callback, query string or form target.
+  private async requireTarget(workspaceId: string, projectKey: string, action: string) {
+    const original = this.bindings.get(workspaceId);
     const deadline = Date.now() + 1200;
     do {
       const target = this.findSessionForWorkspace(workspaceId, projectKey);
-      if (target) return this.bind(target);
+      if (target) {
+        if (original && original.wc !== target.webContentsId && action !== 'snapshot')
+          throw Error(
+            'STALE_REFERENCE: Preview remounted. Take a new preview_snapshot before continuing.'
+          );
+        if (original?.viewport && original.wc !== target.webContentsId) {
+          this.ensureNotTakenOver(target);
+          const wc = webContents.fromId(target.webContentsId)!;
+          await this.attachDebugger(target, wc);
+          await this.applyViewportEmulation(target, wc, original.viewport);
+          if (wc.getURL() !== original.url)
+            throw Error('TARGET_MISMATCH: verify the remounted page.');
+        }
+        return this.bind(target);
+      }
       if (!this.bindings.has(workspaceId)) break;
       await new Promise((resolve) => setTimeout(resolve, 40));
     } while (Date.now() < deadline);
+    if (
+      action === 'snapshot' &&
+      original &&
+      original === this.bindings.get(workspaceId) &&
+      original.project === projectKey &&
+      !original.owner &&
+      !original.signingIn &&
+      original.opened &&
+      original.detached &&
+      original.detached.until > Date.now() &&
+      !this.tabs.has(original.key) &&
+      !this.tabs.has(this.tabKey(workspaceId, '__hidden__'))
+    ) {
+      const page = new URL(original.opened);
+      if (
+        /^https?:$/.test(page.protocol) &&
+        !page.username &&
+        !page.password &&
+        !page.search &&
+        !page.hash &&
+        page.pathname === '/' &&
+        !isAuthWallUrl(original.url) &&
+        URL.canParse(original.url) &&
+        page.origin === new URL(original.url).origin
+      ) {
+        const fallback = await this.ensureHiddenFallbackSession(workspaceId, projectKey);
+        const wc = webContents.fromId(fallback.webContentsId);
+        if (!wc || original.owner || fallback.userTookOver)
+          throw Error('TARGET_DETACHED: check Preview control');
+        this.markAgentBusy(fallback, true);
+        if (original.viewport) await this.applyViewportEmulation(fallback, wc, original.viewport);
+        this.ensureNotTakenOver(fallback);
+        if (original.owner || this.tabs.has(original.key)) {
+          fallback.hiddenWindow?.destroy();
+          throw Error('TARGET_DETACHED: Preview changed during recovery. Refresh the snapshot.');
+        }
+        await wc.loadURL(page.href);
+        if (
+          original.owner ||
+          new URL(wc.getURL()).origin !== page.origin ||
+          isAuthWallUrl(wc.getURL())
+        ) {
+          fallback.hiddenWindow?.destroy();
+          throw Error('AUTH_REQUIRED: verify the signed-in Workbench tab before proceeding');
+        }
+        return this.bind(fallback);
+      }
+    }
     throw Error(
-      'No connected Preview target. Use preview_control tabs / switch_tab or preview_open with the requested URL.'
+      'TARGET_DETACHED: No connected Preview target. Use preview_control tabs / switch_tab or preview_open with the requested URL.'
     );
   }
 
@@ -1416,8 +1525,20 @@ export class CdpDebuggerHost {
       this.closeQaTabs(workspaceId);
       for (const session of this.tabs.values()) {
         if (session.workspaceId !== workspaceId) continue;
-        session.previewStarted = undefined;
+        const keep =
+          request.continuing &&
+          session.previewStarted &&
+          this.bindings.get(workspaceId)?.wc === session.webContentsId;
+        if (!keep) session.previewStarted = undefined;
         this.markAgentBusy(session, false);
+        if (keep) {
+          // Preserve the document while Captain reviews. Never retain mocks, QA or control.
+          session.continuation = setTimeout(() => {
+            session.previewStarted = undefined;
+            this.emitAgentState(session);
+          }, 180000);
+          session.continuation.unref();
+        }
         const wc = webContents.fromId(session.webContentsId);
         this.clearDialog(session);
         if (wc) {
@@ -1529,6 +1650,7 @@ export class CdpDebuggerHost {
       }
       if (!qa) {
         this.bind(session);
+        this.bindings.get(workspaceId)!.opened = new URL(targetUrl).href;
         await this.checkSignIn(session, wc);
       }
       if (session.isHiddenFallback && isAuthWallUrl(wc.getURL() || targetUrl)) {
@@ -1538,7 +1660,28 @@ export class CdpDebuggerHost {
       return this.getStateSnapshot(session, wc);
     }
 
-    const session = qa ?? (await this.requireTarget(workspaceId, projectKey));
+    const pin = this.bindings.get(workspaceId);
+    if (
+      !qa &&
+      pin?.project === projectKey &&
+      pin.detached &&
+      pin.detached.until > Date.now() &&
+      !pin.owner &&
+      !pin.signingIn &&
+      !this.tabs.has(pin.key)
+    ) {
+      if (request.action === 'console') {
+        const entries = pin.detached.consoleLogs;
+        if (request.clear) pin.detached.consoleLogs = [];
+        return { entries };
+      }
+      if (request.action === 'network') {
+        const errors = pin.detached.networkErrors;
+        if (request.clear) pin.detached.networkErrors = [];
+        return { errors };
+      }
+    }
+    const session = qa ?? (await this.requireTarget(workspaceId, projectKey, request.action));
     const wc = webContents.fromId(session.webContentsId);
     if (!wc || wc.isDestroyed()) {
       throw new Error('Active Electron webview session not found');
@@ -1676,7 +1819,7 @@ export class CdpDebuggerHost {
               const r = el.getBoundingClientRect();
               if (r.width < 2 || r.height < 2) continue;
               if (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
-              const refId = '@e' + idx++;
+              const refId = '@e' + (${++this.snapshotSequence} * 100000 + idx++);
               window.__hivePreviewRefs.set(refId.slice(1),el);
               const tag = el.tagName.toLowerCase();
               const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'input' ? (el.type || 'textbox') : tag);

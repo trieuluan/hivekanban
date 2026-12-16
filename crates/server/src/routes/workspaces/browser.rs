@@ -43,6 +43,7 @@ pub fn router() -> Router<DeploymentImpl> {
     Router::new()
         .route("/ws", get(browser_ws))
         .route("/state", get(get_browser_state))
+        .route("/capabilities", post(preview_capabilities))
         .route("/rpc", post(browser_rpc))
         .route("/qa", post(qa::run))
         .route("/screenshot", post(save_ui_screenshot))
@@ -159,10 +160,10 @@ async fn electron_host_ws(ws: SignedWsUpgrade, headers: HeaderMap) -> impl IntoR
 
         loop {
             tokio::select! {
-                Ok(workspace_id) = resets.recv() => {
+                Ok((workspace_id, continuing)) = resets.recv() => {
                     let message = json!({
                         "req_id": 0, "workspace_id": workspace_id, "project_key": "",
-                        "request": {"action":"finish_preview"}
+                        "request": {"action":"finish_preview","continuing":continuing}
                     });
                     if socket.send(Message::Text(message.to_string().into())).await.is_err() {
                         break;
@@ -225,7 +226,77 @@ enum BridgeControlEvent {
     BridgeRpcCall { req_id: u64, request: Value },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreviewEngine {
+    Electron,
+    Iframe,
+    Chromium,
+}
+
+// Discovery must not create a browser, activate a tab or change the binding.
+async fn preview_capabilities(
+    Extension(workspace): Extension<Workspace>,
+) -> Json<ApiResponse<Value>> {
+    let bridge = bridge_entry_for(workspace.id).await;
+    let desktop = electron_host_bridge().is_connected().await;
+    let iframe = bridge.iframe_active.load(Ordering::SeqCst);
+    let pin = *bridge.engine.lock().await;
+    let engine = select_engine(pin, desktop, iframe, None)
+        .ok()
+        .filter(|e| *e == PreviewEngine::Electron || ensure_standalone_available().is_ok());
+    let mode = match engine {
+        Some(PreviewEngine::Electron) => "electron",
+        Some(PreviewEngine::Iframe) => "iframe",
+        Some(PreviewEngine::Chromium) => "chromium_on_demand",
+        None => "detached",
+    };
+    Json(ApiResponse::success(json!({
+        "workspace_id":workspace.id,"route":mode,"bound":pin.is_some(),
+        "desktop_connected":desktop,"iframe_active":iframe,
+        "tab_controls":engine==Some(PreviewEngine::Electron),
+        "native_zoom":engine==Some(PreviewEngine::Electron),
+        "native_input":matches!(engine,Some(PreviewEngine::Electron|PreviewEngine::Chromium)),
+        "open_with_viewport":desktop || ensure_standalone_available().is_ok()
+    })))
+}
+
+fn select_engine(
+    previous: Option<PreviewEngine>,
+    electron: bool,
+    iframe: bool,
+    open: Option<bool>,
+) -> Result<PreviewEngine, ApiError> {
+    use PreviewEngine::*;
+    // Only an explicit open may change the browser. Late UI events cannot
+    // redirect the next action into a different document.
+    let selected = if let Some(matches) = open {
+        if electron {
+            Electron
+        } else if iframe && matches {
+            Iframe
+        } else {
+            Chromium
+        }
+    } else {
+        previous.unwrap_or(if electron {
+            Electron
+        } else if iframe {
+            Iframe
+        } else {
+            Chromium
+        })
+    };
+    if (selected == Electron && !electron) || (selected == Iframe && !iframe) {
+        return Err(ApiError::BadRequest(
+            "TARGET_DETACHED: reconnect Preview or open the intended URL and refresh references"
+                .into(),
+        ));
+    }
+    Ok(selected)
+}
+
 struct WorkspaceBridgeEntry {
+    engine: Mutex<Option<PreviewEngine>>,
     control_tx: broadcast::Sender<BridgeControlEvent>,
     iframe_active: AtomicBool,
     iframe_url: RwLock<Option<String>>,
@@ -238,6 +309,7 @@ impl WorkspaceBridgeEntry {
         let (control_tx, _) = broadcast::channel(64);
         Self {
             control_tx,
+            engine: Mutex::new(None),
             iframe_active: AtomicBool::new(false),
             iframe_url: RwLock::new(None),
             next_req_id: AtomicU64::new(1),
@@ -660,12 +732,57 @@ fn ensure_standalone_available() -> Result<(), ApiError> {
     Ok(())
 }
 
+fn iframe_state(workspace_id: Uuid, project_key: String, url: String) -> BrowserStateSnapshot {
+    BrowserStateSnapshot {
+        target: Some(services::services::browser_cdp::session::PreviewTarget {
+            connection: "iframe".into(),
+            tab_id: None,
+            web_contents_id: None,
+        }),
+        workspace_id,
+        project_key,
+        engine_status: services::services::browser_cdp::EngineStatus::Idle,
+        url,
+        title: "Live 60fps Iframe Preview".to_string(),
+        viewport_width: 1280,
+        viewport_height: 800,
+        mobile: false,
+        can_go_back: false,
+        can_go_forward: false,
+        console_error_count: 0,
+        network_error_count: 0,
+        agent_active: false,
+        user_took_over: false,
+    }
+}
+
 async fn get_browser_state(
     Extension(workspace): Extension<Workspace>,
     State(deployment): State<DeploymentImpl>,
 ) -> Result<Json<ApiResponse<BrowserStateSnapshot>>, ApiError> {
     let (project_key, _) = resolve_project_and_issue(&deployment, workspace.id).await;
-    if electron_host_bridge().is_connected().await {
+    let bridge = bridge_entry_for(workspace.id).await;
+    let binding = bridge.engine.lock().await;
+    let engine = select_engine(
+        *binding,
+        electron_host_bridge().is_connected().await,
+        bridge.iframe_active.load(Ordering::SeqCst),
+        None,
+    )?;
+    if engine == PreviewEngine::Iframe {
+        let url = bridge
+            .iframe_url
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| ApiError::BadRequest("Iframe Preview is not ready".into()))?;
+        return Ok(Json(ApiResponse::success(iframe_state(
+            workspace.id,
+            project_key,
+            url,
+        ))));
+    }
+    if engine == PreviewEngine::Electron {
         let val = electron_host_bridge()
             .call_rpc(workspace.id, &project_key, json!({ "action": "state" }))
             .await
@@ -1273,9 +1390,32 @@ async fn browser_rpc(
     let (project_key, issue_id) = resolve_project_and_issue(&deployment, workspace.id).await;
     let bridge_entry = bridge_entry_for(workspace.id).await;
 
-    // When running in HiveKanban Electron desktop, route preview_* tools directly to
-    // the single in-process Chromium <webview> via webContents.debugger CDP 1.3.
-    if electron_host_bridge().is_connected().await {
+    let mut binding = bridge_entry.engine.lock().await;
+    let open = if let BrowserRpcRequest::Open {
+        url,
+        width,
+        height,
+        mobile,
+    } = &req
+    {
+        Some(
+            width.is_none()
+                && height.is_none()
+                && mobile.is_none()
+                && is_loopback_url(url)
+                && bridge_entry.iframe_url.read().await.as_deref() == Some(url.as_str()),
+        )
+    } else {
+        None
+    };
+    let engine = select_engine(
+        *binding,
+        electron_host_bridge().is_connected().await,
+        bridge_entry.iframe_active.load(Ordering::SeqCst),
+        open,
+    )?;
+    *binding = Some(engine);
+    if engine == PreviewEngine::Electron {
         let resp = route_electron_rpc(
             workspace.id,
             issue_id,
@@ -1304,37 +1444,16 @@ async fn browser_rpc(
             .send(BridgeControlEvent::RevealBrowserTab {
                 url: Some(url.clone()),
             });
-        // If opening loopback and iframe bridge is active (or UI has WS connected), return fast state without spinning Chromium up unless needed.
-        if is_loopback_url(url) && bridge_entry.iframe_active.load(Ordering::SeqCst) {
-            let current_url = bridge_entry
-                .iframe_url
-                .read()
-                .await
-                .clone()
-                .unwrap_or_else(|| url.clone());
+        if engine == PreviewEngine::Iframe {
             return Ok(Json(ApiResponse::success(BrowserRpcResponse::State(
-                BrowserStateSnapshot {
-                    target: None,
-                    workspace_id: workspace.id,
-                    project_key,
-                    engine_status: services::services::browser_cdp::EngineStatus::Idle,
-                    url: current_url,
-                    title: "Live 60fps Iframe Preview".to_string(),
-                    viewport_width: 1280,
-                    viewport_height: 800,
-                    mobile: false,
-                    can_go_back: false,
-                    can_go_forward: false,
-                    console_error_count: 0,
-                    network_error_count: 0,
-                    agent_active: false,
-                    user_took_over: false,
-                },
+                iframe_state(workspace.id, project_key, url.clone()),
             ))));
         }
     }
 
-    if native_only && bridge_entry.iframe_active.load(Ordering::SeqCst) {
+    if (native_only || matches!(req, BrowserRpcRequest::Resize { .. }))
+        && engine == PreviewEngine::Iframe
+    {
         return Err(ApiError::BadRequest("Native preview QA requires Electron or standalone Chromium CDP. The active iframe cannot send trusted input.".into()));
     }
     // Route live DOM interactions directly to the active 60fps preview iframe when present!
@@ -1349,7 +1468,7 @@ async fn browser_rpc(
             | BrowserRpcRequest::Network { .. }
             | BrowserRpcRequest::Eval { .. }
     );
-    if is_dom_rpc && bridge_entry.iframe_active.load(Ordering::SeqCst) {
+    if is_dom_rpc && engine == PreviewEngine::Iframe {
         let resp = route_bridge_rpc(&bridge_entry, &req).await?;
         return Ok(Json(ApiResponse::success(resp)));
     }
@@ -1359,7 +1478,15 @@ async fn browser_rpc(
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
 
-    let resp = standalone_rpc(workspace.id, issue_id, &bridge_entry, session, req).await?;
+    let resp = standalone_rpc(
+        workspace.id,
+        issue_id,
+        &bridge_entry,
+        session,
+        req,
+        engine == PreviewEngine::Iframe,
+    )
+    .await?;
     Ok(Json(ApiResponse::success(resp)))
 }
 
@@ -1369,6 +1496,7 @@ async fn standalone_rpc(
     bridge_entry: &WorkspaceBridgeEntry,
     session: Arc<WorkspaceBrowserSession>,
     req: BrowserRpcRequest,
+    capture_iframe: bool,
 ) -> Result<BrowserRpcResponse, ApiError> {
     if session.state_snapshot().await.user_took_over
         && !matches!(req, BrowserRpcRequest::ResetRoutes)
@@ -1541,31 +1669,18 @@ async fn standalone_rpc(
             filename,
             full_page,
         } => {
-            let (name, path) = if bridge_entry.iframe_active.load(Ordering::SeqCst) {
-                match bridge_entry
+            let (name, path) = if capture_iframe {
+                let val = bridge_entry
                     .call_bridge(json!({ "action": "export_state" }))
                     .await
-                {
-                    Ok(val) => {
-                        let exported: ExportedIframeState = serde_json::from_value(val)
-                            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-                        let png = session
-                            .sync_state_and_capture_screenshot(&exported, full_page)
-                            .await
-                            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-                        write_screenshot_png(workspace_id, issue_id, filename, &png).await?
-                    }
-                    Err(_) => {
-                        save_workspace_screenshot(
-                            &session,
-                            workspace_id,
-                            issue_id,
-                            filename,
-                            full_page,
-                        )
-                        .await?
-                    }
-                }
+                    .map_err(ApiError::BadRequest)?;
+                let exported: ExportedIframeState =
+                    serde_json::from_value(val).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+                let png = session
+                    .sync_state_and_capture_screenshot(&exported, full_page)
+                    .await
+                    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+                write_screenshot_png(workspace_id, issue_id, filename, &png).await?
             } else {
                 save_workspace_screenshot(&session, workspace_id, issue_id, filename, full_page)
                     .await?
@@ -1603,6 +1718,29 @@ mod tests {
         assert_eq!(
             serde_json::to_value(BrowserRpcResponse::Snapshot(parsed)).unwrap(),
             snap
+        );
+    }
+
+    #[test]
+    fn preview_engine_stays_bound_until_explicit_open() {
+        use PreviewEngine::*;
+        assert_eq!(
+            select_engine(Some(Chromium), true, true, None).unwrap(),
+            Chromium
+        );
+        assert_eq!(
+            select_engine(None, false, true, Some(false)).unwrap(),
+            Chromium
+        );
+        assert_eq!(
+            select_engine(None, false, true, Some(true)).unwrap(),
+            Iframe
+        );
+        assert!(select_engine(Some(Iframe), true, false, None).is_err());
+        assert!(select_engine(Some(Electron), false, true, None).is_err());
+        assert_eq!(
+            select_engine(Some(Chromium), true, true, Some(false)).unwrap(),
+            Electron
         );
     }
 

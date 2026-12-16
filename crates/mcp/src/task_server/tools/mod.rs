@@ -114,7 +114,7 @@ impl McpServer {
     }
 
     pub fn wakeup_mode_router() -> rmcp::handler::server::tool::ToolRouter<Self> {
-        Self::wakeup_tools_router()
+        Self::wakeup_tools_router() + Self::progress_tools_router()
     }
 }
 
@@ -844,6 +844,7 @@ mod tests {
     fn preview_mode_exposes_browser_tools() {
         let actual = tool_names(McpServer::preview_mode_router());
         let expected = BTreeSet::from([
+            "preview_capabilities".to_string(),
             "preview_gesture".to_string(),
             "preview_inspect".to_string(),
             "preview_wait_for".to_string(),
@@ -881,12 +882,13 @@ mod tests {
     }
 
     #[test]
-    fn wakeup_mode_exposes_only_wakeup_tools() {
+    fn wakeup_mode_exposes_only_crew_progress_and_wakeups() {
         let actual = tool_names(McpServer::wakeup_mode_router());
         let expected = BTreeSet::from([
             "cancel_wakeup".to_string(),
             "list_wakeups".to_string(),
             "schedule_wakeup".to_string(),
+            "report_progress".to_string(),
         ]);
         assert_eq!(actual, expected);
     }
