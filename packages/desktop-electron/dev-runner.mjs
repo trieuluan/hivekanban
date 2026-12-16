@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { installMacSounds } from "./mac-sounds.mjs";
 import { backendDevScript } from "./dev-backend.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -177,6 +178,7 @@ function prepareMacDevElectronBundle() {
       fs.copyFileSync(customIcns, brandedIcns);
     }
 
+    installMacSounds(brandedAppDir);
     const brandedPlist = path.join(brandedAppDir, "Contents/Info.plist");
     if (fs.existsSync(brandedPlist)) {
       setPlistAppName(brandedPlist);

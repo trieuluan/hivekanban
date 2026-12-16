@@ -12,6 +12,11 @@ extraResources:
     filter:
       - "**/*"
 mac:
+  extraResources:
+    - from: ../../assets/sounds
+      to: .
+      filter:
+        - "*.wav"
   icon: assets/icon.icns
   category: public.app-category.developer-tools
   target:

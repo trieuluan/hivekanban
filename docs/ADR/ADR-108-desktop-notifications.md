@@ -16,6 +16,8 @@ The initial snapshot is silent. A transition can alert once per identity per min
 
 Electron receives snapshots from one local WebSocket. It retracts absent notices and waits for a ready renderer to acknowledge navigation. The renderer builds internal routes from identifiers and verifies the current plan before opening a workbench artifact. The backend handles system notifications directly in web-only mode.
 
+Each live batch carries at most one sound cue. The initial frame on any connection omits the cue. Electron assigns the selected WAV to one native macOS banner and keeps other banners silent. Development and packaged macOS bundles include the same WAVs in Contents/Resources. For sound-only events, missing native resources and other desktop platforms, the preload plays the Settings WAV through Chromium. Only a standalone backend without a connected desktop plays audio directly.
+
 ## Consequences
 
 The desktop process can restore a hidden or minimized window. Quitting Electron ends click handling. The backend keeps no notification history across restarts. The macOS smoke test uses a temporary Electron profile, a loopback fixture and a simulated click on a real native notification.

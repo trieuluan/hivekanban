@@ -1,4 +1,4 @@
-// One real notification. Simulate the native click callback, without controlling macOS.
+// Test native, sound-only and muted delivery. Simulate the native click callback, without controlling macOS.
 const { app, BrowserWindow, Notification } = require("electron");
 const { DesktopNotifications } = require(
   process.env.TEST_DIR + "/notifications.cjs",
@@ -44,6 +44,13 @@ app
       title: "HiveKanban · Kiểm thử",
       body: "Thông báo thử nghiệm trên macOS. Không cần thao tác.",
     };
+    const cue = {
+      id: "native",
+      sound: "ABSTRACT_SOUND4",
+      file: "abstract-sound4.wav",
+      notice: id,
+    };
+    const frame = (notices, cue = null) => JSON.stringify({ notices, cue });
     const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await new Promise((r) => server.once("listening", r));
     let ws,
@@ -52,7 +59,7 @@ app
       assert.equal(r.headers["x-hivekanban-electron-secret"], "smoke");
       connected++;
       ws = s;
-      ws.send(JSON.stringify([notification]));
+      ws.send(frame([notification], connected === 1 ? cue : null));
     });
     const html =
       "data:text/html;charset=utf-8," +
@@ -74,6 +81,9 @@ app
     });
     await wait(1200);
     assert(!failed);
+    assert.equal(native.silent, false);
+    assert.equal(native.sound, cue.file);
+    console.log("PASS macOS native sound", native.sound);
     console.log(
       "darwin",
       process.getSystemVersion(),
@@ -84,7 +94,7 @@ app
       "show event after listener",
       shown,
     );
-    ws.send(JSON.stringify([notification]));
+    ws.send(frame([notification], cue));
     await wait(250);
     assert.equal(host.active.get(id), native);
     ws.terminate();
@@ -106,12 +116,45 @@ app
     await until(() => host.pending === null);
     assert.equal((await events()).length, 1);
     console.log("PASS minimized, reload, target delivered once");
-    ws.send("[]");
+    ws.send(frame([]));
     await until(() => host.active.size === 0);
     native.emit("click");
     await wait(200);
     assert.equal((await events()).length, 1);
     console.log("PASS resolved notice removed and stale click ignored");
+    const http = require("node:http");
+    const fs = require("node:fs");
+    const audio = fs.readFileSync(process.resourcesPath + "/" + cue.file);
+    let downloads = 0;
+    const web = http.createServer((req, res) => {
+      if (req.url === "/api/sounds/" + cue.sound) {
+        downloads++;
+        res.writeHead(200, {
+          "Content-Type": "audio/wav",
+          "Content-Length": audio.length,
+        });
+        res.end(audio);
+      } else res.end("<title>Audio test</title>");
+    });
+    web.listen(0, "127.0.0.1");
+    await new Promise((r) => web.once("listening", r));
+    await win.loadURL("http://127.0.0.1:" + web.address().port);
+    const audioOnly = frame([], { ...cue, id: "only", notice: null });
+    ws.send(audioOnly);
+    ws.send(audioOnly);
+    await until(() => win.webContents.isCurrentlyAudible());
+    await until(() => !win.webContents.isCurrentlyAudible());
+    assert.equal(downloads, 1);
+    assert.equal(host.active.size, 0);
+    console.log("PASS sound-only audible, no duplicate or banner");
+    ws.send(frame([{ ...notification, id: "muted" }]));
+    await until(() => host.active.has("muted"));
+    assert.equal(host.active.get("muted").silent, true);
+    ws.send(frame([]));
+    await until(() => host.active.size === 0);
+    assert.equal(downloads, 1);
+    console.log("PASS muted banner and quiet withdrawal");
+    web.close();
     host.stop();
     server.close();
     win.destroy();

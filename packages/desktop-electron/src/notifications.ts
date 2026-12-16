@@ -1,8 +1,28 @@
 import { app, ipcMain, Notification, type BrowserWindow } from "electron";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import WebSocket from "ws";
 import type { NotificationTarget } from "./types";
 
 type Notice = NotificationTarget & { title: string; body: string };
+type SoundCue = {
+  id: string;
+  sound: string;
+  file: string;
+  notice: string | null;
+};
+function validCue(cue: SoundCue) {
+  return (
+    cue &&
+    typeof cue.id === "string" &&
+    cue.id.length > 0 &&
+    typeof cue.sound === "string" &&
+    /^[A-Z0-9_]+$/.test(cue.sound) &&
+    typeof cue.file === "string" &&
+    /^[a-z0-9-]+\.wav$/.test(cue.file) &&
+    (cue.notice === null || typeof cue.notice === "string")
+  );
+}
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 function valid(n: Notice) {
   return (
@@ -23,6 +43,7 @@ function valid(n: Notice) {
 export class DesktopNotifications {
   private active = new Map<string, Notification>();
   private seen = new Set<string>();
+  private lastCue?: string;
   private pending: NotificationTarget | null = null;
   private socket?: WebSocket;
   private timer?: ReturnType<typeof setTimeout>;
@@ -65,7 +86,8 @@ export class DesktopNotifications {
     }
   }
 
-  sync(rows: Notice[]) {
+  sync(rows: Notice[], cue: SoundCue | null) {
+    if (this.stopped) return;
     const ids = new Set(rows.map((n) => n.id));
     if (this.pending && !ids.has(this.pending.id)) this.pending = null;
     for (const [id, n] of this.active) {
@@ -77,24 +99,48 @@ export class DesktopNotifications {
     const reconnect = !this.fresh;
     this.fresh = true;
     if (reconnect) this.flush();
-    // Actions first. A burst of card changes must not flood Notification Center.
+    // The backend applies category filters, burst limits and sound cooldown
+    // before publishing. A reconnect carries banners but never a sound cue.
+    // Several batches can accumulate during a disconnect. Limit catch-up
+    // banners too, keeping any new audible decision first.
     const rank = (n: Notice) =>
-      ["done", "accepted", "suggestion"].includes(n.kind)
-        ? 2
-        : n.kind === "review"
-          ? 1
-          : 0;
+      n.id === cue?.notice
+        ? -1
+        : ["done", "accepted", "suggestion"].includes(n.kind)
+          ? 2
+          : n.kind === "review"
+            ? 1
+            : 0;
     const next = rows
       .filter((n) => !this.seen.has(n.id))
       .sort((a, b) => rank(a) - rank(b))
       .slice(0, 3);
+    let nativeId: string | null = null;
+    if (cue && cue.id !== this.lastCue) {
+      this.lastCue = cue.id;
+      if (cue.notice === null || next.some((n) => n.id === cue.notice)) {
+        if (
+          cue.notice &&
+          process.platform === "darwin" &&
+          Notification.isSupported() &&
+          existsSync(join(process.resourcesPath, cue.file))
+        ) {
+          nativeId = cue.notice;
+        } else {
+          this.window()?.webContents.send("desktop:play-sound", cue.sound);
+        }
+      }
+    }
     this.seen = ids;
+    if (!Notification.isSupported()) return;
     for (const row of next) {
       const { id, kind, workspace, session, project, issue } = row;
       const n = new Notification({
         title: row.title.slice(0, 120),
         body: row.body.slice(0, 240),
-        silent: true,
+        ...(cue && id === nativeId
+          ? { silent: false, sound: cue.file }
+          : { silent: true }),
       });
       this.active.set(id, n);
       n.on("click", () => {
@@ -120,7 +166,7 @@ export class DesktopNotifications {
   }
 
   start(port: number, secret: string) {
-    if (this.stopped || !Notification.isSupported()) return;
+    if (this.stopped) return;
     const socket = new WebSocket(
       "ws://127.0.0.1:" + port + "/api/notifications/desktop/ws",
       {
@@ -132,10 +178,10 @@ export class DesktopNotifications {
     this.socket = socket;
     socket.on("message", (data) => {
       try {
-        const rows = JSON.parse(data.toString());
-        if (Array.isArray(rows) && rows.every(valid)) {
+        const { notices, cue } = JSON.parse(data.toString());
+        if (Array.isArray(notices) && notices.every(valid)) {
           this.attempts = 0;
-          this.sync(rows);
+          this.sync(notices, validCue(cue) ? cue : null);
         }
       } catch {
         console.warn("Invalid desktop notification snapshot");

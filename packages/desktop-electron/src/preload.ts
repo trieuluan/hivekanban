@@ -18,6 +18,16 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   };
 }
 
+// Chromium plays the same embedded WAV as Settings for audio-only alerts
+// and desktops without native custom notification sounds.
+let alertAudio: HTMLAudioElement | undefined;
+ipcRenderer.on('desktop:play-sound', (_, sound: string) => {
+  if (!/^[A-Z0-9_]+$/.test(sound)) return;
+  alertAudio?.pause();
+  alertAudio = new Audio('/api/sounds/' + sound);
+  void alertAudio.play().catch((err) => console.warn('Notification audio failed', err));
+});
+
 const bridge: DesktopBridge = {
   isElectron: true,
   platform: process.platform,

@@ -12,7 +12,7 @@ use deployment::Deployment;
 use futures_util::StreamExt;
 use serde::Serialize;
 use services::services::{
-    config::{NotificationConfig, UiLanguage},
+    config::{NotificationConfig, SoundFile, UiLanguage},
     events, notification, project_config,
 };
 use sqlx::SqlitePool;
@@ -84,8 +84,37 @@ pub(crate) fn settings_changed() {
     SETTINGS.notify_one();
 }
 
-static LIVE: LazyLock<watch::Sender<Snapshot>> =
-    LazyLock::new(|| watch::channel(Snapshot::new()).0);
+#[derive(Serialize)]
+struct SoundCue {
+    id: Uuid,
+    file: &'static str,
+    sound: SoundFile,
+    // None means sound-only. Never play an extra sound for a visible banner.
+    notice: Option<String>,
+}
+
+#[derive(Default)]
+struct DesktopFrame {
+    visible: Snapshot,
+    cue: Option<SoundCue>,
+}
+
+impl DesktopFrame {
+    fn encode(&self, initial: bool) -> serde_json::Result<String> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            notices: Vec<&'a Notice>,
+            cue: Option<&'a SoundCue>,
+        }
+        serde_json::to_string(&Wire {
+            notices: self.visible.values().collect(),
+            cue: if initial { None } else { self.cue.as_ref() },
+        })
+    }
+}
+
+static LIVE: LazyLock<watch::Sender<DesktopFrame>> =
+    LazyLock::new(|| watch::channel(DesktopFrame::default()).0);
 
 fn secret() -> Option<String> {
     std::env::var("HIVEKANBAN_ELECTRON_SECRET")
@@ -120,13 +149,18 @@ pub(crate) async fn stream(ws: SignedWsUpgrade, headers: HeaderMap) -> impl Into
     ws.on_upgrade(|mut socket| async move {
         let _lease = lease;
         let mut rx = LIVE.subscribe();
-        rx.mark_changed();
+        // Reconnect restores the current banners without replaying audio.
+        let Ok(initial) = rx.borrow_and_update().encode(true) else {
+            return;
+        };
+        if socket.send(Message::Text(initial.into())).await.is_err() {
+            return;
+        }
         loop {
             tokio::select! {
                 result = rx.changed() => {
                     if result.is_err() { break }
-                    let rows = rx.borrow_and_update().values().cloned().collect::<Vec<_>>();
-                    let Ok(body) = serde_json::to_string(&rows) else { break };
+                    let Ok(body) = rx.borrow_and_update().encode(false) else { break };
                     if socket.send(Message::Text(body.into())).await.is_err() { break }
                 }
                 incoming = socket.next() => match incoming {
@@ -336,6 +370,30 @@ struct Delivery {
     burst: Vec<Instant>,
 }
 impl Delivery {
+    fn sound(
+        &mut self,
+        fresh: &[Notice],
+        p: &NotificationConfig,
+        now: Instant,
+    ) -> Option<SoundCue> {
+        let first = fresh.first()?;
+        if !p.sound_enabled
+            || p.quiet
+            || self
+                .sound_at
+                .is_some_and(|t| now.duration_since(t) < Duration::from_secs(3))
+        {
+            return None;
+        }
+        self.sound_at = Some(now);
+        Some(SoundCue {
+            id: Uuid::new_v4(),
+            file: p.sound_file.to_filename(),
+            sound: p.sound_file.clone(),
+            notice: p.push_enabled.then(|| first.id.clone()),
+        })
+    }
+
     fn reconcile(
         &mut self,
         current: Snapshot,
@@ -419,23 +477,19 @@ pub fn spawn(dep: DeploymentImpl, shutdown: CancellationToken) {
                     if fallback {
                         state.visible.clear();
                     }
-                    LIVE.send_if_modified(|v| {
-                        if *v != state.visible {
-                            v.clone_from(&state.visible);
-                            true
-                        } else {
-                            false
-                        }
-                    });
-                    if !fresh.is_empty()
-                        && p.sound_enabled
-                        && state
-                            .sound_at
-                            .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(3))
-                    {
-                        state.sound_at = Some(now);
+                    let cue = state.sound(&fresh, &p, now);
+                    if fallback && cue.is_some() {
                         notification::play_sound_notification(&p.sound_file).await;
                     }
+                    LIVE.send_if_modified(|frame| {
+                        let desktop_cue = cue.filter(|_| !fallback);
+                        if frame.visible == state.visible && desktop_cue.is_none() {
+                            return false;
+                        }
+                        frame.visible.clone_from(&state.visible);
+                        frame.cue = desktop_cue;
+                        true
+                    });
                     if p.push_enabled && fallback {
                         for n in &fresh {
                             notification::fallback(&n.title, &n.body).await;
@@ -561,6 +615,43 @@ mod tests {
             })
             .collect()
     }
+    #[test]
+    fn audio_is_a_single_live_event_even_when_banners_are_disabled() {
+        let mut d = Delivery::default();
+        let mut p = NotificationConfig {
+            sound_file: SoundFile::AbstractSound4,
+            ..Default::default()
+        };
+        let t = Instant::now();
+        d.reconcile(Snapshot::new(), &p, t);
+        let batch = d.reconcile(notices(&[Kind::Done, Kind::Question]), &p, t);
+        let cue = d.sound(&batch, &p, t).unwrap();
+        assert_eq!(cue.notice.as_ref(), Some(&batch[0].id));
+        assert_eq!(batch[0].kind, Kind::Question);
+        let frame = DesktopFrame {
+            visible: d.visible.clone(),
+            cue: Some(cue),
+        };
+        let wire = |initial| {
+            serde_json::from_str::<serde_json::Value>(&frame.encode(initial).unwrap()).unwrap()
+        };
+        assert!(wire(true)["cue"].is_null());
+        assert_eq!(wire(false)["cue"]["file"], "abstract-sound4.wav");
+        assert_eq!(wire(false)["cue"]["sound"], "ABSTRACT_SOUND4");
+        assert!(d.sound(&batch, &p, t + Duration::from_secs(2)).is_none());
+        let later = t + Duration::from_secs(6);
+        p.sound_enabled = false;
+        assert!(d.sound(&batch, &p, later).is_none());
+        p.sound_enabled = true;
+        p.quiet = true;
+        assert!(d.sound(&batch, &p, later).is_none());
+        p.quiet = false;
+        p.push_enabled = false;
+        let next = d.reconcile(notices(&[Kind::Plan]), &p, later);
+        assert!(d.visible.is_empty());
+        assert!(d.sound(&next, &p, later).unwrap().notice.is_none());
+    }
+
     #[test]
     fn baseline_quiet_resolution_and_reconnect_are_silent() {
         let mut d = Delivery::default();
