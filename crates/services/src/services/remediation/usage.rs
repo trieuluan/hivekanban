@@ -182,7 +182,7 @@ pub fn cli_total(history: &[LogMsg]) -> Option<Meter> {
                 output: Some(output),
                 cache_read: read,
                 cache_write: count("cache_creation_input_tokens"),
-                cost: event["total_cost_usd"].as_f64().filter(|n| *n >= 0.),
+                cost: None, // Session totals must pass through the ledger.
                 measured: 1,
                 executions: 1,
                 model: extract_cli_model(&event, history),
@@ -192,29 +192,38 @@ pub fn cli_total(history: &[LogMsg]) -> Option<Meter> {
     None
 }
 
-pub async fn record_cli(pool: &SqlitePool, id: Uuid, m: Meter) -> Result<()> {
-    sqlx::query("INSERT INTO remediation_usage(execution,input,output,cost,cache_read,cache_write,model,source)
- VALUES(?,?,?,?,?,?,?,'cli') ON CONFLICT(execution) DO UPDATE SET input=excluded.input,output=excluded.output,
- cost=coalesce(excluded.cost,cost),cache_read=coalesce(excluded.cache_read,cache_read),cache_write=coalesce(excluded.cache_write,cache_write),model=coalesce(excluded.model,model),source='cli'")
- .bind(id).bind(m.input).bind(m.output).bind(m.cost).bind(m.cache_read).bind(m.cache_write).bind(m.model).execute(pool).await?;
+#[cfg(test)]
+async fn record_cli(pool: &SqlitePool, id: Uuid, m: Meter) -> Result<()> {
+    meter::native(
+        pool,
+        id,
+        vec![meter::Reading {
+            usage: m,
+            route: "unknown",
+            ..Default::default()
+        }],
+    )
+    .await?;
     Ok(())
 }
 
-pub async fn proxy(
+#[cfg(test)]
+async fn proxy(
     pool: &SqlitePool,
     id: Uuid,
     u: &crate::services::llm_inspector::ResponseUsageSnapshot,
 ) -> Result<()> {
-    if !u.has_usage {
-        return Ok(());
-    }
-    let model = non_empty(u.model.as_deref());
-    sqlx::query("INSERT INTO remediation_usage(execution,input,output,cost,cache_read,cache_write,model,source)
- VALUES(?,?,?,?,?,?,?,'proxy') ON CONFLICT(execution) DO UPDATE SET input=coalesce(input,0)+excluded.input,
- output=coalesce(output,0)+excluded.output,cost=cost+excluded.cost,cache_read=coalesce(cache_read,0)+excluded.cache_read,
- cache_write=coalesce(cache_write,0)+excluded.cache_write,model=coalesce(excluded.model,model) WHERE source='proxy'")
- .bind(id).bind(i64::from(if u.cache_in_input {u.input_tokens.saturating_sub(u.cache_read_tokens)}else{u.input_tokens})).bind(i64::from(u.output_tokens)).bind(u.cost_usd)
- .bind(i64::from(u.cache_read_tokens)).bind(i64::from(u.cache_creation_tokens)).bind(model).execute(pool).await?;
+    meter::save(
+        pool,
+        id,
+        &Uuid::new_v4().to_string(),
+        meter::Reading {
+            usage: meter::response(u),
+            route: "unknown",
+            ..Default::default()
+        },
+    )
+    .await?;
     Ok(())
 }
 
@@ -757,7 +766,7 @@ mod tests {
         let m = card_meter(&pool, id, true).await.unwrap();
         assert_eq!(
             (m.input, m.output, m.cache_read, m.cost),
-            (Some(13), Some(5), Some(321), Some(0.5))
+            (Some(13), Some(5), Some(321), None)
         );
         assert_eq!(recent(&pool, id, "card").await.unwrap(), 18);
         assert_eq!(recent(&pool, id, "crew").await.unwrap(), 0);

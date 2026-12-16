@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useSnapshot, type Measurement } from '@/shared/hooks/useOperations';
 import { cn } from '@/shared/lib/utils';
-import { summarize } from './metrics';
+import { summarize, modelKey } from './metrics';
 import {
   Badge,
   Empty,
@@ -13,17 +13,60 @@ import {
   Stats,
 } from './Elements';
 
-const num = (v: number | null) => v?.toLocaleString('vi-VN') ?? '—';
+const num = (v: number | null | undefined) => v?.toLocaleString('vi-VN') ?? '—';
 
+const labels: Record<string, string> = {
+  unknown: 'Chưa rõ',
+  custom: 'Tùy chỉnh',
+  router: 'HiveRouter',
+  direct: 'Trực tiếp',
+  cli: 'CLI',
+  proxy: 'Proxy',
+  legacy: 'Dữ liệu cũ',
+  reported: 'Giá tham khảo',
+  catalog: 'Bảng giá',
+  override: 'Giá tùy chỉnh',
+  session_delta: 'Chênh lệch phiên',
+  partial: 'Chưa đủ dữ liệu',
+  historical: 'Ước tính lịch sử',
+  api: 'API',
+  subscription: 'Thuê bao',
+  local: 'Cục bộ',
+};
+const usd = (v?: number | null) =>
+  v == null
+    ? '—'
+    : '$' +
+      v.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 6,
+      });
+const fields = {
+  project: 'Dự án',
+  issue: 'Thẻ',
+  role: 'Vai trò',
+  executor: 'Executor',
+  route: 'Kết nối',
+  provider: 'Provider',
+  model: 'Model',
+  source: 'Nguồn đo',
+  billing: 'Thanh toán',
+};
+type Field = keyof typeof fields;
+const dimensions = Object.keys(fields) as Field[];
+const selectStyle =
+  'rounded-lg border border-border bg-secondary px-2 py-1.5 text-xs text-high max-w-48';
 export function Models() {
   const { data, error, dataUpdatedAt } = useSnapshot<Measurement[]>('models');
-  const [source, setSource] = useState('*');
+  const [filters, setFilters] = useState<Partial<Record<Field, string>>>({});
+  const [duration, setDuration] = useState(24);
   const [hour, setHour] = useState<number>();
-
   if (error || !data) return <Loading error={error} />;
-
-  const sources = [...new Set(data.map((r) => r.source ?? ''))];
-  const selected = sources.includes(source) ? source : '*';
+  const filtered = data.filter(
+    (r) =>
+      r.hour < duration &&
+      dimensions.every((k) => filters[k] == null || (r[k] ?? '') === filters[k])
+  );
   const {
     rows,
     hours,
@@ -34,10 +77,13 @@ export function Models() {
     totalInput,
     totalOutput,
     totalCacheWrite,
+    totalCacheRead,
     totalCost,
-  } = summarize(
-    data.filter((r) => selected === '*' || (r.source ?? '') === selected)
-  );
+    billed,
+    savings,
+    requests,
+    pricedRequests,
+  } = summarize(filtered, duration);
   const max = Math.max(1, ...hours.map((h) => h.input + h.output));
   const clock = (h: number) =>
     new Date(dataUpdatedAt - h * 3600000).toLocaleTimeString([], {
@@ -50,58 +96,91 @@ export function Models() {
   return (
     <div className="space-y-5">
       <div className={line}>
-        <span className="text-xs text-low">
-          Phạm vi: Máy này · 24 giờ trượt gần nhất · Captain và Crew
-        </span>
-        <label className="flex items-center gap-2 text-xs">
-          <span className="text-low">Nguồn đo:</span>
+        <div className="flex flex-wrap gap-2">
           <select
-            className="rounded-lg border border-border bg-secondary px-3 py-1.5 text-xs text-high outline-none focus:border-brand"
-            aria-label="Nguồn"
-            value={selected}
-            onChange={(e) => setSource(e.target.value)}
+            className={selectStyle}
+            aria-label="Khoảng thời gian"
+            value={duration}
+            onChange={(e) => {
+              setDuration(Number(e.target.value));
+              setHour(undefined);
+            }}
           >
-            <option value="*">Tất cả nguồn</option>
-            {sources.map((s) => (
-              <option key={s} value={s}>
-                {s || 'Không có nguồn'}
+            {[1, 6, 12, 24].map((n) => (
+              <option key={n} value={n}>
+                {n} giờ qua
               </option>
             ))}
           </select>
-        </label>
+          {dimensions.map((k) => (
+            <select
+              key={k}
+              aria-label={fields[k]}
+              className={selectStyle}
+              value={filters[k] ?? '*'}
+              onChange={(e) =>
+                setFilters({
+                  ...filters,
+                  [k]: e.target.value === '*' ? undefined : e.target.value,
+                })
+              }
+            >
+              <option value="*">{fields[k]}</option>
+              {[...new Set(data.map((r) => r[k] ?? ''))].sort().map((v) => (
+                <option key={v} value={v}>
+                  {(k === 'route' || k === 'source' || k === 'billing'
+                    ? labels[v]
+                    : null) ||
+                    v ||
+                    'Chưa rõ'}
+                </option>
+              ))}
+            </select>
+          ))}
+        </div>
+        <button
+          type="button"
+          className="text-xs text-brand"
+          onClick={() => {
+            setFilters({});
+            setDuration(24);
+            setHour(undefined);
+          }}
+        >
+          Đặt lại
+        </button>
       </div>
-
       <Stats
         items={[
           [
-            'Tổng Token 24h',
+            'Token vào và ra',
             num(totalInput + totalOutput),
             `Vào ${num(totalInput)} · Ra ${num(totalOutput)}`,
           ],
           [
-            'Chi phí ghi nhận',
-            totalCost !== null
-              ? '$' +
-                totalCost.toLocaleString(undefined, {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 4,
-                })
-              : '—',
-            `${priced}/${runs} lượt có báo giá`,
+            'Cache đọc và ghi',
+            num(totalCacheRead + totalCacheWrite),
+            `Đọc ${num(totalCacheRead)} · Ghi ${num(totalCacheWrite)}`,
           ],
           [
-            'Lượt thực thi',
-            runs,
-            `${measured} lượt có token · ${known} rõ model`,
+            'Giá quy đổi',
+            usd(totalCost),
+            `${priced}/${runs} lượt đủ giá · ${pricedRequests}/${requests} request proxy có giá`,
           ],
           [
-            'Token ghi Cache',
-            num(totalCacheWrite),
-            'Tách riêng khỏi biểu đồ In/Out',
+            'Phí được báo trực tiếp',
+            usd(billed),
+            billed == null
+              ? 'Chưa có số liệu thanh toán'
+              : 'Chỉ gồm khoản được báo phí',
           ],
         ]}
       />
-
+      <p className={muted}>
+        {runs} lượt · {measured} có token · {known} rõ model · Tiết kiệm ước
+        tính khi đọc cache {usd(savings)}. Giá quy đổi chỉ để tham khảo, có thể
+        bao gồm lượt dùng gói thuê bao.
+      </p>
       <Panel
         title="Tiêu thụ theo từng giờ"
         subtitle={
@@ -163,7 +242,7 @@ export function Models() {
               <span key={h.hour} className="flex-1 text-center truncate">
                 {h.hour === 0
                   ? 'Hiện tại'
-                  : h.hour % 6 === 0
+                  : h.hour % Math.max(1, duration / 4) === 0
                     ? clock(h.hour)
                     : ''}
               </span>
@@ -176,12 +255,12 @@ export function Models() {
         title="Model và nguồn đo"
         tools={
           <Badge tone={priced === runs ? 'success' : 'info'}>
-            {priced}/{runs} lượt có giá USD
+            {priced}/{runs} lượt đủ giá
           </Badge>
         }
       >
         {!rows.length ? (
-          <Empty>Chưa có lượt thực thi nào trong 24 giờ qua.</Empty>
+          <Empty>Chưa có lượt thực thi nào phù hợp.</Empty>
         ) : (
           <div className="overflow-auto">
             <table className="w-full border-collapse whitespace-nowrap text-left text-xs">
@@ -189,13 +268,16 @@ export function Models() {
                 <tr className="border-b border-border bg-secondary/50 text-low">
                   {[
                     'Model / alias',
+                    'Executor · Kết nối',
                     'Nguồn',
                     'Lượt',
                     'Đầu vào',
                     'Đầu ra',
+                    'Đọc cache',
                     'Ghi cache',
                     'Có giá',
-                    'USD đã ghi nhận',
+                    'Quy đổi',
+                    'Báo phí',
                   ].map((k) => (
                     <th key={k} className="px-4 py-2.5 font-semibold">
                       {k}
@@ -207,31 +289,41 @@ export function Models() {
                 {rows.map((r) => (
                   <tr
                     className="border-t border-border/70 hover:bg-secondary/35"
-                    key={JSON.stringify([r.model, r.source])}
+                    key={modelKey(r)}
                   >
                     <td className="px-4 py-3 font-semibold text-high">
                       {r.model || 'Chưa xác định'}
                     </td>
                     <td className="px-4 py-3">
-                      <Badge tone="neutral">{r.source ?? '—'}</Badge>
+                      {r.executor ?? '—'} · {labels[r.route ?? 'unknown']}
+                      <div className={muted}>
+                        {r.provider}{' '}
+                        {r.billing !== 'unknown' &&
+                          labels[r.billing ?? 'unknown']}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <Badge tone="neutral">
+                        {labels[r.source ?? 'unknown']}
+                      </Badge>
+                      <div className={muted}>
+                        {labels[r.basis ?? 'unknown']}
+                      </div>
                     </td>
                     <td className="px-4 py-3">{r.runs}</td>
                     <td className="px-4 py-3">{num(r.input)}</td>
                     <td className="px-4 py-3">{num(r.output)}</td>
                     <td className="px-4 py-3 text-sky-300">
-                      {num(r.cache_write)}
+                      {num(r.cache_read)}
                     </td>
+                    <td className="px-4 py-3">{num(r.cache_write)}</td>
                     <td className="px-4 py-3">
                       {r.priced}/{r.runs}
                     </td>
                     <td className="px-4 py-3 font-semibold text-brand">
-                      {r.cost != null
-                        ? '$' +
-                          r.cost.toLocaleString(undefined, {
-                            maximumFractionDigits: 6,
-                          })
-                        : '—'}
+                      {usd(r.cost)}
                     </td>
+                    <td className="px-4 py-3">{usd(r.billed)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -243,7 +335,7 @@ export function Models() {
       <p className={muted}>
         {runs - priced > 0
           ? `Thiếu chi phí ở ${runs - priced} lượt (chỉ cộng các lượt đã có đơn giá).`
-          : 'Tất cả lượt thực thi đều đã ghi nhận chi phí.'}
+          : 'Mỗi lượt chỉ tính một lần trong tổng, dù có nhiều model.'}
       </p>
     </div>
   );

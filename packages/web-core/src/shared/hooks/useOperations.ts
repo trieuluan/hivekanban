@@ -39,6 +39,20 @@ export interface Board {
   reviews: Record<string, PlanRun>;
 }
 export interface Measurement {
+  execution?: string;
+  executor?: string | null;
+  role?: string;
+  project?: string | null;
+  issue?: string | null;
+  provider?: string | null;
+  route?: string;
+  basis?: string;
+  billing?: string;
+  cache_read?: number | null;
+  savings?: number | null;
+  billed?: number | null;
+  requests?: number;
+  priced_requests?: number;
   hour: number;
   model: string | null;
   source: string | null;

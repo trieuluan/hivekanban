@@ -23,7 +23,12 @@ pub struct ResponseUsageSnapshot {
     pub cache_in_input: bool,
     pub cache_creation_tokens: u32,
     pub has_usage: bool,
+    pub input_seen: bool,
+    pub output_seen: bool,
     pub cost_usd: Option<f64>,
+    pub billed_usd: Option<f64>,
+    pub reasoning: u32,
+    pub one_hour: u32,
 }
 
 /// Stateful incremental extractor for SSE / JSON responses across Anthropic,
@@ -77,6 +82,56 @@ impl SseUsageExtractor {
         {
             self.snapshot.cost_usd = Some(cost);
         }
+        // An explicitly billed amount is distinct from a provider list estimate.
+        let usage = val
+            .pointer("/response/usage")
+            .or_else(|| val.get("usage"))
+            .or_else(|| val.pointer("/message/usage"));
+        if let Some(u) = usage {
+            if let Some(n) = u
+                .get("billed_cost_usd")
+                .and_then(Value::as_f64)
+                .filter(|v| *v >= 0.)
+            {
+                self.snapshot.billed_usd = Some(n);
+            }
+            if let Some(n) = u
+                .pointer("/completion_tokens_details/reasoning_tokens")
+                .or_else(|| u.pointer("/output_tokens_details/reasoning_tokens"))
+                .and_then(Value::as_u64)
+            {
+                self.snapshot.reasoning = n as u32;
+            }
+            if let Some(n) = u
+                .pointer("/cache_creation/ephemeral_1h_input_tokens")
+                .or_else(|| u.get("cache_creation_1h_input_tokens"))
+                .and_then(Value::as_u64)
+            {
+                self.snapshot.one_hour = n as u32;
+            }
+            if let Some(n) = u
+                .pointer("/prompt_tokens_details/cache_creation_tokens")
+                .and_then(Value::as_u64)
+            {
+                self.snapshot.cache_creation_tokens = n as u32;
+                self.snapshot.cache_in_input = true;
+            }
+        }
+        if val["done"] == true
+            && let (Some(input), Some(output)) = (
+                val["prompt_eval_count"].as_u64(),
+                val["eval_count"].as_u64(),
+            )
+        {
+            self.snapshot.input_seen = true;
+            self.snapshot.output_seen = true;
+            self.snapshot.has_usage = true;
+            self.snapshot.input_tokens = input as u32;
+            self.snapshot.output_tokens = output as u32;
+            self.snapshot.cache_read_tokens =
+                val["prompt_eval_cached_count"].as_u64().unwrap_or(0) as u32;
+            self.snapshot.cache_in_input = true;
+        }
         // Model name (top-level, message.model, response.model, or modelVersion)
         if self.snapshot.model.is_none() {
             let model = val
@@ -84,6 +139,7 @@ impl SseUsageExtractor {
                 .or_else(|| val.pointer("/message/model"))
                 .or_else(|| val.pointer("/response/model"))
                 .or_else(|| val.get("modelVersion"))
+                .or_else(|| val.pointer("/response/modelVersion"))
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
             if model.is_some() {
@@ -102,6 +158,7 @@ impl SseUsageExtractor {
                 .or_else(|| usage.get("prompt_tokens"))
                 .and_then(|v| v.as_u64())
             {
+                self.snapshot.input_seen = true;
                 self.snapshot.input_tokens = n as u32;
                 self.snapshot.has_usage = true;
             }
@@ -110,6 +167,7 @@ impl SseUsageExtractor {
                 .or_else(|| usage.get("completion_tokens"))
                 .and_then(|v| v.as_u64())
             {
+                self.snapshot.output_seen = true;
                 self.snapshot.output_tokens = n as u32;
                 self.snapshot.has_usage = true;
             }
@@ -136,6 +194,7 @@ impl SseUsageExtractor {
         if val.get("type").and_then(|v| v.as_str()) == Some("message_delta")
             && let Some(out) = val.pointer("/usage/output_tokens").and_then(|v| v.as_u64())
         {
+            self.snapshot.output_seen = true;
             self.snapshot.output_tokens = out as u32;
             self.snapshot.has_usage = true;
         }
@@ -143,10 +202,12 @@ impl SseUsageExtractor {
         // 3. OpenAI Responses API (`response.completed` -> `response.usage`)
         if let Some(usage) = val.pointer("/response/usage") {
             if let Some(n) = usage.get("input_tokens").and_then(|v| v.as_u64()) {
+                self.snapshot.input_seen = true;
                 self.snapshot.input_tokens = n as u32;
                 self.snapshot.has_usage = true;
             }
             if let Some(n) = usage.get("output_tokens").and_then(|v| v.as_u64()) {
+                self.snapshot.output_seen = true;
                 self.snapshot.output_tokens = n as u32;
                 self.snapshot.has_usage = true;
             }
@@ -161,13 +222,20 @@ impl SseUsageExtractor {
         }
 
         // 4. Google Gemini (`usageMetadata`)
-        if let Some(meta) = val.get("usageMetadata") {
+        if let Some(meta) = val
+            .get("usageMetadata")
+            .or_else(|| val.pointer("/response/usageMetadata"))
+        {
             if let Some(n) = meta.get("promptTokenCount").and_then(|v| v.as_u64()) {
+                self.snapshot.input_seen = true;
                 self.snapshot.input_tokens = n as u32;
                 self.snapshot.has_usage = true;
             }
             if let Some(n) = meta.get("candidatesTokenCount").and_then(|v| v.as_u64()) {
-                self.snapshot.output_tokens = n as u32;
+                self.snapshot.reasoning =
+                    meta["thoughtsTokenCount"].as_u64().unwrap_or_default() as u32;
+                self.snapshot.output_seen = true;
+                self.snapshot.output_tokens = (n as u32).saturating_add(self.snapshot.reasoning);
                 self.snapshot.has_usage = true;
             }
             if let Some(n) = meta.get("cachedContentTokenCount").and_then(|v| v.as_u64()) {

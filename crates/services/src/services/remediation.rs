@@ -1,5 +1,6 @@
 //! Shared execution admission and historical evidence. Methods belong to the agent.
 pub mod environment;
+pub mod meter;
 pub mod usage;
 use super::captain_policy::Policy;
 use anyhow::{Context, Result, ensure};

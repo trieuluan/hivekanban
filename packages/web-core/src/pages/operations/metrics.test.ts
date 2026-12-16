@@ -93,3 +93,26 @@ describe('operations projections', () => {
     ).toBe('1 giờ 12 phút');
   });
 });
+
+it('counts a fallback execution once and separates partial estimates from billing', () => {
+  const m = summarize([
+    {
+      ...sample,
+      execution: 'x',
+      model: 'a',
+      billed: 0.02,
+      cost: 0.03,
+      priced: 1,
+      cache_read: 9,
+      requests: 2,
+      priced_requests: 2,
+    },
+    { ...sample, execution: 'x', model: 'b', requests: 1 },
+    { ...sample, execution: 'y', model: 'a', cost: 0, priced: 1 },
+  ]);
+  expect([m.runs, m.priced, m.requests, m.pricedRequests]).toEqual([
+    2, 1, 3, 2,
+  ]);
+  expect([m.billed, m.totalCost, m.totalCacheRead]).toEqual([0.02, 0.03, 9]);
+  expect(m.rows).toHaveLength(2);
+});

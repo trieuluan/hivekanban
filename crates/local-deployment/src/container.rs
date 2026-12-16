@@ -544,6 +544,8 @@ impl LocalContainerService {
                 }
             }
             BaseCodingAgent::Opencode
+            | BaseCodingAgent::OpencodeHeaded
+            | BaseCodingAgent::MimoCode
             | BaseCodingAgent::Gemini
             | BaseCodingAgent::QwenCode
             | BaseCodingAgent::Droid
@@ -1324,15 +1326,18 @@ impl LocalContainerService {
                 && ctx.execution_process.run_reason == ExecutionProcessRunReason::CodingAgent
             {
                 let store = self.msg_stores.read().await.get(&exec_id).cloned();
-                let total = store.and_then(|store| {
-                    services::services::remediation::usage::cli_total(&store.get_history())
-                });
-                if let Some(m) = total
-                    && let Err(e) =
-                        services::services::remediation::usage::record_cli(&db.pool, exec_id, m)
-                            .await
-                {
-                    tracing::warn!(%e,"CLI usage unavailable");
+                if let Some(store) = store {
+                    use services::services::remediation::meter;
+                    match tokio::task::spawn_blocking(move || meter::decode(&store.get_history()))
+                        .await
+                    {
+                        Ok(rows) => {
+                            if let Err(e) = meter::native(&db.pool, exec_id, rows).await {
+                                tracing::warn!(%e,"CLI usage unavailable");
+                            }
+                        }
+                        Err(e) => tracing::warn!(%e,"CLI telemetry decoding failed"),
+                    }
                 }
                 services::services::remediation::execution_finished(&db.pool, exec_id).await;
                 let usage = self.msg_stores.try_read().ok().and_then(|stores| {

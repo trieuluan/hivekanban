@@ -219,6 +219,12 @@ async fn main() -> Result<(), HiveKanbanError> {
         tracing::warn!("Captain watchers could not resume: {e}");
     }
     // ADR-050: start the backend session wake-up scheduler.
+    let usage_pool = deployment.db().pool.clone();
+    tokio::spawn(async move {
+        if let Err(err) = services::services::remediation::meter::replay(&usage_pool).await {
+            tracing::warn!(%err,"Usage replay interrupted, resuming next startup");
+        }
+    });
     server::routes::resources::spawn(deployment.clone(), shutdown_token.clone());
     server::notifications::spawn(deployment.clone(), shutdown_token.clone());
     server::wakeup_scheduler::spawn(deployment.clone(), shutdown_token.clone());

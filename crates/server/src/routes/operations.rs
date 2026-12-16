@@ -85,6 +85,20 @@ async fn models(State(d): State<DeploymentImpl>) -> Response {
 }
 #[derive(sqlx::FromRow, Serialize)]
 struct Measurement {
+    execution: Uuid,
+    executor: Option<String>,
+    project: Option<String>,
+    issue: Option<String>,
+    role: String,
+    route: String,
+    provider: Option<String>,
+    basis: String,
+    billing: String,
+    cache_read: Option<i64>,
+    billed: Option<f64>,
+    savings: Option<f64>,
+    requests: i64,
+    priced_requests: i64,
     hour: i64,
     model: Option<String>,
     source: Option<String>,
@@ -98,12 +112,37 @@ struct Measurement {
 }
 async fn measure(pool: &SqlitePool) -> Result<Vec<Measurement>, sqlx::Error> {
     // Buckets relative to the same rolling window as usage::recent, including missing telemetry.
-    sqlx::query_as("SELECT (unixepoch('now')-unixepoch(e.started_at))/3600 hour,
- nullif(trim(u.model),'') model,u.source,count(*) runs,count(u.execution) measured,count(u.cost) priced,sum(u.cost) cost,
- sum(u.input) input,sum(u.output) output,sum(u.cache_write) cache_write
- FROM execution_processes e LEFT JOIN remediation_usage u ON u.execution=e.id
- WHERE e.run_reason='codingagent' AND NOT e.dropped AND unixepoch(e.started_at) BETWEEN unixepoch('now')-86399 AND unixepoch('now')
- GROUP BY 1,2,3 ORDER BY 1 DESC").fetch_all(pool).await
+    // Group within an execution only. A fallback can produce several models.
+    // Join exactly one issue, never fan out a single Captain turn across cards.
+    sqlx::query_as("SELECT e.id execution,s.executor,
+       p.name project,i.simple_id issue,
+       CASE WHEN w.kind='orchestrator' THEN 'Captain' ELSE 'Crew' END role,
+       (unixepoch('now')-unixepoch(e.started_at))/3600 hour,
+       nullif(trim(CASE WHEN a.execution IS NULL THEN u.model ELSE a.model END),'') model,
+       u.source,coalesce(a.route,'unknown') route,a.provider,coalesce(a.basis,CASE WHEN u.cost IS NOT NULL THEN 'historical' ELSE 'legacy' END) basis,
+       coalesce(a.billing,'unknown') billing,
+       1 runs, max(u.execution IS NOT NULL) measured,
+       CASE WHEN a.execution IS NULL THEN u.cost IS NOT NULL ELSE count(a.estimate)=count(*) END priced,
+       CASE WHEN a.execution IS NULL THEN u.cost ELSE sum(a.estimate) END cost,
+       sum(a.billed) billed,sum(a.savings) savings,
+       count(CASE WHEN a.source='proxy' THEN 1 END) requests,
+       count(CASE WHEN a.source='proxy' THEN a.estimate END) priced_requests,
+       CASE WHEN a.execution IS NULL THEN u.input ELSE sum(a.input) END input,
+       CASE WHEN a.execution IS NULL THEN u.output ELSE sum(a.output) END output,
+       CASE WHEN a.execution IS NULL THEN u.cache_read ELSE sum(a.cache_read) END cache_read,
+       CASE WHEN a.execution IS NULL THEN u.cache_write ELSE sum(a.cache_write) END cache_write
+       FROM execution_processes e JOIN sessions s ON s.id=e.session_id
+       JOIN workspaces w ON w.id=s.workspace_id
+       LEFT JOIN captain_turns c ON c.execution=e.id
+       LEFT JOIN issues i ON i.id=CASE WHEN w.kind='orchestrator' THEN c.issue ELSE
+           (SELECT CASE WHEN count(*)=1 THEN iw.issue_id END FROM issue_workspaces iw WHERE iw.workspace_id=w.id) END
+       LEFT JOIN projects p ON p.id=coalesce(i.project_id,w.captain_project_id)
+       LEFT JOIN remediation_usage u ON u.execution=e.id
+       LEFT JOIN usage_events a ON a.execution=e.id AND a.source=u.source
+       WHERE e.run_reason='codingagent' AND NOT e.dropped
+       AND unixepoch(e.started_at) BETWEEN unixepoch('now')-86399 AND unixepoch('now')
+       GROUP BY e.id,a.model,a.provider,a.route,a.basis,a.billing ORDER BY hour DESC")
+       .fetch_all(pool).await
 }
 
 async fn inspect(State(d): State<DeploymentImpl>, Path(id): Path<Uuid>) -> Response {

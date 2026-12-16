@@ -148,7 +148,7 @@ async fn forward_request(
 
     let mut upstream_req = proxy_client().request(reqwest_method, &upstream_url);
     for (name, value) in &headers {
-        if is_hop_by_hop_request_header(name.as_str()) {
+        if is_hop_by_hop_request_header(name.as_str()) || name.as_str() == "x-hiverouter-request" {
             continue;
         }
         if let (Ok(rname), Ok(rval)) = (
@@ -157,6 +157,10 @@ async fn forward_request(
         ) {
             upstream_req = upstream_req.header(rname, rval);
         }
+    }
+    let request_id = Uuid::new_v4().to_string();
+    if route.upstream_label == "9router" {
+        upstream_req = upstream_req.header("x-hiverouter-request", &request_id);
     }
     if !body.is_empty() {
         upstream_req = upstream_req.body(body);
@@ -181,6 +185,33 @@ async fn forward_request(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let confirmed = upstream_resp
+        .headers()
+        .get("x-hiverouter-request")
+        .and_then(|v| v.to_str().ok())
+        == Some(request_id.as_str())
+        && route.upstream_label == "9router";
+    let prices = if confirmed {
+        upstream_resp
+            .headers()
+            .get("x-hiverouter-prices")
+            .filter(|v| v.len() < 2048)
+            .and_then(|v| serde_json::from_slice(v.as_bytes()).ok())
+    } else {
+        None
+    };
+    let request_id = if confirmed {
+        upstream_resp
+            .headers()
+            .get("x-hiverouter-meter-id")
+            .and_then(|h| h.to_str().ok())
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .map(|id| id.to_string())
+            .unwrap_or(request_id)
+    } else {
+        request_id
+    };
+    let resolved = upstream_model_header.clone();
     let upstream_window_header = upstream_resp
         .headers()
         .get("x-9router-context-window")
@@ -200,7 +231,9 @@ async fn forward_request(
 
     let mut resp_headers = HeaderMap::new();
     for (name, value) in upstream_resp.headers() {
-        if is_hop_by_hop_response_header(name.as_str()) {
+        if is_hop_by_hop_response_header(name.as_str())
+            || name.as_str().starts_with("x-hiverouter-")
+        {
             continue;
         }
         if let (Ok(aname), Ok(aval)) = (
@@ -223,6 +256,7 @@ async fn forward_request(
     tokio::spawn(async move {
         let mut stream = upstream_resp.bytes_stream();
         let mut extractor = SseUsageExtractor::default();
+        let mut interrupted = false;
         while let Some(item) = stream.next().await {
             match item {
                 Ok(chunk) => {
@@ -235,10 +269,12 @@ async fn forward_request(
                     }
                     extractor.push_bytes(&chunk);
                     if tx.send(Ok(chunk)).await.is_err() {
+                        interrupted = true;
                         break;
                     }
                 }
                 Err(err) => {
+                    interrupted = true;
                     let _ = tx.send(Err(std::io::Error::other(err.to_string()))).await;
                     break;
                 }
@@ -255,11 +291,36 @@ async fn forward_request(
             }
         }
         extractor.finish();
+        use services::services::remediation::meter;
         let u = &extractor.snapshot;
-        if let Err(err) =
-            services::services::remediation::usage::proxy(&pool, execution_id, u).await
-        {
-            tracing::warn!(%err,"Remediation usage unavailable");
+        if status.is_success() && u.has_usage {
+            let mut usage = meter::response(u);
+            let mut provider_name = provider;
+            if let Some((p, m)) = resolved.as_deref().and_then(|v| v.split_once('/')) {
+                provider_name = p.to_owned();
+                usage.model = Some(m.to_owned());
+            }
+            let route_name = if confirmed || resolved.is_some() {
+                "router"
+            } else if route.upstream_label == "upstream" {
+                "direct"
+            } else {
+                "custom"
+            };
+            let reading = meter::Reading {
+                usage,
+                provider: Some(provider_name),
+                route: route_name,
+                prices,
+                partial: interrupted || !u.input_seen || !u.output_seen,
+                billed: u.billed_usd,
+                reasoning: u.reasoning.into(),
+                one_hour: u.one_hour.into(),
+                ..Default::default()
+            };
+            if let Err(err) = meter::save(&pool, execution_id, &request_id, reading).await {
+                tracing::warn!(%err,"Request usage unavailable");
+            }
         }
         inspector.record_response_usage(session_id, extractor.snapshot);
         if let Some(telemetry) = inspector.get_session_telemetry(session_id)

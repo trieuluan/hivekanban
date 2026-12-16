@@ -62,7 +62,7 @@ const screenMeta: Record<string, { title: string; subtitle: string }> = {
   models: {
     title: 'Model & Chi phí 24h',
     subtitle:
-      'Theo dõi tổng token đầu vào, đầu ra, ghi cache và chi phí USD ghi nhận của Captain & Crew trong 24 giờ qua.',
+      'Theo dõi token, giá quy đổi và khoản phí do nhà cung cấp xác nhận cho Captain và Crew.',
   },
   memory: {
     title: 'Bộ nhớ ngữ cảnh (Memory Health)',
