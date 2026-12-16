@@ -27,6 +27,7 @@ import { useWorkspaceExecution } from '@/shared/hooks/useWorkspaceExecution';
 import { useWorkspaceRepo } from '@/shared/hooks/useWorkspaceRepo';
 import { useWorkspaceLineage } from '@/shared/hooks/useWorkspaceLineage';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
+import { ChatSuggestionPlugin } from './ChatSuggestionPlugin';
 import WYSIWYGEditor from '@/shared/components/WYSIWYGEditor';
 import { useMessageEditContext } from '../model/contexts/MessageEditContext';
 import { useEntries, useTokenUsage } from '../model/contexts/EntriesContext';
@@ -313,8 +314,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
 
   // The composer speaks to the captain only in a captain workspace.
   const { workspaces: allWorkspaces } = useWorkspaces();
-  const isCaptain =
-    allWorkspaces.find((ws) => ws.id === workspaceId)?.kind === 'orchestrator';
+  const currentWorkspace = allWorkspaces.find((ws) => ws.id === workspaceId);
+  const isCaptain = currentWorkspace?.kind === 'orchestrator';
 
   const [baseGuardUnlocked, setBaseGuardUnlocked] = useState(false);
   useEffect(() => {
@@ -2130,6 +2131,25 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
             executor={executor}
             workspaceId={workspaceId}
             sessionId={sessionId}
+            composerPlugin={
+              config?.chat_suggestions &&
+              sessionId &&
+              !isNewSessionMode &&
+              !blocks.length &&
+              !images.length &&
+              !localAttachments?.length ? (
+                <ChatSuggestionPlugin
+                  key={sessionId}
+                  workspace={currentWorkspace?.name ?? ''}
+                  role={isCaptain ? 'captain' : 'crew'}
+                  router={
+                    config.chat_suggestions_router &&
+                    !!config.nine_router.roles.fast?.trim()
+                  }
+                  delay={config.chat_suggestion_delay_ms}
+                />
+              ) : null
+            }
             pluginRole={isCaptain ? 'captain' : 'crew'}
             autoFocus
             onPasteFiles={onPasteFiles}
@@ -2139,7 +2159,18 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         </div>
       );
     },
-    [config?.send_message_shortcut, isCaptain, sessionId, workspaceId]
+    [
+      config?.send_message_shortcut,
+      config?.chat_suggestions,
+      config?.chat_suggestions_router,
+      config?.nine_router.roles.fast,
+      config?.chat_suggestion_delay_ms,
+      currentWorkspace?.name,
+      isNewSessionMode,
+      isCaptain,
+      sessionId,
+      workspaceId,
+    ]
   );
 
   const selectorSummary = useModelSelectorSummary({

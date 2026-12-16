@@ -168,6 +168,7 @@ type WysiwygProps = {
   /** Called when a toolbar button is clicked in preview mode to request edit */
   onRequestEdit?: () => void;
   /** Role scope used to filter @ plugin/skill mentions ('captain' or 'crew') */
+  composerPlugin?: ReactNode;
   pluginRole?: 'captain' | 'crew';
 };
 
@@ -290,6 +291,7 @@ const WYSIWYGEditor = forwardRef<WYSIWYGEditorRef, WysiwygProps>(
       className,
       repoIds,
       executor = null,
+      composerPlugin,
       onCmdEnter,
       onShiftCmdEnter,
       sendShortcut,
@@ -860,6 +862,7 @@ const WYSIWYGEditor = forwardRef<WYSIWYGEditorRef, WysiwygProps>(
                           <InlineCodeBoundaryPlugin />
                           <PasteMarkdownPlugin transformers={allTransformers} />
                           <TypeaheadOpenProvider>
+                            {composerPlugin}
                             <FileTagTypeaheadPlugin
                               repoIds={repoIds}
                               workspaceFiles={workspaceFileLookup?.files}

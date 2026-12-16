@@ -312,6 +312,12 @@
         }
       },
       "messageInput": {
+        "suggestions": "Gợi ý khi nhập",
+        "suggestionHelp": "Dùng tin nhắn trước đó trong cuộc trò chuyện Captain hoặc Crew này. Tab nhận toàn bộ, → nhận từng từ, Esc bỏ qua.",
+        "suggestionRouter": "Bổ sung gợi ý từ HiveRouter",
+        "suggestionNoModel": "Chưa cấu hình model Fast trong Router. Chỉ dùng gợi ý cục bộ. Khi có Fast, bản nháp và đoạn chat gần nhất có thể được gửi đến model và phát sinh chi phí.",
+        "suggestionPrivacy": "Khi không có gợi ý cục bộ, gửi bản nháp và một phần hội thoại gần nhất đến model Fast qua HiveRouter. Có thể phát sinh chi phí.",
+        "suggestionDelay": "Độ trễ sau khi ngừng gõ",
         "title": "Ô nhập tin nhắn",
         "description": "Cấu hình cách gửi tin nhắn trong ô chat.",
         "shortcut": {

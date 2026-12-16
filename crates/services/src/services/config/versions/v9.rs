@@ -12,6 +12,10 @@ pub use v8::{
 
 use crate::services::config::versions::v8;
 
+fn default_suggestion_delay() -> u16 {
+    500
+}
+
 fn default_git_branch_prefix() -> String {
     "vk".to_string()
 }
@@ -99,6 +103,12 @@ pub struct Config {
     #[serde(default)]
     pub send_message_shortcut: SendMessageShortcut,
     #[serde(default)]
+    pub chat_suggestions: bool,
+    #[serde(default)]
+    pub chat_suggestions_router: bool,
+    #[serde(default = "default_suggestion_delay")]
+    pub chat_suggestion_delay_ms: u16,
+    #[serde(default)]
     pub host_nickname: Option<String>,
     /// Terminal emulator used to attach to interactive agent sessions.
     #[serde(default = "default_terminal")]
@@ -155,6 +165,9 @@ impl Config {
             iterm_tabs: default_iterm_tabs(),
             theme_variant: default_theme_variant(),
             allowed_origins: Vec::new(),
+            chat_suggestions: false,
+            chat_suggestions_router: false,
+            chat_suggestion_delay_ms: default_suggestion_delay(),
             nine_router: Default::default(),
             pipeline_steps: None,
         }
@@ -215,6 +228,9 @@ impl Default for Config {
             iterm_tabs: default_iterm_tabs(),
             theme_variant: default_theme_variant(),
             allowed_origins: Vec::new(),
+            chat_suggestions: false,
+            chat_suggestions_router: false,
+            chat_suggestion_delay_ms: default_suggestion_delay(),
             nine_router: Default::default(),
             pipeline_steps: None,
         }

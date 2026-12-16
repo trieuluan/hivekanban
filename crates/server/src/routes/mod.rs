@@ -31,6 +31,7 @@ use crate::{DeploymentImpl, middleware};
 pub mod approvals;
 pub mod artifacts;
 pub mod attachments;
+mod chat_suggestions;
 pub mod config;
 pub mod events;
 pub mod execution_processes;
@@ -80,6 +81,7 @@ pub fn router(deployment: DeploymentImpl) -> IntoMakeService<Router> {
         .merge(nine_router::router())
         .merge(local_mcp_registry::router())
         .merge(memories::router())
+        .merge(chat_suggestions::router())
         .merge(plugins::router())
         .merge(filesystem::router())
         .merge(repo::router())

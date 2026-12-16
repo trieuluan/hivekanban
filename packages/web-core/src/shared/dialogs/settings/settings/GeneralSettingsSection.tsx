@@ -966,6 +966,44 @@ export function GeneralSettingsSection() {
             }
           />
         </SettingsField>
+        <SettingsCheckbox
+          id="chat-suggestions"
+          label={t('settings.general.messageInput.suggestions')}
+          description={t('settings.general.messageInput.suggestionHelp')}
+          checked={draft?.chat_suggestions ?? false}
+          onChange={(value) => updateDraft({ chat_suggestions: value })}
+        />
+        {draft?.chat_suggestions && (
+          <>
+            <SettingsField
+              label={t('settings.general.messageInput.suggestionDelay')}
+            >
+              <SettingsSelect
+                value={String(draft.chat_suggestion_delay_ms ?? 500)}
+                options={[400, 500, 600].map((ms) => ({
+                  value: String(ms),
+                  label: ms + ' ms',
+                }))}
+                onChange={(value) =>
+                  updateDraft({ chat_suggestion_delay_ms: Number(value) })
+                }
+              />
+            </SettingsField>
+            <SettingsCheckbox
+              id="chat-suggestions-router"
+              label={t('settings.general.messageInput.suggestionRouter')}
+              description={t(
+                draft.nine_router.roles.fast?.trim()
+                  ? 'settings.general.messageInput.suggestionPrivacy'
+                  : 'settings.general.messageInput.suggestionNoModel'
+              )}
+              checked={draft.chat_suggestions_router ?? false}
+              onChange={(value) =>
+                updateDraft({ chat_suggestions_router: value })
+              }
+            />
+          </>
+        )}
       </SettingsCard>
 
       {/* Task Templates */}

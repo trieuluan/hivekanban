@@ -1136,3 +1136,12 @@ body.dnd-dragging * {
     animation: none !important;
   }
 }
+
+/* Paint outside Lexical's document so a suggestion cannot enter a draft or clipboard. */
+[data-chat-suggestion]::after {
+  content: attr(data-chat-suggestion);
+  color: hsl(var(--fg-muted));
+  font-weight: normal;
+  pointer-events: none;
+  user-select: none;
+}

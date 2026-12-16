@@ -312,6 +312,12 @@
         }
       },
       "messageInput": {
+        "suggestions": "Inline chat suggestions",
+        "suggestionHelp": "Use past messages in this Captain or Crew chat. Tab accepts all, → accepts one word, Esc dismisses.",
+        "suggestionRouter": "Include HiveRouter suggestions",
+        "suggestionNoModel": "Fast is not set in Router. Suggestions stay local until configured. Once available, drafts and recent chat excerpts may be sent to Fast and incur charges.",
+        "suggestionPrivacy": "When no local match exists, send the draft and recent chat excerpts to the Fast model via HiveRouter. Provider charges may apply.",
+        "suggestionDelay": "Delay after typing stops",
         "title": "Message Input",
         "description": "Configure how messages are sent in the chat input.",
         "shortcut": {
