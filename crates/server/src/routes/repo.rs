@@ -488,6 +488,20 @@ fn build_release_tag_warning(
     }
 }
 
+async fn inspect_release_branch(
+    deployment: &DeploymentImpl,
+    repo: &Repo,
+) -> Result<ReleaseBranchSnapshot, ApiError> {
+    let git = deployment.git().clone();
+    let path = repo.path.clone();
+    let branch = repo.default_target_branch.clone();
+    Ok(
+        tokio::task::spawn_blocking(move || git.inspect_release_branch(&path, branch.as_deref()))
+            .await
+            .map_err(|err| ApiError::Io(std::io::Error::other(err)))??,
+    )
+}
+
 pub async fn get_repo_release_preflight(
     State(deployment): State<DeploymentImpl>,
     Path(repo_id): Path<Uuid>,
@@ -531,9 +545,7 @@ pub async fn get_repo_release_preflight(
         })));
     }
 
-    let snapshot = deployment
-        .git()
-        .inspect_release_branch(&repo.path, repo.default_target_branch.as_deref())?;
+    let snapshot = inspect_release_branch(&deployment, &repo).await?;
     let unmerged_review_issues =
         find_unmerged_review_issues(&deployment.db().pool, query.project_id).await?;
 
@@ -599,9 +611,7 @@ pub(crate) async fn preflight_release_tag(
         .validate_tag_ref_name(&repo.path, &tag_name)
         .map_err(|e| ApiError::BadRequest(format!("Invalid release tag name '{tag_name}': {e}")))?;
 
-    let snapshot = deployment
-        .git()
-        .inspect_release_branch(&repo.path, repo.default_target_branch.as_deref())?;
+    let snapshot = inspect_release_branch(deployment, &repo).await?;
 
     let Some(remote_url) = snapshot.remote_url.as_deref() else {
         return Err(ApiError::BadRequest(
@@ -678,9 +688,7 @@ pub(crate) async fn execute_release_tag_authorized(
     expected_head_oid: &str,
     push_target_branch: bool,
 ) -> Result<CreateReleaseTagResponse, ApiError> {
-    let latest_snapshot = deployment
-        .git()
-        .inspect_release_branch(&repo.path, repo.default_target_branch.as_deref())?;
+    let latest_snapshot = inspect_release_branch(deployment, repo).await?;
     if latest_snapshot.head_oid != expected_head_oid {
         return Err(ApiError::BadRequest(format!(
             "Nhánh '{}' đã có commit mới trong lúc chờ xác nhận (dự kiến {}, hiện tại {}). Hãy kiểm tra lại hoặc từ chối để Captain tạo tag mới.",

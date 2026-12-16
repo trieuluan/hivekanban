@@ -58,6 +58,19 @@ pub enum GitServiceError {
 #[derive(Clone)]
 pub struct GitService {}
 
+// On macOS libgit2 normalizes ref names with iconv. Concurrent opens and
+// closes have stalled in the process-wide citrus rwlock. Only serialize
+// the individual lookups, never a diff, subprocess or entire repository.
+fn with_ref_lookup<T>(lookup: impl FnOnce() -> T) -> T {
+    #[cfg(target_os = "macos")]
+    let _guard = {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    lookup()
+}
+
 // Max inline diff size for UI (in bytes). Files larger than this will have
 // their contents omitted from the diff stream to avoid UI crashes.
 const MAX_INLINE_DIFF_BYTES: usize = 2 * 1024 * 1024; // ~2MB
@@ -943,8 +956,7 @@ impl GitService {
         let base_branch_ref = if let Some(bn) = base_branch_name {
             Self::find_branch(&repo, bn)?
         } else {
-            repo.find_branch(branch_name, BranchType::Local)?
-                .upstream()?
+            with_ref_lookup(|| repo.find_branch(branch_name, BranchType::Local))?.upstream()?
         }
         .into_reference();
         let remote = self.get_remote_from_branch_ref(&repo, &base_branch_ref)?;
@@ -992,8 +1004,7 @@ impl GitService {
             }
 
             if !dirty_files.is_empty() {
-                let branch_name = repo
-                    .head()
+                let branch_name = with_ref_lookup(|| repo.head())
                     .ok()
                     .and_then(|h| h.shorthand().map(|s| s.to_string()))
                     .unwrap_or_else(|| "unknown branch".to_string());
@@ -1010,7 +1021,7 @@ impl GitService {
     /// Get the HEAD commit OID for a repo/worktree. Returns None if HEAD is unborn.
     pub fn get_head_commit(&self, repo_path: &Path) -> Option<Commit> {
         let repo = self.open_repo(repo_path).ok()?;
-        let head = repo.head().ok()?;
+        let head = with_ref_lookup(|| repo.head()).ok()?;
         head.target().map(Commit::new)
     }
 
@@ -1018,7 +1029,7 @@ impl GitService {
     pub fn is_head_child_of(&self, repo_path: &Path, expected_parent_oid: git2::Oid) -> bool {
         let check = || -> Option<bool> {
             let repo = self.open_repo(repo_path).ok()?;
-            let oid = repo.head().ok()?.target()?;
+            let oid = with_ref_lookup(|| repo.head()).ok()?.target()?;
             let parent = repo.find_commit(oid).ok()?.parent(0).ok()?;
             Some(parent.id() == expected_parent_oid)
         };
@@ -1028,7 +1039,7 @@ impl GitService {
     /// Get current HEAD information including branch name and commit OID
     pub fn get_head_info(&self, repo_path: &Path) -> Result<HeadInfo, GitServiceError> {
         let repo = self.open_repo(repo_path)?;
-        let head = repo.head()?;
+        let head = with_ref_lookup(|| repo.head())?;
 
         let branch = if let Some(branch_name) = head.shorthand() {
             branch_name.to_string()
@@ -1377,8 +1388,7 @@ impl GitService {
                     || stderr.to_lowercase().contains("resolve all conflicts");
                 if looks_like_conflict {
                     // Determine current attempt branch name for clarity
-                    let attempt_branch = worktree_repo
-                        .head()
+                    let attempt_branch = with_ref_lookup(|| worktree_repo.head())
                         .ok()
                         .and_then(|h| h.shorthand().map(|s| s.to_string()))
                         .unwrap_or_else(|| "(unknown)".to_string());
@@ -1424,7 +1434,7 @@ impl GitService {
         }
 
         // Return resulting HEAD commit
-        let final_commit = worktree_repo.head()?.peel_to_commit()?;
+        let final_commit = with_ref_lookup(|| worktree_repo.head())?.peel_to_commit()?;
         Ok(final_commit.id().to_string())
     }
 
@@ -1435,9 +1445,9 @@ impl GitService {
         branch_name: &str,
     ) -> Result<bool, GitServiceError> {
         let repo = self.open_repo(repo_path)?;
-        match repo.find_branch(branch_name, BranchType::Local) {
+        match with_ref_lookup(|| repo.find_branch(branch_name, BranchType::Local)) {
             Ok(_) => Ok(false),
-            Err(_) => match repo.find_branch(branch_name, BranchType::Remote) {
+            Err(_) => match with_ref_lookup(|| repo.find_branch(branch_name, BranchType::Remote)) {
                 Ok(_) => Ok(true),
                 Err(_) => Err(GitServiceError::BranchNotFound(branch_name.to_string())),
             },
@@ -1450,9 +1460,9 @@ impl GitService {
         branch_name: &str,
     ) -> Result<bool, GitServiceError> {
         let repo = self.open_repo(repo_path)?;
-        match repo.find_branch(branch_name, BranchType::Local) {
+        match with_ref_lookup(|| repo.find_branch(branch_name, BranchType::Local)) {
             Ok(_) => Ok(true),
-            Err(_) => match repo.find_branch(branch_name, BranchType::Remote) {
+            Err(_) => match with_ref_lookup(|| repo.find_branch(branch_name, BranchType::Remote)) {
                 Ok(_) => Ok(true),
                 Err(_) => Ok(false),
             },
@@ -1467,9 +1477,9 @@ impl GitService {
     ) -> Result<(), GitServiceError> {
         let repo = self.open_repo(worktree_path)?;
 
-        let mut branch = repo
-            .find_branch(old_branch_name, BranchType::Local)
-            .map_err(|_| GitServiceError::BranchNotFound(old_branch_name.to_string()))?;
+        let mut branch =
+            with_ref_lookup(|| repo.find_branch(old_branch_name, BranchType::Local))
+                .map_err(|_| GitServiceError::BranchNotFound(old_branch_name.to_string()))?;
 
         branch.rename(new_branch_name, false)?;
 
@@ -1578,11 +1588,11 @@ impl GitService {
         branch_name: &str,
     ) -> Result<git2::Branch<'a>, GitServiceError> {
         // Try to find the branch as a local branch first
-        match repo.find_branch(branch_name, BranchType::Local) {
+        match with_ref_lookup(|| repo.find_branch(branch_name, BranchType::Local)) {
             Ok(branch) => Ok(branch),
             Err(_) => {
                 // If not found, try to find it as a remote branch
-                match repo.find_branch(branch_name, BranchType::Remote) {
+                match with_ref_lookup(|| repo.find_branch(branch_name, BranchType::Remote)) {
                     Ok(branch) => Ok(branch),
                     Err(_) => Err(GitServiceError::BranchNotFound(branch_name.to_string())),
                 }
@@ -1728,19 +1738,19 @@ impl GitService {
             .map(str::trim)
             .filter(|b| !b.is_empty())
             .and_then(|b| {
-                repo.find_branch(b, BranchType::Local)
+                with_ref_lookup(|| repo.find_branch(b, BranchType::Local))
                     .ok()
                     .map(|_| b.to_string())
             })
             .or_else(|| {
                 ["main", "master"].into_iter().find_map(|b| {
-                    repo.find_branch(b, BranchType::Local)
+                    with_ref_lookup(|| repo.find_branch(b, BranchType::Local))
                         .ok()
                         .map(|_| b.to_string())
                 })
             })
             .or_else(|| {
-                repo.head()
+                with_ref_lookup(|| repo.head())
                     .ok()
                     .filter(|h| h.is_branch())
                     .and_then(|h| h.shorthand().map(ToString::to_string))
@@ -2118,6 +2128,37 @@ mod commit_tests {
         // Worktree clean again after commit: no further commit.
         assert!(!git.commit(repo_path, "noop again").unwrap());
         assert_eq!(git.get_head_info(repo_path).unwrap().oid, head_after);
+    }
+
+    #[test]
+    fn concurrent_diff_head_and_release_lookups() {
+        let git = GitService::new();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path();
+        git.initialize_repo_with_main_branch(path).unwrap();
+        fs::write(path.join("README.md"), "test").unwrap();
+        git.commit(path, "initial").unwrap();
+        let start = std::sync::Barrier::new(12);
+        std::thread::scope(|scope| {
+            for i in 0..12 {
+                let (git, start) = (&git, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    for _ in 0..10 {
+                        match i % 4 {
+                            0 => assert!(git.check_branch_exists(path, "main").unwrap()),
+                            1 => assert!(git.get_head_commit(path).is_some()),
+                            2 => {
+                                git.get_base_commit(path, "main", "main").unwrap();
+                            }
+                            _ => {
+                                git.inspect_release_branch(path, Some("main")).unwrap();
+                            }
+                        }
+                    }
+                });
+            }
+        });
     }
 
     #[test]
