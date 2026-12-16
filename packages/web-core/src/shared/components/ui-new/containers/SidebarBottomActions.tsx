@@ -98,20 +98,28 @@ export function SidebarRailNav({
         )}
         iconClass={isArtifacts ? 'text-brand' : undefined}
       />
-      {(['mission', 'resources'] as const).map((screen) => (
-        <SidebarBarButton
-          key={screen}
-          label={screen === 'mission' ? 'Mission' : 'Resources'}
-          icon={screen === 'mission' ? GaugeIcon : HardDrivesIcon}
-          onClick={() =>
-            void navigate({ to: '/operations/$screen', params: { screen } })
-          }
-          className={cn(
-            'w-full px-0 py-1.5 h-auto [&>span:last-child]:text-[10px]',
-            pathname === '/operations/' + screen ? activeCls : idleCls
-          )}
-        />
-      ))}
+      {(['mission', 'resources'] as const).map((screen) => {
+        const isActive =
+          screen === 'resources'
+            ? pathname === '/operations/resources'
+            : pathname.startsWith('/operations') &&
+              pathname !== '/operations/resources';
+        return (
+          <SidebarBarButton
+            key={screen}
+            label={screen === 'mission' ? 'Mission' : 'Resources'}
+            icon={screen === 'mission' ? GaugeIcon : HardDrivesIcon}
+            onClick={() =>
+              void navigate({ to: '/operations/$screen', params: { screen } })
+            }
+            className={cn(
+              'w-full px-0 py-1.5 h-auto [&>span:last-child]:text-[10px]',
+              isActive ? activeCls : idleCls
+            )}
+            iconClass={isActive ? 'text-brand' : undefined}
+          />
+        );
+      })}
       <div className="relative w-full">
         <SidebarBarButton
           label={t('sidebar.router')}

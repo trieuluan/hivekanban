@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import type { Measurement, Run } from '@/shared/hooks/useOperations';
-import { defaultRun, summarize, timelineEvents } from './metrics';
+import {
+  defaultRun,
+  formatDurationSeconds,
+  summarize,
+  timelineEvents,
+} from './metrics';
 
 const sample: Measurement = {
   hour: 0,
@@ -29,7 +34,7 @@ describe('operations projections', () => {
   it('keeps missing cost separate from zero and groups by source and alias', () => {
     const m = summarize([
       sample,
-      { ...sample, hour: 23, cost: 0, priced: 1 },
+      { ...sample, hour: 23, cost: 0, priced: 1, cache_write: 5 },
       { ...sample, source: 'cli', model: 'alias' },
       { ...sample, source: null, measured: 0, input: null, output: null },
     ]);
@@ -38,8 +43,23 @@ describe('operations projections', () => {
     expect(m.hours).toHaveLength(24);
     expect(m.hours[0].input).toBe(3);
     expect(m.hours[23].output).toBe(8);
+    expect(m.totalInput).toBe(9);
+    expect(m.totalOutput).toBe(12);
+    expect(m.totalCacheWrite).toBe(5);
+    expect(m.totalCost).toBe(0);
     expect(sample.input).toBe(3);
   });
+
+  it('returns null totalCost when no runs are priced', () => {
+    const m = summarize([
+      sample,
+      { ...sample, hour: 1, cost: null, priced: 0 },
+    ]);
+    expect(m.totalCost).toBeNull();
+    expect(m.totalInput).toBe(6);
+    expect(m.totalOutput).toBe(8);
+  });
+
   it('prefers current scope even before the first criterion arrives', () => {
     const fresh = { ...run, id: 'new', retired: false, items: [], end: null };
     expect(defaultRun([run, fresh])).toBe(fresh);
@@ -56,5 +76,20 @@ describe('operations projections', () => {
       '2026-12-10T02:00:30Z',
       run.start,
     ]);
+  });
+
+  it('formats run durations cleanly in Vietnamese', () => {
+    expect(formatDurationSeconds('2026-12-10T02:00:00Z', null)).toBe(
+      'Đang chạy'
+    );
+    expect(
+      formatDurationSeconds('2026-12-10T02:00:00Z', '2026-12-10T02:00:45Z')
+    ).toBe('45 giây');
+    expect(
+      formatDurationSeconds('2026-12-10T02:00:00Z', '2026-12-10T02:07:32Z')
+    ).toBe('7 phút 32 giây');
+    expect(
+      formatDurationSeconds('2026-12-10T02:00:00Z', '2026-12-10T03:12:00Z')
+    ).toBe('1 giờ 12 phút');
   });
 });

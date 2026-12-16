@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ArrowSquareOutIcon } from '@phosphor-icons/react';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
 import {
   useOperationsNavigation,
@@ -6,20 +7,23 @@ import {
   type History,
   type Run,
 } from '@/shared/hooks/useOperations';
-import { defaultRun, timelineEvents } from './metrics';
+import { cn } from '@/shared/lib/utils';
+import { defaultRun, formatDurationSeconds } from './metrics';
 import {
-  line,
-  mono,
-  choice,
   action,
-  stack,
-  split,
-  Panel,
-  Empty,
-  Loading,
+  AlertBanner,
   Badge,
-  Tabs,
+  type BadgeTone,
   Detail,
+  Empty,
+  line,
+  Loading,
+  mono,
+  Panel,
+  split,
+  stack,
+  statusBadgeTone,
+  Tabs,
 } from './Elements';
 
 const labels: Record<string, string> = {
@@ -31,38 +35,60 @@ const labels: Record<string, string> = {
   owner: 'Chờ Owner',
   uncertain: 'Chưa rõ',
 };
+
+const criterionTone: Record<string, BadgeTone> = {
+  verified: 'success',
+  blocked: 'error',
+  owner: 'warning',
+  waiting: 'warning',
+  working: 'info',
+  pending: 'neutral',
+  uncertain: 'neutral',
+};
+
 const title = (r: Run) =>
   (r.captain ? 'Captain' : 'Crew') +
   ' · ' +
   (r.seq ? '#' + r.seq : r.id.slice(0, 8));
+
 const time = (v: string) => new Date(v).toLocaleString();
+
 function Evidence({ run }: { run: Run }) {
   const verified = run.items.filter((i) => i.state === 'verified').length;
   return (
     <Panel
-      title={title(run)}
-      tools={run.retired ? <Badge>Đã thay thế</Badge> : undefined}
+      title={`Tiêu chí nghiệm thu · ${title(run)}`}
+      tools={
+        run.retired ? <Badge tone="warning">Đã thay thế</Badge> : undefined
+      }
     >
       {!run.items.length ? (
         <Empty>Chưa có báo cáo tiêu chí cho lượt này.</Empty>
       ) : (
         <>
-          <div className="p-4 border-b">
-            <b className="text-lg text-high">
-              {verified} / {run.items.length} mục đã xác minh
-            </b>
-            <div className="flex gap-1 mt-2">
+          <div className="space-y-2 border-b border-border/70 p-4">
+            <div className={line}>
+              <strong className="text-sm text-high">
+                {verified} / {run.items.length} mục đã xác minh
+              </strong>
+              <span className={mono}>
+                {Math.round((verified / run.items.length) * 100)}%
+              </span>
+            </div>
+            <div className="flex gap-1">
               {run.items.map((i) => (
                 <div
                   key={i.criterion}
-                  className={
-                    'h-2 rounded-sm flex-1 ' +
-                    (i.state === 'verified'
-                      ? 'bg-success'
+                  className={cn(
+                    'h-2 flex-1 rounded-sm',
+                    i.state === 'verified'
+                      ? 'bg-emerald-500'
                       : i.state === 'blocked'
                         ? 'bg-error'
-                        : 'bg-brand')
-                  }
+                        : i.state === 'owner' || i.state === 'waiting'
+                          ? 'bg-warning'
+                          : 'bg-brand'
+                  )}
                 />
               ))}
             </div>
@@ -70,20 +96,18 @@ function Evidence({ run }: { run: Run }) {
           {run.items.map((i) => (
             <div
               key={i.criterion}
-              className="p-4 border-b last:border-0 break-words"
+              className="space-y-1.5 border-b border-border/70 p-4 last:border-b-0"
             >
               <div className={line}>
-                <b className="text-high">{i.criterion}</b>
-                <span
-                  className={
-                    i.state === 'verified' ? 'text-success' : 'text-brand'
-                  }
-                >
+                <strong className="text-xs text-high">{i.criterion}</strong>
+                <Badge tone={criterionTone[i.state] ?? 'neutral'}>
                   {labels[i.state] ?? i.state}
-                </span>
+                </Badge>
               </div>
               {i.detail && (
-                <p className="mt-2 whitespace-pre-wrap text-low">{i.detail}</p>
+                <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-low">
+                  {i.detail}
+                </p>
               )}
             </div>
           ))}
@@ -92,6 +116,7 @@ function Evidence({ run }: { run: Run }) {
     </Panel>
   );
 }
+
 export function IssueActivity({
   issue,
   timeline,
@@ -106,118 +131,179 @@ export function IssueActivity({
   );
   const nav = useAppNavigation();
   const go = useOperationsNavigation();
-  const tab = timeline ? 0 : 1;
+  const tab = timeline ? 1 : 0;
   const [selection, select] = useState(initialRun);
-  const [atEnd, setAtEnd] = useState<boolean>();
+
   if (error || !data) return <Loading error={error} />;
+
   const { runs, review } = data;
-  const events = timelineEvents(runs);
+  const orderedRuns = [...runs].sort(
+    (a, b) => Date.parse(b.start) - Date.parse(a.start)
+  );
   const run =
     runs.find((r) => r.id === selection) ??
-    (timeline ? events[0]?.run : defaultRun(runs));
+    (timeline ? orderedRuns[0] : defaultRun(runs));
+
+  const verifiedInSelected = run
+    ? run.items.filter((i) => i.state === 'verified').length
+    : 0;
+
   return (
-    <>
-      <div className={line}>
-        <button
-          type="button"
-          className="text-left text-base font-semibold text-high hover:text-brand"
-          onClick={() => nav.goToProjectIssue(data.project, issue)}
-        >
-          {data.simple_id} · {data.title} ↗
-        </button>
-        <Badge>{data.status}</Badge>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-secondary/40 p-4">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-ibm-plex-mono text-xs font-semibold text-brand">
+              {data.simple_id}
+            </span>
+            <Badge tone={statusBadgeTone(data.status)}>{data.status}</Badge>
+          </div>
+          <h2 className="text-base font-semibold text-high break-words">
+            {data.title}
+          </h2>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className={action}
+            onClick={() => nav.goToProjectIssue(data.project, issue)}
+          >
+            <span>Mở thẻ trên Board</span>
+            <ArrowSquareOutIcon className="size-3.5" />
+          </button>
+          {run && (
+            <button
+              type="button"
+              className={action}
+              onClick={() => nav.goToWorkspace(run.workspace)}
+            >
+              <span>Mở workspace</span>
+              <ArrowSquareOutIcon className="size-3.5" />
+            </button>
+          )}
+        </div>
       </div>
+
       <div className={line}>
         <Tabs
           value={tab}
-          items={['Lịch sử', 'Tiến độ']}
+          items={['Tiến độ tiêu chí', `Dòng thời gian (${runs.length} lượt)`]}
           onChange={(i) => {
             if (i !== tab)
-              go(i === 0 ? 'timeline' : 'progress', issue, run?.id);
+              go(i === 1 ? 'timeline' : 'progress', issue, run?.id);
           }}
         />
-        {run && (
+        {run && !timeline && (
           <select
-            className="rounded-md bg-secondary border p-2"
+            className="rounded-lg border border-border bg-secondary px-3 py-1.5 text-xs text-high outline-none focus:border-brand"
             aria-label="Lượt"
             value={run.id}
-            onChange={(e) => {
-              select(e.target.value);
-              setAtEnd(undefined);
-            }}
+            onChange={(e) => select(e.target.value)}
           >
-            {runs.map((r) => (
+            {orderedRuns.map((r) => (
               <option value={r.id} key={r.id}>
                 {title(r)} · {time(r.start)}
+                {r.retired ? ' (Đã thay thế)' : ''}
               </option>
             ))}
           </select>
         )}
       </div>
+
       {run?.retired && (
-        <p className="p-3 border rounded-md border-brand/30 bg-brand/10 text-brand">
-          Lượt đã được thay thế. Kết quả này chỉ thuộc phạm vi trước đây.
-        </p>
+        <AlertBanner tone="warning">
+          Lượt chạy này đã được thay thế bởi lượt mới hơn. Kết quả dưới đây chỉ
+          thuộc phạm vi trước đây.
+        </AlertBanner>
       )}
+
       {!run ? (
-        <Empty>Chưa có lượt thực thi.</Empty>
+        <Empty>Chưa có lượt thực thi nào gắn với thẻ này.</Empty>
       ) : (
         <div className={split}>
-          {tab === 0 ? (
-            <Panel
-              title="Sự kiện thực thi"
-              tools={<span className={mono}>{runs.length} lượt</span>}
-            >
-              {events.map((e) => (
-                <button
-                  key={e.run.id + e.end}
-                  className={choice(
-                    run.id === e.run.id && e.end === (atEnd ?? !!run.end)
-                  )}
-                  onClick={() => {
-                    select(e.run.id);
-                    setAtEnd(e.end);
-                  }}
-                >
-                  <span className={mono}>{time(e.time)}</span>
-                  <span>{title(e.run)}</span>
-                  <span>
-                    {e.end ? 'Kết thúc · ' + e.run.status : 'Bắt đầu'}
-                  </span>
-                </button>
-              ))}
-            </Panel>
-          ) : (
+          {!timeline ? (
             <Evidence run={run} />
+          ) : (
+            <Panel
+              title="Lịch sử lượt chạy"
+              subtitle="Chọn một lượt để xem thông số và tóm tắt tiêu chí bên cạnh"
+              tools={<Badge tone="neutral">{runs.length} lượt</Badge>}
+            >
+              {orderedRuns.map((r) => {
+                const verified = r.items.filter(
+                  (i) => i.state === 'verified'
+                ).length;
+                const isSelected = r.id === run.id;
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    className={cn(
+                      'w-full space-y-2 border-b border-border/70 p-4 text-left transition-colors last:border-b-0 hover:bg-secondary/60',
+                      isSelected && 'bg-brand/[0.08]'
+                    )}
+                    onClick={() => select(r.id)}
+                  >
+                    <div className={line}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-ibm-plex-mono text-xs font-semibold text-high">
+                          {title(r)}
+                        </span>
+                        {r.retired && <Badge tone="warning">Đã thay thế</Badge>}
+                      </div>
+                      <Badge tone={statusBadgeTone(r.status)}>{r.status}</Badge>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-low">
+                      <span className={mono}>
+                        {time(r.start)} → {r.end ? time(r.end) : 'Đang chạy'}
+                      </span>
+                      <span className={mono}>
+                        {formatDurationSeconds(r.start, r.end)} · {verified}/
+                        {r.items.length} tiêu chí
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </Panel>
           )}
+
           <div className={stack}>
             <Panel
-              title={title(run)}
+              title={`Thông tin lượt · ${title(run)}`}
               tools={
-                <button
-                  className={action}
-                  onClick={() => nav.goToWorkspace(run.workspace)}
-                >
-                  Mở workspace
-                </button>
+                <Badge tone={statusBadgeTone(run.status)}>{run.status}</Badge>
               }
             >
-              <Detail label="Execution">{run.status}</Detail>
               <Detail label="Bắt đầu">{time(run.start)}</Detail>
               <Detail label="Kết thúc">{run.end ? time(run.end) : '—'}</Detail>
-              {run.end && (
-                <Detail label="Thời lượng">
-                  {Math.round(
-                    (Date.parse(run.end) - Date.parse(run.start)) / 1000
-                  )}{' '}
-                  giây
-                </Detail>
+              <Detail label="Thời lượng">
+                {formatDurationSeconds(run.start, run.end)}
+              </Detail>
+              {timeline && (
+                <div className="flex items-center justify-between gap-2 border-t border-border/70 px-4 py-3 text-xs">
+                  <span className="text-low">
+                    Tiêu chí:{' '}
+                    <strong className="text-high">
+                      {verifiedInSelected}/{run.items.length}
+                    </strong>{' '}
+                    đạt
+                  </span>
+                  <button
+                    type="button"
+                    className={action}
+                    onClick={() => go('progress', issue, run.id)}
+                  >
+                    Xem chi tiết tiêu chí →
+                  </button>
+                </div>
               )}
             </Panel>
-            {tab === 0 && <Evidence run={run} />}
+
             {review?.review_summary && (
               <Panel title="Captain · Nhận xét hiện tại">
-                <p className="p-4 whitespace-pre-wrap break-words">
+                <p className="whitespace-pre-wrap break-words p-4 text-xs leading-relaxed text-high">
                   {review.review_summary}
                 </p>
               </Panel>
@@ -225,6 +311,6 @@ export function IssueActivity({
           </div>
         </div>
       )}
-    </>
+    </div>
   );
 }

@@ -11,7 +11,12 @@ export function summarize(rows: Measurement[]) {
   let measured = 0,
     priced = 0,
     known = 0,
-    runs = 0;
+    runs = 0,
+    totalInput = 0,
+    totalOutput = 0,
+    totalCacheWrite = 0,
+    costSum = 0;
+
   for (const r of rows) {
     const key = JSON.stringify([r.model, r.source]);
     const group = groups.get(key);
@@ -31,6 +36,10 @@ export function summarize(rows: Measurement[]) {
     runs += r.runs;
     measured += r.measured;
     priced += r.priced;
+    totalInput += r.input ?? 0;
+    totalOutput += r.output ?? 0;
+    totalCacheWrite += r.cache_write ?? 0;
+    if (r.cost != null) costSum += r.cost;
     if (r.model) known += r.runs;
   }
   return {
@@ -40,6 +49,10 @@ export function summarize(rows: Measurement[]) {
     measured,
     priced,
     known,
+    totalInput,
+    totalOutput,
+    totalCacheWrite,
+    totalCost: priced > 0 ? costSum : null,
   };
 }
 
@@ -50,6 +63,7 @@ export function defaultRun(runs: Run[]) {
     runs[0]
   );
 }
+
 export function timelineEvents(runs: Run[]) {
   return runs
     .flatMap((run) =>
@@ -58,4 +72,23 @@ export function timelineEvents(runs: Run[]) {
       )
     )
     .sort((a, b) => Date.parse(b.time) - Date.parse(a.time));
+}
+
+export function formatDurationSeconds(
+  startIso: string,
+  endIso?: string | null
+): string {
+  if (!endIso) return 'Đang chạy';
+  const startMs = Date.parse(startIso);
+  const endMs = Date.parse(endIso);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs)
+    return '—';
+  const totalSec = Math.round((endMs - startMs) / 1000);
+  if (totalSec < 60) return `${totalSec} giây`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins < 60) return secs > 0 ? `${mins} phút ${secs} giây` : `${mins} phút`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hours} giờ ${remMins} phút` : `${hours} giờ`;
 }
