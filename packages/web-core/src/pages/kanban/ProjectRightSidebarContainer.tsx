@@ -35,7 +35,11 @@ import { CreateModeProvider } from '@/features/create-mode/model/CreateModeProvi
 import { useWorkspaceSessions } from '@/shared/hooks/useWorkspaceSessions';
 import { useWorkspaceRecord } from '@/shared/hooks/useWorkspaceRecord';
 import { SessionChatBoxContainer } from '@/features/workspace-chat/ui/SessionChatBoxContainer';
-import { CreateChatBoxContainer } from '@/shared/components/CreateChatBoxContainer';
+import { ChatSuggestionPlugin } from '@/features/workspace-chat/ui/ChatSuggestionPlugin';
+import {
+  CreateChatBoxContainer,
+  type CreateSuggestionPluginProps,
+} from '@/shared/components/CreateChatBoxContainer';
 import { KanbanIssuePanelContainer } from './KanbanIssuePanelContainer';
 import { HeadedSessionIds } from './HeadedSessionIds';
 import {
@@ -820,7 +824,20 @@ export function ProjectRightSidebarContainer() {
           key={rightPanelState.draftId}
           draftId={rightPanelState.draftId}
         >
-          <CreateChatBoxContainer onWorkspaceCreated={handleWorkspaceCreated} />
+          <CreateChatBoxContainer
+            onWorkspaceCreated={handleWorkspaceCreated}
+            renderSuggestionPlugin={(props: CreateSuggestionPluginProps) => (
+              <ChatSuggestionPlugin
+                workspace={props.workspace}
+                role="crew"
+                preferences={props.preferences}
+                vi={props.vi}
+                next={false}
+                inline={props.inline}
+                delay={props.delay}
+              />
+            )}
+          />
         </CreateModeProvider>
       </WorkspaceCreatePanel>
     );

@@ -126,4 +126,75 @@ describe('KanbanCardContent', () => {
     );
     expect(screen.getByTestId('sub-issue-segments')).toBeTruthy();
   });
+
+  it('hides token telemetry when 24h usage is zero', () => {
+    render(
+      <KanbanCardContent
+        displayId="BOTT-136"
+        title="Unused card"
+        priority="low"
+        tags={[]}
+        statusName="Todo"
+        tokenUsage={{
+          crewUsedTokens: 0,
+          cardUsedTokens: 0,
+          crewLimitTokens: 500_000,
+          cardLimitTokens: 1_000_000,
+        }}
+      />
+    );
+    expect(screen.queryByText(/24h/)).toBeNull();
+    expect(screen.queryByText('tokenUsage.cardCrew')).toBeNull();
+  });
+
+  it('renders a compact pill without progress bar when limits are unlimited', () => {
+    const onTokenClick = vi.fn();
+    const onCardClick = vi.fn();
+    render(
+      <div onClick={onCardClick}>
+        <KanbanCardContent
+          displayId="BOTT-135"
+          title="Unlimited card"
+          priority="medium"
+          tags={[]}
+          statusName="In Progress"
+          tokenUsage={{
+            crewUsedTokens: 77_705,
+            cardUsedTokens: 77_705,
+            crewLimitTokens: 0,
+            cardLimitTokens: 0,
+            windowLabel: '24h',
+            onClick: onTokenClick,
+          }}
+        />
+      </div>
+    );
+    const pill = screen.getByText('24h: 77,7K');
+    expect(pill).toBeTruthy();
+    fireEvent.click(pill);
+    expect(onTokenClick).toHaveBeenCalledOnce();
+    expect(onCardClick).not.toHaveBeenCalled();
+  });
+
+  it('renders limited and partial-limit token bars cleanly', () => {
+    render(
+      <KanbanCardContent
+        displayId="BOTT-135"
+        title="Limited card"
+        priority="high"
+        tags={[]}
+        statusName="In Progress"
+        tokenUsage={{
+          crewUsedTokens: 77_705,
+          cardUsedTokens: 96_100,
+          crewLimitTokens: 500_000,
+          cardLimitTokens: 0,
+          crewLabel: 'Crew',
+          totalLabel: 'Tổng',
+        }}
+      />
+    );
+    expect(screen.getByText('77,7K / 500K (16%)')).toBeTruthy();
+    expect(screen.getByText('96,1K')).toBeTruthy();
+  });
 });

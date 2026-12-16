@@ -9,6 +9,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   CaretDownIcon,
   CaretUpIcon,
+  ChartBarIcon,
   DotsSixVerticalIcon,
   FolderOpenIcon,
   GitBranchIcon,
@@ -16,6 +17,13 @@ import {
   PushPinIcon,
   TagIcon,
 } from '@phosphor-icons/react';
+import {
+  formatCompactTokens,
+  formatRelativeRelease,
+  getBudgetAlertTier,
+  getBudgetPercent,
+  type BudgetAlertTier,
+} from '@vibe/ui/lib/tokenBudgetFormat';
 import { BorderBeam } from '@vibe/ui/components/BorderBeam';
 import { LighthouseBeam } from '@vibe/ui/components/LighthouseBeam';
 import { BaseCodingAgent } from 'shared/types';
@@ -27,9 +35,11 @@ import {
   orchestratorStatusKey,
 } from '@/shared/dialogs/orchestrator/SpawnOrchestratorDialog';
 import { ProjectReposDialog } from '@/shared/dialogs/ProjectReposDialog';
+import { ProjectTokenUsageDialog } from '@/shared/dialogs/ProjectTokenUsageDialog';
 import { ReleaseTagDialog } from '@/shared/dialogs/ReleaseTagDialog';
 import { WorkspaceSessionPanel } from './ProjectRightSidebarContainer';
 import { useProjectContext } from '@/shared/hooks/useProjectContext';
+import { useProjectTokenUsage } from '@/shared/hooks/useProjectTokenUsage';
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
 
@@ -189,9 +199,11 @@ export function ProjectCaptainColumn({
   mode: CaptainMode;
   onModeChange: (next: CaptainMode) => void;
 }) {
-  const { t } = useTranslation('tasks');
+  const { t, i18n } = useTranslation('tasks');
+  const locale = i18n?.language || 'vi';
   const { issues, statuses } = useProjectContext();
   const { activeWorkspaces } = useWorkspaceContext();
+  const { data: tokenUsage } = useProjectTokenUsage(projectId);
 
   const [width, setWidth] = useState(() => loadWidth(projectId));
   const [dockX, setDockX] = useState(() => loadDockX(projectId));
@@ -257,6 +269,35 @@ export function ProjectCaptainColumn({
 
   const openDialog = () =>
     void SpawnOrchestratorDialog.show({ projectId, projectName });
+  const openTokenUsage = () =>
+    void ProjectTokenUsageDialog.show({ projectId, projectName });
+
+  const captainBudget = useMemo(() => {
+    if (!tokenUsage) return null;
+    const used = tokenUsage.captain.used_tokens;
+    const limit = tokenUsage.limits.captain_tokens;
+    const tier: BudgetAlertTier = getBudgetAlertTier(used, limit);
+    const pct = getBudgetPercent(used, limit);
+    const remaining = limit > 0 ? Math.max(0, limit - used) : null;
+    const releaseIn = formatRelativeRelease(
+      tokenUsage.captain.next_release_at,
+      locale
+    );
+    const unblockIn = formatRelativeRelease(
+      tokenUsage.captain.unblocks_at,
+      locale
+    );
+    return {
+      used,
+      limit,
+      tier,
+      pct,
+      remaining,
+      nextReleaseTokens: tokenUsage.captain.next_release_tokens,
+      releaseIn,
+      unblockIn,
+    };
+  }, [tokenUsage, locale]);
 
   const { data: reviews } = usePlanRuns(projectId, issues.length > 0);
   const attentionIssues = useMemo(() => {
@@ -445,6 +486,32 @@ export function ProjectCaptainColumn({
             </p>
           </div>
         </button>
+        {captainBudget &&
+          (captainBudget.limit > 0 || captainBudget.used > 0) && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openTokenUsage();
+              }}
+              title={t('captain.tokenBudget.openDashboard')}
+              className={cn(
+                'shrink-0 rounded-md border px-1.5 py-0.5 font-ibm-plex-mono text-[11px] tabular-nums transition-colors cursor-pointer',
+                captainBudget.tier === 'exhausted100' ||
+                  captainBudget.tier === 'critical95'
+                  ? 'border-error/45 bg-error/10 text-error hover:bg-error/20'
+                  : captainBudget.tier === 'warning80'
+                    ? 'border-amber-500/45 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+                    : 'border-border bg-primary/60 text-normal hover:border-brand/50 hover:text-high'
+              )}
+            >
+              {captainBudget.limit > 0
+                ? `${formatCompactTokens(captainBudget.used, locale)}/${formatCompactTokens(captainBudget.limit, locale)}`
+                : t('captain.tokenBudget.dockShort', {
+                    value: formatCompactTokens(captainBudget.used, locale),
+                  })}
+            </button>
+          )}
         <button
           type="button"
           onClick={(e) => {
@@ -600,6 +667,113 @@ export function ProjectCaptainColumn({
           <CaretDownIcon className="size-icon-sm" weight="bold" />
         </button>
       </header>
+
+      {captainBudget && (
+        <div className="border-b border-border bg-primary/40 px-3 py-2 space-y-1.5">
+          {captainBudget.limit > 0 && captainBudget.pct !== null ? (
+            <>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-low">
+                  {t('captain.tokenBudget.label')}
+                </span>
+                <div className="flex items-center gap-1.5 font-ibm-plex-mono tabular-nums">
+                  <span className="font-semibold text-high">
+                    {formatCompactTokens(captainBudget.used, locale)} /{' '}
+                    {formatCompactTokens(captainBudget.limit, locale)}
+                  </span>
+                  <span
+                    className={cn(
+                      'rounded border px-1.5 py-0.5 text-[11px] font-semibold',
+                      captainBudget.tier === 'exhausted100' ||
+                        captainBudget.tier === 'critical95'
+                        ? 'border-error/45 bg-error/10 text-error'
+                        : captainBudget.tier === 'warning80'
+                          ? 'border-amber-500/45 bg-amber-500/10 text-amber-300'
+                          : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                    )}
+                  >
+                    {captainBudget.pct}%
+                  </span>
+                </div>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                <div
+                  className={cn(
+                    'h-full rounded-full transition-all duration-300',
+                    captainBudget.tier === 'exhausted100' ||
+                      captainBudget.tier === 'critical95'
+                      ? 'bg-error'
+                      : captainBudget.tier === 'warning80'
+                        ? 'bg-amber-400'
+                        : 'bg-brand'
+                  )}
+                  style={{ width: `${Math.min(100, captainBudget.pct)}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="truncate font-ibm-plex-mono tabular-nums text-low">
+                  {captainBudget.tier === 'exhausted100'
+                    ? captainBudget.unblockIn
+                      ? `${t('captain.tokenBudget.exhausted')} · ${t('captain.tokenBudget.unblockIn', { time: captainBudget.unblockIn })}`
+                      : t('captain.tokenBudget.exhausted')
+                    : [
+                        captainBudget.remaining !== null
+                          ? t('captain.tokenBudget.remaining', {
+                              value: formatCompactTokens(
+                                captainBudget.remaining,
+                                locale
+                              ),
+                            })
+                          : null,
+                        captainBudget.releaseIn &&
+                        captainBudget.nextReleaseTokens > 0
+                          ? t('captain.tokenBudget.releaseIn', {
+                              tokens: formatCompactTokens(
+                                captainBudget.nextReleaseTokens,
+                                locale
+                              ),
+                              time: captainBudget.releaseIn,
+                            })
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                </span>
+                <button
+                  type="button"
+                  onClick={openTokenUsage}
+                  className="inline-flex shrink-0 items-center gap-1 font-medium text-brand hover:underline cursor-pointer"
+                >
+                  <ChartBarIcon className="size-3" />
+                  <span>{t('captain.tokenBudget.details')} →</span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="font-medium text-low">
+                  {t('captain.tokenBudget.label')}
+                </span>
+                <span className="font-ibm-plex-mono font-semibold tabular-nums text-high">
+                  {formatCompactTokens(captainBudget.used, locale)}
+                </span>
+                <span className="shrink-0 whitespace-nowrap rounded border border-border bg-secondary px-1.5 py-0.5 text-[11px] text-low">
+                  {t('captain.tokenBudget.unlimited')}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={openTokenUsage}
+                className="inline-flex shrink-0 items-center gap-1 font-medium text-brand hover:underline cursor-pointer"
+              >
+                <ChartBarIcon className="size-3" />
+                <span>{t('captain.tokenBudget.details')} →</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       <NeedsYouStrip
         inReview={attentionIssues}

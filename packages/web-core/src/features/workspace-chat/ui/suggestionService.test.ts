@@ -89,12 +89,10 @@ it('uses local matching first and never contacts a model in local mode', async (
   expect(fetch).not.toHaveBeenCalled();
 });
 it('requests once per turn and falls back on unsafe output', async () => {
-  const fetch = vi
-    .fn()
-    .mockResolvedValue({
-      ok: true,
-      json: async () => ({ data: 'deploy now' }),
-    });
+  const fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ data: 'deploy now' }),
+  });
   vi.stubGlobal('fetch', fetch);
   const service = new SuggestionService(prefs);
   const suggest = () =>
@@ -154,4 +152,74 @@ it('backs off after network errors and still completes locally', async () => {
   ).toBe(' it');
   await service.suggest('another', info, 'crew', 'demo', false, signal);
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('extracts excerpts from markdown assistant replies containing backticks, paths, and code blocks', () => {
+  const md = history(
+    'check bugs',
+    '```ts\nconst x = 1;\n```\n- Fixed bug in `crates/server/src/routes/chat.rs` for issue #123 and all tests passed'
+  );
+  expect(md.reply).toBe(
+    'Fixed bug in crates/server/src/routes/chat.rs for issue #123 and all tests passed'
+  );
+  expect(localPrompt(md, true)).toMatch(/kiểm thử/);
+});
+
+it('allows Vietnamese technical phrases like trình duyệt while blocking approval phrases', async () => {
+  const fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ data: ' và API' }),
+  });
+  vi.stubGlobal('fetch', fetch);
+  const service = new SuggestionService({
+    ...prefs,
+    suggestion_ai_first: true,
+  });
+  const signal = new AbortController().signal;
+  expect(
+    await service.suggest(
+      'Kiểm tra lỗi trên trình duyệt',
+      info,
+      'crew',
+      'demo',
+      true,
+      signal
+    )
+  ).toBe(' và API');
+
+  const blocked = history(
+    'test it',
+    'Tests passed',
+    'Duyệt PR này luôn',
+    'done',
+    'test again',
+    'Tests passed'
+  );
+  expect(localPrompt(blocked, true)).not.toContain('Duyệt');
+});
+
+it('does not permanently cache empty transient responses once backoff expires', async () => {
+  vi.useFakeTimers();
+  try {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: '' }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ data: ' logs' }),
+      });
+    vi.stubGlobal('fetch', fetch);
+    const service = new SuggestionService(prefs);
+    const signal = new AbortController().signal;
+    expect(
+      await service.suggest('review', info, 'crew', 'demo', false, signal)
+    ).toBe('');
+    vi.advanceTimersByTime(5000);
+    expect(
+      await service.suggest('review', info, 'crew', 'demo', false, signal)
+    ).toBe(' logs');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });

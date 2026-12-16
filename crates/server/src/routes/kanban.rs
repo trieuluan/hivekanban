@@ -1103,6 +1103,41 @@ fn resolve_source_kind(
     }
 }
 
+async fn project_token_usage_with_pool(
+    pool: &sqlx::SqlitePool,
+    project_id: Uuid,
+) -> Result<
+    ResponseJson<ApiResponse<services::services::remediation::usage::ProjectUsageSnapshot>>,
+    ApiError,
+> {
+    let exists = DbProject::find_by_id(pool, project_id).await?.is_some();
+    if !exists {
+        return Err(ApiError::NotFound(format!(
+            "project {project_id} not found"
+        )));
+    }
+    let captain_ws = Workspace::find_captain(pool, Some(project_id))
+        .await?
+        .map(|w| w.id);
+    let cfg = services::services::captain_policy::Policy::current().remediation;
+    let snapshot = services::services::remediation::usage::project_snapshot(
+        pool, project_id, captain_ws, &cfg,
+    )
+    .await
+    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    Ok(ok(snapshot))
+}
+
+async fn project_token_usage(
+    State(deployment): State<DeploymentImpl>,
+    Path(project_id): Path<Uuid>,
+) -> Result<
+    ResponseJson<ApiResponse<services::services::remediation::usage::ProjectUsageSnapshot>>,
+    ApiError,
+> {
+    project_token_usage_with_pool(&deployment.db().pool, project_id).await
+}
+
 async fn list_project_workspace_lineage(
     State(deployment): State<DeploymentImpl>,
     Path(project_id): Path<Uuid>,
@@ -1173,6 +1208,7 @@ pub fn router(_deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
             "/projects/{id}/workspace-lineage",
             get(list_project_workspace_lineage),
         )
+        .route("/projects/{id}/token-usage", get(project_token_usage))
         .route("/project-statuses", get(list_project_statuses))
         .route("/project-tags", get(list_project_tags))
         // ADR-016: orchestrator prompt endpoints. Envelope-wrapped because
@@ -2004,5 +2040,77 @@ mod tests {
             serde_json::to_value(OrchestratorPromptSource::Default).unwrap(),
             serde_json::json!("default")
         );
+    }
+
+    #[tokio::test]
+    async fn project_token_usage_returns_snapshot_for_existing_project() {
+        use super::{ApiError, ApiResponse, Path, ResponseJson, State};
+        use axum::{
+            Router,
+            body::{Body, to_bytes},
+            http::{Request, StatusCode},
+            routing::get,
+        };
+        use serde_json::Value;
+        use tower::ServiceExt;
+
+        let pool = pool().await;
+        let project_id = Uuid::new_v4();
+        DbProject::create(
+            &pool,
+            NewProject {
+                id: project_id,
+                name: "Demo",
+                key: None,
+                color: "#000000",
+                sort_order: 0,
+                default_agent_working_dir: None,
+                parent_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        async fn get_usage(
+            State(pool): State<SqlitePool>,
+            Path(id): Path<Uuid>,
+        ) -> Result<
+            ResponseJson<ApiResponse<services::services::remediation::usage::ProjectUsageSnapshot>>,
+            ApiError,
+        > {
+            super::project_token_usage_with_pool(&pool, id).await
+        }
+
+        let app = Router::new()
+            .route("/api/projects/{id}/token-usage", get(get_usage))
+            .with_state(pool);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/projects/{project_id}/token-usage"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(body["success"], true);
+        assert_eq!(body["data"]["project_id"], serde_json::json!(project_id));
+        assert_eq!(body["data"]["hourly"].as_array().unwrap().len(), 24);
+
+        let missing_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/projects/{}/token-usage", Uuid::new_v4()))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
     }
 }

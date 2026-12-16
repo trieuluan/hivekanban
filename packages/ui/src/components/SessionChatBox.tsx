@@ -187,6 +187,7 @@ interface SessionChatBoxProps<TExecutor extends string = string> {
   reviewComments?: ReviewCommentsProps;
   toolbarActions?: ToolbarActionsProps;
   modelSelector?: ReactNode;
+  suggestionControl?: ReactNode;
   error?: string | null;
   /** The chat is with a project's captain (not a coding agent). */
   isCaptain?: boolean;
@@ -289,6 +290,7 @@ export function SessionChatBox<TExecutor extends string = string>({
   reviewComments,
   toolbarActions,
   modelSelector,
+  suggestionControl,
   error,
   repoIds,
   agent,
@@ -1186,6 +1188,7 @@ export function SessionChatBox<TExecutor extends string = string>({
               </DropdownMenuContent>
             </DropdownMenu>
           )}
+          {suggestionControl}
         </>
       }
       footerRight={renderActionButtons()}

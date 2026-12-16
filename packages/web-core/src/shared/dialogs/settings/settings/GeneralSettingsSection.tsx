@@ -1,7 +1,3 @@
-import {
-  ChatSuggestionSettings,
-  validSuggestionSettings,
-} from './ChatSuggestionSettings';
 import { CaptainPromptWarning } from './CaptainPromptWarning';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -18,12 +14,10 @@ import {
   DEFAULT_PR_DESCRIPTION_PROMPT,
   EditorType,
   type ExecutorProfileId,
-  type SendMessageShortcut,
   SoundFile,
   ThemeMode,
   UiLanguage,
 } from 'shared/types';
-import { getModifierKey } from '@/shared/lib/platform';
 import { getLanguageOptions } from '@/i18n/languages';
 import { toPrettyCase } from '@/shared/lib/string';
 import {
@@ -162,7 +156,6 @@ export function GeneralSettingsSection() {
   const { config, loading, updateAndSaveConfig, profiles } = useUserSystem();
 
   const [draft, setDraft] = useState(() => (config ? cloneDeep(config) : null));
-  const [suggestionKey, setSuggestionKey] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -235,8 +228,8 @@ export function GeneralSettingsSection() {
 
   const hasUnsavedChanges = useMemo(() => {
     if (!draft || !config) return false;
-    return suggestionKey !== null || !isEqual(draft, config);
-  }, [draft, config, suggestionKey]);
+    return !isEqual(draft, config);
+  }, [draft, config]);
 
   // Sync dirty state to context for unsaved changes confirmation
   useEffect(() => {
@@ -284,19 +277,6 @@ export function GeneralSettingsSection() {
     setSuccess(false);
 
     try {
-      if (suggestionKey !== null && draft.suggestion_provider === 'openai') {
-        const response = await fetch('/api/chat-suggestions/key', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            base_url: draft.suggestion_base_url,
-            key: suggestionKey,
-          }),
-        });
-        if (!response.ok || !(await response.json()).data)
-          throw new Error('Could not save credential');
-        setSuggestionKey(null);
-      }
       await updateAndSaveConfig(draft);
       setTheme(draft.theme);
       setDirty(false);
@@ -311,7 +291,6 @@ export function GeneralSettingsSection() {
   };
 
   const handleDiscard = () => {
-    setSuggestionKey(null);
     if (!config) return;
     setDraft(cloneDeep(config));
     setDirty(false);
@@ -959,42 +938,6 @@ export function GeneralSettingsSection() {
         />
       </SettingsCard>
 
-      {/* Message Input */}
-      <SettingsCard
-        title={t('settings.general.messageInput.title')}
-        description={t('settings.general.messageInput.description')}
-      >
-        <SettingsField
-          label={t('settings.general.messageInput.shortcut.label')}
-          description={t('settings.general.messageInput.shortcut.helper')}
-        >
-          <SettingsSelect
-            value={draft?.send_message_shortcut ?? 'ModifierEnter'}
-            options={[
-              {
-                value: 'ModifierEnter' as SendMessageShortcut,
-                label: `${getModifierKey()}+Enter`,
-              },
-              {
-                value: 'Enter' as SendMessageShortcut,
-                label: t('settings.general.messageInput.shortcut.enterLabel'),
-              },
-            ]}
-            onChange={(value: SendMessageShortcut) =>
-              updateDraft({ send_message_shortcut: value })
-            }
-          />
-        </SettingsField>
-        {draft && (
-          <ChatSuggestionSettings
-            draft={draft}
-            update={updateDraft}
-            apiKey={suggestionKey}
-            setKey={setSuggestionKey}
-          />
-        )}
-      </SettingsCard>
-
       {/* Task Templates */}
       <SettingsCard
         title={t('settings.general.taskTemplates.title')}
@@ -1028,13 +971,7 @@ export function GeneralSettingsSection() {
       <SettingsSaveBar
         show={hasUnsavedChanges}
         saving={saving}
-        saveDisabled={
-          !!(suggestionKey && !suggestionKey.trim()) ||
-          !draft ||
-          !validSuggestionSettings(draft) ||
-          !!branchPrefixError ||
-          !!allowedOriginsError
-        }
+        saveDisabled={!!branchPrefixError || !!allowedOriginsError}
         onSave={handleSave}
         onDiscard={handleDiscard}
       />

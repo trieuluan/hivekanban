@@ -1977,8 +1977,92 @@ export const searchApi = {
 // the `ApiResponse` envelope (`{ success, data, error_data, message }`)
 // and throws when `success === undefined` — the `/v1/*` fallback router
 // returns bare shapes and would trip this immediately. The MCP
+export interface TokenBudgetLimits {
+  captain_tokens: number;
+  crew_tokens: number;
+  card_tokens: number;
+}
+
+export interface ScopeUsageSummary {
+  used_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_write_tokens: number;
+  cache_read_tokens: number;
+  cost_usd: number | null;
+  executions: number;
+  next_release_at: string | null;
+  next_release_tokens: number;
+  unblocks_at: string | null;
+}
+
+export interface IssueUsageSummary {
+  issue_id: string;
+  simple_id: string;
+  title: string;
+  status_name: string;
+  crew_used_tokens: number;
+  captain_single_tokens: number;
+  card_used_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_usd: number | null;
+  executions: number;
+  primary_executor: string | null;
+  primary_model: string | null;
+  crew_next_release_at: string | null;
+  crew_next_release_tokens: number;
+  crew_unblocks_at: string | null;
+  card_next_release_at: string | null;
+  card_next_release_tokens: number;
+  card_unblocks_at: string | null;
+}
+
+export interface ModelUsageRow {
+  key: string;
+  executor: string | null;
+  model: string | null;
+  captain_tokens: number;
+  crew_tokens: number;
+  used_tokens: number;
+  cache_read_tokens: number;
+  cost_usd: number | null;
+  executions: number;
+}
+
+export interface HourlyUsageBucket {
+  hour_start: string;
+  captain_tokens: number;
+  crew_tokens: number;
+  cache_read_tokens: number;
+}
+
+export interface ProjectTokenUsageSnapshot {
+  project_id: string;
+  generated_at: string;
+  captain_workspace_id: string | null;
+  limits: TokenBudgetLimits;
+  captain: ScopeUsageSummary;
+  crew_total: ScopeUsageSummary;
+  project_total: ScopeUsageSummary;
+  issues: IssueUsageSummary[];
+  models: ModelUsageRow[];
+  hourly: HourlyUsageBucket[];
+}
+
 // `get_orchestrator_prompt` tool shares the same wire contract.
 export const projectsApi = {
+  getTokenUsage: async (
+    projectId: string,
+    signal?: AbortSignal
+  ): Promise<ProjectTokenUsageSnapshot> => {
+    const response = await makeRequest(
+      `/api/projects/${encodeURIComponent(projectId)}/token-usage`,
+      { signal }
+    );
+    return handleApiResponse<ProjectTokenUsageSnapshot>(response);
+  },
+
   /** Repos linked to a project (`GET /v1/projects/{id}/repos`). */
   listRepos: async (projectId: string): Promise<Repo[]> => {
     const response = await makeRequest(`/v1/projects/${projectId}/repos`);

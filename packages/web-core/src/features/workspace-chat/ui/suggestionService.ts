@@ -17,10 +17,35 @@ export type Preferences = Pick<
   | 'suggestion_long'
 >;
 const sensitive =
-  /(?:\b(?:yes|ok|deploy|merge|push|commit|approve|delete|drop|grant|authorize|rearm|sudo|ssh|reset|remove|execute|publish|ship)\b|đồng ý|xác nhận|cho phép|duyệt|cấp quyền|xoá|xóa|triển khai|thực thi|chạy lệnh|mở lệnh|đóng lệnh)/iu;
+  /(?:\b(?:yes|ok|deploy|merge|push|commit|approve|delete|drop|grant|authorize|rearm|sudo|ssh|reset|remove|execute|publish|ship)\b|đồng ý|xác nhận|cho phép|(?<!trình\s)duyệt|cấp quyền|xoá|xóa|(?<!kế hoạch\s)triển khai|thực thi|chạy lệnh|mở lệnh|đóng lệnh)/iu;
 function safe(text: string) {
   return eligible(text) && !sensitive.test(text);
 }
+
+const secretOrBidi =
+  /[\u202a-\u202e\u2066-\u2069]|\b(?:password|secret|api[_ -]?key|authorization|bearer|private key|access[_ -]?token)\b/i;
+
+export function extractAssistantExcerpt(markdown: string): string {
+  const withoutFences = markdown
+    .slice(0, 2000)
+    .replace(/```[\s\S]*?```/g, '\n')
+    .replace(/```[\s\S]*$/, '\n');
+  for (const rawLine of withoutFences.split('\n')) {
+    const cleaned = rawLine
+      .replace(/^[#>*+\-\s]+/, '')
+      .replace(/^\d+[.)]\s+/, '')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/[*_~]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned.length >= 3 && !secretOrBidi.test(cleaned)) {
+      return cleaned.slice(0, 220);
+    }
+  }
+  return '';
+}
+
 function category(text: string) {
   if (/fail|lỗi|error|thất bại/i.test(text)) return 'failure';
   if (/test|kiểm thử|passed/i.test(text)) return 'tests';
@@ -47,14 +72,9 @@ export function conversation(entries: PatchTypeWithKey[]) {
     if (item.type !== 'NORMALIZED_ENTRY') continue;
     const { entry_type, content } = item.content;
     if (entry_type.type === 'assistant_message') {
-      const line =
-        content
-          .slice(0, 640)
-          .split('\n')
-          .map((l) => l.replace(/^[#* >-]+/, '').trim())
-          .find(eligible) ?? '';
+      const line = extractAssistantExcerpt(content);
       if (latest) {
-        reply = eligible(line) ? line : '';
+        reply = line;
         turn = item.executionProcessId + ':' + item.patchKey;
         latest = false;
       } else if (
@@ -160,6 +180,7 @@ export class SuggestionService {
       return fallback;
     if (cli) this.lastCli = Date.now();
     let result = fallback;
+    let shouldCache = false;
     try {
       const response = await fetch('/api/chat-suggestions', {
         method: 'POST',
@@ -179,8 +200,10 @@ export class SuggestionService {
       });
       if (!response.ok) throw new Error('unavailable');
       const { data } = await response.json();
-      if (!data) this.retryAfter = Date.now() + 4000;
-      if (typeof data === 'string' && data.length <= limit) {
+      if (!data) {
+        this.retryAfter = Date.now() + 4000;
+      } else if (typeof data === 'string' && data.length <= limit) {
+        shouldCache = true;
         const suffix = next ? data.trim() : cleanSuffix(prefix, data);
         if (suffix && safe(prefix + suffix)) result = suffix;
       }
@@ -188,9 +211,11 @@ export class SuggestionService {
       if (!signal.aborted) this.retryAfter = Date.now() + 15000;
     }
     if (signal.aborted) return '';
-    if (this.cache.size >= 32)
-      this.cache.delete(this.cache.keys().next().value!);
-    this.cache.set(id, result);
+    if (shouldCache) {
+      if (this.cache.size >= 32)
+        this.cache.delete(this.cache.keys().next().value!);
+      this.cache.set(id, result);
+    }
     return result;
   }
 }

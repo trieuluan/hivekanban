@@ -128,3 +128,52 @@ async fn stateless_completion_rejects_multiline() {
     assert!(service.complete(&d).await.is_none());
     handle.abort();
 }
+
+#[test]
+fn sanitize_completion_strips_think_and_quotes_and_preserves_inline_space() {
+    assert_eq!(
+        sanitize_completion("<think>reasoning\nhere</think> logs", false).as_deref(),
+        Some(" logs")
+    );
+    assert_eq!(
+        sanitize_completion(
+            "<think>reasoning</think>\n\"What do you recommend next?\"",
+            true
+        )
+        .as_deref(),
+        Some("What do you recommend next?")
+    );
+    assert!(sanitize_completion("<think>unclosed reasoning", false).is_none());
+    assert!(sanitize_completion("line1\nline2", false).is_none());
+}
+
+#[tokio::test]
+async fn key_status_reports_binding_without_exposing_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("key");
+    let initial = read_key_status(&path, "https://api.openai.com/v1").await;
+    assert!(!initial.has_key);
+    assert!(initial.bound_base_url.is_none());
+    assert!(!initial.matches_current_url);
+
+    save_key(
+        &path,
+        Credential {
+            base_url: "https://api.openai.com/v1".into(),
+            key: "sk-super-secret".into(),
+        },
+    )
+    .unwrap();
+
+    let matching = read_key_status(&path, "https://api.openai.com/v1/").await;
+    assert!(matching.has_key);
+    assert_eq!(
+        matching.bound_base_url.as_deref(),
+        Some("https://api.openai.com/v1")
+    );
+    assert!(matching.matches_current_url);
+
+    let mismatched = read_key_status(&path, "https://other.example.com/v1").await;
+    assert!(mismatched.has_key);
+    assert!(!mismatched.matches_current_url);
+}

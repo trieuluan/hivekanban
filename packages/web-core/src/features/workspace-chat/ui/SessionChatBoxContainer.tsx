@@ -28,6 +28,7 @@ import { useWorkspaceRepo } from '@/shared/hooks/useWorkspaceRepo';
 import { useWorkspaceLineage } from '@/shared/hooks/useWorkspaceLineage';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
 import { ChatSuggestionPlugin } from './ChatSuggestionPlugin';
+import { ChatSuggestionQuickToggle } from '@/shared/components/ChatSuggestionQuickToggle';
 import WYSIWYGEditor from '@/shared/components/WYSIWYGEditor';
 import { useMessageEditContext } from '../model/contexts/MessageEditContext';
 import { useEntries, useTokenUsage } from '../model/contexts/EntriesContext';
@@ -2949,6 +2950,11 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
           localAttachments={localAttachments}
           dropzone={{ getRootProps, getInputProps, isDragActive }}
           modelSelector={modelSelectorNode}
+          suggestionControl={
+            <ChatSuggestionQuickToggle
+              disabled={isBaseLocked || Boolean(currentWorkspace?.isArchived)}
+            />
+          }
         />
       </div>
       <KanbanDiffDialog

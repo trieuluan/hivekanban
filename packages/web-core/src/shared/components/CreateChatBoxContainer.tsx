@@ -1,5 +1,11 @@
 import { getProjectRepoDefaults } from '@/shared/hooks/useProjectRepoDefaults';
-import { useMemo, useCallback, useState, useEffect } from 'react';
+import {
+  useMemo,
+  useCallback,
+  useState,
+  useEffect,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { useDropzone } from 'react-dropzone';
@@ -25,11 +31,13 @@ import {
 import {
   PermissionPolicy,
   type BaseCodingAgent,
+  type Config,
   type Repo,
 } from 'shared/types';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import { CreateChatBox } from '@vibe/ui/components/CreateChatBox';
 import { SettingsDialog } from '@/shared/dialogs/settings/SettingsDialog';
+import { ChatSuggestionQuickToggle } from './ChatSuggestionQuickToggle';
 import { CreateModeRepoPickerBar } from './CreateModeRepoPickerBar';
 import {
   ModelSelectorContainer,
@@ -48,14 +56,25 @@ function truncateBranchLabel(branch: string) {
     : branch;
 }
 
+export interface CreateSuggestionPluginProps {
+  workspace: string;
+  preferences: Config;
+  vi: boolean;
+  inline: boolean;
+  delay: number;
+}
+
 interface CreateChatBoxContainerProps {
   onWorkspaceCreated: (workspaceId: string) => void;
+  renderSuggestionPlugin?: (props: CreateSuggestionPluginProps) => ReactNode;
 }
 
 export function CreateChatBoxContainer({
   onWorkspaceCreated,
+  renderSuggestionPlugin,
 }: CreateChatBoxContainerProps) {
-  const { t } = useTranslation('common');
+  const { t, i18n } = useTranslation('common');
+  const isVi = (i18n.resolvedLanguage ?? i18n.language).startsWith('vi');
   const { profiles, config } = useUserSystem();
   const { activeWorkspaces } = useWorkspaceContext();
   const {
@@ -502,6 +521,21 @@ export function CreateChatBoxContainer({
                       repoIds={repoIds}
                       repoId={repoId}
                       executor={executor}
+                      composerPlugin={
+                        renderSuggestionPlugin &&
+                        config &&
+                        config.chat_suggestions &&
+                        !localAttachments?.length
+                          ? renderSuggestionPlugin({
+                              workspace:
+                                linkedIssue?.title ?? repoSummaryLabel ?? '',
+                              preferences: config,
+                              vi: isVi,
+                              inline: config.chat_suggestions,
+                              delay: config.chat_suggestion_delay_ms,
+                            })
+                          : null
+                      }
                       autoFocus
                       onPasteFiles={onPasteFiles}
                       localAttachments={localAttachments}
@@ -571,6 +605,12 @@ export function CreateChatBoxContainer({
                   onPasteFiles={uploadFiles}
                   localAttachments={localAttachments}
                   dropzone={{ getRootProps, getInputProps, isDragActive }}
+                  suggestionControl={
+                    <ChatSuggestionQuickToggle
+                      hideNextPrompt
+                      disabled={!hasSelectedRepos || createWorkspace.isPending}
+                    />
+                  }
                   onEditRepos={() => setIsSelectingRepos(true)}
                   repoSummaryLabel={repoSummaryLabel}
                   repoSummaryTitle={repoSummaryTitle}

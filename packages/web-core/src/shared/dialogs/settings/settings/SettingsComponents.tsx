@@ -211,7 +211,9 @@ export function SettingsCheckbox({
   disabled?: boolean;
 }) {
   return (
-    <div className="flex items-center gap-3">
+    <div
+      className={cn('flex gap-3', description ? 'items-start' : 'items-center')}
+    >
       <input
         type="checkbox"
         id={id}
@@ -219,7 +221,7 @@ export function SettingsCheckbox({
         onChange={(e) => onChange(e.target.checked)}
         disabled={disabled}
         className={cn(
-          'mt-0.5 h-4 w-4 rounded border-border bg-secondary text-brand focus:ring-brand focus:ring-offset-0',
+          'mt-0.5 h-4 w-4 shrink-0 rounded border-border bg-secondary text-brand focus:ring-brand focus:ring-offset-0',
           disabled && 'opacity-50 cursor-not-allowed'
         )}
       />
@@ -235,6 +237,76 @@ export function SettingsCheckbox({
         </label>
         {description && <p className="text-sm text-low">{description}</p>}
       </div>
+    </div>
+  );
+}
+
+// SettingsSwitch - An accessible toggle switch with label, optional badge and description
+export function SettingsSwitch({
+  id,
+  label,
+  description,
+  badge,
+  checked,
+  onChange,
+  disabled,
+  compact = false,
+}: {
+  id: string;
+  label: string;
+  description?: string;
+  badge?: ReactNode;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+  compact?: boolean;
+}) {
+  return (
+    <div
+      className={cn(
+        'flex items-start justify-between gap-3',
+        compact
+          ? 'py-1.5'
+          : 'rounded-sm border border-border bg-panel/60 px-3 py-2.5'
+      )}
+    >
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <label
+            htmlFor={id}
+            className={cn(
+              'text-sm font-medium text-high cursor-pointer',
+              disabled && 'opacity-50 cursor-not-allowed'
+            )}
+          >
+            {label}
+          </label>
+          {badge}
+        </div>
+        {description && (
+          <p className="text-xs leading-relaxed text-low">{description}</p>
+        )}
+      </div>
+      <button
+        id={id}
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        disabled={disabled}
+        onClick={() => onChange(!checked)}
+        className={cn(
+          'relative mt-0.5 inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-brand',
+          checked ? 'border-brand bg-brand' : 'border-border bg-secondary',
+          disabled && 'opacity-50 cursor-not-allowed'
+        )}
+      >
+        <span
+          className={cn(
+            'pointer-events-none block size-3.5 rounded-full bg-white shadow-sm transition-transform',
+            checked ? 'translate-x-4' : 'translate-x-0.5'
+          )}
+        />
+      </button>
     </div>
   );
 }

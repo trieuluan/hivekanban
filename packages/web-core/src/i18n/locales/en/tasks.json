@@ -734,6 +734,17 @@
     "review": "Review",
     "moreInReview_one": "+{{count}} more needing attention",
     "moreInReview_other": "+{{count}} more needing attention",
-    "sleepingUntil": "Sleeping until {{time}}"
+    "sleepingUntil": "Sleeping until {{time}}",
+    "tokenBudget": {
+      "label": "24h Tokens",
+      "unlimited": "Unlimited",
+      "details": "Details",
+      "remaining": "{{value}} left",
+      "exhausted": "24h token budget reached",
+      "releaseIn": "Frees +{{tokens}} in {{time}}",
+      "unblockIn": "Resumes in {{time}}",
+      "dockShort": "24h: {{value}}",
+      "openDashboard": "Open 24h token budget dashboard"
+    }
   }
 }

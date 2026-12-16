@@ -48,3 +48,9 @@ file bound to the exact endpoint, outside the general settings response.
 CLI completions run one at a time with a cooldown, a temporary working
 directory and tool restrictions. CLI startup and provider-side costs vary.
 No mode sends the suggested message or authorizes an action.
+
+## Dedicated Chat settings, diagnostics, and Lexical refinements
+
+- Message send shortcuts and suggestion preferences live in their own `chat` Settings section (`Chat & Suggestions`), paired with a compact `ChatSuggestionQuickToggle` popover on both `SessionChatBox` and `CreateChatBox` composers. `CreateChatBoxContainer` also mounts inline `ChatSuggestionPlugin`.
+- Added write-only credential inspection (`GET /api/chat-suggestions/key-status`, never returning the stored key) and provider diagnostics (`POST /api/chat-suggestions/test`), along with a shared `reqwest::Client`, standard user `PATH` binary resolution for CLI providers, and `<think>` block sanitization.
+- Assistant reply context extraction (`extractAssistantExcerpt`) strips Markdown fences/backticks/links instead of filtering assistant turns through user-draft `eligible()`, avoiding false drops on coding replies. Multi-pane focus checks gate remote empty-editor requests on active editor focus, `$draft()` permits trailing unformatted `TextNode` completions after inline `MentionPillNode`s, and `MarkdownSyncPlugin` debounces large drafts (`> 1500` chars) with immediate `focusout`/submit flushes.

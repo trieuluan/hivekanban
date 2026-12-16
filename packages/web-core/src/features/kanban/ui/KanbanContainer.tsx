@@ -59,6 +59,7 @@ import {
   ArrowLeftIcon,
   ArrowSquareOutIcon,
   BrainIcon,
+  ChartBarIcon,
   CheckIcon,
   ClipboardTextIcon,
   FlashlightIcon,
@@ -114,6 +115,13 @@ import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import { workspaceSummaryKeys } from '@/shared/hooks/workspaceSummaryKeys';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useArtifacts } from '@/shared/hooks/useArtifacts';
+import { useProjectTokenUsage } from '@/shared/hooks/useProjectTokenUsage';
+import { ProjectTokenUsageDialog } from '@/shared/dialogs/ProjectTokenUsageDialog';
+import {
+  formatCompactTokens,
+  formatRelativeRelease,
+  getBudgetAlertTier,
+} from '@vibe/ui/lib/tokenBudgetFormat';
 import { memoriesApi, workspacesApi } from '@/shared/lib/api';
 import { isDirectFolderBranch } from '@/shared/lib/directFolder';
 import { useProjectWorkspaceLineage } from '@/shared/hooks/useWorkspaceLineage';
@@ -298,7 +306,8 @@ export function KanbanContainer({
 } = {}) {
   const { data: artifacts } = useArtifacts();
   const isMobile = useIsMobile();
-  const { t } = useTranslation('common');
+  const { t, i18n } = useTranslation('common');
+  const locale = i18n?.language || 'vi';
   const appNavigation = useAppNavigation();
   const routeState = useCurrentKanbanRouteState();
 
@@ -527,6 +536,11 @@ export function KanbanContainer({
   );
 
   const { data: planRuns } = usePlanRuns(projectId, boardIssues.length > 0);
+  const {
+    data: projectTokenUsage,
+    issueUsageById,
+    highestAlertTier: tokenBudgetAlertTier,
+  } = useProjectTokenUsage(projectId);
   const pendingRequests = useOwnerRequests(
     projectId,
     !effectiveShowSubIssues &&
@@ -2117,6 +2131,43 @@ export function KanbanContainer({
 
             <button
               type="button"
+              onClick={() =>
+                void ProjectTokenUsageDialog.show({ projectId, projectName })
+              }
+              className={cn(
+                'inline-flex items-center gap-1.5 whitespace-nowrap rounded border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                tokenBudgetAlertTier === 'exhausted100' ||
+                  tokenBudgetAlertTier === 'critical95'
+                  ? 'border-error/45 bg-error/10 text-error hover:bg-error/20'
+                  : tokenBudgetAlertTier === 'warning80'
+                    ? 'border-amber-500/45 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+                    : 'border-border bg-secondary text-normal hover:border-brand/50 hover:text-high'
+              )}
+              title={t('tokenUsage.toolbarTitle')}
+            >
+              <ChartBarIcon
+                className={cn(
+                  'size-icon-xs shrink-0',
+                  tokenBudgetAlertTier === 'normal' ||
+                    tokenBudgetAlertTier === 'unlimited'
+                    ? 'text-brand'
+                    : ''
+                )}
+                weight="duotone"
+              />
+              <span>{t('tokenUsage.toolbarButton')}</span>
+              {projectTokenUsage && (
+                <span className="font-ibm-plex-mono text-[11px] tabular-nums text-low">
+                  {formatCompactTokens(
+                    projectTokenUsage.project_total.used_tokens,
+                    locale
+                  )}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => appNavigation.goToProjectMemories(projectId)}
               className="inline-flex items-center gap-1.5 rounded border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-normal hover:border-brand/50 hover:text-high transition-colors cursor-pointer"
               title={t('common:sidebar.projectMemory', 'Project memory')}
@@ -2574,6 +2625,69 @@ export function KanbanContainer({
                                     ? 'border-l-2 border-l-amber-500'
                                     : null;
 
+                          const issueUsage = issueUsageById.get(issue.id);
+                          const tokenLimits = projectTokenUsage?.limits;
+                          const cardTokenUsage =
+                            issueUsage &&
+                            tokenLimits &&
+                            (issueUsage.crew_used_tokens > 0 ||
+                              issueUsage.card_used_tokens > 0)
+                              ? (() => {
+                                  const crewExhausted =
+                                    tokenLimits.crew_tokens > 0 &&
+                                    issueUsage.crew_used_tokens >=
+                                      tokenLimits.crew_tokens;
+                                  const cardExhausted =
+                                    tokenLimits.card_tokens > 0 &&
+                                    issueUsage.card_used_tokens >=
+                                      tokenLimits.card_tokens;
+                                  const unblockIso =
+                                    crewExhausted && cardExhausted
+                                      ? issueUsage.crew_unblocks_at &&
+                                        issueUsage.card_unblocks_at
+                                        ? Date.parse(
+                                            issueUsage.crew_unblocks_at
+                                          ) >=
+                                          Date.parse(
+                                            issueUsage.card_unblocks_at
+                                          )
+                                          ? issueUsage.crew_unblocks_at
+                                          : issueUsage.card_unblocks_at
+                                        : (issueUsage.crew_unblocks_at ??
+                                          issueUsage.card_unblocks_at)
+                                      : crewExhausted
+                                        ? issueUsage.crew_unblocks_at
+                                        : cardExhausted
+                                          ? issueUsage.card_unblocks_at
+                                          : null;
+                                  const unblockIn = formatRelativeRelease(
+                                    unblockIso,
+                                    locale
+                                  );
+                                  const exhaustedLabel =
+                                    crewExhausted || cardExhausted
+                                      ? unblockIn
+                                        ? t('tokenUsage.cardExhausted', {
+                                            time: unblockIn,
+                                          })
+                                        : t('tokenUsage.cardExhaustedNoEta')
+                                      : null;
+                                  return {
+                                    crewUsedTokens: issueUsage.crew_used_tokens,
+                                    cardUsedTokens: issueUsage.card_used_tokens,
+                                    crewLimitTokens: tokenLimits.crew_tokens,
+                                    cardLimitTokens: tokenLimits.card_tokens,
+                                    exhaustedLabel,
+                                    onClick: () =>
+                                      void ProjectTokenUsageDialog.show({
+                                        projectId,
+                                        projectName,
+                                        focusIssueId: issue.id,
+                                      }),
+                                  };
+                                })()
+                              : null;
+
                           return (
                             <KanbanCard
                               key={issue.id}
@@ -2623,6 +2737,7 @@ export function KanbanContainer({
                                     (ws) => !ws.isRunning && ws.pendingWakeupAt
                                   )?.pendingWakeupReason ?? null
                                 }
+                                tokenUsage={cardTokenUsage}
                                 cancelReason={
                                   (
                                     issue.extension_metadata as {
@@ -3045,6 +3160,73 @@ export function KanbanContainer({
                                         <span className="w-full line-clamp-2 break-words text-xs font-medium leading-snug text-high">
                                           {childDisplayTitle}
                                         </span>
+
+                                        {(() => {
+                                          const childUsage = issueUsageById.get(
+                                            child.id
+                                          );
+                                          const limits =
+                                            projectTokenUsage?.limits;
+                                          if (
+                                            !childUsage ||
+                                            !limits ||
+                                            (childUsage.crew_used_tokens <= 0 &&
+                                              childUsage.card_used_tokens <= 0)
+                                          ) {
+                                            return null;
+                                          }
+                                          const crewTier = getBudgetAlertTier(
+                                            childUsage.crew_used_tokens,
+                                            limits.crew_tokens
+                                          );
+                                          const cardTier = getBudgetAlertTier(
+                                            childUsage.card_used_tokens,
+                                            limits.card_tokens
+                                          );
+                                          const isCrit =
+                                            crewTier === 'exhausted100' ||
+                                            crewTier === 'critical95' ||
+                                            cardTier === 'exhausted100' ||
+                                            cardTier === 'critical95';
+                                          const isWarn =
+                                            crewTier === 'warning80' ||
+                                            cardTier === 'warning80';
+                                          return (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                void ProjectTokenUsageDialog.show(
+                                                  {
+                                                    projectId,
+                                                    projectName,
+                                                    focusIssueId: child.id,
+                                                  }
+                                                );
+                                              }}
+                                              onMouseDown={(e) =>
+                                                e.stopPropagation()
+                                              }
+                                              onPointerDown={(e) =>
+                                                e.stopPropagation()
+                                              }
+                                              className={cn(
+                                                'self-start inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-ibm-plex-mono text-[10px] tabular-nums transition-colors cursor-pointer',
+                                                isCrit
+                                                  ? 'border-error/45 bg-error/10 text-error'
+                                                  : isWarn
+                                                    ? 'border-amber-500/45 bg-amber-500/10 text-amber-300'
+                                                    : 'border-border/70 bg-primary/50 text-low hover:text-normal'
+                                              )}
+                                            >
+                                              <span>
+                                                {limits.crew_tokens > 0
+                                                  ? `${formatCompactTokens(childUsage.crew_used_tokens, locale)}/${formatCompactTokens(limits.crew_tokens, locale)}`
+                                                  : `24h: ${formatCompactTokens(childUsage.card_used_tokens, locale)}`}
+                                              </span>
+                                            </button>
+                                          );
+                                        })()}
 
                                         {(() => {
                                           const visibleChildContinuation =

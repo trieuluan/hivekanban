@@ -1,24 +1,40 @@
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
+import { $isMentionPillNode } from '@vibe/ui/components/mention-pill-node';
 import { useTypeaheadOpen } from '@vibe/ui/components/TypeaheadOpenContext';
 import {
   $getRoot,
   $getSelection,
+  $isParagraphNode,
   $isRangeSelection,
   $isTextNode,
-  $isParagraphNode,
   COMMAND_PRIORITY_HIGH,
   KEY_ARROW_RIGHT_COMMAND,
   KEY_ESCAPE_COMMAND,
   KEY_TAB_COMMAND,
+  type LexicalNode,
 } from 'lexical';
-import { useEffect, useRef, useMemo } from 'react';
-import { useEntries } from '../model/contexts/EntriesContext';
+import { useEffect, useMemo, useRef } from 'react';
+import type { PatchTypeWithKey } from '@/shared/hooks/useConversationHistory/types';
+import { useEntriesOptional } from '../model/contexts/EntriesContext';
 import { eligible, firstWord } from './chatSuggestions';
 import {
   SuggestionService,
   conversation,
   type Preferences,
 } from './suggestionService';
+
+const EMPTY_ENTRIES: PatchTypeWithKey[] = [];
+
+function mentionSummaryToken(pill: LexicalNode): string {
+  if (!$isMentionPillNode(pill)) return '';
+  const data = pill.getData();
+  const base = data.value.split('/').pop() || data.value;
+  const clean = base
+    .replace(/[@#/`\r\n]+/g, ' ')
+    .replace(/\b[\w-]{32,}\b/g, 'file')
+    .trim();
+  return clean.slice(0, 24) || data.kind;
+}
 
 function $draft() {
   const root = $getRoot();
@@ -28,7 +44,7 @@ function $draft() {
     $isParagraphNode(first) &&
     first.isEmpty()
   )
-    return { key: root.getKey(), text: '', selection: null };
+    return { key: root.getKey(), text: '', trailingText: '', selection: null };
   const selection = $getSelection();
   if (!$isRangeSelection(selection) || !selection.isCollapsed()) return;
   const node = selection.anchor.getNode();
@@ -42,11 +58,36 @@ function $draft() {
   const paragraph = node.getParent();
   if (
     !$isParagraphNode(paragraph) ||
-    paragraph.getChildrenSize() !== 1 ||
-    paragraph.getParent()?.getChildrenSize() !== 1
+    paragraph.getParent()?.getChildrenSize() !== 1 ||
+    node !== paragraph.getLastChild()
   )
     return;
-  return { key: node.getKey(), text: node.getTextContent(), selection };
+  const children = paragraph.getChildren();
+  if (children.length === 1) {
+    const content = node.getTextContent();
+    return {
+      key: node.getKey(),
+      text: content,
+      trailingText: content,
+      selection,
+    };
+  }
+  const parts: string[] = [];
+  for (const child of children) {
+    if ($isTextNode(child) && child.isSimpleText() && child.getFormat() === 0) {
+      parts.push(child.getTextContent());
+    } else if ($isMentionPillNode(child)) {
+      parts.push(mentionSummaryToken(child));
+    } else {
+      return;
+    }
+  }
+  return {
+    key: node.getKey(),
+    text: parts.join(''),
+    trailingText: node.getTextContent(),
+    selection,
+  };
 }
 
 type Props = {
@@ -70,7 +111,8 @@ export function ChatSuggestionPlugin({
 }: Props) {
   const [editor] = useLexicalComposerContext();
   const { isOpen } = useTypeaheadOpen();
-  const { entries } = useEntries();
+  const entriesCtx = useEntriesOptional();
+  const entries = entriesCtx?.entries ?? EMPTY_ENTRIES;
   const recent = useRef(entries);
   recent.current = entries;
   const service = useMemo(
@@ -99,6 +141,7 @@ export function ChatSuggestionPlugin({
       request?.abort();
       request = undefined;
       shown?.element.removeAttribute('data-chat-suggestion');
+      shown?.element.removeAttribute('data-chat-suggestion-hint');
       shown = undefined;
     }
     function focused(empty = false) {
@@ -126,6 +169,11 @@ export function ChatSuggestionPlugin({
         return;
       shown = { key, text, suffix, element };
       element.setAttribute('data-chat-suggestion', suffix);
+      if (!text) {
+        element.setAttribute('data-chat-suggestion-hint', 'Tab');
+      } else {
+        element.removeAttribute('data-chat-suggestion-hint');
+      }
     }
 
     async function suggest() {
@@ -137,8 +185,15 @@ export function ChatSuggestionPlugin({
         !editor.getRootElement()?.getClientRects().length
       )
         return;
-      const { key, text } = draft;
-      if (text ? !inline || !eligible(text) : !next) return;
+      const { key, text, trailingText } = draft;
+      if (text) {
+        if (!inline || !eligible(trailingText) || !eligible(text)) return;
+      } else {
+        if (!next) return;
+        if (preferences.suggestion_provider !== 'local' && !focused(false)) {
+          return;
+        }
+      }
       const info = conversation(recent.current);
       if (!text && (!info.reply || info.turn === dismissed.current)) return;
       turn = text ? '' : info.turn;
@@ -178,10 +233,15 @@ export function ChatSuggestionPlugin({
         schedule();
       }
     }
+    const onFocusCheck = () => {
+      if (focused(false)) {
+        schedule();
+      }
+    };
     trigger.current = refresh;
     window.addEventListener('blur', clear);
-    window.addEventListener('focus', schedule);
-    document.addEventListener('visibilitychange', schedule);
+    window.addEventListener('focus', onFocusCheck);
+    document.addEventListener('visibilitychange', onFocusCheck);
     function startComposition() {
       composing = true;
       clear();
@@ -192,9 +252,11 @@ export function ChatSuggestionPlugin({
     }
     const unregisterRoot = editor.registerRootListener((root, previous) => {
       clear();
+      previous?.removeEventListener('focus', refresh);
       previous?.removeEventListener('blur', clear);
       previous?.removeEventListener('compositionstart', startComposition);
       previous?.removeEventListener('compositionend', endComposition);
+      root?.addEventListener('focus', refresh);
       root?.addEventListener('blur', clear);
       root?.addEventListener('compositionstart', startComposition);
       root?.addEventListener('compositionend', endComposition);
@@ -273,8 +335,8 @@ export function ChatSuggestionPlugin({
       clear();
       trigger.current = null;
       window.removeEventListener('blur', clear);
-      window.removeEventListener('focus', schedule);
-      document.removeEventListener('visibilitychange', schedule);
+      window.removeEventListener('focus', onFocusCheck);
+      document.removeEventListener('visibilitychange', onFocusCheck);
       unregisterUpdate();
       unregisterRoot();
       tab();

@@ -20,6 +20,7 @@ type Remediation = Record<
   number
 >;
 const tabs = ['routing', 'cards', 'contextTab', 'repair'] as const;
+export type CaptainSettingsTab = (typeof tabs)[number];
 type Rules = {
   variants: Partial<Record<(typeof roles)[number], string>>;
   max_files: number;
@@ -56,7 +57,11 @@ const field =
   'rounded-md border border-border bg-primary px-2 py-1.5 text-normal';
 const heading = 'text-xs font-semibold uppercase tracking-wide text-brand';
 
-export function CaptainSettingsSection() {
+export function CaptainSettingsSection({
+  initialState,
+}: {
+  initialState?: { tab?: CaptainSettingsTab };
+} = {}) {
   const { t, i18n } = useTranslation('settings', {
     keyPrefix: 'settings.captain',
   });
@@ -67,7 +72,14 @@ export function CaptainSettingsSection() {
   const [error, setError] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [tab, setTab] = useState<(typeof tabs)[number]>('routing');
+  const [tab, setTab] = useState<CaptainSettingsTab>(
+    initialState?.tab ?? 'routing'
+  );
+  useEffect(() => {
+    if (initialState?.tab) {
+      setTab(initialState.tab);
+    }
+  }, [initialState?.tab]);
   const [prompt, setPrompt] = useState<string>();
   const [attempt, retry] = useState(0);
   const [drafts, setDrafts] = useState<
@@ -220,6 +232,8 @@ export function CaptainSettingsSection() {
           setSettings({ ...settings, current });
           setSaved(true);
           void client.invalidateQueries({ queryKey: ['session-context'] });
+          void client.invalidateQueries({ queryKey: ['project-token-usage'] });
+          void client.invalidateQueries({ queryKey: ['plan-runs'] });
         } catch {
           setError(true);
         } finally {

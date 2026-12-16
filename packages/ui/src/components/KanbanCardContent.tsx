@@ -11,9 +11,16 @@ import {
   DotsThreeIcon,
   GitBranchIcon,
   KanbanIcon,
+  LightningIcon,
   PlusIcon,
 } from '@phosphor-icons/react';
 import { cn } from '../lib/cn';
+import {
+  formatCompactTokens,
+  getBudgetAlertTier,
+  getBudgetPercent,
+  type BudgetAlertTier,
+} from '../lib/tokenBudgetFormat';
 import { PriorityIcon, type PriorityLevel } from './PriorityIcon';
 import { KanbanBadge } from './KanbanBadge';
 import { RunningDots } from './RunningDots';
@@ -206,7 +213,47 @@ export type KanbanCardContentProps<TTag extends KanbanTag = KanbanTag> = {
   } | null;
   pendingWakeupAt?: string | null;
   pendingWakeupReason?: string | null;
+  tokenUsage?: KanbanCardTokenUsage | null;
 };
+
+export interface KanbanCardTokenUsage {
+  crewUsedTokens: number;
+  cardUsedTokens: number;
+  crewLimitTokens: number;
+  cardLimitTokens: number;
+  crewLabel?: string;
+  totalLabel?: string;
+  windowLabel?: string;
+  exhaustedLabel?: string | null;
+  onClick?: () => void;
+}
+
+function getTokenBarClass(tier: BudgetAlertTier): string {
+  switch (tier) {
+    case 'exhausted100':
+    case 'critical95':
+      return 'bg-error';
+    case 'warning80':
+      return 'bg-amber-400';
+    case 'normal':
+      return 'bg-brand';
+    case 'unlimited':
+      return 'bg-sky-400';
+  }
+}
+
+function getTokenTextClass(tier: BudgetAlertTier): string {
+  switch (tier) {
+    case 'exhausted100':
+    case 'critical95':
+      return 'text-error font-semibold';
+    case 'warning80':
+      return 'text-amber-300 font-semibold';
+    case 'normal':
+    case 'unlimited':
+      return 'text-normal';
+  }
+}
 
 function getSpotlightRoleClass(tone: KanbanSpotlightTone): string {
   switch (tone) {
@@ -272,6 +319,7 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
   planWorkflowStatus,
   pendingWakeupAt,
   pendingWakeupReason,
+  tokenUsage,
 }: KanbanCardContentProps<TTag>) {
   const normalizedStatus = statusName?.trim().toLowerCase() ?? '';
   const isCancelledStatus =
@@ -286,7 +334,8 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
           : isCancelledStatus
             ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
             : 'bg-secondary text-normal border border-border/60';
-  const { t } = useTranslation('common');
+  const { t, i18n } = useTranslation('common');
+  const locale = i18n?.language || 'vi';
   const previewDescription = useMemo(() => {
     if (!description) {
       return null;
@@ -732,6 +781,149 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
             )}
           </div>
         )}
+      {tokenUsage &&
+        (tokenUsage.crewUsedTokens > 0 || tokenUsage.cardUsedTokens > 0) &&
+        (() => {
+          const hasCrewLimit = tokenUsage.crewLimitTokens > 0;
+          const hasCardLimit = tokenUsage.cardLimitTokens > 0;
+          const crewFmt = formatCompactTokens(
+            tokenUsage.crewUsedTokens,
+            locale
+          );
+          const cardFmt = formatCompactTokens(
+            tokenUsage.cardUsedTokens,
+            locale
+          );
+          const crewLabel = tokenUsage.crewLabel ?? t('tokenUsage.cardCrew');
+          const totalLabel = tokenUsage.totalLabel ?? t('tokenUsage.cardTotal');
+          const winPrefix =
+            tokenUsage.windowLabel ?? t('tokenUsage.cardWindowPrefix');
+
+          const wrapClass = cn(
+            'w-full text-left border-t border-border/60 pt-1.5 transition-colors',
+            tokenUsage.onClick &&
+              'cursor-pointer rounded-sm hover:bg-secondary/50 px-1 py-0.5'
+          );
+
+          const content =
+            !hasCrewLimit && !hasCardLimit ? (
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="inline-flex items-center gap-1 rounded border border-border/70 bg-secondary/70 px-1.5 py-0.5 font-ibm-plex-mono text-[11px] tabular-nums text-normal">
+                  <LightningIcon
+                    className="size-3 shrink-0 text-low"
+                    weight="duotone"
+                  />
+                  <span>
+                    {tokenUsage.cardUsedTokens > tokenUsage.crewUsedTokens
+                      ? `${winPrefix} · ${crewLabel} ${crewFmt} · ${totalLabel} ${cardFmt}`
+                      : `${winPrefix}: ${crewFmt}`}
+                  </span>
+                </span>
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {(() => {
+                  const crewTier = getBudgetAlertTier(
+                    tokenUsage.crewUsedTokens,
+                    tokenUsage.crewLimitTokens
+                  );
+                  const crewPct = getBudgetPercent(
+                    tokenUsage.crewUsedTokens,
+                    tokenUsage.crewLimitTokens
+                  );
+                  return (
+                    <div className="space-y-0.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-low">{crewLabel}</span>
+                        <span
+                          className={cn(
+                            'font-ibm-plex-mono tabular-nums',
+                            getTokenTextClass(crewTier)
+                          )}
+                        >
+                          {hasCrewLimit
+                            ? `${crewFmt} / ${formatCompactTokens(tokenUsage.crewLimitTokens, locale)}${crewPct !== null ? ` (${crewPct}%)` : ''}`
+                            : crewFmt}
+                        </span>
+                      </div>
+                      {hasCrewLimit && crewPct !== null && (
+                        <div className="h-1 w-full overflow-hidden rounded-full bg-secondary">
+                          <div
+                            className={cn(
+                              'h-full rounded-full transition-all',
+                              getTokenBarClass(crewTier)
+                            )}
+                            style={{ width: `${Math.min(100, crewPct)}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+                {(() => {
+                  const cardTier = getBudgetAlertTier(
+                    tokenUsage.cardUsedTokens,
+                    tokenUsage.cardLimitTokens
+                  );
+                  const cardPct = getBudgetPercent(
+                    tokenUsage.cardUsedTokens,
+                    tokenUsage.cardLimitTokens
+                  );
+                  return (
+                    <div className="space-y-0.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-low">{totalLabel}</span>
+                        <span
+                          className={cn(
+                            'font-ibm-plex-mono tabular-nums',
+                            getTokenTextClass(cardTier)
+                          )}
+                        >
+                          {hasCardLimit
+                            ? `${cardFmt} / ${formatCompactTokens(tokenUsage.cardLimitTokens, locale)}${cardPct !== null ? ` (${cardPct}%)` : ''}`
+                            : cardFmt}
+                        </span>
+                      </div>
+                      {hasCardLimit && cardPct !== null && (
+                        <div className="h-1 w-full overflow-hidden rounded-full bg-secondary">
+                          <div
+                            className={cn(
+                              'h-full rounded-full transition-all',
+                              getTokenBarClass(cardTier)
+                            )}
+                            style={{ width: `${Math.min(100, cardPct)}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+                {tokenUsage.exhaustedLabel && (
+                  <p className="text-[11px] font-medium text-error">
+                    {tokenUsage.exhaustedLabel}
+                  </p>
+                )}
+              </div>
+            );
+
+          if (!tokenUsage.onClick) {
+            return <div className={wrapClass}>{content}</div>;
+          }
+          return (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                tokenUsage.onClick?.();
+              }}
+              onMouseDown={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
+              className={wrapClass}
+            >
+              {content}
+            </button>
+          );
+        })()}
       {footer && (
         <div className="flex items-center gap-1.5 pt-half min-w-0">
           {footer}

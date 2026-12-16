@@ -733,6 +733,17 @@
     "review": "Xem",
     "moreInReview_one": "+{{count}} thẻ khác cần bạn xem",
     "moreInReview_other": "+{{count}} thẻ khác cần bạn xem",
-    "sleepingUntil": "Đang ngủ chờ hẹn lúc {{time}}"
+    "sleepingUntil": "Đang ngủ chờ hẹn lúc {{time}}",
+    "tokenBudget": {
+      "label": "Token 24h",
+      "unlimited": "Không giới hạn",
+      "details": "Chi tiết",
+      "remaining": "Còn {{value}}",
+      "exhausted": "Đã chạm trần ngân sách 24h",
+      "releaseIn": "Giải phóng +{{tokens}} sau {{time}}",
+      "unblockIn": "Mở lại sau {{time}}",
+      "dockShort": "24h: {{value}}",
+      "openDashboard": "Mở bảng theo dõi ngân sách token 24 giờ"
+    }
   }
 }

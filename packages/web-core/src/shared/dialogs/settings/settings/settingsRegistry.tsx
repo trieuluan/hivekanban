@@ -1,5 +1,6 @@
 import {
   GearIcon,
+  ChatTeardropTextIcon,
   AnchorIcon,
   GitBranchIcon,
   CpuIcon,
@@ -10,7 +11,11 @@ import {
   PackageIcon,
 } from '@phosphor-icons/react';
 import type { Icon } from '@phosphor-icons/react';
-import { CaptainSettingsSection } from './CaptainSettingsSection';
+import {
+  CaptainSettingsSection,
+  type CaptainSettingsTab,
+} from './CaptainSettingsSection';
+import { ChatSettingsSection } from './ChatSettingsSection';
 import { GeneralSettingsSection } from './GeneralSettingsSection';
 import { PipelineSettingsSection } from './PipelineSettingsSection';
 import { RecurrentSettingsSection } from './RecurrentSettingsSection';
@@ -24,6 +29,7 @@ import { TelegramSettingsSection } from './TelegramSettingsSection';
 // Only host-scoped sections remain; the `universal` group is empty.
 export type SettingsSectionType =
   | 'general'
+  | 'chat'
   | 'captain'
   | 'pipeline'
   | 'recurrent'
@@ -37,7 +43,8 @@ export type SettingsSectionGroup = 'host';
 
 export type SettingsSectionInitialState = {
   general: undefined;
-  captain: undefined;
+  chat: undefined;
+  captain: { tab?: CaptainSettingsTab } | undefined;
   pipeline: undefined;
   recurrent: undefined;
   repos: { repoId?: string } | undefined;
@@ -55,6 +62,7 @@ export interface SettingsSectionDefinition {
 
 export const SETTINGS_SECTION_DEFINITIONS: SettingsSectionDefinition[] = [
   { id: 'general', icon: GearIcon, group: 'host' },
+  { id: 'chat', icon: ChatTeardropTextIcon, group: 'host' },
   { id: 'captain', icon: AnchorIcon, group: 'host' },
   { id: 'pipeline', icon: FlowArrowIcon, group: 'host' },
   { id: 'recurrent', icon: ClockCountdownIcon, group: 'host' },
@@ -82,8 +90,14 @@ export function renderSettingsSection(
   switch (type) {
     case 'general':
       return <GeneralSettingsSection />;
+    case 'chat':
+      return <ChatSettingsSection />;
     case 'captain':
-      return <CaptainSettingsSection />;
+      return (
+        <CaptainSettingsSection
+          initialState={initialState as SettingsSectionInitialState['captain']}
+        />
+      );
     case 'pipeline':
       return <PipelineSettingsSection />;
     case 'recurrent':

@@ -1152,6 +1152,9 @@ body.dnd-dragging * {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+[contenteditable][data-chat-suggestion][data-chat-suggestion-hint]::after {
+  content: attr(data-chat-suggestion) '   [' attr(data-chat-suggestion-hint) ']';
+}
 [contenteditable][data-chat-suggestion] ~ .editor-placeholder {
   visibility: hidden;
 }

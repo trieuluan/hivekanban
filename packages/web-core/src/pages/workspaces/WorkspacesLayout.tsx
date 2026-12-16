@@ -34,7 +34,11 @@ import { AuxiliaryPaneContainer } from './AuxiliaryPaneContainer';
 import { WorkspaceQuickFileOpenDialog } from './WorkspaceQuickFileOpenDialog';
 import { WorkspaceArtifactsContainer } from './WorkspaceArtifactsContainer';
 import { ChangesPanelContainer } from './ChangesPanelContainer';
-import { CreateChatBoxContainer } from '@/shared/components/CreateChatBoxContainer';
+import { ChatSuggestionPlugin } from '@/features/workspace-chat/ui/ChatSuggestionPlugin';
+import {
+  CreateChatBoxContainer,
+  type CreateSuggestionPluginProps,
+} from '@/shared/components/CreateChatBoxContainer';
 import { PreviewBrowserContainer } from './PreviewBrowserContainer';
 import { ProjectCrewSwitcherContainer } from './ProjectCrewSwitcherContainer';
 import { useDesktopShell } from '@/shared/components/ui-new/containers/DesktopShellContext';
@@ -255,6 +259,19 @@ export function WorkspacesLayout() {
                 {isCreateMode ? (
                   <CreateChatBoxContainer
                     onWorkspaceCreated={handleWorkspaceCreated}
+                    renderSuggestionPlugin={(
+                      props: CreateSuggestionPluginProps
+                    ) => (
+                      <ChatSuggestionPlugin
+                        workspace={props.workspace}
+                        role="crew"
+                        preferences={props.preferences}
+                        vi={props.vi}
+                        next={false}
+                        inline={props.inline}
+                        delay={props.delay}
+                      />
+                    )}
                   />
                 ) : (
                   <WorkspacesMainContainer
@@ -416,6 +433,19 @@ export function WorkspacesLayout() {
                     {isCreateMode ? (
                       <CreateChatBoxContainer
                         onWorkspaceCreated={handleWorkspaceCreated}
+                        renderSuggestionPlugin={(
+                          props: CreateSuggestionPluginProps
+                        ) => (
+                          <ChatSuggestionPlugin
+                            workspace={props.workspace}
+                            role="crew"
+                            preferences={props.preferences}
+                            vi={props.vi}
+                            next={false}
+                            inline={props.inline}
+                            delay={props.delay}
+                          />
+                        )}
                       />
                     ) : (
                       <WorkspacesMainContainer

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
 import {
   $convertToMarkdownString,
@@ -6,6 +6,9 @@ import {
   type Transformer,
 } from "@lexical/markdown";
 import { $getRoot, type EditorState } from "lexical";
+
+const LARGE_DRAFT_THRESHOLD = 1500;
+const LARGE_DRAFT_DEBOUNCE_MS = 80;
 
 type MarkdownSyncPluginProps = {
   value: string;
@@ -19,7 +22,8 @@ type MarkdownSyncPluginProps = {
 /**
  * Handles bidirectional markdown synchronization between Lexical editor and external state.
  *
- * Uses an internal ref to prevent infinite update loops during bidirectional sync.
+ * Uses an internal ref to prevent infinite update loops during bidirectional sync, and
+ * debounces full markdown serialization only for large drafts while flushing on blur.
  */
 export function MarkdownSyncPlugin({
   value,
@@ -37,6 +41,35 @@ export function MarkdownSyncPlugin({
   onChangeRef.current = onChange;
   const onEditorStateChangeRef = useRef(onEditorStateChange);
   onEditorStateChangeRef.current = onEditorStateChange;
+  const transformersRef = useRef(transformers);
+  transformersRef.current = transformers;
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isPendingFlushRef = useRef(false);
+
+  const cancelPendingSync = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    isPendingFlushRef.current = false;
+  }, []);
+
+  const syncFromEditorState = useCallback((editorState: EditorState) => {
+    if (!onChangeRef.current) return;
+    const markdown = editorState.read(() =>
+      $convertToMarkdownString(transformersRef.current),
+    );
+    if (markdown === lastSerializedRef.current) return;
+    lastSerializedRef.current = markdown;
+    onChangeRef.current(markdown);
+  }, []);
+
+  const flushPendingSync = useCallback(() => {
+    const wasPending = isPendingFlushRef.current;
+    cancelPendingSync();
+    if (!wasPending) return;
+    syncFromEditorState(editor.getEditorState());
+  }, [cancelPendingSync, editor, syncFromEditorState]);
 
   // Detect transformer changes and force re-parse
   if (transformers !== prevTransformersRef.current) {
@@ -54,6 +87,7 @@ export function MarkdownSyncPlugin({
   useLayoutEffect(() => {
     if (value === lastSerializedRef.current) return;
 
+    cancelPendingSync();
     isSyncingFromValueRef.current = true;
     lastSerializedRef.current = value;
     try {
@@ -83,24 +117,54 @@ export function MarkdownSyncPlugin({
     } finally {
       isSyncingFromValueRef.current = false;
     }
-  }, [editor, value, transformers]);
+  }, [editor, value, transformers, cancelPendingSync]);
 
   // Handle editor changes (editor → external)
   useEffect(() => {
-    return editor.registerUpdateListener(({ editorState }) => {
-      onEditorStateChangeRef.current?.(editorState);
-      if (isSyncingFromValueRef.current || !onChangeRef.current) return;
+    const unregisterUpdate = editor.registerUpdateListener(
+      ({ editorState }) => {
+        onEditorStateChangeRef.current?.(editorState);
+        if (isSyncingFromValueRef.current || !onChangeRef.current) return;
 
-      const markdown = editorState.read(() =>
-        $convertToMarkdownString(transformers),
-      );
+        const textSize = editorState.read(() =>
+          $getRoot().getTextContentSize(),
+        );
+        if (textSize <= LARGE_DRAFT_THRESHOLD) {
+          cancelPendingSync();
+          syncFromEditorState(editorState);
+          return;
+        }
 
-      if (markdown === lastSerializedRef.current) return;
+        isPendingFlushRef.current = true;
+        if (debounceTimerRef.current !== null) {
+          clearTimeout(debounceTimerRef.current);
+        }
+        debounceTimerRef.current = setTimeout(() => {
+          debounceTimerRef.current = null;
+          if (!isPendingFlushRef.current) return;
+          isPendingFlushRef.current = false;
+          syncFromEditorState(editor.getEditorState());
+        }, LARGE_DRAFT_DEBOUNCE_MS);
+      },
+    );
 
-      lastSerializedRef.current = markdown;
-      onChangeRef.current(markdown);
+    const unregisterRoot = editor.registerRootListener((root, previous) => {
+      previous?.removeEventListener("focusout", flushPendingSync);
+      root?.addEventListener("focusout", flushPendingSync);
     });
-  }, [editor, transformers]);
+
+    return () => {
+      cancelPendingSync();
+      unregisterRoot();
+      unregisterUpdate();
+    };
+  }, [
+    editor,
+    transformers,
+    cancelPendingSync,
+    flushPendingSync,
+    syncFromEditorState,
+  ]);
 
   return null;
 }

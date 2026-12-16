@@ -71,6 +71,7 @@ interface CreateChatBoxProps<TExecutor extends string = string> {
   repoIds?: string[];
   repoId?: string;
   modelSelector?: ReactNode;
+  suggestionControl?: ReactNode;
   onPasteFiles?: (files: File[]) => void;
   localAttachments?: LocalAttachmentMetadata[];
   dropzone?: DropzoneProps;
@@ -111,6 +112,7 @@ export function CreateChatBox<TExecutor extends string = string>({
   repoIds,
   repoId,
   modelSelector,
+  suggestionControl,
   onPasteFiles,
   localAttachments,
   dropzone,
@@ -221,6 +223,7 @@ export function CreateChatBox<TExecutor extends string = string>({
             className="hidden"
             onChange={handleFileInputChange}
           />
+          {suggestionControl}
           <button
             type="button"
             onClick={onEditRepos}

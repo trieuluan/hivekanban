@@ -1,6 +1,6 @@
 use super::Provider;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::Mutex,
     time::{Duration, Instant},
@@ -14,10 +14,50 @@ use tokio::{
 static SLOT: Semaphore = Semaphore::const_new(1);
 static LAST: Mutex<Option<Instant>> = Mutex::new(None);
 
+fn resolve_binary(name: &str) -> PathBuf {
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+
+    let mut fallback_dirs: Vec<PathBuf> = vec![
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ];
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        fallback_dirs.push(home.join(".local/bin"));
+        fallback_dirs.push(home.join(".npm-global/bin"));
+        fallback_dirs.push(home.join(".cargo/bin"));
+        let nvm_dir = home.join(".nvm/versions/node");
+        if let Ok(entries) = std::fs::read_dir(nvm_dir) {
+            let mut node_bins: Vec<PathBuf> = entries
+                .filter_map(|e| e.ok().map(|entry| entry.path().join("bin")))
+                .filter(|p| p.is_dir())
+                .collect();
+            node_bins.sort();
+            node_bins.reverse();
+            fallback_dirs.extend(node_bins);
+        }
+    }
+
+    for dir in fallback_dirs {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+
+    PathBuf::from(name)
+}
+
 fn command(provider: Provider, model: &str, dir: &Path) -> Option<Command> {
     let mut cmd = match provider {
         Provider::Claude => {
-            let mut c = Command::new("claude");
+            let mut c = Command::new(resolve_binary("claude"));
             c.args([
                 "--print",
                 "--safe-mode",
@@ -32,7 +72,7 @@ fn command(provider: Provider, model: &str, dir: &Path) -> Option<Command> {
             c
         }
         Provider::Codex => {
-            let mut c = Command::new("codex");
+            let mut c = Command::new(resolve_binary("codex"));
             c.args([
                 "exec",
                 "--ephemeral",
@@ -58,7 +98,7 @@ fn command(provider: Provider, model: &str, dir: &Path) -> Option<Command> {
             c
         }
         Provider::Gemini => {
-            let mut c = Command::new("gemini");
+            let mut c = Command::new(resolve_binary("gemini"));
             // Isolate hooks, extensions and config. Use API-key auth without copying credentials.
             let settings = dir.join(".gemini");
             std::fs::create_dir(&settings).ok()?;
@@ -125,6 +165,88 @@ pub(super) async fn complete(provider: Provider, model: &str, prompt: &str) -> O
         return None;
     }
     Some(text.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+pub(super) async fn test_complete(
+    provider: Provider,
+    model: &str,
+    prompt: &str,
+) -> Result<String, String> {
+    if provider == Provider::Gemini
+        && std::env::var("GEMINI_API_KEY")
+            .map(|v| v.trim().is_empty())
+            .unwrap_or(true)
+    {
+        return Err("Missing GEMINI_API_KEY environment variable for Gemini CLI.".into());
+    }
+    let _permit = SLOT
+        .try_acquire()
+        .map_err(|_| "CLI suggestion slot is currently busy. Try again in a moment.".to_string())?;
+    {
+        let mut last = LAST
+            .lock()
+            .map_err(|_| "CLI cooldown state unavailable.".to_string())?;
+        if last.is_some_and(|at| at.elapsed() < Duration::from_secs(4)) {
+            return Err(
+                "CLI cooldown active (4s minimum interval between CLI calls). Please wait 4 seconds and retry."
+                    .into(),
+            );
+        }
+        *last = Some(Instant::now());
+    }
+    let dir = tempfile::tempdir().map_err(|e| format!("Temp dir error: {e}"))?;
+    let mut cmd = command(provider, model, dir.path())
+        .ok_or_else(|| "Unsupported CLI provider or missing CLI prerequisites.".to_string())?;
+    cmd.stderr(Stdio::piped());
+    let bin_name = match provider {
+        Provider::Claude => "claude",
+        Provider::Codex => "codex",
+        Provider::Gemini => "gemini",
+        _ => "cli",
+    };
+    let mut child = cmd.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!(
+                "CLI binary '{bin_name}' was not found in PATH or standard user bin directories."
+            )
+        } else {
+            format!("Failed to start '{bin_name}': {e}")
+        }
+    })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(prompt.as_bytes())
+            .await
+            .map_err(|e| format!("Failed writing stdin to '{bin_name}': {e}"))?;
+    }
+    let mut text = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take(4097)
+            .read_to_string(&mut text)
+            .await
+            .map_err(|e| format!("Failed reading stdout from '{bin_name}': {e}"))?;
+    }
+    let mut err_text = String::new();
+    if let Some(stderr) = child.stderr.take() {
+        let _ = stderr.take(1024).read_to_string(&mut err_text).await;
+    }
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| format!("Failed awaiting '{bin_name}': {e}"))?;
+    if !status.success() {
+        let snippet = err_text.trim();
+        return Err(if snippet.is_empty() {
+            format!("'{bin_name}' exited with status {status}.")
+        } else {
+            format!("'{bin_name}' failed ({status}): {snippet}")
+        });
+    }
+    if text.len() > 4096 {
+        return Err(format!("'{bin_name}' response exceeded 4096 bytes."));
+    }
+    Ok(text.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 #[cfg(test)]
