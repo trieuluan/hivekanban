@@ -73,3 +73,16 @@ needed. Unchanged reports share the existing prediction cache.
 HTTP next-message requests allow up to 256 output tokens. Inline suffixes
 keep their short budgets. A 4 KiB guard bounds next-message drafts. The preview
 shows up to three lines. Tab inserts the full editable draft without sending.
+
+## Inline continuation (2026-12-17)
+
+Both composers reuse a matching prediction as you type. The editor preserves
+your casing and compares Vietnamese text in NFC form. The preview spans at
+most three lines. Tab accepts the entire remaining suffix.
+
+After a pause, a divergent draft can request a fresh suffix if inline
+suggestions are enabled. The client checks the whole draft for sensitive
+content before selecting a UTF-8 tail of at most 1,600 bytes. It sends a short
+conversation excerpt, pending choices and owner preferences when available.
+HTTP output budgets are 64 tokens by default and 128 for more detail. The
+previous 96, 160 and 384 character cutoffs no longer apply to inline drafts.

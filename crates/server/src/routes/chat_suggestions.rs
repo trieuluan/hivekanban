@@ -254,15 +254,12 @@ impl SuggestionService {
     }
 
     async fn complete(&self, d: &Draft) -> Option<String> {
-        let limit = if self.long { 160 } else { 96 };
         let (task, budget) = if d.next {
             ("Predict the next message the owner would type, as an editable draft. Speak as the owner, never the agent. Respond to pending choices without echoing questions or reports. Reconcile earlier proposals with later updates. Skip completed, declined, superseded or unrelated work. Closing one card need not end the goal. Captain coordinates cards, Crew stays on its linked task. Use owner style for phrasing only. Be concise, combine related steps when useful and retain restrictions. Never assume consent. Return empty for repetition or no useful next step.".to_owned(), 256)
         } else {
             (
-                format!(
-                    "Autocomplete the human's message. Return only the missing suffix, preserving spaces. At most {limit} characters."
-                ),
-                if self.long { 60 } else { 30 },
+                "Autocomplete the owner's unfinished message in their voice. The prefix may be just the end of a longer draft. Return only the missing suffix, preserving spaces. Prefer a short natural continuation. Include related details only when the draft calls for them. Respect pending choices and scope.".to_owned(),
+                if self.long { 128 } else { 64 },
             )
         };
         let system = format!(
@@ -290,8 +287,7 @@ impl SuggestionService {
             )
             .await?
         };
-        let text = sanitize_completion(&raw, d.next)?;
-        (d.next || text.chars().count() <= limit).then_some(text)
+        sanitize_completion(&raw, d.next)
     }
 }
 

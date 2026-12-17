@@ -16,7 +16,7 @@ import {
 import { useEffect, useMemo, useRef } from 'react';
 import type { PatchTypeWithKey } from '@/shared/hooks/useConversationHistory/types';
 import { useEntriesOptional } from '../model/contexts/EntriesContext';
-import { eligible, firstWord } from './chatSuggestions';
+import { continuation, eligible, firstWord } from './chatSuggestions';
 import {
   SuggestionService,
   conversation,
@@ -125,6 +125,8 @@ export function ChatSuggestionPlugin({
   const { isOpen } = useTypeaheadOpen();
   const entriesCtx = useEntriesOptional();
   const entries = entriesCtx?.entries ?? EMPTY_ENTRIES;
+  const currentCard = useRef(card);
+  currentCard.current = card;
   const recent = useRef(entries);
   recent.current = entries;
   const service = useMemo(
@@ -139,6 +141,7 @@ export function ChatSuggestionPlugin({
   const key =
     context &&
     JSON.stringify([
+      sessionId,
       info?.automatic ? undefined : info?.turn,
 
       scope,
@@ -170,6 +173,9 @@ export function ChatSuggestionPlugin({
       | undefined;
     let composing = false;
     let remainder: string | undefined;
+    let completion:
+      | { prefix: string; suffix: string; entries: typeof entries }
+      | undefined;
 
     const read = () => editor.getEditorState().read($readSuggestionDraft);
     function clear() {
@@ -178,6 +184,7 @@ export function ChatSuggestionPlugin({
       clearPending();
       request?.abort();
       request = undefined;
+      shown?.element.style.removeProperty('--suggestion-indent');
       shown?.element.removeAttribute('data-chat-suggestion');
       shown?.element.removeAttribute('data-chat-suggestion-hint');
       shown = undefined;
@@ -207,6 +214,25 @@ export function ChatSuggestionPlugin({
         return;
       shown = { key, text, suffix, element };
       element.setAttribute('data-chat-suggestion', suffix);
+      if (text) {
+        // Measure after Lexical has reconciled. Ignore frames superseded by edits.
+        const preview = shown;
+        requestAnimationFrame(() => {
+          if (shown !== preview || !element.parentElement) return;
+          const range = element.ownerDocument.createRange();
+          range.selectNodeContents(element);
+          const rects = range.getClientRects();
+          const last = rects[rects.length - 1];
+          if (last)
+            element.style.setProperty(
+              '--suggestion-indent',
+              Math.max(
+                0,
+                last.right - element.parentElement.getBoundingClientRect().left
+              ) + 'px'
+            );
+        });
+      }
       if (!text) {
         element.setAttribute('data-chat-suggestion-hint', 'Tab');
       } else {
@@ -225,9 +251,15 @@ export function ChatSuggestionPlugin({
         return;
       const { key: elementKey, text, trailingText } = draft;
       if (text) {
-        if (!inline || !eligible(trailingText) || !eligible(text)) return;
+        if (!inline || (trailingText !== text && !eligible(trailingText)))
+          return;
       } else if (!next) return;
-      const input = text ? conversation(recent.current) : currentInfo.current;
+      const source = recent.current;
+      const input =
+        currentInfo.current ??
+        (text
+          ? conversation(source, currentCard.current, scope, role)
+          : undefined);
       if (!input || (!text && !key)) return;
       const controller = new AbortController();
       request = controller;
@@ -255,6 +287,8 @@ export function ChatSuggestionPlugin({
         );
         if (controller === request && !controller.signal.aborted) {
           if (!text && key && suffix) saved.current = { key, suffix };
+          if (text && suffix)
+            completion = { prefix: text, suffix, entries: source };
           show(elementKey, text, suffix);
         }
       } finally {
@@ -275,7 +309,28 @@ export function ChatSuggestionPlugin({
           show(draft.key, '', saved.current.suffix);
           return;
         }
-      } else if (!inline) return;
+      } else {
+        if (!inline || !focused()) return;
+        // A matching prediction was already validated for this turn. Never
+        // transmit a typed prefix just to obtain the same suffix again.
+        const text = draft.text;
+        const rest =
+          (key && saved.current?.key === key
+            ? continuation(text, saved.current.suffix)
+            : undefined) ??
+          (completion &&
+          completion.entries === recent.current &&
+          text.startsWith(completion.prefix)
+            ? continuation(
+                text.slice(completion.prefix.length),
+                completion.suffix
+              )
+            : undefined);
+        if (rest !== undefined) {
+          if (rest) show(draft.key, text, rest);
+          return;
+        }
+      }
       if (!draft.text && currentInfo.current?.native) {
         void suggest();
         return;
@@ -383,6 +438,7 @@ export function ChatSuggestionPlugin({
         if (read()?.text === '') return false;
         clear();
         if (visible) {
+          completion = undefined;
           e.preventDefault();
           e.stopPropagation();
         }
@@ -404,7 +460,8 @@ export function ChatSuggestionPlugin({
     };
   }, [
     editor,
-
+    sessionId,
+    scope,
     key,
     isOpen,
     role,

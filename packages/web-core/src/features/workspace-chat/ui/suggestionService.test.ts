@@ -884,7 +884,7 @@ it('uses native long drafts without another call and rejects agent echoes', asyn
   });
 });
 
-it('keeps the short inline budget and blocks separate publish commands in long drafts', async () => {
+it('blocks independent approvals in both inline and next-message drafts', async () => {
   const input = conversation(messages(tick, decision142), review142);
   for (const unsafe of [
     extended142 + ' Push lên GitHub.',
@@ -906,3 +906,50 @@ it('keeps the short inline budget and blocks separate publish commands in long d
     )
   ).toBe('');
 });
+it.each(['captain', 'crew'] as const)(
+  'completes long %s drafts with bounded decision context and caches the suffix',
+  async (role) => {
+    const input = conversation(
+      messages(
+        'Rà lại và test nhé',
+        'Kiểm thử gộp thành công.',
+        'Rà kỹ và báo lại nhé',
+        'BOTT-142 đã merge.',
+        tick,
+        decision142
+      ),
+      review142,
+      '',
+      role
+    );
+    const suffix =
+      ' theo đề xuất cho BOTT-142 và BOTT-143, ' +
+      'rà kỹ các trường hợp biên và bổ sung test. '.repeat(4).trimEnd();
+    const fetch = modelReply(suffix);
+    const svc = new SuggestionService(prefs);
+    const run = (draft: string) =>
+      svc.suggest(
+        draft,
+        input,
+        role,
+        'demo',
+        true,
+        new AbortController().signal
+      );
+    const prefix =
+      'Rà soát các thay đổi liên quan. '.repeat(100) + 'ok triển khai';
+    expect(await run('password: private ' + prefix)).toBe('');
+    expect(await run(prefix)).toBe(suffix);
+    expect(await run(prefix)).toBe(suffix);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const request = JSON.parse(fetch.mock.calls[0][1].body);
+    expect(request.next).toBe(false);
+    expect(request.prefix).toMatch(/ok triển khai$/);
+    expect(new TextEncoder().encode(request.prefix).length).toBeLessThanOrEqual(
+      1600
+    );
+    expect(contextOf(fetch).open_choices).toContain('E1');
+    expect(contextOf(fetch).owner_style.phrasing).toBe('direct');
+    expect(request.context).not.toMatch(/private|auto-tick/);
+  }
+);

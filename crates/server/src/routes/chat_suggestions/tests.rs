@@ -99,7 +99,11 @@ async fn stateless_completion_rejects_multiline() {
             {
                 assert_eq!(body["max_tokens"], 256);
             } else {
-                assert_eq!(body["max_tokens"], 30);
+                let long = body["messages"][1]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("long mode");
+                assert_eq!(body["max_tokens"], if long { 128 } else { 64 });
             }
             assert_eq!(body["model"], "fast");
             assert!(body.get("tools").is_none());
@@ -148,7 +152,13 @@ async fn stateless_completion_rejects_multiline() {
     assert!(service.complete(&d).await.unwrap().len() > 384);
     d.next = false;
     d.prefix = "check".into();
-    assert!(service.complete(&d).await.is_none());
+    assert!(service.complete(&d).await.unwrap().len() > 384);
+    d.context = "long mode".into();
+    let service = SuggestionService {
+        long: true,
+        ..service
+    };
+    assert_eq!(service.complete(&d).await.as_deref(), Some(" logs"));
     handle.abort();
 }
 

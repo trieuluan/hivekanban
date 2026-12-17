@@ -1154,6 +1154,16 @@ body.dnd-dragging * {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+[data-chat-suggestion]:not([contenteditable])::after {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  margin-top: -1lh;
+  text-indent: var(--suggestion-indent, 0);
+}
 [contenteditable][data-chat-suggestion][data-chat-suggestion-hint]::after {
   display: -webkit-box;
   -webkit-box-orient: vertical;

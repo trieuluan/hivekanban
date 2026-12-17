@@ -16,7 +16,12 @@ import {
   isScheduledWakeupMessage,
   isStartupTick,
 } from '../model/autoTick';
-import { eligible, cleanSuffix, containsPath } from './chatSuggestions';
+import {
+  eligible,
+  cleanSuffix,
+  containsPath,
+  inlinePrefix,
+} from './chatSuggestions';
 
 export type Preferences = Pick<
   Config,
@@ -75,6 +80,19 @@ function draftSafe(value: string, reviewId?: string, choices?: string) {
       });
     });
 }
+// Validate generated clauses, including a command split at the caret.
+// A complete instruction already typed by the owner is not generated text.
+function safeContinuation(prefix: string, suffix: string) {
+  const partial = /^\s/u.test(suffix)
+    ? ''
+    : (prefix.match(/[\p{L}\p{N}_-]+$/u)?.[0] ?? '');
+  if (partial && directive.test((partial + suffix).normalize('NFKC')))
+    return false;
+  return suffix.trim().length < 3
+    ? !directive.test(suffix.trim())
+    : draftSafe(suffix);
+}
+
 const secretOrBidi =
   /[\u202a-\u202e\u2066-\u2069]|\b(?:password|secret|api[_ -]?key|authorization|bearer|private key|access[_ -]?token)\b/i;
 
@@ -562,9 +580,12 @@ export class SuggestionService {
       suggestion_provider: provider,
       suggestion_model: model,
       suggestion_base_url: base_url,
-      suggestion_long: long,
     } = this.prefs;
-    const limit = next ? Infinity : long ? 160 : 96;
+    if (!next) {
+      if (provider === 'local') return '';
+      prefix = inlinePrefix(prefix);
+      if (!prefix.trim() || prefix.trim().length < 3) return '';
+    }
     const latest = info.exchanges.at(-1);
     const explained =
       next &&
@@ -633,7 +654,6 @@ export class SuggestionService {
     };
     const suitable = (value: string) =>
       !!value &&
-      value.length <= limit &&
       draftSafe(value, info.reviewId, info.decision?.choices) &&
       fresh(value) &&
       relevant(value) &&
@@ -653,7 +673,7 @@ export class SuggestionService {
       role,
       workspace: next
         ? excerpt(workspace).slice(0, 80) || undefined
-        : eligible(workspace)
+        : eligible(workspace, true)
           ? workspace.slice(0, 80)
           : undefined,
       stage: next
@@ -664,20 +684,29 @@ export class SuggestionService {
       current_recommendation: next ? info.planOption : undefined,
       exchanges: next ? info.exchanges : undefined,
       rationale_already_explained: explained || undefined,
-      owner_intent: next ? info.habit || undefined : undefined,
+      owner_intent: info.habit || undefined,
       decision: next ? info.decision : undefined,
       earlier_choices: next ? info.pending : undefined,
-      owner_style: next ? ownerStyle(info.history) : undefined,
+      owner_style: ownerStyle(info.history),
       intent: next
         ? info.planOption
           ? 'Plan complete. Use current_recommendation only. Coordinate the next step with scoped read-only limits.'
           : 'Draft the owner response. Prefer concise related next steps. Resolve earlier choices against updates. Avoid repeating either speaker.'
         : undefined,
+      open_choices: next
+        ? undefined
+        : (info.decision?.choices ?? info.pending?.proposals.join(' '))?.slice(
+            0,
+            420
+          ),
       previous: next
         ? undefined
         : excerpt(info.history.find((text) => draftSafe(text)) ?? '') ||
           undefined,
-      reply: !next ? excerpt(info.reply) || undefined : undefined,
+      reply: !next
+        ? excerpt(info.reply || info.exchanges.at(-1)?.assistant || '') ||
+          undefined
+        : undefined,
       unresolved: next ? excerpt(info.action) || undefined : undefined,
       attention:
         next && info.card
@@ -731,7 +760,7 @@ export class SuggestionService {
         if (throttled) return '';
         prediction = {
           expires: Date.now() + 600000,
-          result: this.request(prefix, context, cli, limit),
+          result: this.request(prefix, context, cli),
         };
         if (pool.size >= 32) pool.delete(pool.keys().next().value!);
         pool.set(key, prediction);
@@ -768,7 +797,7 @@ export class SuggestionService {
         prediction.retried = true;
         // Replace rejected drafts, retaining only a valid result or a
         // no-suggestion marker so another tick cannot start a retry loop.
-        prediction.result = this.request('', compact, false, limit).then(
+        prediction.result = this.request('', compact, false).then(
           (candidate) => (suitable(candidate) ? candidate : '')
         );
       }
@@ -779,7 +808,7 @@ export class SuggestionService {
     const hit = this.cache.get(id);
     if (hit !== undefined) return hit;
     if (throttled) return '';
-    const result = await this.request(prefix, context, cli, limit, signal);
+    const result = await this.request(prefix, context, cli, signal);
     if (signal.aborted) return '';
     if (result) {
       if (this.cache.size >= 32)
@@ -793,7 +822,6 @@ export class SuggestionService {
     prefix: string,
     context: string,
     cli: boolean,
-    limit: number,
     signal?: AbortSignal
   ) {
     const {
@@ -824,9 +852,9 @@ export class SuggestionService {
         // A provider can intentionally decline a next message. Its empty
         // result is cached per decision and must not suppress a different card.
         if (!next) this.retryAfter = Date.now() + 4000;
-      } else if (typeof data === 'string' && data.length <= limit) {
+      } else if (typeof data === 'string' && data.length <= 4096) {
         const suffix = next ? data.trim() : cleanSuffix(prefix, data);
-        if (suffix && (next || draftSafe(prefix + suffix))) return suffix;
+        if (suffix && (next || safeContinuation(prefix, suffix))) return suffix;
       }
     } catch {
       if (!signal?.aborted) this.retryAfter = Date.now() + 15000;
