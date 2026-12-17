@@ -1,10 +1,5 @@
 import { stripOwnerReceipt } from '../model/ownerReceipt';
-import {
-  preferredFollowUp,
-  stageOf,
-  progressDraft,
-  learningStage,
-} from './ownerFollowUps';
+import { preferredFollowUp, stageOf, learningStage } from './ownerFollowUps';
 import type { AttentionCard } from '@/shared/hooks/usePlanRuns';
 import type { Config } from 'shared/types';
 import type { PatchTypeWithKey } from '@/shared/hooks/useConversationHistory/types';
@@ -14,20 +9,31 @@ import {
   isScheduledWakeupMessage,
   isStartupTick,
 } from '../model/autoTick';
-import { eligible, localSuffix, cleanSuffix } from './chatSuggestions';
+import { eligible, cleanSuffix } from './chatSuggestions';
 
 export type Preferences = Pick<
   Config,
   | 'suggestion_provider'
   | 'suggestion_model'
   | 'suggestion_base_url'
-  | 'suggestion_ai_first'
   | 'suggestion_long'
 >;
 const sensitive =
   /(?:\b(?:yes|ok|deploy|merge|push|commit|approve|delete|drop|grant|authorize|rearm|sudo|ssh|reset|remove|execute|publish|ship)\b|đồng ý|xác nhận|cho phép|(?<!trình\s)duyệt|cấp quyền|xoá|xóa|(?<!kế hoạch\s)triển khai|thực thi|chạy lệnh|mở lệnh|đóng lệnh)/iu;
 function safe(text: string) {
   return eligible(text) && !sensitive.test(text);
+}
+
+const reviewRequest =
+  /(?:duyệt|approve)\s+([A-Z][\w-]*-\d+)\s*(?:→|->|as)\s*done\b/iu;
+function draftSafe(value: string, reviewId?: string) {
+  if (!eligible(value)) return false;
+  const checked = reviewId
+    ? value.replace(reviewRequest, (match, id: string) =>
+        id.toUpperCase() === reviewId ? id : match
+      )
+    : value;
+  return !sensitive.test(checked);
 }
 
 const secretOrBidi =
@@ -102,14 +108,6 @@ function actionLine(markdown: string) {
   return action;
 }
 
-function category(text: string) {
-  if (/fail|blocked|lỗi|error|thất bại|bị chặn/i.test(text)) return 'failure';
-  if (/test|kiểm thử|passed|chưa kiểm tra/i.test(text)) return 'tests';
-  if (/review|rà soát|đánh giá/i.test(text)) return 'review';
-  if (/plan|proposal|proposed|kế hoạch|đề xuất/i.test(text)) return 'plan';
-  return '';
-}
-
 // Keep comparisons local. A fresh execution ID does not mean a new question.
 function normalizedPrompt(text: string) {
   return text
@@ -131,39 +129,40 @@ function cardSection(line: string) {
     ?.toUpperCase();
 }
 
-function decisionCue(markdown: string, id: string) {
-  let section: string | undefined;
-  const text = markdown
-    .slice(0, 8000)
+// Automatic reports are data, never the automation prompt or tool output.
+// A stable decision survives later status-only ticks for the same open card.
+function report(markdown: string, card?: NextCard) {
+  const plain = markdown
+    .slice(0, 12000)
     .replace(/```[\s\S]*?(?:```|$)/g, '')
-    .replace(/[*`]/g, '')
-    .split('\n')
-    .filter((line) => {
-      section = cardSection(line) ?? section;
-      return !section || section === id.toUpperCase();
-    })
-    .join('\n');
-  const option =
-    text.match(
-      /(?:đề xuất|recommendation):\s*([A-Z](?:\s*\+\s*[A-Z]){0,5})(?=[.,;!?\s]|$)/iu
-    )?.[1] ??
-    text.match(
-      /\b([A-Z](?:\s*\+\s*[A-Z]){0,5})\s*\((?:đề xuất|recommended)\)/iu
-    )?.[1];
-  const priority = text
-    .match(
-      /(?:ưu tiên (?:điều tra|kiểm tra)|investigate first|priority)\s*:?\s+([\p{L}\d _-]{3,46})(?=[,.\n;]|$)/iu
-    )?.[1]
-    ?.trim();
+    .replace(/[*#]/g, '');
+  const parts = plain.split(
+    /(?:^|\n)\s*(?:needs you|cần bạn quyết(?: định)?|decision required)\s*:/iu
+  );
+  if (!card || parts.length < 2) return;
+  const primary = card.simple_id.toUpperCase();
+  const ids = cardIds(plain);
+  if (!ids.has(primary)) return;
+  const active = plain.match(/^Active:.*$/im)?.[0];
+  const specific = cardIds(plain.replace(/^Active:.*$/gim, ''));
+  if (specific.size && !specific.has(primary)) return;
+  const decision = parts.at(-1)!.split(/\n(?:Active|This tick)\s*:/i)[0];
+  const clean = (text: string) =>
+    text
+      .split('\n')
+      .map((line) => contextLine(line))
+      .filter(Boolean);
+  const choices = clean(decision).join(' ').slice(0, 550);
+  if (!choices || /^(?:none|không có|nothing pending)\b/iu.test(choices))
+    return;
+  const details = clean(parts[0]).filter(
+    (line) => !/^(active|this tick):/i.test(line)
+  );
   return {
-    option: option?.replace(/\s/g, '').toUpperCase(),
-    readOnly: text.match(/\b([A-Z]) (?:chỉ đọc|is read-only)/u)?.[1],
-    priority: priority && safe(priority) ? priority : undefined,
-    riskComparison: /\|\s*(?:rủi ro|risks?)\s*\|/iu.test(text),
-    choices:
-      /(?:\d+ quyết định|các lựa chọn|lựa chọn thực tế|options:|\d+ decisions)|(?:^|\n)\s*[-*]?\s*B[.)]\s/iu.test(
-        text
-      ),
+    choices,
+    summary: details.slice(-4).join(' ').slice(-500),
+    active: active ? contextLine(active) : undefined,
+    related: [...ids].slice(0, 8),
   };
 }
 
@@ -222,28 +221,35 @@ function cardScope(card: NextCard, linkedCrew: boolean) {
   };
 }
 
-// Only short excerpts of completed human exchanges can leave the editor.
-// Never use a tool result, an automated prompt or a file path as context.
+// Input evidence can mention constraints such as "do not push". The
+// stricter output filter must not strip those constraints from the prompt.
+function contextLine(raw: string) {
+  if (
+    secretOrBidi.test(raw) ||
+    /\]\(|[\\/]|\b(?:token|credential|cookie|passwd|secret)\b/i.test(raw)
+  )
+    return '';
+  const line = extractAssistantExcerpt(raw);
+  return eligible(line) ? line : '';
+}
 function excerpt(text: string) {
-  return safe(text) &&
-    !secretOrBidi.test(text) &&
-    !/[\\/]|\b(?:token|credential|cookie|passwd|secret)\b/i.test(text)
+  return eligible(text) && !/[\\/]/.test(text) && !secretOrBidi.test(text)
     ? text.slice(0, 140)
     : '';
 }
 
 function summarizeReply(content: string) {
   const lines = content
-    .slice(0, 4000)
+    .slice(0, 12000)
     .replace(/```[\s\S]*?(?:```|$)/g, '')
     .split('\n');
   const parts: string[] = [];
   const headings: string[] = [];
-  for (const raw of lines.slice(0, 64)) {
-    if (/^(?:needs you|cần bạn)\s*:/i.test(raw.replace(/[*#]/g, '').trim()))
-      break;
+  for (const raw of lines.length > 64
+    ? [...lines.slice(0, 40), ...lines.slice(-24)]
+    : lines) {
     if (secretOrBidi.test(raw) || /\]\(|[\\/]/.test(raw)) continue;
-    const line = excerpt(extractAssistantExcerpt(raw));
+    const line = contextLine(raw);
     if (!line) continue;
     parts.push(line);
     if (
@@ -258,12 +264,13 @@ function summarizeReply(content: string) {
   return [
     ...new Set([
       parts[0].slice(0, 90),
-      ...middle,
+      ...middle.slice(0, 2),
+      ...parts.slice(-3, -1).map((line) => line.slice(0, 100)),
       parts[parts.length - 1].slice(0, 90),
     ]),
   ]
     .join(' ')
-    .slice(0, 340);
+    .slice(0, 540);
 }
 
 export function conversation(
@@ -273,13 +280,13 @@ export function conversation(
   role: 'captain' | 'crew' = 'captain'
 ) {
   let native = '';
-  let cue: ReturnType<typeof decisionCue> | undefined;
+  let decision: ReturnType<typeof report>;
+  let scanTicks = true;
   let latestReply = '';
   let latestRequest = '';
   let reply = '',
     action = '',
     turn = '',
-    previous = '',
     latest = true,
     automatic = false;
   const history: string[] = [];
@@ -291,8 +298,7 @@ export function conversation(
 
   const cards = card && cardScope(card, role === 'crew');
   let inScope = true;
-  let learned = '',
-    foundUser = false;
+  let foundUser = false;
   for (
     let i = entries.length - 1;
     i >= Math.max(0, entries.length - 80) && history.length < 12;
@@ -303,26 +309,21 @@ export function conversation(
     const { entry_type, content } = item.content;
     if (entry_type.type === 'assistant_message') {
       finalReply ??= content;
-      const line = extractAssistantExcerpt(content);
       if (latest) {
-        reply = line;
-        if (card) cue = decisionCue(content, card.simple_id);
+        reply = extractAssistantExcerpt(content);
+
         action = actionLine(content);
         latestReply = content;
         const prediction = item.nativeSuggestion?.trim();
-        if (prediction && safe(prediction) && !secretOrBidi.test(prediction))
+        if (
+          prediction &&
+          eligible(prediction) &&
+          !secretOrBidi.test(prediction)
+        )
           native = prediction;
         turn = item.executionProcessId + ':' + item.patchKey;
         latest = false;
-      } else if (
-        !learned &&
-        previous &&
-        category(reply) &&
-        category(line) === category(reply) &&
-        safe(previous)
-      )
-        learned = previous;
-      previous = '';
+      }
     } else if (entry_type.type === 'user_message') {
       latest = false;
       const auto =
@@ -341,14 +342,28 @@ export function conversation(
         automatic = auto;
         latestRequest = ownerText;
       }
+      if (!foundUser && !auto && finalReply && card)
+        decision = report(finalReply, card);
+      if (scanTicks && auto && finalReply && !decision && card) {
+        decision = report(finalReply, card);
+        if (
+          !decision &&
+          !/(?:không có thay đổi|no changes?|unchanged)/iu.test(finalReply)
+        )
+          scanTicks = false;
+      }
+      if (!auto) scanTicks = false;
       foundUser = true;
-      previous = !auto && eligible(ownerText) ? ownerText : '';
+      const previous = !auto && eligible(ownerText) ? ownerText : '';
       if (previous) history.push(previous);
       if (!auto && finalReply && inScope && exchanges.length < 3) {
         if (cards && !cards.include(ownerText, finalReply)) inScope = false;
         if (inScope && exchanges.length === 1) priorRequest = ownerText;
         const user = excerpt(previous);
-        if (inScope && user) {
+        if (
+          inScope &&
+          (user || (role === 'crew' && !exchanges.length && card))
+        ) {
           const assistant = summarizeReply(finalReply);
           if (assistant) exchanges.push({ user, assistant });
           else inScope = false;
@@ -367,26 +382,53 @@ export function conversation(
           priorRequest
         )
       : undefined;
-  const stage =
-    progress === 'plan' && cue?.choices && !cue.option
-      ? undefined
-      : learningStage(progress);
+  // A pending card may authorize drafting its own review response only.
+  // Keep the strict filter for inline text, generic approvals and other IDs.
+  const reviewId =
+    card?.group === 'decision' &&
+    decision &&
+    role === 'captain' &&
+    reviewRequest.exec(decision.choices)?.[1]?.toUpperCase() ===
+      card.simple_id.toUpperCase()
+      ? card.simple_id.toUpperCase()
+      : undefined;
+  const planOption =
+    progress === 'plan'
+      ? latestReply
+          .slice(0, 12000)
+          .replace(/```[\s\S]*?(?:```|$)/g, '')
+          .replace(/[*]/g, '')
+          .match(
+            /(?:đề xuất|recommendation):\s*([A-Z](?:\+[A-Z]){0,5})(?=[.,;!?\s]|$)/iu
+          )?.[1]
+          ?.toUpperCase()
+      : undefined;
+  if (native && !draftSafe(native, reviewId)) native = '';
+  const stage = learningStage(progress) ?? (decision ? 'decision' : undefined);
   if (automatic || !turn || progress === 'finished') native = '';
   const habit = preferredFollowUp(scope, stage);
   return {
     progress,
     stage,
-    cue: automatic ? undefined : cue,
+    planOption,
+    reviewId,
+    decision,
     automatic,
-    reference: automatic ? undefined : cards?.reference,
-    related: automatic ? [] : Array.from(cards?.related ?? []),
-    exchanges: automatic || !turn ? [] : exchanges.reverse(),
+    reference: automatic
+      ? decision
+        ? ('same' as const)
+        : undefined
+      : cards?.reference,
+    related: automatic
+      ? (decision?.related ?? [])
+      : Array.from(cards?.related ?? []),
+    exchanges: !turn ? [] : exchanges.reverse(),
     native,
     habit,
     reply: automatic ? '' : reply,
     turn,
     history,
-    learned,
+
     action: automatic ? '' : action,
     card: turn ? card : undefined,
   };
@@ -403,118 +445,39 @@ export function nextContext(
     info.progress === 'finished'
   )
     return '';
-  if (info.card) {
-    const { simple_id, group, title } = info.card;
-    // Native suggestions and earlier messages may arrive after the card.
-    // Invalidate the editor's saved suffix even if the turn ID is unchanged.
-    return JSON.stringify([
-      simple_id,
-      group,
-      safe(title) ? title.slice(0, 100) : '',
-      info.cue,
-      info.progress,
-      info.habit,
-      info.reference,
-      info.related,
-      info.exchanges,
-      info.native,
-      info.history,
-    ]);
-  }
-  return info.native || info.habit || info.action || info.stage || '';
-}
-
-export function localPrompt(
-  info: ReturnType<typeof conversation>,
-  vi: boolean,
-  role = 'captain'
-) {
-  if (info.progress === 'finished') return '';
-  const draft = progressDraft(
-    info.stage,
-    info.cue?.option,
-    role,
-    vi,
-    info.card?.simple_id,
-    info.cue?.readOnly
-  );
-  if (draft) return draft;
-  if (info.card) {
-    const id = info.card.simple_id;
-    if (role === 'crew') {
-      const topic = info.cue?.priority;
-      if (topic)
-        return vi
-          ? `Với ${id}, cần kiểm tra gì để xác định nguyên nhân của ${topic}?`
-          : `What checks would isolate the cause of ${topic} in ${id}?`;
-      return vi
-        ? `Còn điểm nào trong ${id} chưa đủ bằng chứng và cách kiểm tra là gì?`
-        : `What evidence is missing for ${id} and how can we verify it?`;
-    }
-    switch (info.card.group) {
-      case 'decision':
-        if (info.cue?.riskComparison) return '';
-        if (info.reference === 'same' && info.cue?.choices)
-          return vi
-            ? `Với ${id}, rủi ro chính của từng phương án là gì?`
-            : `What are the main risks of each option for ${id}?`;
-        return vi
-          ? `Với ${id}, mình cần quyết định gì và có những lựa chọn nào?`
-          : `What decision is needed for ${id} and what are the options?`;
-      case 'review':
-        return vi
-          ? `Đối chiếu kết quả ${id} với yêu cầu và nêu phần còn thiếu nhé`
-          : `Compare ${id} with its requirements and flag any gaps.`;
-      case 'suggestion':
-        return vi
-          ? `Đề xuất cho ${id} giải quyết vấn đề gì?`
-          : `What problem would the suggestion for ${id} solve?`;
-    }
-  }
-  if (info.habit) return info.habit;
-  if (!info.action) return '';
+  if (info.automatic && !info.decision) return '';
+  // A substantive human exchange does not need to match a local keyword.
   if (
-    info.learned &&
-    category(info.action) &&
-    category(info.action) === category(info.reply)
+    !info.card &&
+    !info.native &&
+    !info.action &&
+    !info.stage &&
+    (info.exchanges.at(-1)?.assistant.length ?? 0) < 48
   )
-    return info.learned;
-  switch (category(info.action)) {
-    case 'tests':
-      return vi
-        ? 'Còn trường hợp nào chưa được kiểm thử?'
-        : 'Which cases still need tests?';
-    case 'failure':
-      return vi
-        ? 'Phân tích nguyên nhân và đề xuất cách sửa nhé'
-        : 'What caused this and how would you fix it?';
-    case 'plan':
-      return vi
-        ? 'Rà lại rủi ro của phương án này nhé'
-        : 'What risks does this plan have?';
-    case 'review':
-      return vi
-        ? 'Ưu tiên xử lý vấn đề nào trước?'
-        : 'Which finding should we address first?';
-    default:
-      return info.action.endsWith('?')
-        ? vi
-          ? 'Bạn đề xuất lựa chọn nào và vì sao?'
-          : 'Which option do you recommend and why?'
-        : '';
-  }
+    return '';
+  return JSON.stringify([
+    info.card,
+    info.decision,
+    info.planOption,
+    info.progress,
+    info.habit,
+    info.reference,
+    info.related,
+    info.exchanges,
+    info.native,
+    info.history,
+  ]);
 }
 
 // Share only next-turn results across editor remounts. Never retain typed drafts here.
 type Prediction = {
   result: Promise<string>;
   expires: number;
-  attention: string;
 };
 const predictions = new Map<string, Prediction>();
 
 export class SuggestionService {
-  private lastPrediction = '';
+  private sessionlessPredictions = new Map<string, Prediction>();
   private cache = new Map<string, string>();
   private retryAfter = 0;
   private lastCli = 0;
@@ -528,22 +491,16 @@ export class SuggestionService {
     role: string,
     workspace: string,
     vi: boolean,
-    signal: AbortSignal,
-    nativeSession = false
+    signal: AbortSignal
   ) {
     if (signal.aborted) return '';
     const next = !prefix;
-    if (
-      next &&
-      (!info.turn || info.reference === 'other' || info.progress === 'finished')
-    )
-      return '';
+    if (next && !nextContext(info, '')) return '';
     const {
       suggestion_provider: provider,
       suggestion_model: model,
       suggestion_base_url: base_url,
       suggestion_long: long,
-      suggestion_ai_first: aiFirst,
     } = this.prefs;
     const limit = long ? 160 : 96;
     const latest = info.exchanges.at(-1);
@@ -554,13 +511,34 @@ export class SuggestionService {
       /^(?:lý do|vì |bởi |because |reasons?\b|rationale\b)/iu.test(
         latest.assistant
       );
-    const fresh = (text: string) =>
-      !next ||
-      (!/^(?:(?:tôi|mình|i|we)\s+)?(?:chọn|chốt|duyệt|đồng ý|choose|select|go with|let's go with|proceed with)\s/iu.test(
+    const fresh = (text: string) => {
+      if (alreadyAsked(info.history, text)) return false;
+      if (explained && /(?:vì sao|tại sao|\bwhy\b|lý do)/iu.test(text))
+        return false;
+      // Reject superseded combinations even when they occur mid-sentence.
+      if (
+        info.planOption &&
         text
-      ) &&
-        !alreadyAsked(info.history, text) &&
-        !(explained && /(?:vì sao|tại sao|\bwhy\b|lý do)/iu.test(text)));
+          .match(/\b[A-Z](?:\s*\+\s*[A-Z])+\b/gi)
+          ?.some(
+            (option) =>
+              option.replace(/\s/g, '').toUpperCase() !== info.planOption
+          )
+      )
+        return false;
+      if (
+        !/^(?:(?:tôi|mình|i|we)\s+)?(?:chọn|chốt|đồng ý|choose|select|go with|let's go with|proceed with)\s/iu.test(
+          text
+        )
+      )
+        return true;
+      return (
+        !!info.planOption &&
+        /^(?:chọn|choose)\s+([A-Z](?:\+[A-Z]){0,5})(?=[.,;!?\s]|$)/iu
+          .exec(text)?.[1]
+          ?.toUpperCase() === info.planOption
+      );
+    };
     const relevant = (text: string) => {
       if (!next || !info.card) return true;
       const primary = info.card.simple_id.toUpperCase();
@@ -570,60 +548,24 @@ export class SuggestionService {
       }
       return ids.has(primary) || role === 'crew' || info.reference === 'same';
     };
-    const local = next
-      ? localPrompt(info, vi, role)
-      : localSuffix(prefix, info.history);
-    if (next) {
-      const needsChoice =
-        (info.stage === 'plan' || info.stage === 'proposal') &&
-        info.cue?.option;
-      if (
-        info.habit &&
-        fresh(info.habit) &&
-        !(needsChoice && /triển khai|implement|kế hoạch/i.test(info.habit))
-      )
-        return info.habit;
-      if (
-        local &&
-        local.length <= limit &&
-        fresh(local) &&
-        ['plan', 'changed', 'tested'].includes(info.stage ?? '')
-      )
-        return local;
-      if (
-        info.native &&
-        info.native.length <= limit &&
-        fresh(info.native) &&
-        relevant(info.native)
-      )
-        return info.native;
-
-      if (
-        !info.action &&
-        !info.card &&
-        !info.native &&
-        !info.habit &&
-        !info.stage
-      )
-        return '';
-    }
-    const fallback =
-      local.length <= limit && safe(prefix + local) && fresh(local)
-        ? local
-        : '';
-    if (provider === 'local' || (!aiFirst && fallback)) return fallback;
-    if (next) {
-      if (
-        info.automatic ||
-        !info.exchanges.length ||
-        (info.learned && fallback)
-      )
-        return fallback;
-      if (info.card && role === 'captain' && info.reference !== 'same')
-        return fallback;
-      if (provider === 'claude' && !model.trim() && nativeSession && fallback)
-        return fallback;
-    }
+    const suitable = (value: string) =>
+      !!value &&
+      value.length <= limit &&
+      draftSafe(value, info.reviewId) &&
+      fresh(value) &&
+      relevant(value) &&
+      !(
+        info.decision &&
+        /cần quyết định gì|có những lựa chọn nào|what (?:decision|are (?:my|the) options)/iu.test(
+          value
+        )
+      );
+    if (next && suitable(info.native)) return info.native;
+    if (
+      provider === 'local' ||
+      (next && !info.exchanges.length && !info.decision)
+    )
+      return '';
     const payload = {
       role,
       workspace: next
@@ -632,15 +574,20 @@ export class SuggestionService {
           ? workspace.slice(0, 80)
           : undefined,
       stage: next ? info.progress : undefined,
+      current_recommendation: next ? info.planOption : undefined,
       exchanges: next ? info.exchanges : undefined,
       rationale_already_explained: explained || undefined,
-      next_focus: explained
-        ? role === 'captain'
-          ? 'ask for a plan and acceptance criteria without choosing or approving'
-          : 'ask for verification steps without authorizing changes'
+      owner_intent: next ? info.habit || undefined : undefined,
+      decision: next ? info.decision : undefined,
+      intent: next
+        ? info.planOption
+          ? 'Plan complete. Use current_recommendation only. Coordinate the next step with scoped read-only limits. Under 80 characters.'
+          : 'Draft one concrete next step under 80 characters. Preserve limits. Avoid generic questions or approval commands.'
         : undefined,
-      previous: next ? undefined : info.history.find(safe)?.slice(0, 220),
-      reply: !next && eligible(info.reply) ? info.reply : undefined,
+      previous: next
+        ? undefined
+        : excerpt(info.history.find(safe) ?? '') || undefined,
+      reply: !next ? excerpt(info.reply) || undefined : undefined,
       unresolved: next ? excerpt(info.action) || undefined : undefined,
       attention:
         next && info.card
@@ -648,18 +595,23 @@ export class SuggestionService {
               id: info.card.simple_id,
               group: info.card.group,
               related: info.related.length ? info.related : undefined,
-              option: info.cue?.option,
+              title: excerpt(info.card.title),
             }
           : undefined,
       language: vi ? 'vi' : 'en',
     };
     let context = JSON.stringify(payload);
     // Stay within the server's byte limit even for multibyte text.
-    if (next && new TextEncoder().encode(context).length > 5000)
-      context = JSON.stringify({
-        ...payload,
-        exchanges: info.exchanges.slice(-1),
-      });
+    const encoder = new TextEncoder();
+    if (next) {
+      const exchanges = info.exchanges.slice();
+      while (encoder.encode(context).length > 4200 && exchanges.length) {
+        exchanges.shift();
+        context = JSON.stringify({ ...payload, exchanges });
+      }
+      if (!exchanges.length && !info.decision) return '';
+    }
+    if (encoder.encode(context).length > 5000) return '';
     const cli = ['claude', 'codex', 'gemini'].includes(provider);
     const throttled =
       Date.now() < this.retryAfter ||
@@ -670,41 +622,35 @@ export class SuggestionService {
       const key = JSON.stringify([
         this.sessionId,
         role,
-        info.turn,
+        info.automatic
+          ? [info.decision?.choices, info.decision?.related]
+          : [info.turn, info.planOption],
+        info.card?.simple_id,
+        info.card?.group,
         provider,
         model,
         base_url,
         long,
-        aiFirst,
         vi,
       ]);
-      const attention = info.card
-        ? info.card.simple_id + ':' + info.card.group
-        : '';
-      let prediction = this.sessionId ? predictions.get(key) : undefined;
+      const pool = this.sessionId ? predictions : this.sessionlessPredictions;
+      let prediction = pool.get(key);
       if (!prediction || prediction.expires <= Date.now()) {
-        if (throttled || this.lastPrediction === info.turn) return fallback;
-        this.lastPrediction = info.turn;
+        if (throttled) return '';
         prediction = {
-          attention,
           expires: Date.now() + 600000,
           result: this.request(prefix, context, cli, limit),
         };
-        if (this.sessionId) {
-          if (predictions.size >= 32)
-            predictions.delete(predictions.keys().next().value!);
-          predictions.set(key, prediction);
-        }
+        if (pool.size >= 32) pool.delete(pool.keys().next().value!);
+        pool.set(key, prediction);
       }
-      if (prediction.attention !== attention) return fallback;
       const value = await prediction.result;
-      if (signal.aborted) return '';
-      return value && fresh(value) && relevant(value) ? value : fallback;
+      return !signal.aborted && suitable(value) ? value : '';
     }
     const id = JSON.stringify([info.turn, vi, context, prefix]);
     const hit = this.cache.get(id);
     if (hit !== undefined) return hit;
-    if (throttled) return fallback;
+    if (throttled) return '';
     const result = await this.request(prefix, context, cli, limit, signal);
     if (signal.aborted) return '';
     if (result) {
@@ -712,7 +658,7 @@ export class SuggestionService {
         this.cache.delete(this.cache.keys().next().value!);
       this.cache.set(id, result);
     }
-    return result || fallback;
+    return result;
   }
 
   private async request(
@@ -747,10 +693,12 @@ export class SuggestionService {
       if (!response.ok) throw new Error('unavailable');
       const { data } = await response.json();
       if (!data) {
-        this.retryAfter = Date.now() + 4000;
+        // A provider can intentionally decline a next message. Its empty
+        // result is cached per decision and must not suppress a different card.
+        if (!next) this.retryAfter = Date.now() + 4000;
       } else if (typeof data === 'string' && data.length <= limit) {
         const suffix = next ? data.trim() : cleanSuffix(prefix, data);
-        if (suffix && safe(prefix + suffix)) return suffix;
+        if (suffix && (next || safe(prefix + suffix))) return suffix;
       }
     } catch {
       if (!signal?.aborted) this.retryAfter = Date.now() + 15000;

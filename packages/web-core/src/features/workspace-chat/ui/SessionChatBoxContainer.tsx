@@ -6,7 +6,7 @@ import {
   attentionGroups,
 } from '@/shared/hooks/usePlanRuns';
 import { priorityCard, conversation } from './suggestionService';
-import { recordFollowUp, progressDraft } from './ownerFollowUps';
+import { recordFollowUp } from './ownerFollowUps';
 import { CaptainDecisions } from './CaptainDecisions';
 import { ContextDialog } from './ContextDialog';
 import { compactFocus, historyEvent, type ContextMode } from './contextActions';
@@ -940,24 +940,16 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
   const captureFollowUp = useCallback(
     (text: string) => {
       if (!predictionScope) return;
-      const { stage, cue } = conversation(
+      const { stage } = conversation(
         latestEntries.current,
         nextCard,
         predictionScope,
         isCaptain ? 'captain' : 'crew'
       );
       if (!stage) return;
-      const draft = progressDraft(
-        stage,
-        cue?.option,
-        isCaptain ? 'captain' : 'crew',
-        isVi,
-        nextCard?.simple_id,
-        cue?.readOnly
-      );
-      return () => recordFollowUp(predictionScope, stage, text, draft);
+      return () => recordFollowUp(predictionScope, stage, text);
     },
-    [predictionScope, nextCard, isCaptain, isVi]
+    [predictionScope, nextCard, isCaptain]
   );
 
   const linkedPlanWorkflow = useMemo(
@@ -2214,9 +2206,6 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
                   }
                   role={isCaptain ? 'captain' : 'crew'}
                   scope={predictionScope}
-                  nativeSession={
-                    effectiveExecutor === BaseCodingAgent.CLAUDE_CODE
-                  }
                   card={nextCard}
                   sentTurn={sentTurn}
                   preferences={config}
@@ -2247,7 +2236,6 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       config,
       nextCard,
       predictionScope,
-      effectiveExecutor,
       sentTurn,
       isVi,
       effectiveStatus,

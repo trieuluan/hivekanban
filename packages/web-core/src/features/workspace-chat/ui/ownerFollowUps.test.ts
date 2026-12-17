@@ -13,7 +13,7 @@ it('only recalls a repeated owner phrase at the matching stage, project and role
   recordFollowUp(scope, stage, 'commit/push');
   expect(preferredFollowUp(scope, stage)).toBe('');
   recordFollowUp(scope, stage, 'commit/push');
-  expect(preferredFollowUp(scope, stage)).toBe('commit/push');
+  expect(preferredFollowUp(scope, stage)).toBe('publishChanges');
   expect(preferredFollowUp(scope, 'plan')).toBe('');
   expect(preferredFollowUp('captain:abc', stage)).toBe('');
   expect(preferredFollowUp('crew:def', stage)).toBe('');

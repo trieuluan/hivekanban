@@ -3,7 +3,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { PatchTypeWithKey } from '@/shared/hooks/useConversationHistory/types';
 import {
   conversation,
-  localPrompt,
   nextContext,
   priorityCard,
   SuggestionService,
@@ -35,34 +34,8 @@ const prefs: Preferences = {
   suggestion_model: 'fast',
   suggestion_base_url: '',
   suggestion_long: false,
-  suggestion_ai_first: false,
 };
 afterEach(() => vi.unstubAllGlobals());
-it('learns a prior follow-up for similar replies within this session', () => {
-  const a = history(
-    'test it',
-    'Integration tests are pending',
-    'show coverage',
-    'here it is',
-    'test again',
-    'Integration tests are pending'
-  );
-  expect(localPrompt(a, false)).toBe('show coverage');
-  expect(localPrompt(info, false)).not.toBe('show coverage');
-  expect(
-    localPrompt(
-      history(
-        'test it',
-        'Integration tests are pending',
-        'deploy now',
-        'ready',
-        'test it',
-        'Integration tests are pending'
-      ),
-      false
-    )
-  ).not.toContain('deploy');
-});
 it('ignores ticks, secrets and unfinished turns', () => {
   expect(history('<!-- hivekanban:auto-tick -->', 'tests passed').reply).toBe(
     ''
@@ -70,29 +43,7 @@ it('ignores ticks, secrets and unfinished turns', () => {
   expect(history('request', 'response', 'more').reply).toBe('');
   expect(history('password: hello', 'answer').history).toEqual([]);
 });
-it('uses local matching first and never contacts a model in local mode', async () => {
-  const fetch = vi.fn();
-  vi.stubGlobal('fetch', fetch);
-  const signal = new AbortController().signal;
-  expect(
-    await new SuggestionService(prefs).suggest(
-      'check',
-      info,
-      'captain',
-      'demo',
-      false,
-      signal
-    )
-  ).toBe(' it');
-  expect(
-    await new SuggestionService({
-      ...prefs,
-      suggestion_provider: 'local',
-    }).suggest('', info, 'crew', 'demo', true, signal)
-  ).toMatch(/kiểm thử/);
-  expect(fetch).not.toHaveBeenCalled();
-});
-it('requests once per turn and falls back on unsafe output', async () => {
+it('requests once per turn and rejects unsafe output', async () => {
   const fetch = vi.fn().mockResolvedValue({
     ok: true,
     json: async () => ({ data: 'deploy now' }),
@@ -100,7 +51,6 @@ it('requests once per turn and falls back on unsafe output', async () => {
   vi.stubGlobal('fetch', fetch);
   const service = new SuggestionService({
     ...prefs,
-    suggestion_ai_first: true,
   });
   const suggest = () =>
     service.suggest(
@@ -111,7 +61,7 @@ it('requests once per turn and falls back on unsafe output', async () => {
       false,
       new AbortController().signal
     );
-  expect(await suggest()).toBe(localPrompt(info, false));
+  expect(await suggest()).toBe('');
   await suggest();
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({
@@ -146,17 +96,16 @@ it('ignores stale results without caching and avoids repeated CLI spawns', async
   await cli.suggest('review again', info, 'crew', 'test', false, signal);
   expect(fetch).toHaveBeenCalledTimes(2);
 });
-it('backs off after network errors and still completes locally', async () => {
+it('backs off after network errors without local completions', async () => {
   const fetch = vi.fn().mockRejectedValue(new Error('offline'));
   vi.stubGlobal('fetch', fetch);
   const service = new SuggestionService({
     ...prefs,
-    suggestion_ai_first: true,
   });
   const signal = new AbortController().signal;
   expect(
     await service.suggest('check', info, 'crew', 'demo', false, signal)
-  ).toBe(' it');
+  ).toBe('');
   await service.suggest('another', info, 'crew', 'demo', false, signal);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
@@ -169,7 +118,7 @@ it('extracts excerpts from markdown assistant replies containing backticks, path
   expect(md.reply).toBe(
     'Fixed bug in crates/server/src/routes/chat.rs for issue #123 and all tests passed'
   );
-  expect(localPrompt(md, true)).toBe('commit/push');
+  expect(md.exchanges).toEqual([]);
 });
 
 it('allows Vietnamese technical phrases like trình duyệt while blocking approval phrases', async () => {
@@ -180,7 +129,6 @@ it('allows Vietnamese technical phrases like trình duyệt while blocking appro
   vi.stubGlobal('fetch', fetch);
   const service = new SuggestionService({
     ...prefs,
-    suggestion_ai_first: true,
   });
   const signal = new AbortController().signal;
   expect(
@@ -202,7 +150,7 @@ it('allows Vietnamese technical phrases like trình duyệt while blocking appro
     'test again',
     'Integration tests are pending'
   );
-  expect(localPrompt(blocked, true)).not.toContain('Duyệt');
+  expect(blocked.native).toBe('');
 });
 
 it('does not permanently cache empty transient responses once backoff expires', async () => {
@@ -243,7 +191,7 @@ it('does not suggest filler after completion or revive a stale Needs you summary
     'Bước tiếp theo: password: abc',
   ]) {
     const end = history('check', reply);
-    expect(localPrompt(end, true)).toBe('');
+
     expect(
       await new SuggestionService(prefs).suggest(
         '',
@@ -272,68 +220,11 @@ it('uses live attention even after a tick and scopes crew to its linked issue', 
   };
   const tick = history('<!-- hivekanban:auto-tick -->', 'This tick: done');
   const captain = { ...tick, card: priorityCard(groups) };
-  expect(localPrompt(captain, true)).toContain('ABC-1');
-  expect(
-    localPrompt({ ...tick, card: priorityCard(groups, 'b') }, false)
-  ).toContain('ABC-2');
+  expect(captain.card?.simple_id).toBe('ABC-1');
+  expect(priorityCard(groups, 'b')?.simple_id).toBe('ABC-2');
   expect(priorityCard(groups, 'other')).toBeUndefined();
   expect(nextContext(captain, captain.turn)).toBe('');
   expect(nextContext(tick, '')).toBe('');
-});
-it('reads an unresolved point after a status line and skips code blocks', () => {
-  const last = history(
-    'check',
-    'Tests passed\n```\nPassword?\n```\nVẫn lỗi khi đăng nhập'
-  );
-  expect(nextContext(last, '')).toBe('Vẫn lỗi khi đăng nhập');
-  expect(nextContext(last, last.turn)).toBe('');
-  expect(localPrompt(last, true)).toMatch(/nguyên nhân/);
-});
-
-it('uses native or scoped attention without asking a second model', async () => {
-  const fetch = vi.fn();
-  vi.stubGlobal('fetch', fetch);
-  const svc = new SuggestionService({ ...prefs, suggestion_ai_first: true });
-  const input = { ...info, native: 'Review ABC-10', action: '' };
-  const suggest = (ctx: typeof info) =>
-    svc.suggest(
-      '',
-      ctx,
-      'captain',
-      'demo',
-      false,
-      new AbortController().signal
-    );
-  expect(await suggest(input)).toBe('Review ABC-10');
-  expect(
-    await suggest({
-      ...input,
-      card: { group: 'decision', simple_id: 'ABC-1', title: 'Review' },
-    })
-  ).toContain('decision');
-  expect(await suggest({ ...input, turn: '' })).toBe('');
-  expect(fetch).not.toHaveBeenCalled();
-});
-it('skips the extra Claude CLI spawn on a native session even if the CLI declines', async () => {
-  const fetch = vi.fn();
-  vi.stubGlobal('fetch', fetch);
-  const svc = new SuggestionService({
-    ...prefs,
-    suggestion_provider: 'claude',
-    suggestion_model: '',
-  });
-  expect(
-    await svc.suggest(
-      '',
-      info,
-      'crew',
-      'demo',
-      false,
-      new AbortController().signal,
-      true
-    )
-  ).toMatch(/tests/);
-  expect(fetch).not.toHaveBeenCalled();
 });
 it('never pays again for an empty prediction on the same turn', async () => {
   const fetch = vi
@@ -344,7 +235,6 @@ it('never pays again for an empty prediction on the same turn', async () => {
   try {
     const service = new SuggestionService({
       ...prefs,
-      suggestion_ai_first: true,
     });
     const ask = (turn: string) =>
       service.suggest(
@@ -404,26 +294,6 @@ it('ignores unsafe native output and automated messages', () => {
   ).toBe('');
 });
 
-it('uses local actions first and shares paid results only within a session', async () => {
-  const fetch = vi.fn().mockResolvedValue({
-    ok: true,
-    json: async () => ({ data: 'Check integration tests again' }),
-  });
-  vi.stubGlobal('fetch', fetch);
-  const ask = (session: string, aiFirst: boolean) =>
-    new SuggestionService(
-      { ...prefs, suggestion_ai_first: aiFirst },
-      session
-    ).suggest('', info, 'crew', 'demo', false, new AbortController().signal);
-  expect(await ask('a', false)).toBe(localPrompt(info, false));
-  expect(fetch).not.toHaveBeenCalled();
-  expect(await ask('a', true)).toBe('Check integration tests again');
-  expect(await ask('a', true)).toBe('Check integration tests again');
-  expect(fetch).toHaveBeenCalledTimes(1);
-  await ask('b', true);
-  expect(fetch).toHaveBeenCalledTimes(2);
-});
-
 const card = {
   group: 'decision',
   simple_id: 'BOTT-141',
@@ -439,70 +309,6 @@ const suggestNext = (
   service = new SuggestionService(prefs)
 ) =>
   service.suggest('', input, role, 'demo', true, new AbortController().signal);
-
-it('follows the recommendation and the investigation separately without a paid call', async () => {
-  const fetch = vi.fn();
-  vi.stubGlobal('fetch', fetch);
-  const captain = decision(
-    asked,
-    'BOTT-141 xong. Cần bạn 3 quyết định.\nLựa chọn thực tế: **A+C** (đề xuất), A+B+C hoặc F.'
-  );
-  const crew = decision('review', 'Ưu tiên điều tra gap H4, nhu cầu feed 1m.');
-  expect(await suggestNext({ ...captain, native: asked })).toContain('A+C');
-  expect(await suggestNext(crew, 'crew')).toContain('gap H4');
-  expect(
-    await suggestNext({ ...captain, native: 'So sánh chi phí từng phương án?' })
-  ).toBe('So sánh chi phí từng phương án?');
-  expect(await suggestNext(decision(asked, 'OTHER-12: B+C (đề xuất)'))).toBe(
-    ''
-  );
-  expect(fetch).not.toHaveBeenCalled();
-});
-
-it('skips ticks and asks the model once when the local suggestion repeats', async () => {
-  const fetch = vi.fn().mockResolvedValue({
-    ok: true,
-    json: async () => ({ data: 'So sánh hai phương án nhé' }),
-  });
-  vi.stubGlobal('fetch', fetch);
-  const tick = decision(
-    '<!-- hivekanban:auto-tick -->',
-    'BOTT-141: A+C (đề xuất)'
-  );
-  expect(
-    await suggestNext({
-      ...tick,
-      history: [asked.toUpperCase().replace('?', '  ')],
-    })
-  ).toBe('');
-  expect(fetch).not.toHaveBeenCalled();
-  const response = 'BOTT-141: A+C (đề xuất)';
-  const question = await suggestNext(decision(asked, response));
-  expect(await suggestNext(decision(question, response))).toBe(
-    'So sánh hai phương án nhé'
-  );
-  expect(fetch).toHaveBeenCalledTimes(1);
-});
-
-it('rejects a repeated model question and keeps a single paid request across card changes', async () => {
-  const fetch = vi
-    .fn()
-    .mockResolvedValue({ ok: true, json: async () => ({ data: asked }) });
-  vi.stubGlobal('fetch', fetch);
-  const svc = () =>
-    new SuggestionService(
-      { ...prefs, suggestion_ai_first: true },
-      'attention-test'
-    );
-  const input = decision(asked, 'BOTT-141: A+C (đề xuất)');
-  expect(await suggestNext(input, 'captain', svc())).toContain('A+C');
-  const other = conversation(messages('review', 'BOTT-142: B+D (đề xuất)'), {
-    ...card,
-    simple_id: 'BOTT-142',
-  });
-  expect(await suggestNext(other, 'captain', svc())).toContain('BOTT-142');
-  expect(fetch).toHaveBeenCalledTimes(1);
-});
 
 it('invalidates saved card text when history or native output arrives late', () => {
   const input = decision(asked, 'BOTT-141: options: A or B');
@@ -549,7 +355,7 @@ it('connects a reply without a card ID to the current conversation and shares pe
   const context = JSON.parse(JSON.parse(fetch.mock.calls[0][1].body).context);
   expect(context.exchanges).toHaveLength(2);
   expect(context.exchanges[1].assistant).toContain('C (chi phí)');
-  expect(context.next_focus).toContain('plan and acceptance criteria');
+  expect(context.rationale_already_explained).toBe(true);
 });
 
 it('retains the nearest card across short follow-ups, skips ticks and cuts off unrelated history', async () => {
@@ -569,8 +375,8 @@ it('retains the nearest card across short follow-ups, skips ticks and cuts off u
   );
   expect(input.reference).toBe('same');
   expect(input.exchanges).toHaveLength(2);
-  expect(await suggestNext(input)).toContain('Lập kế hoạch A+C');
-  expect(fetch).not.toHaveBeenCalled();
+  expect(await suggestNext(input)).toBe(followup);
+  expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 it('keeps Crew exchanges short, skips private content and does not pay in local mode', async () => {
@@ -646,9 +452,10 @@ it('allows references from the title and owner while rejecting invented IDs', as
   expect(
     await suggestNext({ ...input, native: 'Kiểm tra ABC-5 và BOTT-67?' })
   ).toBe('Kiểm tra ABC-5 và BOTT-67?');
+  modelReply('');
   expect(
     await suggestNext({ ...input, native: 'Kiểm tra BOTT-141 và FAKE-1?' })
-  ).toBe(asked);
+  ).toBe('');
 });
 
 it('keeps Crew scoped to the linked issue but respects a Captain topic switch', async () => {
@@ -671,23 +478,8 @@ it('does not transfer a secondary recommendation or accept IDs in code and URLs'
     'BOTT-141: A+C (recommended)\n**BOTT-67**: B+D (recommended)\nhttps://example.com/DEMO-1 `TEST-2`'
   );
   expect(input.related).toEqual(['BOTT-67']);
-  expect(await suggestNext(input)).toContain('Lập kế hoạch A+C');
-});
-
-it('asks for a plan when a revised proposal has no acceptance criteria', async () => {
-  const fetch = vi.fn();
-  vi.stubGlobal('fetch', fetch);
-  const input = conversation(
-    messages(
-      asked,
-      'BOTT-141: A+C (đề xuất)',
-      'Kế hoạch BOTT-141',
-      'Liên quan BOTT-67\n| Phương án | Rủi ro |\n**Đề xuất:** A+B+C. Làm B trước.'
-    ),
-    card
-  );
-  expect(await suggestNext(input)).toContain('Lập kế hoạch A+B+C');
-  expect(fetch).not.toHaveBeenCalled();
+  modelReply(followup);
+  expect(await suggestNext(input)).toBe(followup);
 });
 
 const plan141 = [
@@ -699,63 +491,173 @@ const plan141 = [
   '**Đề xuất:** A+B+C. B chỉ đọc và rẻ.',
   'Bạn chọn phương án nào?',
 ].join('\n');
-it('advances BOTT-141 from comparison to scoped draft for both roles locally', async () => {
-  const fetch = vi.fn();
-  vi.stubGlobal('fetch', fetch);
-  const entries = messages(
-    asked,
-    'A+C (đề xuất)',
-    'Lập kế hoạch cho BOTT-141',
-    plan141
+const card144 = { ...card, simple_id: 'BOTT-144', title: 'Feed 1m (chỉ đọc)' };
+const tick = '<!-- hivekanban:auto-tick -->';
+const result144 = [
+  'Active: BOTT-142 và BOTT-143 đang chạy. BOTT-144 → Review.',
+  '**BOTT-144 kết quả (chỉ đọc)**',
+  'Không cần feed 1m liên tục.',
+  'password: private',
+  '**Cần bạn quyết:**',
+  '1. Tạo card riêng xử lý M1 cũ, bảo toàn cooldown hay để nguyên?',
+  '2. Duyệt BOTT-144 → Done?',
+].join('\n');
+function contextOf(fetch: ReturnType<typeof modelReply>) {
+  return JSON.parse(JSON.parse(fetch.mock.calls[0][1].body).context);
+}
+it.each(['captain', 'crew'] as const)(
+  'uses AI only for %s on BOTT-141, preserving options, constraints and intent',
+  async (role) => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k),
+      setItem: (k: string, v: string) => store.set(k, v),
+    });
+    const scope = role + ':demo';
+    for (let i = 0; i < 2; i++) recordFollowUp(scope, 'plan', 'review lại đi');
+    const input = conversation(
+      messages(asked, 'A+C (đề xuất)', 'Lập kế hoạch cho BOTT-141', plan141),
+      card,
+      scope,
+      role
+    );
+    const fetch = modelReply(
+      'Rà lại phạm vi A+B+C cho BOTT-141, giữ B chỉ đọc nhé'
+    );
+    expect(await suggestNext(input, role)).toContain('Rà lại phạm vi');
+    const payload = contextOf(fetch);
+    expect(payload.owner_intent).toBe('inspect');
+    expect(payload.exchanges.at(-1).assistant).toContain('B chỉ đọc');
+    expect(JSON.stringify(payload)).not.toContain('review lại đi');
+    expect(
+      await suggestNext(
+        input,
+        role,
+        new SuggestionService({ ...prefs, suggestion_provider: 'local' })
+      )
+    ).toBe('');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  }
+);
+it('uses native first, then AI for a duplicate and nothing for unsafe replies', async () => {
+  const fetch = modelReply('deploy now');
+  const input = decision(asked, plan141);
+  const native = 'Rà A+B+C và giữ B chỉ đọc nhé';
+  expect(await suggestNext({ ...input, native })).toBe(native);
+  expect(fetch).not.toHaveBeenCalled();
+  const service = new SuggestionService(prefs);
+  for (const stale of [asked, followup]) {
+    const value = await suggestNext(
+      { ...input, native: stale },
+      'captain',
+      service
+    );
+    expect(value).toBe('');
+  }
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+it('scopes a BOTT-144 decision across no-op ticks and remounts without sharing the automation prompt', async () => {
+  const fetch = modelReply(
+    'Kiểm tra tác động của M1 cũ đến cooldown cho BOTT-144 nhé'
   );
-  const captain = await suggestNext(conversation(entries, card));
-  expect(captain).toContain('tạo card');
-  expect(captain).toContain('A+B+C, giữ B chỉ đọc');
-  const crew = await suggestNext(
-    conversation(entries, card, '', 'crew'),
-    'crew'
+  const service = () => new SuggestionService(prefs, '144-scope');
+  for (const entries of [
+    messages(tick, result144),
+    messages(tick, result144, tick, 'This tick: không có thay đổi.'),
+  ]) {
+    expect(
+      await suggestNext(conversation(entries, card144), 'captain', service())
+    ).toContain('cooldown');
+  }
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const payload = contextOf(fetch);
+  expect(payload.decision.choices).toContain('Duyệt BOTT-144');
+  expect(payload.decision.choices).toContain('M1 cũ');
+  expect(payload.attention.related).toContain('BOTT-142');
+  expect(JSON.stringify(payload)).not.toMatch(/auto-tick|password|private/);
+  expect(await suggestNext(conversation(messages(tick, result144), card))).toBe(
+    ''
   );
-  expect(crew).toContain('Triển khai A+B+C');
-  expect(crew).toContain('giữ B chỉ đọc');
-  expect(crew).not.toContain('tạo card');
+  expect(
+    await suggestNext(decision(tick, 'This tick: không có thay đổi.'))
+  ).toBe('');
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+it('does not ask for options already provided on BOTT-144', async () => {
+  const fetch = modelReply(
+    'Với BOTT-144, mình cần quyết định gì và có những lựa chọn nào?'
+  );
+  expect(
+    await suggestNext(conversation(messages(tick, result144), card144))
+  ).toBe('');
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+it('does not complete a typed prefix from history in native-only mode', async () => {
+  const fetch = modelReply(' it');
+  const svc = new SuggestionService({ ...prefs, suggestion_provider: 'local' });
+  expect(
+    await svc.suggest(
+      'check',
+      info,
+      'crew',
+      'demo',
+      true,
+      new AbortController().signal
+    )
+  ).toBe('');
   expect(fetch).not.toHaveBeenCalled();
 });
-it('uses the matching owner habit even when a decision is pending', async () => {
-  const store = new Map<string, string>();
-  vi.stubGlobal('localStorage', {
-    getItem: (k: string) => store.get(k),
-    setItem: (k: string, v: string) => store.set(k, v),
-  });
-  const entries = messages(asked, plan141);
-  const scope = 'captain:demo';
-  for (let i = 0; i < 2; i++)
-    recordFollowUp(
-      scope,
-      conversation(entries, card, scope).stage,
-      'review lại đi'
-    );
-  expect(await suggestNext(conversation(entries, card, scope))).toBe(
-    'review lại đi'
+it('keeps only the linked Crew conclusion when its launch prompt is private', async () => {
+  const fetch = modelReply('Kiểm tra gap H4 của BOTT-141 nhé');
+  const input = conversation(
+    messages(
+      'private assignment\n' + 'x'.repeat(800),
+      'Kết luận: cần kiểm tra dữ liệu H4.'
+    ),
+    card,
+    '',
+    'crew'
   );
-  expect(conversation(entries, card, 'crew:demo', 'crew').habit).toBe('');
-  expect(
-    conversation(messages('Chỉ đọc BOTT-141', plan141), card, scope).stage
-  ).toBeUndefined();
-  expect(
-    conversation(
-      messages('<!-- hivekanban:auto-tick -->', plan141),
-      card,
-      scope
-    ).habit
-  ).toBe('');
+  expect(await suggestNext(input, 'crew')).toContain('gap H4');
+  expect(contextOf(fetch).exchanges).toEqual([
+    { user: '', assistant: 'Kết luận: cần kiểm tra dữ liệu H4.' },
+  ]);
 });
-it('retains prior owner limits when the next turn reports passing tests', () => {
-  const scoped = history(
-    'Sửa cache, không push',
-    'Đã sửa cache',
-    'test lại nhé',
-    'Tests passed'
+it('accepts a scoped review draft only for a named pending decision', async () => {
+  const input = conversation(messages(tick, result144), card144);
+  for (const text of [
+    'Duyệt BOTT-142 → Done',
+    'Duyệt BOTT-144 → Done, push nhé',
+    'Duyệt BOTT-144 → Done, cấp quyền đi',
+    'Duyệt mọi thứ',
+  ]) {
+    modelReply(text);
+    expect(await suggestNext(input)).toBe('');
+  }
+  const draft = 'Giữ nguyên cooldown, duyệt BOTT-144 → Done.';
+  modelReply(draft);
+  expect(await suggestNext(input)).toBe(draft);
+});
+it('allows a matching draft option only for a delivered plan', async () => {
+  const draft = 'Chọn A+B+C, giữ B chỉ đọc.';
+  modelReply(draft);
+  expect(await suggestNext(decision(asked, plan141))).toBe(draft);
+  expect(await suggestNext(decision(asked, 'BOTT-141: đề xuất: A+B+C.'))).toBe(
+    ''
   );
-  expect(scoped.progress).toBe('restricted');
-  expect(localPrompt(scoped, true)).not.toContain('commit');
+  modelReply('Cập nhật kế hoạch theo A+C nhé');
+  expect(await suggestNext(decision(asked, plan141))).toBe('');
+  modelReply('Chọn A+D.');
+  expect(await suggestNext(decision(asked, plan141))).toBe('');
+});
+it('does not let an empty response for 141 suppress a new decision for 144', async () => {
+  const fetch = modelReply('');
+  const service = new SuggestionService(prefs, 'different-decisions');
+  await suggestNext(decision(asked, plan141), 'captain', service);
+  await suggestNext(
+    conversation(messages(tick, result144), card144),
+    'captain',
+    service
+  );
+  expect(fetch).toHaveBeenCalledTimes(2);
 });

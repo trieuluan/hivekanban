@@ -96,7 +96,7 @@ type Props = {
   card?: NextCard;
   sessionId?: string;
   scope?: string;
-  nativeSession?: boolean;
+
   sentTurn?: string;
   workspace: string;
   role: 'captain' | 'crew';
@@ -111,7 +111,7 @@ export function ChatSuggestionPlugin({
   card,
   sessionId,
   scope = '',
-  nativeSession = false,
+
   sentTurn = '',
   workspace,
   role,
@@ -139,8 +139,8 @@ export function ChatSuggestionPlugin({
   const key =
     context &&
     JSON.stringify([
-      info?.turn,
-      nativeSession,
+      info?.automatic ? undefined : info?.turn,
+
       scope,
       context,
       role,
@@ -149,7 +149,7 @@ export function ChatSuggestionPlugin({
       preferences.suggestion_provider,
       preferences.suggestion_model,
       preferences.suggestion_base_url,
-      preferences.suggestion_ai_first,
+
       preferences.suggestion_long,
     ]);
   const saved = useRef<{ key: string; suffix: string } | null>(null);
@@ -253,8 +253,7 @@ export function ChatSuggestionPlugin({
           role,
           workspace,
           vi,
-          controller.signal,
-          nativeSession
+          controller.signal
         );
         if (controller === request && !controller.signal.aborted) {
           if (!text && key && suffix) saved.current = { key, suffix };
@@ -279,12 +278,7 @@ export function ChatSuggestionPlugin({
           return;
         }
       } else if (!inline) return;
-      if (
-        !draft.text &&
-        (currentInfo.current?.card ||
-          currentInfo.current?.native ||
-          currentInfo.current?.habit)
-      ) {
+      if (!draft.text && currentInfo.current?.native) {
         void suggest();
         return;
       }
@@ -300,11 +294,12 @@ export function ChatSuggestionPlugin({
       if (next && !shown && !request && read()?.text === '') schedule();
     }
     const onFocusCheck = () => {
-      if (focused(false)) schedule();
+      if (document.hidden) clear();
+      else if (focused(false)) schedule();
       else refresh();
     };
     function blur() {
-      if (shown?.text !== '') clear();
+      if (shown?.text !== '' || document.hidden) clear();
     }
     window.addEventListener('blur', blur);
     window.addEventListener('focus', onFocusCheck);
@@ -411,7 +406,7 @@ export function ChatSuggestionPlugin({
     };
   }, [
     editor,
-    nativeSession,
+
     key,
     isOpen,
     role,

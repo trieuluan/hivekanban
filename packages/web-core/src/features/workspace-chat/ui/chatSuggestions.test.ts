@@ -1,10 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
-  cleanSuffix,
-  eligible,
-  firstWord,
-  localSuffix,
-} from './chatSuggestions';
+import { cleanSuffix, eligible, firstWord } from './chatSuggestions';
 
 describe('inline chat suggestions', () => {
   it.each([
@@ -20,13 +15,9 @@ describe('inline chat suggestions', () => {
   ])('ignores unsupported input %s', (value) =>
     expect(eligible(value)).toBe(false)
   );
-  it('prefers recent Vietnamese messages, preserving the typed prefix', () => {
-    expect(eligible('kiểm')).toBe(true);
-    const tail = localSuffix('kiểm', ['Kiểm tra log', 'Kiểm tra lại']);
-    expect(tail).toBe(' tra log');
-    expect(firstWord(tail)).toBe(' tra');
+  it('accepts one word at a time', () => {
+    expect(firstWord(' tra log')).toBe(' tra');
     expect(firstWord('ểm tra')).toBe('ểm');
-    expect(localSuffix('log', ['kiểm tra log'])).toBe('');
   });
   it('accepts only a short single line and removes repeated prefixes', () => {
     expect(cleanSuffix('review ', 'review code ')).toBe('code');

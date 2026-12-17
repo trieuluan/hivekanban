@@ -92,7 +92,15 @@ async fn stateless_completion_rejects_multiline() {
     let app = Router::new().route(
         "/v1/chat/completions",
         post(|Json(body): Json<serde_json::Value>| async move {
-            assert_eq!(body["max_tokens"], 30);
+            if body["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("next message")
+            {
+                assert_eq!(body["max_tokens"], 64);
+            } else {
+                assert_eq!(body["max_tokens"], 30);
+            }
             assert_eq!(body["model"], "fast");
             assert!(body.get("tools").is_none());
             let text = if body["messages"][1]["content"]
@@ -126,6 +134,10 @@ async fn stateless_completion_rejects_multiline() {
         long: false,
     };
     assert!(service.complete(&d).await.is_none());
+    d.next = true;
+    d.prefix.clear();
+    d.context = "pending decision".into();
+    assert_eq!(service.complete(&d).await.as_deref(), Some("logs"));
     handle.abort();
 }
 

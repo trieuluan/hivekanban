@@ -412,48 +412,6 @@ export function ChatSuggestionSettings({
             </div>
           )}
 
-          {/* Explicit Strategy Segmented Control */}
-          {p !== 'local' && (
-            <SettingsField label={t('settings.chat.suggestions.priorityLabel')}>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => update({ suggestion_ai_first: false })}
-                  className={cn(
-                    'flex flex-col items-start gap-0.5 rounded-sm border px-3 py-2 text-left transition-colors',
-                    !d.suggestion_ai_first
-                      ? 'border-brand bg-brand/10 text-high'
-                      : 'border-border bg-secondary/40 text-normal hover:bg-secondary'
-                  )}
-                >
-                  <span className="text-xs font-semibold">
-                    {t('settings.chat.suggestions.priorityLocalFirst')}
-                  </span>
-                  <span className="text-2xs text-low">
-                    {t('settings.chat.suggestions.priorityLocalFirstDesc')}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => update({ suggestion_ai_first: true })}
-                  className={cn(
-                    'flex flex-col items-start gap-0.5 rounded-sm border px-3 py-2 text-left transition-colors',
-                    d.suggestion_ai_first
-                      ? 'border-brand bg-brand/10 text-high'
-                      : 'border-border bg-secondary/40 text-normal hover:bg-secondary'
-                  )}
-                >
-                  <span className="text-xs font-semibold">
-                    {t('settings.chat.suggestions.priorityAiFirst')}
-                  </span>
-                  <span className="text-2xs text-low">
-                    {t('settings.chat.suggestions.priorityAiFirstDesc')}
-                  </span>
-                </button>
-              </div>
-            </SettingsField>
-          )}
-
           {/* Delay & Length */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {d.chat_suggestions && (

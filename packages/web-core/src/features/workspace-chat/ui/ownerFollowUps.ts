@@ -23,6 +23,7 @@ const examples = {
 } as const;
 type Intent = keyof typeof examples;
 const allowed = {
+  decision: ['inspect', 'design', 'investigate'],
   diagnosed: ['propose', 'inspect'],
   proposal: ['design', 'inspect'],
   tested: ['publishChanges', 'inspect'],
@@ -128,60 +129,6 @@ export function learningStage(
     : progress;
 }
 
-// Only locally constructed drafts may contain an implementation or publish
-// request. No assistant prose, model output or free-form stored text is copied.
-export function progressDraft(
-  stage: Stage | undefined,
-  option: string | undefined,
-  role: string,
-  vi: boolean,
-  cardId?: string,
-  readOnly?: string
-) {
-  const choice =
-    option && /^[A-Z](?:\+[A-Z]){0,5}$/.test(option) ? ' ' + option : '';
-  const target =
-    cardId && /^[A-Z][\w-]*-\d+$/i.test(cardId) ? ' (' + cardId + ')' : '';
-  const qualifier =
-    readOnly &&
-    /^[A-Z]$/.test(readOnly) &&
-    choice.trim().split('+').includes(readOnly)
-      ? vi
-        ? `, giữ ${readOnly} chỉ đọc`
-        : `, keep ${readOnly} read-only`
-      : '';
-  switch (stage) {
-    case 'failure':
-      return vi
-        ? 'Phân tích nguyên nhân và đề xuất cách sửa nhé'
-        : 'What caused this and how would you fix it?';
-    case 'diagnosed':
-      return vi
-        ? 'Đề xuất phương án xử lý nhé'
-        : 'Suggest a fix for the root cause.';
-    case 'proposal':
-      return vi
-        ? `Lập kế hoạch${choice}${target} và tiêu chí nghiệm thu nhé`
-        : `Outline the plan${choice}${target} and acceptance criteria.`;
-    case 'plan':
-      return role === 'captain'
-        ? vi
-          ? `Ok, tạo card và giao Crew triển khai${choice}${qualifier} theo kế hoạch nhé`
-          : `Create cards and assign the plan${choice} to Crew${qualifier}.`
-        : vi
-          ? `Triển khai${choice} theo kế hoạch${qualifier} và kiểm thử lại nhé`
-          : `Implement the plan${choice}${qualifier} and run the tests.`;
-    case 'changed':
-      return vi
-        ? 'Rà kỹ và kiểm thử lại nhé'
-        : 'Review the changes and run the tests.';
-    case 'tested':
-      return 'commit/push';
-    default:
-      return '';
-  }
-}
-
 function key(scope: string, stage: Stage) {
   return 'hivekanban:follow-up:v1:' + scope + ':' + stage;
 }
@@ -198,8 +145,7 @@ const permitted = (stage: Stage): readonly Intent[] => allowed[stage];
 export function recordFollowUp(
   scope: string,
   progress: Progress | undefined,
-  text: string,
-  contextualDraft = ''
+  text: string
 ) {
   const stage = learningStage(progress);
   if (!scope || !stage) return;
@@ -208,12 +154,7 @@ export function recordFollowUp(
     .toLowerCase()
     .replace(/[.!]+$/, '')
     .replace(/\s+/g, ' ');
-  // A matching local draft represents the stage's default intent.
-  // Never save its option, card ID or free-form owner edits.
-  let id =
-    contextualDraft && text.trim() === contextualDraft
-      ? permitted(stage)[0] + '-0'
-      : '';
+  let id = '';
   for (const intent of permitted(stage)) {
     const index = examples[intent].findIndex((x) => x === input);
     if (index >= 0) id = intent + '-' + index;
@@ -240,7 +181,7 @@ export function preferredFollowUp(
   if (!last || ids.filter((id) => id === last).length < 2) return '';
   for (const intent of permitted(stage)) {
     const phrase = examples[intent].find((_, i) => intent + '-' + i === last);
-    if (phrase) return phrase;
+    if (phrase) return intent;
   }
   return '';
 }

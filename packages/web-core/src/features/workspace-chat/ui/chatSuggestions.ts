@@ -9,19 +9,6 @@ export function eligible(text: string) {
   );
 }
 
-export function localSuffix(prefix: string, history: string[]) {
-  const lower = prefix.toLowerCase();
-  for (const message of history) {
-    if (
-      message.length > prefix.length &&
-      message.toLowerCase().startsWith(lower)
-    ) {
-      return Array.from(message.slice(prefix.length)).slice(0, 120).join('');
-    }
-  }
-  return '';
-}
-
 export function cleanSuffix(prefix: string, suggestion: string) {
   if (
     !eligible(prefix + suggestion) ||
