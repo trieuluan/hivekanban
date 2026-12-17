@@ -104,12 +104,52 @@ function category(text: string) {
   return '';
 }
 
+// Keep comparisons local. A fresh execution ID does not mean a new question.
+function normalizedPrompt(text: string) {
+  return text
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/[\p{P}\s]+/gu, ' ')
+    .trim();
+}
+
+function alreadyAsked(history: string[], candidate: string) {
+  const key = normalizedPrompt(candidate);
+  return history.some((message) => normalizedPrompt(message) === key);
+}
+
+function decisionCue(markdown: string, id: string) {
+  const text = markdown
+    .slice(0, 8000)
+    .replace(/```[\s\S]*?(?:```|$)/g, '')
+    .replace(/[*`]/g, '');
+  const mentionsCard = text.split(/[^\w-]+/).includes(id);
+  const option = text.match(
+    /\b([A-Z](?:\s*\+\s*[A-Z]){0,5})\s*\((?:đề xuất|recommended)\)/iu
+  )?.[1];
+  const priority = text
+    .match(
+      /(?:ưu tiên (?:điều tra|kiểm tra)|investigate first|priority)\s*:?\s+([\p{L}\d _-]{3,46})(?=[,.\n;]|$)/iu
+    )?.[1]
+    ?.trim();
+  return {
+    mentionsCard,
+    option,
+    priority: priority && safe(priority) ? priority : undefined,
+    choices:
+      /(?:\d+ quyết định|các lựa chọn|lựa chọn thực tế|options:|\d+ decisions)|(?:^|\n)\s*[-*]?\s*B[.)]\s/iu.test(
+        text
+      ),
+  };
+}
+
 export function conversation(
   entries: PatchTypeWithKey[],
   card?: NextCard,
   scope = ''
 ) {
   let native = '';
+  let cue: ReturnType<typeof decisionCue> | undefined;
   let stage: ReturnType<typeof stageOf>;
   let reply = '',
     action = '',
@@ -132,6 +172,7 @@ export function conversation(
       const line = extractAssistantExcerpt(content);
       if (latest) {
         reply = line;
+        if (card) cue = decisionCue(content, card.simple_id);
         action = actionLine(content);
         stage = stageOf(content.slice(-2000));
         const prediction = item.nativeSuggestion?.trim();
@@ -170,6 +211,8 @@ export function conversation(
     card || action.endsWith('?') ? '' : preferredFollowUp(scope, stage);
   return {
     stage,
+    cue: automatic ? undefined : cue,
+    automatic,
     native,
     habit,
     reply: automatic ? '' : reply,
@@ -188,21 +231,47 @@ export function nextContext(
   if (!info.turn || info.turn === sentTurn) return '';
   if (info.card) {
     const { simple_id, group, title } = info.card;
-    return [simple_id, group, safe(title) ? title.slice(0, 100) : '']
-      .join(' ')
-      .trim();
+    // Native suggestions and earlier messages may arrive after the card.
+    // Invalidate the editor's saved suffix even if the turn ID is unchanged.
+    return JSON.stringify([
+      simple_id,
+      group,
+      safe(title) ? title.slice(0, 100) : '',
+      info.cue,
+      info.native,
+      info.history,
+    ]);
   }
   return info.native || info.habit || info.action;
 }
 
 export function localPrompt(
   info: ReturnType<typeof conversation>,
-  vi: boolean
+  vi: boolean,
+  role = 'captain'
 ) {
   if (info.card) {
     const id = info.card.simple_id;
+    if (role === 'crew') {
+      const topic = info.cue?.priority;
+      if (topic)
+        return vi
+          ? `Với ${id}, cần kiểm tra gì để xác định nguyên nhân của ${topic}?`
+          : `What checks would isolate the cause of ${topic} in ${id}?`;
+      return vi
+        ? `Còn điểm nào trong ${id} chưa đủ bằng chứng và cách kiểm tra là gì?`
+        : `What evidence is missing for ${id} and how can we verify it?`;
+    }
     switch (info.card.group) {
       case 'decision':
+        if (info.cue?.mentionsCard && info.cue.option)
+          return vi
+            ? `Vì sao bạn đề xuất ${info.cue.option} cho ${id} thay vì các phương án khác?`
+            : `Why recommend ${info.cue.option} over the alternatives for ${id}?`;
+        if (info.cue?.mentionsCard && info.cue.choices)
+          return vi
+            ? `Với ${id}, rủi ro chính của từng phương án là gì?`
+            : `What are the main risks of each option for ${id}?`;
         return vi
           ? `Với ${id}, mình cần quyết định gì và có những lựa chọn nào?`
           : `What decision is needed for ${id} and what are the options?`;
@@ -251,7 +320,8 @@ export function localPrompt(
 }
 
 // Share only next-turn results across editor remounts. Never retain typed drafts here.
-const predictions = new Map<string, { value: string; expires: number }>();
+type Prediction = { value: string; expires: number; attention: string };
+const predictions = new Map<string, Prediction>();
 
 export class SuggestionService {
   private lastPrediction = '';
@@ -282,24 +352,35 @@ export class SuggestionService {
       suggestion_ai_first: aiFirst,
     } = this.prefs;
     const limit = long ? 160 : 96;
+    const fresh = (text: string) => !next || !alreadyAsked(info.history, text);
     if (next) {
       if (
         info.native &&
         info.native.length <= limit &&
+        fresh(info.native) &&
         (!info.card ||
-          info.native.split(/[^\w-]+/).includes(info.card.simple_id))
+          info.native.split(/[^\w-]+/).includes(info.card.simple_id) ||
+          ((role === 'crew' || info.cue?.mentionsCard) &&
+            !/\b[A-Z][\w-]*-\d+\b/i.test(info.native)))
       )
         return info.native;
-      if (info.habit && !info.card) return info.habit;
+      if (info.habit && !info.card && fresh(info.habit)) return info.habit;
       if (!info.action && !info.card) return '';
     }
     const local = next
-      ? localPrompt(info, vi)
+      ? localPrompt(info, vi, role)
       : localSuffix(prefix, info.history);
-    const fallback = local.length <= limit && safe(prefix + local) ? local : '';
+    const fallback =
+      local.length <= limit && safe(prefix + local) && fresh(local)
+        ? local
+        : '';
     if (
       (next &&
-        (info.card ||
+        (info.automatic ||
+          (info.card &&
+            ((!info.action && !info.cue?.option && !info.cue?.priority) ||
+              !aiFirst ||
+              (role === 'captain' && !info.cue?.mentionsCard))) ||
           (info.learned && fallback) ||
           (provider === 'claude' && !model.trim() && nativeSession))) ||
       provider === 'local' ||
@@ -312,10 +393,19 @@ export class SuggestionService {
       previous: info.history.find(safe)?.slice(0, 220),
       reply: eligible(info.reply) ? info.reply : undefined,
       unresolved: next ? info.action : undefined,
+      attention:
+        next && info.card
+          ? {
+              id: info.card.simple_id,
+              group: info.card.group,
+              option: info.cue?.option,
+            }
+          : undefined,
       language: vi ? 'vi' : 'en',
     });
     const id = JSON.stringify([info.turn, vi, context, prefix]);
-    if (this.cache.has(id)) return this.cache.get(id)!;
+    const hit = this.cache.get(id);
+    if (hit !== undefined) return fresh(hit) ? hit : fallback;
     const cli = ['claude', 'codex', 'gemini'].includes(provider);
     if (
       Date.now() < this.retryAfter ||
@@ -324,7 +414,7 @@ export class SuggestionService {
       return fallback;
     // Only one paid prediction per turn, including cancelled requests and
     // providers returning no answer. Typing completions keep a separate cache.
-    let prediction: { value: string; expires: number } | undefined;
+    let prediction: Prediction | undefined;
     if (next && this.sessionId) {
       const key = JSON.stringify([
         this.sessionId,
@@ -337,9 +427,15 @@ export class SuggestionService {
         aiFirst,
         vi,
       ]);
+      const attention = info.card
+        ? info.card.simple_id + ':' + info.card.group
+        : '';
       const cached = predictions.get(key);
-      if (cached && cached.expires > Date.now()) return cached.value;
-      prediction = { value: fallback, expires: Date.now() + 600000 };
+      if (cached && cached.expires > Date.now())
+        return cached.attention === attention && fresh(cached.value)
+          ? cached.value
+          : fallback;
+      prediction = { attention, value: fallback, expires: Date.now() + 600000 };
       if (predictions.size >= 32)
         predictions.delete(predictions.keys().next().value!);
       predictions.set(key, prediction);
@@ -375,7 +471,7 @@ export class SuggestionService {
       } else if (typeof data === 'string' && data.length <= limit) {
         shouldCache = true;
         const suffix = next ? data.trim() : cleanSuffix(prefix, data);
-        if (suffix && safe(prefix + suffix)) result = suffix;
+        if (suffix && safe(prefix + suffix) && fresh(suffix)) result = suffix;
       }
     } catch {
       if (!signal.aborted) this.retryAfter = Date.now() + 15000;

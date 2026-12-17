@@ -9,23 +9,24 @@ import {
   type Preferences,
 } from './suggestionService';
 
-function history(...texts: string[]) {
-  return conversation(
-    texts.map(
-      (content, index): PatchTypeWithKey => ({
-        type: 'NORMALIZED_ENTRY',
-        executionProcessId: String(index),
-        patchKey: String(index),
-        content: {
-          entry_type: {
-            type: index % 2 === 0 ? 'user_message' : 'assistant_message',
-          },
-          timestamp: null,
-          content,
+function messages(...texts: string[]) {
+  return texts.map(
+    (content, index): PatchTypeWithKey => ({
+      type: 'NORMALIZED_ENTRY',
+      executionProcessId: String(index),
+      patchKey: String(index),
+      content: {
+        entry_type: {
+          type: index % 2 === 0 ? 'user_message' : 'assistant_message',
         },
-      })
-    )
+        timestamp: null,
+        content,
+      },
+    })
   );
+}
+function history(...texts: string[]) {
+  return conversation(messages(...texts));
 }
 const info = history('check it', 'Integration tests are pending');
 const prefs: Preferences = {
@@ -403,12 +404,10 @@ it('ignores unsafe native output and automated messages', () => {
 });
 
 it('uses local actions first and shares paid results only within a session', async () => {
-  const fetch = vi
-    .fn()
-    .mockResolvedValue({
-      ok: true,
-      json: async () => ({ data: 'Check integration tests again' }),
-    });
+  const fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ data: 'Check integration tests again' }),
+  });
   vi.stubGlobal('fetch', fetch);
   const ask = (session: string, aiFirst: boolean) =>
     new SuggestionService(
@@ -422,4 +421,87 @@ it('uses local actions first and shares paid results only within a session', asy
   expect(fetch).toHaveBeenCalledTimes(1);
   await ask('b', true);
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+const card = {
+  group: 'decision',
+  simple_id: 'BOTT-141',
+  title: 'Data review',
+} as const;
+const asked = 'Với BOTT-141, mình cần quyết định gì và có những lựa chọn nào?';
+function decision(question: string, answer: string) {
+  return conversation(messages(question, answer), card);
+}
+const suggestNext = (
+  input: typeof info,
+  role = 'captain',
+  service = new SuggestionService(prefs)
+) =>
+  service.suggest('', input, role, 'demo', true, new AbortController().signal);
+
+it('follows the recommendation and the investigation separately without a paid call', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const captain = decision(
+    asked,
+    'BOTT-141 xong. Cần bạn 3 quyết định.\nLựa chọn thực tế: **A+C** (đề xuất), A+B+C hoặc F.'
+  );
+  const crew = decision('review', 'Ưu tiên điều tra gap H4, nhu cầu feed 1m.');
+  expect(await suggestNext({ ...captain, native: asked })).toContain('A+C');
+  expect(await suggestNext(crew, 'crew')).toContain('gap H4');
+  expect(
+    await suggestNext({ ...captain, native: 'So sánh chi phí từng phương án?' })
+  ).toBe('So sánh chi phí từng phương án?');
+  expect(await suggestNext(decision(asked, 'OTHER-12: B+C (đề xuất)'))).toBe(
+    ''
+  );
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('suppresses already sent prompts across ticks, punctuation and case changes', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const tick = decision(
+    '<!-- hivekanban:auto-tick -->',
+    'BOTT-141: A+C (đề xuất)'
+  );
+  expect(
+    await suggestNext({
+      ...tick,
+      history: [asked.toUpperCase().replace('?', '  ')],
+    })
+  ).toBe('');
+  const response = 'BOTT-141: A+C (đề xuất)';
+  const question = await suggestNext(decision(asked, response));
+  expect(await suggestNext(decision(question, response))).toBe('');
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('rejects a repeated model question and keeps a single paid request across card changes', async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValue({ ok: true, json: async () => ({ data: asked }) });
+  vi.stubGlobal('fetch', fetch);
+  const svc = () =>
+    new SuggestionService(
+      { ...prefs, suggestion_ai_first: true },
+      'attention-test'
+    );
+  const input = decision(asked, 'BOTT-141: A+C (đề xuất)');
+  expect(await suggestNext(input, 'captain', svc())).toContain('A+C');
+  const other = conversation(messages('review', 'BOTT-142: B+D (đề xuất)'), {
+    ...card,
+    simple_id: 'BOTT-142',
+  });
+  expect(await suggestNext(other, 'captain', svc())).toContain('BOTT-142');
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('invalidates saved card text when history or native output arrives late', () => {
+  const input = decision(asked, 'BOTT-141: options: A or B');
+  const key = nextContext(input, '');
+  expect(nextContext({ ...input, history: [] }, '')).not.toBe(key);
+  expect(nextContext({ ...input, native: 'Compare A and B' }, '')).not.toBe(
+    key
+  );
 });
