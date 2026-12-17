@@ -6,7 +6,7 @@ import {
   attentionGroups,
 } from '@/shared/hooks/usePlanRuns';
 import { priorityCard, conversation } from './suggestionService';
-import { recordFollowUp } from './ownerFollowUps';
+import { recordFollowUp, progressDraft } from './ownerFollowUps';
 import { CaptainDecisions } from './CaptainDecisions';
 import { ContextDialog } from './ContextDialog';
 import { compactFocus, historyEvent, type ContextMode } from './contextActions';
@@ -939,12 +939,25 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       : '';
   const captureFollowUp = useCallback(
     (text: string) => {
-      if (!predictionScope || nextCard) return;
-      const { stage, action } = conversation(latestEntries.current);
-      if (!stage || action.endsWith('?')) return;
-      return () => recordFollowUp(predictionScope, stage, text);
+      if (!predictionScope) return;
+      const { stage, cue } = conversation(
+        latestEntries.current,
+        nextCard,
+        predictionScope,
+        isCaptain ? 'captain' : 'crew'
+      );
+      if (!stage) return;
+      const draft = progressDraft(
+        stage,
+        cue?.option,
+        isCaptain ? 'captain' : 'crew',
+        isVi,
+        nextCard?.simple_id,
+        cue?.readOnly
+      );
+      return () => recordFollowUp(predictionScope, stage, text, draft);
     },
-    [predictionScope, nextCard]
+    [predictionScope, nextCard, isCaptain, isVi]
   );
 
   const linkedPlanWorkflow = useMemo(

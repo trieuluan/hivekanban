@@ -1,3 +1,4 @@
+import { recordFollowUp } from './ownerFollowUps';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PatchTypeWithKey } from '@/shared/hooks/useConversationHistory/types';
 import {
@@ -168,7 +169,7 @@ it('extracts excerpts from markdown assistant replies containing backticks, path
   expect(md.reply).toBe(
     'Fixed bug in crates/server/src/routes/chat.rs for issue #123 and all tests passed'
   );
-  expect(localPrompt(md, true)).toBe('');
+  expect(localPrompt(md, true)).toBe('commit/push');
 });
 
 it('allows Vietnamese technical phrases like trình duyệt while blocking approval phrases', async () => {
@@ -568,7 +569,7 @@ it('retains the nearest card across short follow-ups, skips ticks and cuts off u
   );
   expect(input.reference).toBe('same');
   expect(input.exchanges).toHaveLength(2);
-  expect(await suggestNext(input)).toBe(why);
+  expect(await suggestNext(input)).toContain('Lập kế hoạch A+C');
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -670,10 +671,10 @@ it('does not transfer a secondary recommendation or accept IDs in code and URLs'
     'BOTT-141: A+C (recommended)\n**BOTT-67**: B+D (recommended)\nhttps://example.com/DEMO-1 `TEST-2`'
   );
   expect(input.related).toEqual(['BOTT-67']);
-  expect(await suggestNext(input)).toBe(why);
+  expect(await suggestNext(input)).toContain('Lập kế hoạch A+C');
 });
 
-it('compares recommendations on the same decision without another model request', async () => {
+it('asks for a plan when a revised proposal has no acceptance criteria', async () => {
   const fetch = vi.fn();
   vi.stubGlobal('fetch', fetch);
   const input = conversation(
@@ -685,6 +686,76 @@ it('compares recommendations on the same decision without another model request'
     ),
     card
   );
-  expect(await suggestNext(input)).toContain('từ A+C sang A+B+C');
+  expect(await suggestNext(input)).toContain('Lập kế hoạch A+B+C');
   expect(fetch).not.toHaveBeenCalled();
+});
+
+const plan141 = [
+  '**Kế hoạch BOTT-141** cho gate BOTT-67',
+  'A. H4',
+  '- Nghiệm thu: nến thật sự thiếu vẫn bị chặn.',
+  'B. Feed 1m',
+  '- Không sửa code trong card này.',
+  '**Đề xuất:** A+B+C. B chỉ đọc và rẻ.',
+  'Bạn chọn phương án nào?',
+].join('\n');
+it('advances BOTT-141 from comparison to scoped draft for both roles locally', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const entries = messages(
+    asked,
+    'A+C (đề xuất)',
+    'Lập kế hoạch cho BOTT-141',
+    plan141
+  );
+  const captain = await suggestNext(conversation(entries, card));
+  expect(captain).toContain('tạo card');
+  expect(captain).toContain('A+B+C, giữ B chỉ đọc');
+  const crew = await suggestNext(
+    conversation(entries, card, '', 'crew'),
+    'crew'
+  );
+  expect(crew).toContain('Triển khai A+B+C');
+  expect(crew).toContain('giữ B chỉ đọc');
+  expect(crew).not.toContain('tạo card');
+  expect(fetch).not.toHaveBeenCalled();
+});
+it('uses the matching owner habit even when a decision is pending', async () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => store.get(k),
+    setItem: (k: string, v: string) => store.set(k, v),
+  });
+  const entries = messages(asked, plan141);
+  const scope = 'captain:demo';
+  for (let i = 0; i < 2; i++)
+    recordFollowUp(
+      scope,
+      conversation(entries, card, scope).stage,
+      'review lại đi'
+    );
+  expect(await suggestNext(conversation(entries, card, scope))).toBe(
+    'review lại đi'
+  );
+  expect(conversation(entries, card, 'crew:demo', 'crew').habit).toBe('');
+  expect(
+    conversation(messages('Chỉ đọc BOTT-141', plan141), card, scope).stage
+  ).toBeUndefined();
+  expect(
+    conversation(
+      messages('<!-- hivekanban:auto-tick -->', plan141),
+      card,
+      scope
+    ).habit
+  ).toBe('');
+});
+it('retains prior owner limits when the next turn reports passing tests', () => {
+  const scoped = history(
+    'Sửa cache, không push',
+    'Đã sửa cache',
+    'test lại nhé',
+    'Tests passed'
+  );
+  expect(scoped.progress).toBe('restricted');
+  expect(localPrompt(scoped, true)).not.toContain('commit');
 });

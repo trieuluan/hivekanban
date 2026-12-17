@@ -39,3 +39,16 @@ it('ignores invalid local data and unavailable storage', () => {
   expect(preferredFollowUp('crew:a', 'tested')).toBe('');
   expect(() => recordFollowUp('crew:a', 'tested', 'commit/push')).not.toThrow();
 });
+it('requires evidence before advancing through the conversation', () => {
+  expect(stageOf('Nguyên nhân: cache cũ')).toBe('diagnosed');
+  expect(stageOf('Đề xuất: đổi cache')).toBe('proposal');
+  expect(stageOf('Kế hoạch: sửa cache. Nghiệm thu: cache đúng')).toBe('plan');
+  expect(stageOf('Đã sửa cache')).toBe('changed');
+  expect(stageOf('Tests passed', 'test lại nhé', 'Đã sửa cache')).toBe(
+    'tested'
+  );
+  expect(stageOf('Tests passed', 'test lại nhé')).not.toBe('tested');
+  expect(stageOf('Tests passed. Lint failed')).toBe('failure');
+  expect(stageOf('Đã commit và push')).toBe('finished');
+  expect(stageOf('Not implemented. Tests passed')).not.toBe('tested');
+});

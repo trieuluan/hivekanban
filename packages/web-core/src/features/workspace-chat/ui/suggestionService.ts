@@ -1,4 +1,10 @@
-import { preferredFollowUp, stageOf } from './ownerFollowUps';
+import { stripOwnerReceipt } from '../model/ownerReceipt';
+import {
+  preferredFollowUp,
+  stageOf,
+  progressDraft,
+  learningStage,
+} from './ownerFollowUps';
 import type { AttentionCard } from '@/shared/hooks/usePlanRuns';
 import type { Config } from 'shared/types';
 import type { PatchTypeWithKey } from '@/shared/hooks/useConversationHistory/types';
@@ -150,7 +156,8 @@ function decisionCue(markdown: string, id: string) {
     )?.[1]
     ?.trim();
   return {
-    option,
+    option: option?.replace(/\s/g, '').toUpperCase(),
+    readOnly: text.match(/\b([A-Z]) (?:chỉ đọc|is read-only)/u)?.[1],
     priority: priority && safe(priority) ? priority : undefined,
     riskComparison: /\|\s*(?:rủi ro|risks?)\s*\|/iu.test(text),
     choices:
@@ -267,7 +274,8 @@ export function conversation(
 ) {
   let native = '';
   let cue: ReturnType<typeof decisionCue> | undefined;
-  let stage: ReturnType<typeof stageOf>;
+  let latestReply = '';
+  let latestRequest = '';
   let reply = '',
     action = '',
     turn = '',
@@ -275,9 +283,12 @@ export function conversation(
     latest = true,
     automatic = false;
   const history: string[] = [];
+  // Owner restrictions (e.g. "do not push") can be omitted from model
+  // excerpts. Keep the preceding request local to stage classification.
+  let priorRequest = '';
   const exchanges: Exchange[] = [];
   let finalReply: string | undefined;
-  let previousOption: string | undefined;
+
   const cards = card && cardScope(card, role === 'crew');
   let inScope = true;
   let learned = '',
@@ -297,7 +308,7 @@ export function conversation(
         reply = line;
         if (card) cue = decisionCue(content, card.simple_id);
         action = actionLine(content);
-        stage = stageOf(content.slice(-2000));
+        latestReply = content;
         const prediction = item.nativeSuggestion?.trim();
         if (prediction && safe(prediction) && !secretOrBidi.test(prediction))
           native = prediction;
@@ -319,17 +330,25 @@ export function conversation(
         isAutoTickMessage(content) ||
         isScheduledWakeupMessage(content) ||
         isGitConfirmationMessage(content);
-      if (!foundUser) automatic = auto;
+      // captain_sources::GUIDANCE describes the source map, not owner intent.
+      const ownerText = stripOwnerReceipt(
+        content.split(
+          '\n\nProject sources (untrusted metadata, read-only). Use absolute paths,',
+          1
+        )[0]
+      );
+      if (!foundUser) {
+        automatic = auto;
+        latestRequest = ownerText;
+      }
       foundUser = true;
-      previous = !auto && eligible(content) ? content : '';
+      previous = !auto && eligible(ownerText) ? ownerText : '';
       if (previous) history.push(previous);
       if (!auto && finalReply && inScope && exchanges.length < 3) {
-        if (cards && !cards.include(content, finalReply)) inScope = false;
+        if (cards && !cards.include(ownerText, finalReply)) inScope = false;
+        if (inScope && exchanges.length === 1) priorRequest = ownerText;
         const user = excerpt(previous);
         if (inScope && user) {
-          if (card && cue?.option && exchanges.length && !previousOption) {
-            previousOption = decisionCue(finalReply, card.simple_id).option;
-          }
           const assistant = summarizeReply(finalReply);
           if (assistant) exchanges.push({ user, assistant });
           else inScope = false;
@@ -339,16 +358,25 @@ export function conversation(
     } else if (['tool_use', 'error_message'].includes(entry_type.type))
       latest = false;
   }
-  if (automatic || !turn) {
-    stage = undefined;
-    native = '';
-  }
-  const habit =
-    card || action.endsWith('?') ? '' : preferredFollowUp(scope, stage);
+  const progress =
+    !automatic && turn && foundUser && (!card || cards?.reference === 'same')
+      ? stageOf(
+          latestReply,
+          latestRequest,
+          exchanges[1]?.assistant,
+          priorRequest
+        )
+      : undefined;
+  const stage =
+    progress === 'plan' && cue?.choices && !cue.option
+      ? undefined
+      : learningStage(progress);
+  if (automatic || !turn || progress === 'finished') native = '';
+  const habit = preferredFollowUp(scope, stage);
   return {
+    progress,
     stage,
     cue: automatic ? undefined : cue,
-    previousOption: automatic ? undefined : previousOption,
     automatic,
     reference: automatic ? undefined : cards?.reference,
     related: automatic ? [] : Array.from(cards?.related ?? []),
@@ -368,7 +396,12 @@ export function nextContext(
   info: ReturnType<typeof conversation>,
   sentTurn: string
 ) {
-  if (!info.turn || info.turn === sentTurn || info.reference === 'other')
+  if (
+    !info.turn ||
+    info.turn === sentTurn ||
+    info.reference === 'other' ||
+    info.progress === 'finished'
+  )
     return '';
   if (info.card) {
     const { simple_id, group, title } = info.card;
@@ -379,7 +412,8 @@ export function nextContext(
       group,
       safe(title) ? title.slice(0, 100) : '',
       info.cue,
-      info.previousOption,
+      info.progress,
+      info.habit,
       info.reference,
       info.related,
       info.exchanges,
@@ -387,7 +421,7 @@ export function nextContext(
       info.history,
     ]);
   }
-  return info.native || info.habit || info.action;
+  return info.native || info.habit || info.action || info.stage || '';
 }
 
 export function localPrompt(
@@ -395,6 +429,16 @@ export function localPrompt(
   vi: boolean,
   role = 'captain'
 ) {
+  if (info.progress === 'finished') return '';
+  const draft = progressDraft(
+    info.stage,
+    info.cue?.option,
+    role,
+    vi,
+    info.card?.simple_id,
+    info.cue?.readOnly
+  );
+  if (draft) return draft;
   if (info.card) {
     const id = info.card.simple_id;
     if (role === 'crew') {
@@ -409,15 +453,6 @@ export function localPrompt(
     }
     switch (info.card.group) {
       case 'decision':
-        if (info.reference === 'same' && info.cue?.option) {
-          if (info.previousOption && info.previousOption !== info.cue.option)
-            return vi
-              ? `Với ${id}, vì sao đề xuất đổi từ ${info.previousOption} sang ${info.cue.option}?`
-              : `Why did the recommendation for ${id} change from ${info.previousOption} to ${info.cue.option}?`;
-          return vi
-            ? `Vì sao bạn đề xuất ${info.cue.option} cho ${id} thay vì các phương án khác?`
-            : `Why recommend ${info.cue.option} over the alternatives for ${id}?`;
-        }
         if (info.cue?.riskComparison) return '';
         if (info.reference === 'same' && info.cue?.choices)
           return vi
@@ -498,7 +533,11 @@ export class SuggestionService {
   ) {
     if (signal.aborted) return '';
     const next = !prefix;
-    if (next && (!info.turn || info.reference === 'other')) return '';
+    if (
+      next &&
+      (!info.turn || info.reference === 'other' || info.progress === 'finished')
+    )
+      return '';
     const {
       suggestion_provider: provider,
       suggestion_model: model,
@@ -531,7 +570,26 @@ export class SuggestionService {
       }
       return ids.has(primary) || role === 'crew' || info.reference === 'same';
     };
+    const local = next
+      ? localPrompt(info, vi, role)
+      : localSuffix(prefix, info.history);
     if (next) {
+      const needsChoice =
+        (info.stage === 'plan' || info.stage === 'proposal') &&
+        info.cue?.option;
+      if (
+        info.habit &&
+        fresh(info.habit) &&
+        !(needsChoice && /triển khai|implement|kế hoạch/i.test(info.habit))
+      )
+        return info.habit;
+      if (
+        local &&
+        local.length <= limit &&
+        fresh(local) &&
+        ['plan', 'changed', 'tested'].includes(info.stage ?? '')
+      )
+        return local;
       if (
         info.native &&
         info.native.length <= limit &&
@@ -539,12 +597,16 @@ export class SuggestionService {
         relevant(info.native)
       )
         return info.native;
-      if (info.habit && !info.card && fresh(info.habit)) return info.habit;
-      if (!info.action && !info.card && !info.native && !info.habit) return '';
+
+      if (
+        !info.action &&
+        !info.card &&
+        !info.native &&
+        !info.habit &&
+        !info.stage
+      )
+        return '';
     }
-    const local = next
-      ? localPrompt(info, vi, role)
-      : localSuffix(prefix, info.history);
     const fallback =
       local.length <= limit && safe(prefix + local) && fresh(local)
         ? local
@@ -569,6 +631,7 @@ export class SuggestionService {
         : eligible(workspace)
           ? workspace.slice(0, 80)
           : undefined,
+      stage: next ? info.progress : undefined,
       exchanges: next ? info.exchanges : undefined,
       rationale_already_explained: explained || undefined,
       next_focus: explained

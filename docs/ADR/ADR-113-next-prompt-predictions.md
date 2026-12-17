@@ -14,9 +14,13 @@ Use the live attention groups for the Captain's project or the Crew's linked
 issue. Keep the linked Crew issue or Captain's current request as the primary
 card. Treat references from its title and recent exchanges as related cards.
 Stop at a different owner topic or an unrelated response heading. Keep
-recommendations scoped to their named sections. Prefer a relevant native prediction, then a role-specific
-local prompt. Filter questions already asked and explicit decisions. Without a pending card, prefer a valid
-native prediction, then a repeated owner follow-up for the same stage.
+recommendations scoped to their named sections. Use the latest human exchange to distinguish diagnosis, proposal, a plan
+with acceptance criteria, changes, and successful verification. A test result
+can follow a change in the preceding exchange. Prefer a matching owner habit
+and role-specific drafts for delivered plans, changes and verified work.
+Keep implementation and publishing drafts local. Preserve scoped read-only
+constraints. Prefer relevant native suggestions for other stages and filter
+questions already asked.
 Require a remaining action for generic fallback. Accepting inserts a draft.
 Only a successful send consumes the turn.
 
@@ -32,7 +36,8 @@ Exclude tool output, fenced code and automatic prompts.
 Store up to three allowlisted phrase IDs or empty markers per stage locally.
 Scope them by Captain workspace or Crew project, falling back to the Crew
 workspace. Require the latest ID to appear at least twice. Skip learning on
-automatic ticks and pending card decisions.
+automatic ticks. Pending decisions participate in learning and prediction
+when the exchange matches the card.
 
 Share in-flight requests and keep up to 32 next-prompt results in renderer memory for reuse within ten
 minutes across remounts. Separate sessions, turns, roles and model settings.
