@@ -458,8 +458,11 @@ it('follows the recommendation and the investigation separately without a paid c
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it('suppresses already sent prompts across ticks, punctuation and case changes', async () => {
-  const fetch = vi.fn();
+it('skips ticks and asks the model once when the local suggestion repeats', async () => {
+  const fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ data: 'So sánh hai phương án nhé' }),
+  });
   vi.stubGlobal('fetch', fetch);
   const tick = decision(
     '<!-- hivekanban:auto-tick -->',
@@ -471,10 +474,13 @@ it('suppresses already sent prompts across ticks, punctuation and case changes',
       history: [asked.toUpperCase().replace('?', '  ')],
     })
   ).toBe('');
+  expect(fetch).not.toHaveBeenCalled();
   const response = 'BOTT-141: A+C (đề xuất)';
   const question = await suggestNext(decision(asked, response));
-  expect(await suggestNext(decision(question, response))).toBe('');
-  expect(fetch).not.toHaveBeenCalled();
+  expect(await suggestNext(decision(question, response))).toBe(
+    'So sánh hai phương án nhé'
+  );
+  expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 it('rejects a repeated model question and keeps a single paid request across card changes', async () => {
@@ -504,4 +510,115 @@ it('invalidates saved card text when history or native output arrives late', () 
   expect(nextContext({ ...input, native: 'Compare A and B' }, '')).not.toBe(
     key
   );
+});
+
+const why = 'Vì sao bạn đề xuất A+C cho BOTT-141 thay vì các phương án khác?';
+const rationale =
+  'Lý do chọn A+C:\n**A (H4) — làm trước**\n- Nguyên nhân một\n- Nguyên nhân hai\n**C (chi phí) — làm cùng**\nCần kiểm tra ngay.';
+const followup = 'Lập kế hoạch cho A+C và nêu tiêu chí nghiệm thu nhé';
+function modelReply(data: string) {
+  const fetch = vi
+    .fn()
+    .mockResolvedValue({ ok: true, json: async () => ({ data }) });
+  vi.stubGlobal('fetch', fetch);
+  return fetch;
+}
+
+it('connects a reply without a card ID to the current conversation and shares pending work', async () => {
+  const fetch = modelReply(followup);
+  const input = conversation(
+    messages(asked, 'BOTT-141: A+C (đề xuất)', why, rationale),
+    card
+  );
+  const service = () => new SuggestionService(prefs, 'multi-captain');
+  const owner = new AbortController();
+  const detached = service().suggest(
+    '',
+    input,
+    'captain',
+    'demo',
+    true,
+    owner.signal
+  );
+  owner.abort();
+  expect(await suggestNext(input, 'captain', service())).toBe(followup);
+  expect(await detached).toBe('');
+  expect(await suggestNext(input, 'captain', service())).toBe(followup);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const context = JSON.parse(JSON.parse(fetch.mock.calls[0][1].body).context);
+  expect(context.exchanges).toHaveLength(2);
+  expect(context.exchanges[1].assistant).toContain('C (chi phí)');
+  expect(context.next_focus).toContain('plan and acceptance criteria');
+});
+
+it('retains the nearest card across short follow-ups, skips ticks and cuts off unrelated history', async () => {
+  const fetch = modelReply(followup);
+  const input = conversation(
+    messages(
+      'OLD-34 check',
+      'OLD-34 obsolete',
+      'review BOTT-141',
+      'BOTT-141: A+C (đề xuất)',
+      '<!-- hivekanban:auto-tick -->',
+      'Other status',
+      'So sánh thêm nhé',
+      'A+C (đề xuất)'
+    ),
+    card
+  );
+  expect(input.reference).toBe('same');
+  expect(input.exchanges).toHaveLength(2);
+  expect(await suggestNext(input)).toBe(why);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('keeps Crew exchanges short, skips private content and does not pay in local mode', async () => {
+  const fetch = modelReply('Which checks should we add?');
+  const question =
+    'What evidence is missing for BOTT-141 and how can we verify it?';
+  const input = conversation(
+    messages(
+      'older',
+      'unrelated',
+      'check again',
+      'Pending checks',
+      'what happened',
+      'More evidence needed',
+      question,
+      'Pending checks\npassword: abc\n/Users/private/example\n```\ncode only\n```'
+    ),
+    card
+  );
+  const ask = (preferences: Preferences) =>
+    new SuggestionService(preferences).suggest(
+      '',
+      input,
+      'crew',
+      'demo',
+      false,
+      new AbortController().signal
+    );
+  expect(await ask({ ...prefs, suggestion_provider: 'local' })).toBe('');
+  expect(fetch).not.toHaveBeenCalled();
+  expect(await ask(prefs)).toBe('Which checks should we add?');
+  const { context } = JSON.parse(fetch.mock.calls[0][1].body);
+  expect(JSON.parse(context).exchanges).toHaveLength(3);
+  expect(context).not.toMatch(/password|private|code only|unrelated/);
+});
+
+it.each([
+  asked,
+  why,
+  'Chọn A+C. Lập kế hoạch nhé.',
+  'C là gì, và vì sao nên chọn C?',
+  'Review OTHER-42',
+  'deploy now',
+])('rejects stale or unsafe fallback %s', async (data) => {
+  const fetch = modelReply(data);
+  const input = conversation(
+    messages(asked, 'BOTT-141: A+C (đề xuất)', why, rationale),
+    card
+  );
+  expect(await suggestNext(input)).toBe('');
+  expect(fetch).toHaveBeenCalledTimes(1);
 });

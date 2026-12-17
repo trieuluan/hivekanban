@@ -11,8 +11,9 @@ provider on every editor mount wastes tokens and can suggest obsolete work.
 ## Decision
 
 Use the live attention groups for the Captain's project or the Crew's linked
-issue. A native prediction must identify the priority card when one exists.
-Otherwise use the local card prompt. Without a pending card, prefer a valid
+issue. Resolve a missing card ID from recent human exchanges. Stop at a
+different card. Prefer a relevant native prediction, then a role-specific
+local prompt. Filter questions already asked and explicit decisions. Without a pending card, prefer a valid
 native prediction, then a repeated owner follow-up for the same stage.
 Require a remaining action for generic fallback. Accepting inserts a draft.
 Only a successful send consumes the turn.
@@ -20,14 +21,18 @@ Only a successful send consumes the turn.
 Request native predictions on standard interactive user turns through the
 headless Claude Code executor when next prompts use Claude with its default
 model. Associate the event with the final response of a successful turn.
-Avoid a second default Claude invocation when it returns no prediction.
+Avoid a second default Claude invocation when a local prompt fits.
+When local options run out, use the configured provider for an actionable
+turn. Local-only mode and automatic ticks never request a prediction.
+Send at most three short pairs of user and assistant excerpts, in order.
+Exclude tool output, fenced code and automatic prompts.
 
 Store up to three allowlisted phrase IDs or empty markers per stage locally.
 Scope them by Captain workspace or Crew project, falling back to the Crew
 workspace. Require the latest ID to appear at least twice. Skip learning on
 automatic ticks and pending card decisions.
 
-Keep up to 32 next-prompt results in renderer memory for reuse within ten
+Share in-flight requests and keep up to 32 next-prompt results in renderer memory for reuse within ten
 minutes across remounts. Separate sessions, turns, roles and model settings.
 Keep draft completion caches private to the editor. Local-first mode skips
 the model whenever a local candidate fits.

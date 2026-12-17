@@ -118,12 +118,11 @@ function alreadyAsked(history: string[], candidate: string) {
   return history.some((message) => normalizedPrompt(message) === key);
 }
 
-function decisionCue(markdown: string, id: string) {
+function decisionCue(markdown: string) {
   const text = markdown
     .slice(0, 8000)
     .replace(/```[\s\S]*?(?:```|$)/g, '')
     .replace(/[*`]/g, '');
-  const mentionsCard = text.split(/[^\w-]+/).includes(id);
   const option = text.match(
     /\b([A-Z](?:\s*\+\s*[A-Z]){0,5})\s*\((?:đề xuất|recommended)\)/iu
   )?.[1];
@@ -133,7 +132,6 @@ function decisionCue(markdown: string, id: string) {
     )?.[1]
     ?.trim();
   return {
-    mentionsCard,
     option,
     priority: priority && safe(priority) ? priority : undefined,
     choices:
@@ -141,6 +139,61 @@ function decisionCue(markdown: string, id: string) {
         text
       ),
   };
+}
+
+type Exchange = { user: string; assistant: string };
+
+function cardReference(text: string, id: string) {
+  const ids = text.match(/\b[A-Z][\w-]*-\d+\b/gi);
+  return ids?.some((value) => value.toUpperCase() === id.toUpperCase())
+    ? 'same'
+    : ids
+      ? 'other'
+      : undefined;
+}
+
+// Only short excerpts of completed human exchanges can leave the editor.
+// Never use a tool result, an automated prompt or a file path as context.
+function excerpt(text: string) {
+  return safe(text) &&
+    !secretOrBidi.test(text) &&
+    !/[\\/]|\b(?:token|credential|cookie|passwd|secret)\b/i.test(text)
+    ? text.slice(0, 140)
+    : '';
+}
+
+function summarizeReply(content: string) {
+  const lines = content
+    .slice(0, 4000)
+    .replace(/```[\s\S]*?(?:```|$)/g, '')
+    .split('\n');
+  const parts: string[] = [];
+  const headings: string[] = [];
+  for (const raw of lines.slice(0, 64)) {
+    if (/^(?:needs you|cần bạn)\s*:/i.test(raw.replace(/[*#]/g, '').trim()))
+      break;
+    if (secretOrBidi.test(raw) || /\]\(|[\\/]/.test(raw)) continue;
+    const line = excerpt(extractAssistantExcerpt(raw));
+    if (!line) continue;
+    parts.push(line);
+    if (
+      /^\s*(?:#{1,5}\s|\*\*|[A-Z]\s*[(.])/.test(raw) ||
+      /\((?:đề xuất|recommended)\)/i.test(line)
+    )
+      headings.push(line.slice(0, 65));
+  }
+  if (!parts.length) return '';
+  const middle = headings.filter((line) => line !== parts[0]).slice(0, 3);
+  if (!middle.length && parts.length > 2) middle.push(parts[1]);
+  return [
+    ...new Set([
+      parts[0].slice(0, 90),
+      ...middle,
+      parts[parts.length - 1].slice(0, 90),
+    ]),
+  ]
+    .join(' ')
+    .slice(0, 340);
 }
 
 export function conversation(
@@ -158,6 +211,10 @@ export function conversation(
     latest = true,
     automatic = false;
   const history: string[] = [];
+  const exchanges: Exchange[] = [];
+  let finalReply: string | undefined;
+  let reference: ReturnType<typeof cardReference>;
+  let inScope = true;
   let learned = '',
     foundUser = false;
   for (
@@ -169,10 +226,11 @@ export function conversation(
     if (item.type !== 'NORMALIZED_ENTRY') continue;
     const { entry_type, content } = item.content;
     if (entry_type.type === 'assistant_message') {
+      finalReply ??= content;
       const line = extractAssistantExcerpt(content);
       if (latest) {
         reply = line;
-        if (card) cue = decisionCue(content, card.simple_id);
+        if (card) cue = decisionCue(content);
         action = actionLine(content);
         stage = stageOf(content.slice(-2000));
         const prediction = item.nativeSuggestion?.trim();
@@ -200,6 +258,22 @@ export function conversation(
       foundUser = true;
       previous = !auto && eligible(content) ? content : '';
       if (previous) history.push(previous);
+      if (!auto && finalReply && inScope && exchanges.length < 3) {
+        if (card) {
+          const linked =
+            cardReference(finalReply.slice(0, 8000), card.simple_id) ??
+            cardReference(content.slice(0, 600), card.simple_id);
+          reference ??= linked;
+          if (linked === 'other') inScope = false;
+        }
+        const user = excerpt(previous);
+        if (inScope && user) {
+          const assistant = summarizeReply(finalReply);
+          if (assistant) exchanges.push({ user, assistant });
+          else inScope = false;
+        } else inScope = false;
+      }
+      finalReply = undefined;
     } else if (['tool_use', 'error_message'].includes(entry_type.type))
       latest = false;
   }
@@ -213,6 +287,8 @@ export function conversation(
     stage,
     cue: automatic ? undefined : cue,
     automatic,
+    reference,
+    exchanges: automatic || !turn ? [] : exchanges.reverse(),
     native,
     habit,
     reply: automatic ? '' : reply,
@@ -238,6 +314,8 @@ export function nextContext(
       group,
       safe(title) ? title.slice(0, 100) : '',
       info.cue,
+      info.reference,
+      info.exchanges,
       info.native,
       info.history,
     ]);
@@ -264,11 +342,11 @@ export function localPrompt(
     }
     switch (info.card.group) {
       case 'decision':
-        if (info.cue?.mentionsCard && info.cue.option)
+        if (info.reference === 'same' && info.cue?.option)
           return vi
             ? `Vì sao bạn đề xuất ${info.cue.option} cho ${id} thay vì các phương án khác?`
             : `Why recommend ${info.cue.option} over the alternatives for ${id}?`;
-        if (info.cue?.mentionsCard && info.cue.choices)
+        if (info.reference === 'same' && info.cue?.choices)
           return vi
             ? `Với ${id}, rủi ro chính của từng phương án là gì?`
             : `What are the main risks of each option for ${id}?`;
@@ -320,7 +398,11 @@ export function localPrompt(
 }
 
 // Share only next-turn results across editor remounts. Never retain typed drafts here.
-type Prediction = { value: string; expires: number; attention: string };
+type Prediction = {
+  result: Promise<string>;
+  expires: number;
+  attention: string;
+};
 const predictions = new Map<string, Prediction>();
 
 export class SuggestionService {
@@ -343,7 +425,7 @@ export class SuggestionService {
   ) {
     if (signal.aborted) return '';
     const next = !prefix;
-    if (next && !nextContext(info, '')) return '';
+    if (next && !info.turn) return '';
     const {
       suggestion_provider: provider,
       suggestion_model: model,
@@ -352,20 +434,39 @@ export class SuggestionService {
       suggestion_ai_first: aiFirst,
     } = this.prefs;
     const limit = long ? 160 : 96;
-    const fresh = (text: string) => !next || !alreadyAsked(info.history, text);
+    const latest = info.exchanges.at(-1);
+    const explained =
+      next &&
+      latest &&
+      /^(?:vì sao|tại sao|why)\b/iu.test(latest.user) &&
+      /^(?:lý do|vì |bởi |because |reasons?\b|rationale\b)/iu.test(
+        latest.assistant
+      );
+    const fresh = (text: string) =>
+      !next ||
+      (!/^(?:(?:tôi|mình|i|we)\s+)?(?:chọn|chốt|duyệt|đồng ý|choose|select|go with|let's go with|proceed with)\s/iu.test(
+        text
+      ) &&
+        !alreadyAsked(info.history, text) &&
+        !(explained && /(?:vì sao|tại sao|\bwhy\b|lý do)/iu.test(text)));
+    const relevant = (text: string) => {
+      if (!next || !info.card) return true;
+      const ref = cardReference(text, info.card.simple_id);
+      return (
+        ref === 'same' ||
+        (!ref && (role === 'crew' || info.reference === 'same'))
+      );
+    };
     if (next) {
       if (
         info.native &&
         info.native.length <= limit &&
         fresh(info.native) &&
-        (!info.card ||
-          info.native.split(/[^\w-]+/).includes(info.card.simple_id) ||
-          ((role === 'crew' || info.cue?.mentionsCard) &&
-            !/\b[A-Z][\w-]*-\d+\b/i.test(info.native)))
+        relevant(info.native)
       )
         return info.native;
       if (info.habit && !info.card && fresh(info.habit)) return info.habit;
-      if (!info.action && !info.card) return '';
+      if (!info.action && !info.card && !info.native && !info.habit) return '';
     }
     const local = next
       ? localPrompt(info, vi, role)
@@ -374,25 +475,40 @@ export class SuggestionService {
       local.length <= limit && safe(prefix + local) && fresh(local)
         ? local
         : '';
-    if (
-      (next &&
-        (info.automatic ||
-          (info.card &&
-            ((!info.action && !info.cue?.option && !info.cue?.priority) ||
-              !aiFirst ||
-              (role === 'captain' && !info.cue?.mentionsCard))) ||
-          (info.learned && fallback) ||
-          (provider === 'claude' && !model.trim() && nativeSession))) ||
-      provider === 'local' ||
-      (!aiFirst && fallback)
-    )
-      return fallback;
-    const context = JSON.stringify({
+    if (provider === 'local' || (!aiFirst && fallback)) return fallback;
+    if (next) {
+      if (
+        info.automatic ||
+        !info.exchanges.length ||
+        (info.learned && fallback)
+      )
+        return fallback;
+      if (
+        info.card &&
+        (info.reference === 'other' ||
+          (role === 'captain' && info.reference !== 'same'))
+      )
+        return fallback;
+      if (provider === 'claude' && !model.trim() && nativeSession && fallback)
+        return fallback;
+    }
+    const payload = {
       role,
-      workspace: eligible(workspace) ? workspace.slice(0, 80) : undefined,
-      previous: info.history.find(safe)?.slice(0, 220),
-      reply: eligible(info.reply) ? info.reply : undefined,
-      unresolved: next ? info.action : undefined,
+      workspace: next
+        ? excerpt(workspace).slice(0, 80) || undefined
+        : eligible(workspace)
+          ? workspace.slice(0, 80)
+          : undefined,
+      exchanges: next ? info.exchanges : undefined,
+      rationale_already_explained: explained || undefined,
+      next_focus: explained
+        ? role === 'captain'
+          ? 'ask for a plan and acceptance criteria without choosing or approving'
+          : 'ask for verification steps without authorizing changes'
+        : undefined,
+      previous: next ? undefined : info.history.find(safe)?.slice(0, 220),
+      reply: !next && eligible(info.reply) ? info.reply : undefined,
+      unresolved: next ? excerpt(info.action) || undefined : undefined,
       attention:
         next && info.card
           ? {
@@ -402,20 +518,21 @@ export class SuggestionService {
             }
           : undefined,
       language: vi ? 'vi' : 'en',
-    });
-    const id = JSON.stringify([info.turn, vi, context, prefix]);
-    const hit = this.cache.get(id);
-    if (hit !== undefined) return fresh(hit) ? hit : fallback;
+    };
+    let context = JSON.stringify(payload);
+    // Stay within the server's byte limit even for multibyte text.
+    if (next && new TextEncoder().encode(context).length > 5000)
+      context = JSON.stringify({
+        ...payload,
+        exchanges: info.exchanges.slice(-1),
+      });
     const cli = ['claude', 'codex', 'gemini'].includes(provider);
-    if (
+    const throttled =
       Date.now() < this.retryAfter ||
-      (cli && this.lastCli > 0 && Date.now() - this.lastCli < 4000)
-    )
-      return fallback;
-    // Only one paid prediction per turn, including cancelled requests and
-    // providers returning no answer. Typing completions keep a separate cache.
-    let prediction: Prediction | undefined;
-    if (next && this.sessionId) {
+      (cli && this.lastCli > 0 && Date.now() - this.lastCli < 4000);
+    if (next) {
+      // Share a single bounded request. An editor blur or remount should only
+      // detach that consumer, never spend another prediction for the turn.
       const key = JSON.stringify([
         this.sessionId,
         role,
@@ -430,31 +547,60 @@ export class SuggestionService {
       const attention = info.card
         ? info.card.simple_id + ':' + info.card.group
         : '';
-      const cached = predictions.get(key);
-      if (cached && cached.expires > Date.now())
-        return cached.attention === attention && fresh(cached.value)
-          ? cached.value
-          : fallback;
-      prediction = { attention, value: fallback, expires: Date.now() + 600000 };
-      if (predictions.size >= 32)
-        predictions.delete(predictions.keys().next().value!);
-      predictions.set(key, prediction);
+      let prediction = this.sessionId ? predictions.get(key) : undefined;
+      if (!prediction || prediction.expires <= Date.now()) {
+        if (throttled || this.lastPrediction === info.turn) return fallback;
+        this.lastPrediction = info.turn;
+        prediction = {
+          attention,
+          expires: Date.now() + 600000,
+          result: this.request(prefix, context, cli, limit),
+        };
+        if (this.sessionId) {
+          if (predictions.size >= 32)
+            predictions.delete(predictions.keys().next().value!);
+          predictions.set(key, prediction);
+        }
+      }
+      if (prediction.attention !== attention) return fallback;
+      const value = await prediction.result;
+      if (signal.aborted) return '';
+      return value && fresh(value) && relevant(value) ? value : fallback;
     }
-    if (next) {
-      if (this.lastPrediction === info.turn) return fallback;
-      this.lastPrediction = info.turn;
+    const id = JSON.stringify([info.turn, vi, context, prefix]);
+    const hit = this.cache.get(id);
+    if (hit !== undefined) return hit;
+    if (throttled) return fallback;
+    const result = await this.request(prefix, context, cli, limit, signal);
+    if (signal.aborted) return '';
+    if (result) {
+      if (this.cache.size >= 32)
+        this.cache.delete(this.cache.keys().next().value!);
+      this.cache.set(id, result);
     }
+    return result || fallback;
+  }
+
+  private async request(
+    prefix: string,
+    context: string,
+    cli: boolean,
+    limit: number,
+    signal?: AbortSignal
+  ) {
+    const {
+      suggestion_provider: provider,
+      suggestion_model: model,
+      suggestion_base_url: base_url,
+    } = this.prefs;
+    const next = !prefix;
     if (cli) this.lastCli = Date.now();
-    let result = fallback;
-    let shouldCache = false;
+    const timeout = AbortSignal.timeout(cli ? 11000 : 7000);
     try {
       const response = await fetch('/api/chat-suggestions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.any([
-          signal,
-          AbortSignal.timeout(cli ? 11000 : 7000),
-        ]),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         body: JSON.stringify({
           provider,
           model,
@@ -469,20 +615,12 @@ export class SuggestionService {
       if (!data) {
         this.retryAfter = Date.now() + 4000;
       } else if (typeof data === 'string' && data.length <= limit) {
-        shouldCache = true;
         const suffix = next ? data.trim() : cleanSuffix(prefix, data);
-        if (suffix && safe(prefix + suffix) && fresh(suffix)) result = suffix;
+        if (suffix && safe(prefix + suffix)) return suffix;
       }
     } catch {
-      if (!signal.aborted) this.retryAfter = Date.now() + 15000;
+      if (!signal?.aborted) this.retryAfter = Date.now() + 15000;
     }
-    if (signal.aborted) return '';
-    if (prediction) prediction.value = result;
-    if (shouldCache) {
-      if (this.cache.size >= 32)
-        this.cache.delete(this.cache.keys().next().value!);
-      this.cache.set(id, result);
-    }
-    return result;
+    return '';
   }
 }
