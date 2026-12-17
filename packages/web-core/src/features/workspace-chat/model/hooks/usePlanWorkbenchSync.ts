@@ -35,7 +35,7 @@ interface UsePlanWorkbenchSyncOptions {
 /**
  * Keeps the Right Workbench synced with generated plans (`plan.md` artifacts or
  * native `plan_presentation` tool outputs), tracks execution progress for the
- * Plan Lifecycle header, and advances Plan-First cards to `awaiting_approval`.
+ * Plan Lifecycle header, and reflects the backend Plan-First state.
  */
 export function usePlanWorkbenchSync({
   workspaceId,
@@ -52,7 +52,6 @@ export function usePlanWorkbenchSync({
   );
   const lastOpenedPlanSigRef = useRef<string | null>(null);
   const lastOpenedArtifactSigRef = useRef<string | null>(null);
-  const markedAwaitingIssueIdRef = useRef<string | null>(null);
 
   const hasLocalPlanApproval = useCallback(
     (planKey: string): boolean => {
@@ -98,13 +97,22 @@ export function usePlanWorkbenchSync({
     refetchInterval: isAttemptRunning ? 2500 : 5000,
   });
 
+  const boundWorkspace = getPlanWorkflowMeta(
+    linkedIssue?.extension_metadata
+  )?.workspace;
   const planArtifact = useMemo(() => {
+    if (boundWorkspace && boundWorkspace !== workspaceId) return null;
+    if (boundWorkspace)
+      return (
+        artifactFiles.find((f) => f.path === boundWorkspace + '/plan.md') ??
+        null
+      );
     return (
       artifactFiles.find((f) => /(^|\/)plan\.md$/i.test(f.path)) ??
       artifactFiles.find((f) => isPlanArtifactPath(f.path)) ??
       null
     );
-  }, [artifactFiles]);
+  }, [artifactFiles, boundWorkspace, workspaceId]);
 
   const executionSummary = useMemo(
     () =>
@@ -131,9 +139,11 @@ export function usePlanWorkbenchSync({
 
     const alreadyInitialized = lastOpenedArtifactSigRef.current !== null;
     const planWorkflow = getPlanWorkflowMeta(linkedIssue?.extension_metadata);
-    const isApprovedAnywhere =
-      planWorkflow?.status === 'approved' ||
-      hasLocalPlanApproval(`artifact:${effectiveIssueId}:${planArtifact.path}`);
+    const isApprovedAnywhere = planWorkflow
+      ? planWorkflow.status === 'approved'
+      : hasLocalPlanApproval(
+          `artifact:${effectiveIssueId}:${planArtifact.path}`
+        );
     const shouldAutoOpenOnMount =
       planWorkflow?.status === 'awaiting_approval' ||
       (!isApprovedAnywhere && !executionSummary.hasExecutionWorkAfterPlan);
@@ -194,7 +204,11 @@ export function usePlanWorkbenchSync({
     const resolvedPlanStatus: 'pending_approval' | 'approved' | 'handed_off' =
       latestMilestone.semanticKind === 'exit_approval' ||
       isUnapprovedIssuePlanFirst
-        ? isInlineApprovedLocally || planWorkflow?.status === 'approved'
+        ? (
+            planWorkflow
+              ? planWorkflow.status === 'approved'
+              : isInlineApprovedLocally
+          )
           ? 'approved'
           : 'pending_approval'
         : 'handed_off';
@@ -276,49 +290,5 @@ export function usePlanWorkbenchSync({
     planArtifact,
     sessionId,
     workspaceId,
-  ]);
-
-  // 3. Flip single-card Plan-First metadata from `planning` -> `awaiting_approval`
-  useEffect(() => {
-    if (!linkedIssue || isInlineApprovedLocally) return;
-    const wf = getPlanWorkflowMeta(linkedIssue.extension_metadata);
-    if (!wf || wf.status !== 'planning') return;
-    const readyToPromote =
-      (!isAttemptRunning && Boolean(planArtifact || latestMilestone)) ||
-      Boolean(
-        latestMilestone &&
-          (latestMilestone.status.status === 'pending_approval' ||
-            pendingApproval)
-      );
-    if (!readyToPromote) return;
-    if (markedAwaitingIssueIdRef.current === linkedIssue.id) return;
-    markedAwaitingIssueIdRef.current = linkedIssue.id;
-
-    void kanbanApi
-      .updateIssue(linkedIssue.id, {
-        extension_metadata: {
-          plan_workflow: {
-            enabled: true,
-            status: 'awaiting_approval',
-            plan_path: planArtifact?.path ?? 'plan.md',
-          },
-        },
-      })
-      .then(() => {
-        void queryClient.invalidateQueries({
-          queryKey: ['issue', linkedIssue.id],
-        });
-      })
-      .catch(() => {
-        markedAwaitingIssueIdRef.current = null;
-      });
-  }, [
-    isAttemptRunning,
-    isInlineApprovedLocally,
-    latestMilestone,
-    linkedIssue,
-    pendingApproval,
-    planArtifact,
-    queryClient,
   ]);
 }

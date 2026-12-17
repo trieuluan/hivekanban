@@ -7,6 +7,7 @@ import {
 } from '@/shared/hooks/usePlanRuns';
 import { priorityCard, conversation } from './suggestionService';
 import { recordFollowUp } from './ownerFollowUps';
+import { PlanReview } from './PlanReview';
 import { CaptainDecisions } from './CaptainDecisions';
 import { ContextDialog } from './ContextDialog';
 import { compactFocus, historyEvent, type ContextMode } from './contextActions';
@@ -964,53 +965,28 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
   const handleIssuePlanFirstChange = useCallback(
     (enabled: boolean) => {
       if (!linkedIssueId) return;
-      if (enabled) {
-        if (linkedPlanWorkflow?.status === 'approved') return;
-        const nextStatus =
-          linkedPlanWorkflow?.status === 'awaiting_approval'
-            ? 'awaiting_approval'
-            : 'planning';
-        void kanbanApi
-          .updateIssue(linkedIssueId, {
-            extension_metadata: {
-              plan_workflow: {
-                enabled: true,
-                status: nextStatus,
-                ...(linkedPlanWorkflow?.plan_path
-                  ? { plan_path: linkedPlanWorkflow.plan_path }
-                  : {}),
-              },
-            },
-          })
-          .then(() => {
-            void queryClient.invalidateQueries({
-              queryKey: ['issue', linkedIssueId],
-            });
-          });
-      } else if (
-        linkedPlanWorkflow?.enabled &&
-        linkedPlanWorkflow.status !== 'approved'
-      ) {
-        void kanbanApi
-          .updateIssue(linkedIssueId, {
-            extension_metadata: {
-              plan_workflow: { enabled: false },
-            },
-          })
-          .then(() => {
-            void queryClient.invalidateQueries({
-              queryKey: ['issue', linkedIssueId],
-            });
-          });
+      if (linkedPlanWorkflow?.enabled) {
+        if (!enabled && linkedPlanWorkflow.status !== 'approved')
+          setContextNotice(
+            isVi
+              ? 'Hãy duyệt plan trước khi triển khai.'
+              : 'Review the plan before implementation.'
+          );
+        return;
       }
+      if (!enabled) return;
+      void kanbanApi
+        .updateIssue(linkedIssueId, {
+          extension_metadata: {
+            plan_workflow: { enabled: true, status: 'planning' },
+          },
+        })
+        .then(() =>
+          queryClient.invalidateQueries({ queryKey: ['issue', linkedIssueId] })
+        )
+        .catch((e: Error) => setContextNotice(e.message));
     },
-    [
-      linkedIssueId,
-      linkedPlanWorkflow?.enabled,
-      linkedPlanWorkflow?.plan_path,
-      linkedPlanWorkflow?.status,
-      queryClient,
-    ]
+    [linkedIssueId, linkedPlanWorkflow, isVi, queryClient]
   );
 
   const [isLearningMemory, setIsLearningMemory] = useState(false);
@@ -1665,11 +1641,12 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     void handleApprove();
   }, [pendingApproval, workspaceId, isCaptain, linkedIssueId, handleApprove]);
 
+  const [reviewIssue, setReviewIssue] = useState<string>();
   // Approve and immediately execute the reviewed plan from Right Workbench / Chat
   useEffect(() => {
     if (!workspaceId || isCaptain) return;
 
-    const onApproveAndExecute = (ev: Event) => {
+    const onApproveAndExecute = async (ev: Event) => {
       const detail = (
         ev as CustomEvent<{
           workspaceId?: string;
@@ -1684,6 +1661,35 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       ).detail;
       if (!detail || detail.workspaceId !== workspaceId) return;
 
+      if (linkedIssueId) {
+        try {
+          const current = await kanbanApi.getIssue(linkedIssueId);
+          const wf = getPlanWorkflowMeta(current.extension_metadata);
+          if (
+            wf?.enabled &&
+            !(
+              wf.status === 'approved' && detail.mode === 'continue_interrupted'
+            )
+          ) {
+            if (wf.status === 'awaiting_approval')
+              setReviewIssue(linkedIssueId);
+            else
+              setContextNotice(
+                wf.status === 'approved'
+                  ? isVi
+                    ? 'Plan đã được duyệt.'
+                    : 'Plan already approved.'
+                  : isVi
+                    ? 'Chưa có phiên bản plan để duyệt. Hãy yêu cầu Crew lập lại plan.'
+                    : 'No reviewable revision. Ask Crew to re-plan.'
+              );
+            return;
+          }
+        } catch (e) {
+          setContextNotice(e instanceof Error ? e.message : String(e));
+          return;
+        }
+      }
       const store = useUniversalPlanStore.getState();
       const effectivePlanPath = detail.planPath?.trim() || 'plan.md';
       if (detail.planKey) {
@@ -1759,35 +1765,6 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       }
 
       void (async () => {
-        if (linkedIssueId) {
-          try {
-            const issue = await kanbanApi.getIssue(linkedIssueId);
-            const existingWf = getPlanWorkflowMeta(issue.extension_metadata);
-            if (
-              existingWf?.enabled ||
-              executorConfig?.permission_policy === PermissionPolicy.PLAN ||
-              detail.mode === 'approve'
-            ) {
-              await kanbanApi.updateIssue(linkedIssueId, {
-                extension_metadata: {
-                  plan_workflow: {
-                    enabled: true,
-                    status: 'approved',
-                    plan_path:
-                      detail.planPath ?? existingWf?.plan_path ?? 'plan.md',
-                    approved_at: new Date().toISOString(),
-                  },
-                },
-              });
-              void queryClient.invalidateQueries({
-                queryKey: ['issue', linkedIssueId],
-              });
-            }
-          } catch {
-            // Non-blocking best-effort metadata sync
-          }
-        }
-
         const liveApprovalId = detail.approvalId ?? pendingApproval?.approvalId;
         const liveExecId =
           detail.executionProcessId ?? pendingApproval?.executionProcessId;
@@ -1841,7 +1818,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
           await queueMessage(followUpPrompt, nextExecutorConfig);
           onScrollToBottom('auto');
         }
-      })();
+      })().catch((e: Error) => setContextNotice(e.message));
     };
 
     window.addEventListener(
@@ -1856,6 +1833,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     };
   }, [
     approveAsync,
+    isVi,
     effectiveExecutor,
     executorConfig,
     headedLive?.idle,
@@ -2720,6 +2698,40 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         />
       )}
       <div className="flex w-chat max-w-full flex-col gap-1.5">
+        {isCaptain &&
+          (
+            captainAttention?.decision ??
+            attentionGroups(attentionRuns, new Set()).decision
+          )
+            .filter((card) => card.plan_revision)
+            .map((card) => (
+              <PlanReview
+                key={card.id + card.plan_revision}
+                issue={card.id}
+                label={card.simple_id}
+                vi={isVi}
+              />
+            ))}
+        {!isCaptain &&
+          linkedIssueId &&
+          linkedPlanWorkflow?.status === 'awaiting_approval' && (
+            <PlanReview
+              key={linkedIssueId + (linkedPlanWorkflow.revision ?? 'legacy')}
+              issue={linkedIssueId}
+              label={linkedIssue?.simple_id ?? 'Plan'}
+              vi={isVi}
+            />
+          )}
+        {reviewIssue && reviewIssue === linkedIssueId && (
+          <PlanReview
+            key={reviewIssue}
+            issue={reviewIssue}
+            label={linkedIssue?.simple_id ?? 'Plan'}
+            vi={isVi}
+            openInitially
+            onClose={() => setReviewIssue(undefined)}
+          />
+        )}
         {contextNotice && (
           <div
             role="status"

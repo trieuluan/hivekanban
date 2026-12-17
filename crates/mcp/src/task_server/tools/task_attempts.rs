@@ -239,73 +239,86 @@ impl McpServer {
             .collect();
 
         let mut description = None;
-        let (linked_issue, issue_prompt, issue_plan_first, existing_approved) =
-            if let Some(issue_id) = issue_id {
-                let issue_url = self.url(&format!("/api/issues/{issue_id}"));
-                let mut issue: api_types::Issue =
-                    match self.send_json(self.client.get(&issue_url)).await {
-                        Ok(issue) => issue,
-                        Err(e) => return Ok(Self::tool_error(e)),
-                    };
+        let (linked_issue, issue_prompt, issue_plan_first, existing_approved) = if let Some(
+            issue_id,
+        ) = issue_id
+        {
+            let issue_url = self.url(&format!("/api/issues/{issue_id}"));
+            let mut issue: api_types::Issue =
+                match self.send_json(self.client.get(&issue_url)).await {
+                    Ok(issue) => issue,
+                    Err(e) => return Ok(Self::tool_error(e)),
+                };
 
-                description = issue.description.clone();
-                let existing_plan_workflow = issue.extension_metadata.get("plan_workflow");
-                let existing_enabled = existing_plan_workflow
-                    .and_then(|v| v.get("enabled"))
-                    .and_then(|v| v.as_bool())
-                    == Some(true);
-                let existing_approved = existing_plan_workflow
-                    .and_then(|v| v.get("status"))
-                    .and_then(|v| v.as_str())
-                    == Some("approved");
+            description = issue.description.clone();
+            let existing_plan_workflow = issue.extension_metadata.get("plan_workflow");
+            let existing_enabled = existing_plan_workflow
+                .and_then(|v| v.get("enabled"))
+                .and_then(|v| v.as_bool())
+                == Some(true);
+            let existing_approved = existing_plan_workflow
+                .and_then(|v| v.get("status"))
+                .and_then(|v| v.as_str())
+                == Some("approved");
 
-                if plan_first == Some(true) && !existing_enabled {
-                    let patch = api_types::UpdateIssueRequest {
-                        status_id: None,
-                        title: None,
-                        description: None,
-                        priority: None,
-                        start_date: None,
-                        target_date: None,
-                        completed_at: None,
-                        sort_order: None,
-                        parent_issue_id: None,
-                        parent_issue_sort_order: None,
-                        extension_metadata: Some(serde_json::json!({
-                            "plan_workflow": {
-                                "enabled": true,
-                                "status": "planning"
-                            }
-                        })),
-                    };
-                    if let Err(e) = self
-                        .send_json::<api_types::MutationResponse<api_types::Issue>>(
-                            self.client.patch(&issue_url).json(&patch),
-                        )
-                        .await
-                    {
-                        tracing::warn!(
-                            "failed to mark issue {issue_id} as plan_workflow.enabled=true: {e}"
-                        );
-                    } else {
-                        issue.extension_metadata = serde_json::json!({
-                            "plan_workflow": { "enabled": true, "status": "planning" }
-                        });
-                    }
+            if existing_enabled
+                && !existing_approved
+                && (plan_first == Some(false)
+                    || existing_plan_workflow
+                        .and_then(|v| v.get("status"))
+                        .and_then(|v| v.as_str())
+                        == Some("awaiting_approval"))
+            {
+                return Self::err(
+                    "Plan-First requires Owner review in the existing workspace. Do not retry, create another workspace or change the card to bypass review.",
+                    None::<&str>,
+                );
+            }
+            if plan_first == Some(true) && !existing_enabled {
+                let patch = api_types::UpdateIssueRequest {
+                    status_id: None,
+                    title: None,
+                    description: None,
+                    priority: None,
+                    start_date: None,
+                    target_date: None,
+                    completed_at: None,
+                    sort_order: None,
+                    parent_issue_id: None,
+                    parent_issue_sort_order: None,
+                    extension_metadata: Some(serde_json::json!({
+                        "plan_workflow": {
+                            "enabled": true,
+                            "status": "planning"
+                        }
+                    })),
+                };
+                if let Err(e) = self
+                    .send_json::<api_types::MutationResponse<api_types::Issue>>(
+                        self.client.patch(&issue_url).json(&patch),
+                    )
+                    .await
+                {
+                    return Self::err(format!("Could not enable Plan-First: {e}"), None);
+                } else {
+                    issue.extension_metadata = serde_json::json!({
+                        "plan_workflow": { "enabled": true, "status": "planning" }
+                    });
                 }
+            }
 
-                (
-                    Some(LinkedIssueInfo {
-                        remote_project_id: issue.project_id,
-                        issue_id,
-                    }),
-                    build_workspace_prompt_from_issue(&issue),
-                    (plan_first == Some(true)) || (existing_enabled && !existing_approved),
-                    existing_approved,
-                )
-            } else {
-                (None, None, plan_first == Some(true), false)
-            };
+            (
+                Some(LinkedIssueInfo {
+                    remote_project_id: issue.project_id,
+                    issue_id,
+                }),
+                build_workspace_prompt_from_issue(&issue),
+                (plan_first == Some(true)) || (existing_enabled && !existing_approved),
+                existing_approved,
+            )
+        } else {
+            (None, None, plan_first == Some(true), false)
+        };
 
         let mut workspace_prompt = match prompt.or(issue_prompt) {
             Some(prompt) => prompt,

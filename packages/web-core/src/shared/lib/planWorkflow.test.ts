@@ -6,6 +6,18 @@ import {
 } from './planWorkflow';
 
 describe('planWorkflow', () => {
+  it('requires a workspace and a revision together for BOTT-147', () => {
+    const parse = (snapshot: unknown) =>
+      getPlanWorkflowMeta({
+        plan_workflow: { enabled: true, status: 'awaiting_approval', snapshot },
+      });
+    expect(parse({ workspace: '55f9', revision: '0e9c' })).toMatchObject({
+      workspace: '55f9',
+      revision: '0e9c',
+    });
+    expect(parse({ revision: 42 })?.revision).toBeUndefined();
+    expect(parse({ revision: 'old' })?.revision).toBeUndefined();
+  });
   it('returns null when extensionMetadata has no enabled plan_workflow', () => {
     expect(getPlanWorkflowMeta(null)).toBeNull();
     expect(getPlanWorkflowMeta({})).toBeNull();

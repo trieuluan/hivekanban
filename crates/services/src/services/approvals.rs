@@ -466,6 +466,12 @@ impl Approvals {
             .collect()
     }
 
+    /// Resolve the execution from the pending record rather than the request body.
+    pub fn pending_plan_execution(&self, id: &str) -> Option<Uuid> {
+        let pending = self.pending.get(id)?;
+        matches!(pending.kind, ApprovalKind::PlanApproval).then_some(pending.execution_process_id)
+    }
+
     /// Snapshot of pending approvals for a specific execution process — backs the
     /// HTTP read route that MCP fetches (MCP is an out-of-process HTTP client and
     /// cannot read the store directly).

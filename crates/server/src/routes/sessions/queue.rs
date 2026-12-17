@@ -95,6 +95,7 @@ async fn queue_message(
             deployment.queued_message_service().get_status(session.id),
         )));
     }
+    super::reject_pending_plan(&deployment.db().pool, session.workspace_id).await?;
     let is_busy = has_active_session_execution(&deployment, session.id).await?;
     let has_prior_queue = deployment.queued_message_service().has_queued(session.id);
 

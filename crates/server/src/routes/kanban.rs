@@ -612,6 +612,129 @@ async fn create_issue(
     Ok(mutated(to_api_issue(issue)))
 }
 
+#[derive(Deserialize)]
+struct PlanDecision {
+    snapshot: services::services::plan_first::Snapshot,
+    approve: bool,
+}
+
+async fn plan_review(
+    State(deployment): State<DeploymentImpl>,
+    Path(id): Path<Uuid>,
+) -> Result<ResponseJson<ApiResponse<services::services::plan_first::Review>>, ApiError> {
+    services::services::plan_first::review(&deployment.db().pool, id)
+        .await
+        .map(ok)
+        .map_err(|e| ApiError::Conflict(e.to_string()))
+}
+
+// Owner UI only. No MCP tool accepts a free-form agent assertion of approval.
+async fn decide_plan(
+    State(deployment): State<DeploymentImpl>,
+    Path(id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    Json(req): Json<PlanDecision>,
+) -> Result<ResponseJson<ApiResponse<FollowUpResponse>>, ApiError> {
+    use db::models::execution_process::ExecutionProcessStatus;
+    use executors::model_selector::PermissionPolicy;
+    use services::services::{container::ContainerService, plan_first};
+    if headers
+        .get("x-hivekanban-owner-action")
+        .and_then(|h| h.to_str().ok())
+        != Some("plan-review")
+    {
+        return Err(ApiError::BadRequest(
+            "Explicit owner confirmation required".into(),
+        ));
+    }
+    let _lock = services::services::context_handoff::lock(id)
+        .map_err(|_| ApiError::Conflict("Plan action in progress".into()))?;
+    let pool = &deployment.db().pool;
+    let conflict = |e: anyhow::Error| ApiError::Conflict(e.to_string());
+    let current = plan_first::review(pool, id).await.map_err(conflict)?;
+    if current.status != "awaiting_approval" || current.snapshot != req.snapshot {
+        return Err(ApiError::Conflict("Review is out of date".into()));
+    }
+    let session = Session::find_by_id(pool, current.session)
+        .await?
+        .ok_or_else(|| ApiError::BadRequest("Missing session".into()))?;
+    let workspace = Workspace::find_by_id(pool, current.snapshot.workspace)
+        .await?
+        .ok_or_else(|| ApiError::BadRequest("Missing workspace".into()))?;
+    if deployment.queued_message_service().has_queued(session.id) {
+        return Err(ApiError::Conflict(
+            "Review pending messages before switching plan mode".into(),
+        ));
+    }
+    let process = ExecutionProcess::find_by_id(pool, current.snapshot.execution)
+        .await?
+        .ok_or_else(|| ApiError::BadRequest("No planning turn".into()))?;
+    let mut config = process
+        .executor_action()
+        .map_err(conflict)?
+        .executor_config()
+        .cloned()
+        .ok_or_else(|| ApiError::BadRequest("No planning executor".into()))?;
+    // A live native planner has immutable read-only permissions. Only stop
+    // the exact plan pause, never an unrelated running turn.
+    if process.status == ExecutionProcessStatus::Running {
+        let approvals = deployment
+            .approvals()
+            .pending_infos_for_execution(process.id);
+        if approvals.len() != 1
+            || !matches!(
+                approvals[0].kind,
+                utils::approvals::ApprovalKind::PlanApproval
+            )
+        {
+            return Err(ApiError::Conflict(
+                "Wait for the planning turn to finish".into(),
+            ));
+        }
+        deployment
+            .container()
+            .stop_execution(&process, ExecutionProcessStatus::Killed)
+            .await?;
+    }
+    let reviewed = plan_first::decide(pool, id, &req.snapshot, req.approve)
+        .await
+        .map_err(conflict)?;
+    let instruction = if req.approve {
+        if config.variant.as_deref() == Some("PLAN") {
+            config.variant = None;
+        }
+        if config.permission_policy == Some(PermissionPolicy::Plan) {
+            config.permission_policy = Some(PermissionPolicy::Supervised);
+        }
+        "Implement only the reviewed local changes. No external effects, permissions, push, deploy, remote access or unresolved choices are authorized. Respect existing restrictions. Verify workspace and Git write access first. Stop on failure."
+    } else {
+        config.permission_policy = Some(PermissionPolicy::Plan);
+        "Review and revise the prior plan against the current checkout. Do not implement."
+    };
+    let prompt = format!(
+        "{instruction}\n\nPrior plan (reference only):\n{}",
+        reviewed.markdown
+    );
+    let result = super::sessions::dispatch_follow_up(
+        &deployment,
+        session,
+        workspace,
+        prompt,
+        config,
+        None,
+        None,
+        None,
+        true,
+    )
+    .await;
+    if result.is_err() {
+        plan_first::restore_failed_dispatch(pool, id, &reviewed)
+            .await
+            .map_err(conflict)?;
+    }
+    result
+}
+
 async fn resolve_review(
     State(deployment): State<DeploymentImpl>,
     Path(id): Path<Uuid>,
@@ -1242,6 +1365,10 @@ pub fn router(_deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
         .route(
             "/issues/{id}",
             get(get_issue).patch(update_issue).delete(delete_issue),
+        )
+        .route(
+            "/issues/{id}/plan-review",
+            get(plan_review).post(decide_plan),
         )
         .route("/issues/{id}/resolve-review", post(resolve_review))
         .route("/issues/{id}/approve", post(approve_issue))

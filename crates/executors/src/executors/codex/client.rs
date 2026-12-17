@@ -806,7 +806,7 @@ impl AppServerClient {
             .ok_or(ExecutorApprovalError::ServiceUnavailable)?;
 
         let approval_id = approval_service
-            .create_tool_approval("plan")
+            .create_plan_approval("plan", None)
             .or_else(|err| async {
                 self.handle_approval_error("codex.plan", &plan.item_id)
                     .await;

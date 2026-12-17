@@ -5,6 +5,8 @@ export interface PlanWorkflowMeta {
   status: PlanWorkflowStatus;
   plan_path?: string;
   approved_at?: string;
+  revision?: string;
+  workspace?: string;
 }
 
 const VALID_STATUSES = new Set<PlanWorkflowStatus>([
@@ -38,8 +40,13 @@ export function getPlanWorkflowMeta(
       ? (rawStatus as PlanWorkflowStatus)
       : 'planning';
 
+  const snapshot = obj.snapshot as Record<string, unknown> | null;
   return {
     enabled: true,
+    ...(typeof snapshot?.revision === 'string' &&
+    typeof snapshot.workspace === 'string'
+      ? { revision: snapshot.revision, workspace: snapshot.workspace }
+      : {}),
     status,
     plan_path: typeof obj.plan_path === 'string' ? obj.plan_path : undefined,
     approved_at:

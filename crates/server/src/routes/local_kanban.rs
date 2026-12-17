@@ -1426,6 +1426,23 @@ pub(crate) async fn merge_and_update_issue(
         &mut metadata,
     )
     .await?;
+    let old = &existing.extension_metadata["plan_workflow"];
+    let new_plan = &metadata["plan_workflow"];
+    if old != new_plan
+        && (old["enabled"] == true && old["status"] != "approved"
+            || old.get("snapshot").is_some()
+            || new_plan.get("snapshot").is_some()
+            || new_plan["status"] == "approved")
+    {
+        return Err(ApiError::Conflict(
+            "Use the revision-bound plan decision action".into(),
+        ));
+    }
+    let expected_plan = Some(format!(
+        "{}:{}",
+        old["status"].as_str().unwrap_or_default(),
+        old["snapshot"]["revision"].as_str().unwrap_or_default()
+    ));
     let ext = metadata.to_string();
     let expected_status_id = if status_id == existing.status_id {
         None
@@ -1438,6 +1455,7 @@ pub(crate) async fn merge_and_update_issue(
         IssueUpdate {
             status_id,
             expected_status_id,
+            expected_plan,
             title: &title,
             description: description.as_deref(),
             priority: priority.as_deref(),
@@ -2305,6 +2323,7 @@ mod tests {
             IssueUpdate {
                 status_id: status.id,
                 expected_status_id: None,
+                expected_plan: None,
                 title: &issue.title,
                 description: None,
                 priority: None,
@@ -2761,6 +2780,7 @@ mod tests {
             IssueUpdate {
                 status_id: status.id,
                 expected_status_id: Some(Uuid::new_v4()),
+                expected_plan: None,
                 title: &issue.title,
                 description: None,
                 priority: None,

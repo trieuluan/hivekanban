@@ -2229,7 +2229,32 @@ export interface ShipIssueWorkspacesResponse {
   failedAt: ShipFailure | null;
 }
 
+export interface PlanSnapshot {
+  workspace: string;
+  execution: string;
+  revision: string;
+  bases: [string, string][];
+}
 export const kanbanApi = {
+  planReview: async (id: string) =>
+    handleApiResponse<{
+      snapshot: PlanSnapshot;
+      markdown: string;
+      session: string;
+      status: string;
+    }>(
+      await makeRequest('/api/issues/' + id + '/plan-review', {
+        cache: 'no-store',
+      })
+    ),
+  decidePlan: async (id: string, snapshot: PlanSnapshot, approve: boolean) =>
+    handleApiResponse<ExecutionProcess>(
+      await makeRequest('/api/issues/' + id + '/plan-review', {
+        method: 'POST',
+        headers: { 'x-hivekanban-owner-action': 'plan-review' },
+        body: JSON.stringify({ snapshot, approve }),
+      })
+    ),
   getProjectWorkspaceLineage: async (
     projectId: string
   ): Promise<WorkspaceLineageNode[]> => {

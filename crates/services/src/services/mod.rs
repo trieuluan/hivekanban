@@ -22,6 +22,7 @@ pub mod opencode_agents;
 pub mod orchestrator_compactor;
 pub mod pipeline_stage;
 pub mod pipelines;
+pub mod plan_first;
 pub mod pr_monitor;
 pub mod project_config;
 pub mod qa_repos;

@@ -120,7 +120,7 @@ pub(super) async fn project(
             } else {
                 state.unwrap_or_default()
             };
-            value[key]["attention"] = json!({"reason":reason,"project":c.project_id,"project_name":c.project_name,"workspace":c.active_workspace,"id":c.id,"simple_id":c.simple_id,"title":c.title,"group":group,"workspaces":c.workspaces.split(',').filter_map(|v|Uuid::parse_str(v).ok()).collect::<Vec<_>>()});
+            value[key]["attention"] = json!({"plan_revision":if plan==Some("awaiting_approval"){meta.pointer("/plan_workflow/snapshot/revision")}else{None},"reason":reason,"project":c.project_id,"project_name":c.project_name,"workspace":c.active_workspace,"id":c.id,"simple_id":c.simple_id,"title":c.title,"group":group,"workspaces":c.workspaces.split(',').filter_map(|v|Uuid::parse_str(v).ok()).collect::<Vec<_>>()});
         }
         visit(OpenCard {
             id: c.id,

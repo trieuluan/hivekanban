@@ -113,6 +113,7 @@ pub struct NewIssue<'a> {
 
 /// Full new state for an update (the route merges partial requests first).
 pub struct IssueUpdate<'a> {
+    pub expected_plan: Option<String>,
     pub status_id: Uuid,
     /// Optional compare-and-swap guard: when set, the UPDATE only matches
     /// if the row is still in this status.
@@ -284,6 +285,7 @@ impl Issue {
                    updated_at = datetime('now', 'subsec')
                WHERE id = $1
                  AND ($3 IS NULL OR status_id = $3)
+                 AND ($14 IS NULL OR coalesce(json_extract(extension_metadata,'$.plan_workflow.status'),'') || ':' || coalesce(json_extract(extension_metadata,'$.plan_workflow.snapshot.revision'),'') = $14)
                RETURNING id, project_id, issue_number, simple_id, status_id, title,
                          description, priority, start_date, target_date, completed_at,
                          sort_order, parent_issue_id, parent_issue_sort_order,
@@ -302,7 +304,7 @@ impl Issue {
         .bind(u.sort_order)
         .bind(u.parent_issue_id)
         .bind(u.parent_issue_sort_order)
-        .bind(u.extension_metadata)
+        .bind(u.extension_metadata).bind(u.expected_plan)
         .fetch_optional(pool)
         .await?;
         Ok(row.map(Issue::from))

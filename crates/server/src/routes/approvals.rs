@@ -209,6 +209,23 @@ async fn headed_approval_request(
                 &tool_input,
                 None,
             );
+            if let Some(body) = plan.as_deref()
+                && let Ok(ctx) = db::models::execution_process::ExecutionProcess::load_context(
+                    &deployment.db().pool,
+                    execution_process_id,
+                )
+                .await
+                && let Err(error) = services::services::plan_first::publish(
+                    &deployment.db().pool,
+                    ctx.workspace.id,
+                    execution_process_id,
+                    body,
+                    None,
+                )
+                .await
+            {
+                tracing::warn!(%error,%execution_process_id,"Cannot publish headed plan");
+            }
             ApprovalDetails::plan(payload.tool_use_id.clone(), plan)
         }
         _ => ApprovalDetails::tool(payload.tool_use_id.clone()),
@@ -285,6 +302,21 @@ async fn respond_to_approval(
 ) -> Result<ResponseJson<ApiResponse<ApprovalOutcome>>, StatusCode> {
     let service = deployment.approvals();
 
+    if matches!(request.status, ApprovalOutcome::Approved { .. })
+        && let Some(execution) = service.pending_plan_execution(&id)
+    {
+        let gated:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1
+            FROM execution_processes e
+            JOIN sessions s ON s.id=e.session_id
+            JOIN issue_workspaces l ON l.workspace_id=s.workspace_id
+            JOIN issues i ON i.id=l.issue_id
+            WHERE e.id=?
+            AND json_extract(i.extension_metadata,'$.plan_workflow.enabled')=1
+            AND json_extract(i.extension_metadata,'$.plan_workflow.status') IN ('planning','awaiting_approval'))").bind(execution).fetch_one(&deployment.db().pool).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
+        if gated {
+            return Err(StatusCode::CONFLICT);
+        }
+    }
     match service.respond(&id, request).await {
         Ok((outcome, _context)) => Ok(ResponseJson(ApiResponse::success(outcome))),
         Err(e) => {

@@ -171,6 +171,18 @@ fn should_deliver_to_live_session(
             .unwrap_or(false)
 }
 
+async fn reject_pending_plan(pool: &sqlx::SqlitePool, workspace: Uuid) -> Result<(), ApiError> {
+    if services::services::remediation::boundary(pool, workspace)
+        .await?
+        .held
+    {
+        return Err(ApiError::Conflict(
+            "Owner hold or pending review. Resolve it before sending a new turn.".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub async fn follow_up(
     Extension(session): Extension<Session>,
     State(deployment): State<DeploymentImpl>,
@@ -194,6 +206,7 @@ pub async fn follow_up(
             delivered_to_live_session: false,
         })));
     }
+    reject_pending_plan(pool, session.workspace_id).await?;
     // Headless race guard: if a turn (such as Captain auto-tick) started just before
     // this follow-up arrived, enqueue it FIFO instead of failing with 409 Conflict.
     if payload.retry_process_id.is_none()
@@ -244,10 +257,36 @@ pub(crate) async fn run_follow_up(
     session: Session,
     workspace: Workspace,
     prompt: String,
+    executor_config: ExecutorConfig,
+    retry_process_id: Option<Uuid>,
+    force_when_dirty: Option<bool>,
+    perform_git_reset: Option<bool>,
+) -> Result<ResponseJson<ApiResponse<FollowUpResponse>>, ApiError> {
+    dispatch_follow_up(
+        deployment,
+        session,
+        workspace,
+        prompt,
+        executor_config,
+        retry_process_id,
+        force_when_dirty,
+        perform_git_reset,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn dispatch_follow_up(
+    deployment: &DeploymentImpl,
+    session: Session,
+    workspace: Workspace,
+    prompt: String,
     mut executor_config: ExecutorConfig,
     retry_process_id: Option<Uuid>,
     force_when_dirty: Option<bool>,
     perform_git_reset: Option<bool>,
+    fresh: bool,
 ) -> Result<ResponseJson<ApiResponse<FollowUpResponse>>, ApiError> {
     let pool = &deployment.db().pool;
 
@@ -300,7 +339,11 @@ pub(crate) async fn run_follow_up(
             .await?;
     }
 
-    let latest_session_info = CodingAgentTurn::find_latest_session_info(pool, session.id).await?;
+    let latest_session_info = if fresh {
+        None
+    } else {
+        CodingAgentTurn::find_latest_session_info(pool, session.id).await?
+    };
 
     let repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id).await?;
     let cleanup_action = deployment.container().cleanup_actions_for_repos(&repos);
@@ -338,7 +381,8 @@ pub(crate) async fn run_follow_up(
     // second `--resume` agent. Falls back to the normal spawn path when no live
     // session exists, or if the session dies between the liveness check and the
     // send (so the prompt is never silently dropped).
-    if want_interactive
+    if !fresh
+        && want_interactive
         && retry_process_id.is_none()
         && let Some(candidate) =
             ExecutionProcess::find_latest_running_coding_agent_for_session(pool, session.id).await?
@@ -419,7 +463,7 @@ pub(crate) async fn run_follow_up(
 
     // Clear the draft follow-up scratch on successful spawn
     // This ensures the scratch is wiped even if the user navigates away quickly
-    if let Err(e) = Scratch::delete(pool, session.id, &ScratchType::DraftFollowUp).await {
+    if !fresh && let Err(e) = Scratch::delete(pool, session.id, &ScratchType::DraftFollowUp).await {
         // Log but don't fail the request - scratch deletion is best-effort
         tracing::debug!(
             "Failed to delete draft follow-up scratch for session {}: {}",

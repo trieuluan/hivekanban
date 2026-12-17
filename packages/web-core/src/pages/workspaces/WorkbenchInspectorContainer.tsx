@@ -370,7 +370,10 @@ function InlineArtifactDocViewer({
     enabled: Boolean(issueId && effectiveArtifactPath && hasDiskFile),
   });
 
-  const milestones = tab.planMilestones ?? [];
+  const milestones = useMemo(
+    () => tab.planMilestones ?? [],
+    [tab.planMilestones]
+  );
   const activeMilestone = useMemo(() => {
     if (milestones.length === 0) return null;
     if (tab.activeMilestoneKey === DISK_PLAN_CHIP_KEY) {
@@ -440,10 +443,9 @@ function InlineArtifactDocViewer({
   const isPendingToolApproval =
     activeMilestone?.status.status === 'pending_approval' ||
     Boolean(tab.planApprovalId && getPendingById(tab.planApprovalId));
-  const isPlanApproved =
-    planWorkflow?.status === 'approved' ||
-    tab.planStatus === 'approved' ||
-    isPlanApprovedLocally;
+  const isPlanApproved = planWorkflow
+    ? planWorkflow.status === 'approved'
+    : tab.planStatus === 'approved' || isPlanApprovedLocally;
   const lifecycleStage = resolvePlanLifecycleStage({
     isAttemptRunning,
     isStartingExecution,

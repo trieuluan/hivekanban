@@ -111,7 +111,14 @@ pub fn spawn_pipeline_stage_tracker(
     let mirror_store = store.clone();
     let mirror_db = db.clone();
     tokio::spawn(async move {
-        run_plan_artifact_mirror_watcher(mirror_store, workspace_id, mirror_db, None).await;
+        run_plan_artifact_mirror_watcher(
+            mirror_store,
+            workspace_id,
+            mirror_db,
+            None,
+            execution_process_id,
+        )
+        .await;
     });
 
     tokio::spawn(async move {
@@ -172,7 +179,9 @@ async fn run_plan_artifact_mirror_watcher(
     workspace_id: Uuid,
     db: DBService,
     root_override: Option<PathBuf>,
+    execution: Uuid,
 ) {
+    let mut last = None;
     let mut cached_dir: Option<Option<PathBuf>> = None;
     let mut stream = store
         .history_plus_stream()
@@ -200,6 +209,18 @@ async fn run_plan_artifact_mirror_watcher(
                 continue;
             };
             if entry_val
+                .pointer("/entry_type/type")
+                .and_then(|v| v.as_str())
+                == Some("assistant_message")
+            {
+                last = entry_val
+                    .get("content")
+                    .and_then(|s| s.as_str())
+                    .and_then(super::plan_first::markdown)
+                    .map(str::to_owned);
+                continue;
+            }
+            if entry_val
                 .get("entry_type")
                 .and_then(|e| e.get("type"))
                 .and_then(|t| t.as_str())
@@ -213,6 +234,9 @@ async fn run_plan_artifact_mirror_watcher(
             if let NormalizedEntryType::ToolUse {
                 tool_name,
                 action_type: ActionType::PlanPresentation { plan },
+                status:
+                    executors::logs::ToolStatus::Success
+                    | executors::logs::ToolStatus::PendingApproval { .. },
                 ..
             } = entry.entry_type
                 && !executors::logs::is_enter_plan_tool_name(&tool_name)
@@ -232,8 +256,31 @@ async fn run_plan_artifact_mirror_watcher(
                     }
                 };
                 executors::logs::mirror_plan_to_artifacts_dir(dir, &plan);
+                if let Err(error) = super::plan_first::publish(
+                    &db.pool,
+                    workspace_id,
+                    execution,
+                    &plan,
+                    root_override.as_deref(),
+                )
+                .await
+                {
+                    tracing::warn!(%error,%execution,"Cannot publish native plan");
+                }
             }
         }
+    }
+    if let Some(body) = last
+        && let Err(error) = super::plan_first::publish(
+            &db.pool,
+            workspace_id,
+            execution,
+            &body,
+            root_override.as_deref(),
+        )
+        .await
+    {
+        tracing::warn!(%error,%execution,"Cannot publish final plan");
     }
 }
 
@@ -400,6 +447,7 @@ mod tests {
             workspace_id,
             db,
             Some(temp.path().to_path_buf()),
+            Uuid::new_v4(),
         ));
 
         let entry = NormalizedEntry {

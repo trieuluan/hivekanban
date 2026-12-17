@@ -4302,7 +4302,20 @@ impl ContainerService for LocalContainerService {
                 }
                 _ => None,
             };
-            if let Some((cfg, prompt)) = plan_target
+            if env.planning_crew {
+                if let Some((_, prompt)) = plan_target
+                    && !prompt.trim_start().starts_with('/')
+                {
+                    // The injected generic planner block asks agents to write
+                    // artifacts themselves. Only the host can write in this mode.
+                    if let Some(rest) = prompt.strip_prefix("<!-- vk:plan-mode:start -->")
+                        && let Some((_, tail)) = rest.split_once("<!-- vk:plan-mode:end -->")
+                    {
+                        *prompt = tail.to_owned();
+                    }
+                    prompt.push_str(services::services::plan_first::INSTRUCTION);
+                }
+            } else if let Some((cfg, prompt)) = plan_target
                 && cfg.permission_policy == Some(executors::model_selector::PermissionPolicy::Plan)
                 && !prompt.trim_start().starts_with('/')
             {
