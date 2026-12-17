@@ -97,7 +97,7 @@ async fn stateless_completion_rejects_multiline() {
                 .unwrap()
                 .contains("next message")
             {
-                assert_eq!(body["max_tokens"], 64);
+                assert_eq!(body["max_tokens"], 256);
             } else {
                 assert_eq!(body["max_tokens"], 30);
             }
@@ -109,6 +109,12 @@ async fn stateless_completion_rejects_multiline() {
                 .contains("multiline")
             {
                 "bad\ntext"
+            } else if body["messages"][1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("extended")
+            {
+                return Json(json!({"choices":[{"message":{"content":"long draft ".repeat(40)}}]}));
             } else {
                 " logs"
             };
@@ -138,6 +144,11 @@ async fn stateless_completion_rejects_multiline() {
     d.prefix.clear();
     d.context = "pending decision".into();
     assert_eq!(service.complete(&d).await.as_deref(), Some("logs"));
+    d.context = "extended".into();
+    assert!(service.complete(&d).await.unwrap().len() > 384);
+    d.next = false;
+    d.prefix = "check".into();
+    assert!(service.complete(&d).await.is_none());
     handle.abort();
 }
 

@@ -3381,7 +3381,7 @@ impl ClaudeLogProcessor {
                         .and_then(|v| v.as_str())
                         .map(str::trim)
                         && !text.is_empty()
-                        && text.chars().count() <= 160
+                        && text.len() <= 4096
                         && !text.chars().any(char::is_control)
                         && data.get("parent_tool_use_id").is_none_or(|v| v.is_null())
                     {
@@ -4480,6 +4480,16 @@ mod tests {
         assert!(!super::should_request_prediction(&args, "check", false));
         let mut processor = ClaudeLogProcessor::new();
         let idx = EntryIndexProvider::test_new();
+        let long = "Review both changes and preserve the existing restrictions. ".repeat(8);
+        let event: ClaudeJson = serde_json::from_value(
+            serde_json::json!({"type":"prompt_suggestion","suggestion":long}),
+        )
+        .unwrap();
+        let entries = patches_to_entries(&processor.normalize_entries(&event, "/repo", &idx));
+        assert_eq!(
+            entries[0].metadata.as_ref().unwrap()["prompt_suggestion"],
+            long.trim()
+        );
         for (payload, valid) in [
             (
                 r#"{"type":"prompt_suggestion","suggestion":"Review the patch"}"#,

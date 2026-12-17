@@ -791,3 +791,118 @@ it.each([
   expect(await suggestNext({ ...decision(asked, plan141), native })).toBe('');
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+const doneQuestion = 'Chuyển BOTT-142 và BOTT-143 → Done?';
+const decision142 = [
+  'BOTT-142 và BOTT-143 đã merge, 49 passed, 0 failed.',
+  '**Cần bạn quyết:**',
+  '1. ' + doneQuestion,
+  '2. Push lên GitHub? Cần xác nhận riêng.',
+  '3. Deploy VPS? Cần yêu cầu riêng.',
+  '4. Card tiếp theo (đề xuất, chưa tạo):',
+  '- E1: lưu information_start và closed_at cho BOTT-67.',
+  '- E2: dọn trạng thái M1 cũ.',
+  '- E3: runtime coi phí thiếu là 0.',
+  'File: /Users/louis/private.txt',
+].join('\n');
+const done142 = [
+  'Chuyển BOTT-142 và BOTT-143 sang Done, chưa push hay deploy.',
+  'Đã chuyển BOTT-142 và BOTT-143 sang Done. Đã merge.',
+];
+const extended142 =
+  'Ok, chuyển BOTT-142 và BOTT-143 sang Done. Tạo tiếp card E1 để lưu information_start và closed_at cho BOTT-67, kiểm tra kỹ cách đếm cụm và bổ sung test hồi quy. Chưa push hay deploy VPS nhé.';
+it.each(['captain', 'crew'] as const)(
+  'handles a multi-card review and its remaining proposals for %s',
+  async (role) => {
+    const input = conversation(
+      messages(tick, decision142),
+      { ...review142, group: 'review' },
+      '',
+      role
+    );
+    const fetch = modelReply(extended142);
+    fetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ data: doneQuestion }),
+    });
+    expect(extended142.length).toBeGreaterThan(160);
+    expect(await suggestNext(input, role)).toBe(extended142);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const after = (...more: string[]) =>
+      conversation(
+        messages(tick, decision142, ...done142, ...more),
+        undefined,
+        '',
+        role
+      );
+    const next = after();
+    expect(next.pending?.proposals.join(' ')).toContain('E1:');
+    expect(next.pending?.proposals.join(' ')).not.toMatch(/Done|private/);
+    const query = 'Tạo card E1 để đếm cụm cho BOTT-67 trước nhé.';
+    const second = modelReply(query);
+    const service = new SuggestionService(prefs);
+    expect(await suggestNext(next, role, service)).toBe(query);
+    expect(
+      await suggestNext(
+        after(tick, 'This tick: không có thay đổi.'),
+        role,
+        service
+      )
+    ).toBe(query);
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(contextOf(second).earlier_choices.proposals.join(' ')).toContain(
+      'E3'
+    );
+    const processed = after('Tạo E1. Bỏ qua E2.', 'Đã tạo E1 thành BOTT-145.');
+    expect(processed.pending?.proposals.join(' ')).not.toMatch(/E1|E2/);
+    expect(processed.pending?.proposals.join(' ')).toContain('E3');
+    expect(
+      after('Rà BOTT-999', 'Đang kiểm tra BOTT-999').pending
+    ).toBeUndefined();
+    expect(after('Dừng tại đây', 'Không còn việc gì').pending).toBeUndefined();
+  }
+);
+it('uses native long drafts without another call and rejects agent echoes', async () => {
+  const fetch = modelReply('Rà kỹ kết quả gộp cho BOTT-142 và BOTT-143 nhé');
+  const native =
+    'Kiểm tra lại kết quả BOTT-142 và BOTT-143. ' +
+    'Rà lại các trường hợp biên và báo cáo riêng. '.repeat(9);
+  const input = history(
+    'Đọc báo cáo và test nhé',
+    'Đã chạy test',
+    'Rà kỹ và báo lại nhé',
+    '1. ' + doneQuestion
+  );
+  expect(await suggestNext({ ...input, native })).toBe(native);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(await suggestNext({ ...input, native: doneQuestion })).toContain(
+    'Rà kỹ'
+  );
+  expect(contextOf(fetch).owner_style).toMatchObject({
+    phrasing: 'direct',
+    multiple_steps: true,
+  });
+});
+
+it('keeps the short inline budget and blocks separate publish commands in long drafts', async () => {
+  const input = conversation(messages(tick, decision142), review142);
+  for (const unsafe of [
+    extended142 + ' Push lên GitHub.',
+    'Ok, chuyển BOTT-142 sang Done.',
+    extended142 + ' Deploy VPS.',
+  ]) {
+    modelReply(unsafe);
+    expect(await suggestNext(input)).toBe('');
+  }
+  modelReply(extended142);
+  expect(
+    await new SuggestionService({ ...prefs, suggestion_long: true }).suggest(
+      'Rà kỹ',
+      input,
+      'captain',
+      'demo',
+      true,
+      new AbortController().signal
+    )
+  ).toBe('');
+});

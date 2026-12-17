@@ -54,3 +54,22 @@ No mode sends the suggested message or authorizes an action.
 - Message send shortcuts and suggestion preferences live in their own `chat` Settings section (`Chat & Suggestions`), paired with a compact `ChatSuggestionQuickToggle` popover on both `SessionChatBox` and `CreateChatBox` composers. `CreateChatBoxContainer` also mounts inline `ChatSuggestionPlugin`.
 - Added write-only credential inspection (`GET /api/chat-suggestions/key-status`, never returning the stored key) and provider diagnostics (`POST /api/chat-suggestions/test`), along with a shared `reqwest::Client`, standard user `PATH` binary resolution for CLI providers, and `<think>` block sanitization.
 - Assistant reply context extraction (`extractAssistantExcerpt`) strips Markdown fences/backticks/links instead of filtering assistant turns through user-draft `eligible()`, avoiding false drops on coding replies. Multi-pane focus checks gate remote empty-editor requests on active editor focus, `$draft()` permits trailing unformatted `TextNode` completions after inline `MentionPillNode`s, and `MarkdownSyncPlugin` debounces large drafts (`> 1500` chars) with immediate `focusout`/submit flushes.
+
+## Adaptive next-message drafts (2026-12-17)
+
+Captain and Crew use a native prediction or the selected model for the next
+owner message. A local-only selection never starts a provider request. The
+composer compares drafts with recent owner turns and agent lines. The model
+receives aggregate length, phrasing and multi-step preferences from up to six
+eligible messages. These preferences confer no authorization.
+
+The current session supplies up to ten recent exchanges within the last 80
+entries for reconstructing a decision section. A live decision takes priority.
+After a review closes, independent proposals can survive with bounded, sanitized
+updates. Newer sections supersede older ones. This is best-effort context,
+not durable task state. No extra summarization call or persistent history is
+needed. Unchanged reports share the existing prediction cache.
+
+HTTP next-message requests allow up to 256 output tokens. Inline suffixes
+keep their short budgets. A 4 KiB guard bounds next-message drafts. The preview
+shows up to three lines. Tab inserts the full editable draft without sending.

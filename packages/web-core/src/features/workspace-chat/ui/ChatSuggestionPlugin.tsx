@@ -149,8 +149,6 @@ export function ChatSuggestionPlugin({
       preferences.suggestion_provider,
       preferences.suggestion_model,
       preferences.suggestion_base_url,
-
-      preferences.suggestion_long,
     ]);
   const saved = useRef<{ key: string; suffix: string } | null>(null);
   const currentInfo = useRef(info);

@@ -1155,6 +1155,11 @@ body.dnd-dragging * {
   overflow-wrap: anywhere;
 }
 [contenteditable][data-chat-suggestion][data-chat-suggestion-hint]::after {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  bottom: auto;
   content: attr(data-chat-suggestion) '   [' attr(data-chat-suggestion-hint) ']';
 }
 [contenteditable][data-chat-suggestion-pending]::after {

@@ -82,7 +82,7 @@ function appendAgentTurnEntries(
         item.content as { metadata?: { prompt_suggestion?: unknown } }
       ).metadata;
       const text = metadata?.prompt_suggestion;
-      if (typeof text !== 'string' || !text || text.length > 320) break;
+      if (typeof text !== 'string' || !text || text.length > 4096) break;
       const index = turnEntries.findLastIndex(
         (e) =>
           e.type === 'NORMALIZED_ENTRY' &&

@@ -429,19 +429,24 @@ export function ChatSuggestionSettings({
                 />
               </SettingsField>
             )}
-            <SettingsField label={t('settings.chat.suggestions.length')}>
-              <SettingsSelect
-                value={d.suggestion_long ? 'long' : 'short'}
-                options={[
-                  {
-                    value: 'short',
-                    label: t('settings.chat.suggestions.short'),
-                  },
-                  { value: 'long', label: t('settings.chat.suggestions.long') },
-                ]}
-                onChange={(v) => update({ suggestion_long: v === 'long' })}
-              />
-            </SettingsField>
+            {d.chat_suggestions && (
+              <SettingsField label={t('settings.chat.suggestions.length')}>
+                <SettingsSelect
+                  value={d.suggestion_long ? 'long' : 'short'}
+                  options={[
+                    {
+                      value: 'short',
+                      label: t('settings.chat.suggestions.short'),
+                    },
+                    {
+                      value: 'long',
+                      label: t('settings.chat.suggestions.long'),
+                    },
+                  ]}
+                  onChange={(v) => update({ suggestion_long: v === 'long' })}
+                />
+              </SettingsField>
+            )}
           </div>
 
           {/* OpenAI Base URL + API Key Status */}

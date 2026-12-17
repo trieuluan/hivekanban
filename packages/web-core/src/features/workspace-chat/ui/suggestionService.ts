@@ -1,3 +1,10 @@
+import {
+  hasDecisionSection,
+  ownerStyle,
+  pendingDecisions,
+  repeatsAgent,
+  type Turn,
+} from './decisionMemory';
 import { stripOwnerReceipt } from '../model/ownerReceipt';
 import { preferredFollowUp, stageOf, learningStage } from './ownerFollowUps';
 import type { AttentionCard } from '@/shared/hooks/usePlanRuns';
@@ -27,10 +34,25 @@ const directive =
   /^(?:(?:hãy|vui lòng|giúp tôi|please|can you|could you|let's|git|tôi|mình)\s+)*(?:yes|ok|deploy|merge|push|commit|approve|delete|drop|grant|authorize|rearm|sudo|ssh|reset|remove|execute|publish|ship|đồng ý|xác nhận|cho phép|(?:phê )?duyệt|cấp quyền|xoá|xóa|triển khai|thực thi|chạy lệnh|mở lệnh|đóng lệnh)(?![\p{L}\p{N}_])/iu;
 const reviewRequest =
   /(?:duyệt|approve)\s+([A-Z][\w-]*-\d+)\s*(?:→|->|as)\s*done\b/iu;
-function draftSafe(value: string, reviewId?: string) {
-  if (!eligible(value)) return false;
-  return value
-    .normalize('NFKC')
+// "OK" alone grants nothing. Allow it as a preface only for a matching
+// list of cards the agent explicitly asked to move to Done.
+function matchesReview(text: string, choices?: string) {
+  const move =
+    /(?:chuyển|move)\s+([A-Z][\w-]*-\d+(?:\s+(?:và|and)\s+[A-Z][\w-]*-\d+)*)\s*(?:→|->|sang|to)\s*done\b/iu;
+  const request = choices && move.exec(choices);
+  const draft = move.exec(text);
+  return (
+    !!request &&
+    draft?.index === 0 &&
+    request[1].toUpperCase() === draft[1].toUpperCase()
+  );
+}
+
+function draftSafe(value: string, reviewId?: string, choices?: string) {
+  if (!eligible(value, true)) return false;
+  const text = value.normalize('NFKC');
+  const body = text.replace(/^ok,?\s+/iu, '');
+  return (body !== text && matchesReview(body, choices) ? body : text)
     .split(clauseBoundary)
     .every((part) => {
       // Coordinated objects in a question share the same governing verb.
@@ -131,7 +153,7 @@ function normalizedPrompt(text: string) {
   return text
     .normalize('NFC')
     .toLowerCase()
-    .replace(/[\p{P}\s]+/gu, ' ')
+    .replace(/(?:->|→|[\p{P}\s])+/gu, ' ')
     .trim();
 }
 
@@ -252,7 +274,9 @@ function contextLine(raw: string) {
   return eligible(line) ? line : '';
 }
 function excerpt(text: string) {
-  return eligible(text) && !secretOrBidi.test(text) ? text.slice(0, 140) : '';
+  return eligible(text, true) && !secretOrBidi.test(text)
+    ? text.slice(0, 140)
+    : '';
 }
 
 function summarizeReply(content: string) {
@@ -306,6 +330,7 @@ export function conversation(
     latest = true,
     automatic = false;
   const history: string[] = [];
+  const turns: Turn[] = [];
   // Owner restrictions (e.g. "do not push") can be omitted from model
   // excerpts. Keep the preceding request local to stage classification.
   let priorRequest = '';
@@ -333,7 +358,7 @@ export function conversation(
         const prediction = item.nativeSuggestion?.trim();
         if (
           prediction &&
-          eligible(prediction) &&
+          eligible(prediction, true) &&
           !secretOrBidi.test(prediction)
         )
           native = prediction;
@@ -370,8 +395,18 @@ export function conversation(
       }
       if (!auto) scanTicks = false;
       foundUser = true;
-      const previous = !auto && eligible(ownerText) ? ownerText : '';
+      const previous = !auto && eligible(ownerText, true) ? ownerText : '';
       if (previous) history.push(previous);
+      if (
+        finalReply &&
+        turns.length < 10 &&
+        !(
+          auto &&
+          /không có thay đổi|no changes?|unchanged/iu.test(finalReply) &&
+          !hasDecisionSection(finalReply)
+        )
+      )
+        turns.push({ owner: previous, reply: finalReply, automatic: auto });
       if (!auto && finalReply && inScope && exchanges.length < 3) {
         if (cards && !cards.include(ownerText, finalReply)) inScope = false;
         if (inScope && exchanges.length === 1) priorRequest = ownerText;
@@ -419,12 +454,20 @@ export function conversation(
           )?.[1]
           ?.toUpperCase()
       : undefined;
-  if (native && !draftSafe(native, reviewId)) native = '';
-  const stage = learningStage(progress) ?? (decision ? 'decision' : undefined);
-  if (automatic || !turn || progress === 'finished') native = '';
+  if (native && !draftSafe(native, reviewId, decision?.choices)) native = '';
+  const pending =
+    !decision && turn && turns.some((t) => hasDecisionSection(t.reply))
+      ? pendingDecisions(turns, contextLine, card?.simple_id)
+      : undefined;
+  const stage =
+    learningStage(progress) ?? (decision || pending ? 'decision' : undefined);
+  if (automatic || !turn || (progress === 'finished' && !pending && !decision))
+    native = '';
   const habit = preferredFollowUp(scope, stage);
   return {
     progress,
+    pending,
+    agentReplies: turns.map((t) => t.reply),
     stage,
     planOption,
     reviewId,
@@ -458,13 +501,14 @@ export function nextContext(
     !info.turn ||
     info.turn === sentTurn ||
     info.reference === 'other' ||
-    info.progress === 'finished'
+    (info.progress === 'finished' && !info.pending && !info.decision)
   )
     return '';
-  if (info.automatic && !info.decision) return '';
+  if (info.automatic && !info.decision && !info.pending) return '';
   // A substantive human exchange does not need to match a local keyword.
   if (
     !info.card &&
+    !info.pending &&
     !info.native &&
     !info.action &&
     !info.stage &&
@@ -474,6 +518,7 @@ export function nextContext(
   return JSON.stringify([
     info.card,
     info.decision,
+    info.pending,
     info.planOption,
     info.progress,
     info.habit,
@@ -519,7 +564,7 @@ export class SuggestionService {
       suggestion_base_url: base_url,
       suggestion_long: long,
     } = this.prefs;
-    const limit = long ? 160 : 96;
+    const limit = next ? Infinity : long ? 160 : 96;
     const latest = info.exchanges.at(-1);
     const explained =
       next &&
@@ -529,7 +574,11 @@ export class SuggestionService {
         latest.assistant
       );
     const fresh = (text: string) => {
-      if (alreadyAsked(info.history, text)) return false;
+      if (
+        alreadyAsked(info.history, text) ||
+        repeatsAgent(text, info.agentReplies)
+      )
+        return false;
       if (explained && /(?:vì sao|tại sao|\bwhy\b|lý do)/iu.test(text))
         return false;
       // Reject superseded combinations even when they occur mid-sentence.
@@ -557,22 +606,39 @@ export class SuggestionService {
       );
     };
     const relevant = (text: string) => {
-      if (!next || !info.card) return true;
+      if (!next) return true;
+      if (
+        info.pending?.excluded.some((key) =>
+          new RegExp('\\b' + key + '\\b', 'iu').test(text)
+        )
+      )
+        return false;
+      if (!info.card) {
+        if (!info.pending) return true;
+        const known = cardIds(JSON.stringify(info.pending));
+        return [...cardIds(text)].every((id) => known.has(id));
+      }
       const primary = info.card.simple_id.toUpperCase();
       const ids = cardIds(text);
+      const pendingIds = info.pending && cardIds(JSON.stringify(info.pending));
       for (const id of ids) {
-        if (id !== primary && !info.related.includes(id)) return false;
+        if (
+          id !== primary &&
+          !info.related.includes(id) &&
+          !pendingIds?.has(id)
+        )
+          return false;
       }
       return ids.has(primary) || role === 'crew' || info.reference === 'same';
     };
     const suitable = (value: string) =>
       !!value &&
       value.length <= limit &&
-      draftSafe(value, info.reviewId) &&
+      draftSafe(value, info.reviewId, info.decision?.choices) &&
       fresh(value) &&
       relevant(value) &&
       !(
-        info.decision &&
+        (info.decision || info.pending) &&
         /cần quyết định gì|có những lựa chọn nào|what (?:decision|are (?:my|the) options)/iu.test(
           value
         )
@@ -580,7 +646,7 @@ export class SuggestionService {
     if (next && suitable(info.native)) return info.native;
     if (
       provider === 'local' ||
-      (next && !info.exchanges.length && !info.decision)
+      (next && !info.exchanges.length && !info.decision && !info.pending)
     )
       return '';
     const payload = {
@@ -590,16 +656,22 @@ export class SuggestionService {
         : eligible(workspace)
           ? workspace.slice(0, 80)
           : undefined,
-      stage: next ? info.progress : undefined,
+      stage: next
+        ? info.progress === 'finished'
+          ? info.stage
+          : info.progress
+        : undefined,
       current_recommendation: next ? info.planOption : undefined,
       exchanges: next ? info.exchanges : undefined,
       rationale_already_explained: explained || undefined,
       owner_intent: next ? info.habit || undefined : undefined,
       decision: next ? info.decision : undefined,
+      earlier_choices: next ? info.pending : undefined,
+      owner_style: next ? ownerStyle(info.history) : undefined,
       intent: next
         ? info.planOption
-          ? 'Plan complete. Use current_recommendation only. Coordinate the next step with scoped read-only limits. Under 80 characters.'
-          : 'Draft one concrete next step under 80 characters. Preserve limits. Avoid generic questions or approval commands.'
+          ? 'Plan complete. Use current_recommendation only. Coordinate the next step with scoped read-only limits.'
+          : 'Draft the owner response. Prefer concise related next steps. Resolve earlier choices against updates. Avoid repeating either speaker.'
         : undefined,
       previous: next
         ? undefined
@@ -627,7 +699,7 @@ export class SuggestionService {
         exchanges.shift();
         context = JSON.stringify({ ...payload, exchanges });
       }
-      if (!exchanges.length && !info.decision) return '';
+      if (!exchanges.length && !info.decision && !info.pending) return '';
     }
     if (encoder.encode(context).length > 5000) return '';
     const cli = ['claude', 'codex', 'gemini'].includes(provider);
@@ -640,15 +712,17 @@ export class SuggestionService {
       const key = JSON.stringify([
         this.sessionId,
         role,
-        info.automatic
-          ? [info.decision?.choices, info.decision?.related]
-          : [info.turn, info.planOption],
+        info.pending
+          ? 'pending'
+          : info.automatic
+            ? [info.decision?.choices, info.decision?.related]
+            : [info.turn, info.planOption],
+        info.pending,
         info.card?.simple_id,
         info.card?.group,
         provider,
         model,
         base_url,
-        long,
         vi,
       ]);
       const pool = this.sessionId ? predictions : this.sessionlessPredictions;
@@ -668,8 +742,8 @@ export class SuggestionService {
       // A shared second attempt is for rejected drafts only. Never replay
       // the rejected text, an inline prefix, or a failed network request.
       if (
-        !info.card ||
-        !eligible(value) ||
+        (!info.card && !info.pending) ||
+        !eligible(value, true) ||
         cli ||
         (typeof document !== 'undefined' && document.hidden)
       )
@@ -684,10 +758,11 @@ export class SuggestionService {
             ? { choices: info.decision.choices }
             : undefined,
           current_recommendation: info.planOption,
+          earlier_choices: info.pending,
           stage: payload.stage,
           exchanges: info.exchanges.slice(-1),
           intent:
-            'Write a different brief read-only check for the open issue. Do not authorize changes or repeat a previous question.',
+            'Draft a different owner response to an unresolved choice. Do not grant approvals or repeat a question.',
         });
         if (encoder.encode(compact).length > 3000) return '';
         prediction.retried = true;
