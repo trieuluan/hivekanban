@@ -1138,7 +1138,8 @@ body.dnd-dragging * {
 }
 
 /* Paint outside Lexical's document so a suggestion cannot enter a draft or clipboard. */
-[data-chat-suggestion]::after {
+[data-chat-suggestion]::after,
+[contenteditable][data-chat-suggestion-pending]::after {
   content: attr(data-chat-suggestion);
   color: hsl(var(--fg-muted));
   font-weight: normal;
@@ -1146,7 +1147,8 @@ body.dnd-dragging * {
   user-select: none;
 }
 
-[contenteditable][data-chat-suggestion]::after {
+[contenteditable][data-chat-suggestion]::after,
+[contenteditable][data-chat-suggestion-pending]::after {
   position: absolute;
   inset: 0;
   white-space: pre-wrap;
@@ -1155,6 +1157,11 @@ body.dnd-dragging * {
 [contenteditable][data-chat-suggestion][data-chat-suggestion-hint]::after {
   content: attr(data-chat-suggestion) '   [' attr(data-chat-suggestion-hint) ']';
 }
+[contenteditable][data-chat-suggestion-pending]::after {
+  content: attr(data-chat-suggestion-pending);
+  font-style: italic;
+}
+[contenteditable][data-chat-suggestion-pending] ~ .editor-placeholder,
 [contenteditable][data-chat-suggestion] ~ .editor-placeholder {
   visibility: hidden;
 }

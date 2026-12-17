@@ -622,3 +622,69 @@ it.each([
   expect(await suggestNext(input)).toBe('');
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+it('keeps a decision when the reply cites dependencies and already compares risks', async () => {
+  const fetch = modelReply('BOTT-67 cần bằng chứng gì từ BOTT-141?');
+  const input = decision(
+    'Lập kế hoạch cho BOTT-141',
+    'Tiêu chí cho BOTT-67 và TEST-2\n| Phương án | Rủi ro |\n| A | thấp |\nĐề xuất A+B+C.'
+  );
+  expect(input.reference).toBe('same');
+  expect(input.exchanges).toHaveLength(1);
+  expect(await suggestNext(input)).toContain('BOTT-67');
+  expect(
+    JSON.parse(JSON.parse(fetch.mock.calls[0][1].body).context).attention
+  ).toMatchObject({ id: 'BOTT-141', related: ['BOTT-67', 'TEST-2'] });
+});
+
+it('allows references from the title and owner while rejecting invented IDs', async () => {
+  const input = conversation(
+    messages('So sánh BOTT-141 và ABC-5', 'Kết quả cho BOTT-67'),
+    { ...card, title: 'Đánh giá cho BOTT-67' }
+  );
+  expect(
+    await suggestNext({ ...input, native: 'Kiểm tra ABC-5 và BOTT-67?' })
+  ).toBe('Kiểm tra ABC-5 và BOTT-67?');
+  expect(
+    await suggestNext({ ...input, native: 'Kiểm tra BOTT-141 và FAKE-1?' })
+  ).toBe(asked);
+});
+
+it('keeps Crew scoped to the linked issue but respects a Captain topic switch', async () => {
+  const entries = messages('Check BOTT-67', 'Evidence from BOTT-67');
+  const crew = conversation(entries, card, '', 'crew');
+  expect(
+    await suggestNext(
+      { ...crew, native: 'Check evidence for BOTT-67?' },
+      'crew'
+    )
+  ).toBe('Check evidence for BOTT-67?');
+  const captain = conversation(entries, card);
+  expect(nextContext(captain, '')).toBe('');
+  expect(await suggestNext(captain)).toBe('');
+});
+
+it('does not transfer a secondary recommendation or accept IDs in code and URLs', async () => {
+  const input = decision(
+    'Discuss BOTT-141',
+    'BOTT-141: A+C (recommended)\n**BOTT-67**: B+D (recommended)\nhttps://example.com/DEMO-1 `TEST-2`'
+  );
+  expect(input.related).toEqual(['BOTT-67']);
+  expect(await suggestNext(input)).toBe(why);
+});
+
+it('compares recommendations on the same decision without another model request', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const input = conversation(
+    messages(
+      asked,
+      'BOTT-141: A+C (đề xuất)',
+      'Kế hoạch BOTT-141',
+      'Liên quan BOTT-67\n| Phương án | Rủi ro |\n**Đề xuất:** A+B+C. Làm B trước.'
+    ),
+    card
+  );
+  expect(await suggestNext(input)).toContain('từ A+C sang A+B+C');
+  expect(fetch).not.toHaveBeenCalled();
+});

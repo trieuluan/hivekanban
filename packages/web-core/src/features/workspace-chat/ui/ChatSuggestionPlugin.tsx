@@ -132,8 +132,8 @@ export function ChatSuggestionPlugin({
     [preferences, sessionId]
   );
   const info = useMemo(
-    () => (next ? conversation(entries, card, scope) : undefined),
-    [entries, card, scope, next]
+    () => (next ? conversation(entries, card, scope, role) : undefined),
+    [entries, card, scope, role, next]
   );
   const context = info && nextContext(info, sentTurn);
   const key =
@@ -159,6 +159,14 @@ export function ChatSuggestionPlugin({
     if (isOpen) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let request: AbortController | undefined;
+    let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+    let pendingRoot: HTMLElement | undefined;
+    function clearPending() {
+      clearTimeout(pendingTimer);
+      pendingTimer = undefined;
+      pendingRoot?.removeAttribute('data-chat-suggestion-pending');
+      pendingRoot = undefined;
+    }
     let shown:
       | { key: string; text: string; suffix: string; element: HTMLElement }
       | undefined;
@@ -169,6 +177,7 @@ export function ChatSuggestionPlugin({
     function clear() {
       clearTimeout(timer);
       timer = undefined;
+      clearPending();
       request?.abort();
       request = undefined;
       shown?.element.removeAttribute('data-chat-suggestion');
@@ -224,6 +233,19 @@ export function ChatSuggestionPlugin({
       if (!input || (!text && !key)) return;
       const controller = new AbortController();
       request = controller;
+      // Local and cached results settle before this timer. Keep pending text
+      // outside the draft so it cannot be accepted by Tab or copied.
+      if (!text) {
+        pendingTimer = setTimeout(() => {
+          if (controller !== request || !focused(true) || read()?.text !== '')
+            return;
+          pendingRoot = editor.getRootElement() ?? undefined;
+          pendingRoot?.setAttribute(
+            'data-chat-suggestion-pending',
+            vi ? 'Đang tạo gợi ý…' : 'Generating suggestion…'
+          );
+        }, 180);
+      }
       try {
         const suffix = await service.suggest(
           text,
@@ -239,7 +261,10 @@ export function ChatSuggestionPlugin({
           show(elementKey, text, suffix);
         }
       } finally {
-        if (request === controller) request = undefined;
+        if (request === controller) {
+          clearPending();
+          request = undefined;
+        }
       }
     }
     function schedule() {

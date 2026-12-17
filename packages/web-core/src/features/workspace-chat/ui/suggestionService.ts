@@ -118,14 +118,32 @@ function alreadyAsked(history: string[], candidate: string) {
   return history.some((message) => normalizedPrompt(message) === key);
 }
 
-function decisionCue(markdown: string) {
+// A named section can describe a different card's recommendation.
+function cardSection(line: string) {
+  return line
+    .match(/^\s*(?:[#*>-]+\s*)?([A-Z][\w-]*-\d+)\s*:/i)?.[1]
+    ?.toUpperCase();
+}
+
+function decisionCue(markdown: string, id: string) {
+  let section: string | undefined;
   const text = markdown
     .slice(0, 8000)
     .replace(/```[\s\S]*?(?:```|$)/g, '')
-    .replace(/[*`]/g, '');
-  const option = text.match(
-    /\b([A-Z](?:\s*\+\s*[A-Z]){0,5})\s*\((?:đề xuất|recommended)\)/iu
-  )?.[1];
+    .replace(/[*`]/g, '')
+    .split('\n')
+    .filter((line) => {
+      section = cardSection(line) ?? section;
+      return !section || section === id.toUpperCase();
+    })
+    .join('\n');
+  const option =
+    text.match(
+      /(?:đề xuất|recommendation):\s*([A-Z](?:\s*\+\s*[A-Z]){0,5})(?=[.,;!?\s]|$)/iu
+    )?.[1] ??
+    text.match(
+      /\b([A-Z](?:\s*\+\s*[A-Z]){0,5})\s*\((?:đề xuất|recommended)\)/iu
+    )?.[1];
   const priority = text
     .match(
       /(?:ưu tiên (?:điều tra|kiểm tra)|investigate first|priority)\s*:?\s+([\p{L}\d _-]{3,46})(?=[,.\n;]|$)/iu
@@ -134,6 +152,7 @@ function decisionCue(markdown: string) {
   return {
     option,
     priority: priority && safe(priority) ? priority : undefined,
+    riskComparison: /\|\s*(?:rủi ro|risks?)\s*\|/iu.test(text),
     choices:
       /(?:\d+ quyết định|các lựa chọn|lựa chọn thực tế|options:|\d+ decisions)|(?:^|\n)\s*[-*]?\s*B[.)]\s/iu.test(
         text
@@ -143,13 +162,57 @@ function decisionCue(markdown: string) {
 
 type Exchange = { user: string; assistant: string };
 
-function cardReference(text: string, id: string) {
-  const ids = text.match(/\b[A-Z][\w-]*-\d+\b/gi);
-  return ids?.some((value) => value.toUpperCase() === id.toUpperCase())
-    ? 'same'
-    : ids
-      ? 'other'
-      : undefined;
+function cardIds(text: string) {
+  const prose = text.replace(
+    /```[\s\S]*?(?:```|$)|`[^`]*`|https?:\/\/\S+|\]\([^)]+\)/g,
+    ' '
+  );
+  return new Set(
+    (prose.match(/\b[A-Z][\w-]*-\d+\b/gi) ?? []).map((id) => id.toUpperCase())
+  );
+}
+
+// Captain follows the owner's topic. Crew has a linked workspace even
+// when the task only names dependencies. Keep their reference sets local.
+function cardScope(card: NextCard, linkedCrew: boolean) {
+  const primary = card.simple_id.toUpperCase();
+  const related = cardIds(card.title.slice(0, 300));
+  related.delete(primary);
+  let reference: 'same' | 'other' | undefined = linkedCrew ? 'same' : undefined;
+  return {
+    include(question: string, answer: string) {
+      const owner = cardIds(question.slice(0, 600));
+      const bounded = answer.slice(0, 8000);
+      const reply = cardIds(bounded);
+      const heading = cardSection(bounded.replace(/[*`]/g, ''));
+      const ownerInScope =
+        owner.has(primary) ||
+        (owner.size > 0 && [...owner].every((id) => related.has(id)));
+      if (
+        (!linkedCrew && owner.size && !ownerInScope) ||
+        (heading &&
+          heading !== primary &&
+          !reply.has(primary) &&
+          !owner.has(heading) &&
+          !related.has(heading))
+      ) {
+        reference ??= 'other';
+        return false;
+      }
+
+      if (ownerInScope || reply.has(primary)) reference = 'same';
+      for (const ids of [owner, reply]) {
+        for (const ref of ids) {
+          if (ref !== primary && related.size < 8) related.add(ref);
+        }
+      }
+      return true;
+    },
+    get reference() {
+      return reference;
+    },
+    related,
+  };
 }
 
 // Only short excerpts of completed human exchanges can leave the editor.
@@ -199,7 +262,8 @@ function summarizeReply(content: string) {
 export function conversation(
   entries: PatchTypeWithKey[],
   card?: NextCard,
-  scope = ''
+  scope = '',
+  role: 'captain' | 'crew' = 'captain'
 ) {
   let native = '';
   let cue: ReturnType<typeof decisionCue> | undefined;
@@ -213,7 +277,8 @@ export function conversation(
   const history: string[] = [];
   const exchanges: Exchange[] = [];
   let finalReply: string | undefined;
-  let reference: ReturnType<typeof cardReference>;
+  let previousOption: string | undefined;
+  const cards = card && cardScope(card, role === 'crew');
   let inScope = true;
   let learned = '',
     foundUser = false;
@@ -230,7 +295,7 @@ export function conversation(
       const line = extractAssistantExcerpt(content);
       if (latest) {
         reply = line;
-        if (card) cue = decisionCue(content);
+        if (card) cue = decisionCue(content, card.simple_id);
         action = actionLine(content);
         stage = stageOf(content.slice(-2000));
         const prediction = item.nativeSuggestion?.trim();
@@ -259,15 +324,12 @@ export function conversation(
       previous = !auto && eligible(content) ? content : '';
       if (previous) history.push(previous);
       if (!auto && finalReply && inScope && exchanges.length < 3) {
-        if (card) {
-          const linked =
-            cardReference(finalReply.slice(0, 8000), card.simple_id) ??
-            cardReference(content.slice(0, 600), card.simple_id);
-          reference ??= linked;
-          if (linked === 'other') inScope = false;
-        }
+        if (cards && !cards.include(content, finalReply)) inScope = false;
         const user = excerpt(previous);
         if (inScope && user) {
+          if (card && cue?.option && exchanges.length && !previousOption) {
+            previousOption = decisionCue(finalReply, card.simple_id).option;
+          }
           const assistant = summarizeReply(finalReply);
           if (assistant) exchanges.push({ user, assistant });
           else inScope = false;
@@ -286,8 +348,10 @@ export function conversation(
   return {
     stage,
     cue: automatic ? undefined : cue,
+    previousOption: automatic ? undefined : previousOption,
     automatic,
-    reference,
+    reference: automatic ? undefined : cards?.reference,
+    related: automatic ? [] : Array.from(cards?.related ?? []),
     exchanges: automatic || !turn ? [] : exchanges.reverse(),
     native,
     habit,
@@ -304,7 +368,8 @@ export function nextContext(
   info: ReturnType<typeof conversation>,
   sentTurn: string
 ) {
-  if (!info.turn || info.turn === sentTurn) return '';
+  if (!info.turn || info.turn === sentTurn || info.reference === 'other')
+    return '';
   if (info.card) {
     const { simple_id, group, title } = info.card;
     // Native suggestions and earlier messages may arrive after the card.
@@ -314,7 +379,9 @@ export function nextContext(
       group,
       safe(title) ? title.slice(0, 100) : '',
       info.cue,
+      info.previousOption,
       info.reference,
+      info.related,
       info.exchanges,
       info.native,
       info.history,
@@ -342,10 +409,16 @@ export function localPrompt(
     }
     switch (info.card.group) {
       case 'decision':
-        if (info.reference === 'same' && info.cue?.option)
+        if (info.reference === 'same' && info.cue?.option) {
+          if (info.previousOption && info.previousOption !== info.cue.option)
+            return vi
+              ? `Với ${id}, vì sao đề xuất đổi từ ${info.previousOption} sang ${info.cue.option}?`
+              : `Why did the recommendation for ${id} change from ${info.previousOption} to ${info.cue.option}?`;
           return vi
             ? `Vì sao bạn đề xuất ${info.cue.option} cho ${id} thay vì các phương án khác?`
             : `Why recommend ${info.cue.option} over the alternatives for ${id}?`;
+        }
+        if (info.cue?.riskComparison) return '';
         if (info.reference === 'same' && info.cue?.choices)
           return vi
             ? `Với ${id}, rủi ro chính của từng phương án là gì?`
@@ -425,7 +498,7 @@ export class SuggestionService {
   ) {
     if (signal.aborted) return '';
     const next = !prefix;
-    if (next && !info.turn) return '';
+    if (next && (!info.turn || info.reference === 'other')) return '';
     const {
       suggestion_provider: provider,
       suggestion_model: model,
@@ -451,11 +524,12 @@ export class SuggestionService {
         !(explained && /(?:vì sao|tại sao|\bwhy\b|lý do)/iu.test(text)));
     const relevant = (text: string) => {
       if (!next || !info.card) return true;
-      const ref = cardReference(text, info.card.simple_id);
-      return (
-        ref === 'same' ||
-        (!ref && (role === 'crew' || info.reference === 'same'))
-      );
+      const primary = info.card.simple_id.toUpperCase();
+      const ids = cardIds(text);
+      for (const id of ids) {
+        if (id !== primary && !info.related.includes(id)) return false;
+      }
+      return ids.has(primary) || role === 'crew' || info.reference === 'same';
     };
     if (next) {
       if (
@@ -483,11 +557,7 @@ export class SuggestionService {
         (info.learned && fallback)
       )
         return fallback;
-      if (
-        info.card &&
-        (info.reference === 'other' ||
-          (role === 'captain' && info.reference !== 'same'))
-      )
+      if (info.card && role === 'captain' && info.reference !== 'same')
         return fallback;
       if (provider === 'claude' && !model.trim() && nativeSession && fallback)
         return fallback;
@@ -514,6 +584,7 @@ export class SuggestionService {
           ? {
               id: info.card.simple_id,
               group: info.card.group,
+              related: info.related.length ? info.related : undefined,
               option: info.cue?.option,
             }
           : undefined,

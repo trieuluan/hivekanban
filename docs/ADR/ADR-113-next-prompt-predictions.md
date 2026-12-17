@@ -11,8 +11,10 @@ provider on every editor mount wastes tokens and can suggest obsolete work.
 ## Decision
 
 Use the live attention groups for the Captain's project or the Crew's linked
-issue. Resolve a missing card ID from recent human exchanges. Stop at a
-different card. Prefer a relevant native prediction, then a role-specific
+issue. Keep the linked Crew issue or Captain's current request as the primary
+card. Treat references from its title and recent exchanges as related cards.
+Stop at a different owner topic or an unrelated response heading. Keep
+recommendations scoped to their named sections. Prefer a relevant native prediction, then a role-specific
 local prompt. Filter questions already asked and explicit decisions. Without a pending card, prefer a valid
 native prediction, then a repeated owner follow-up for the same stage.
 Require a remaining action for generic fallback. Accepting inserts a draft.
@@ -34,7 +36,8 @@ automatic ticks and pending card decisions.
 
 Share in-flight requests and keep up to 32 next-prompt results in renderer memory for reuse within ten
 minutes across remounts. Separate sessions, turns, roles and model settings.
-Keep draft completion caches private to the editor. Local-first mode skips
+Keep draft completion caches private to the editor. Show a pending indicator
+outside the draft after 180 ms and clear it on completion or cancellation. Local-first mode skips
 the model whenever a local candidate fits.
 
 ## Consequences
