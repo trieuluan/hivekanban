@@ -427,7 +427,7 @@ it.each([
     card
   );
   expect(await suggestNext(input)).toBe('');
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 it('keeps a decision when the reply cites dependencies and already compares risks', async () => {
@@ -554,7 +554,7 @@ it('uses native first, then AI for a duplicate and nothing for unsafe replies', 
     );
     expect(value).toBe('');
   }
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 it('scopes a BOTT-144 decision across no-op ticks and remounts without sharing the automation prompt', async () => {
   const fetch = modelReply(
@@ -590,7 +590,7 @@ it('does not ask for options already provided on BOTT-144', async () => {
   expect(
     await suggestNext(conversation(messages(tick, result144), card144))
   ).toBe('');
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 it('does not complete a typed prefix from history in native-only mode', async () => {
   const fetch = modelReply(' it');
@@ -660,4 +660,134 @@ it('does not let an empty response for 141 suppress a new decision for 144', asy
     service
   );
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+const review142 = { ...card, simple_id: 'BOTT-142', title: 'H4 gap' };
+const report142 = [
+  'Active: none',
+  'BOTT-142 và BOTT-143 cùng sửa backend.',
+  'Chưa push, chưa deploy.',
+  '**Cần bạn quyết:**',
+  '1. Duyệt diff của BOTT-142 và BOTT-143? Chưa kiểm overlap file.',
+  '2. Tạo card tiếp:',
+  '- E1: lưu `information_start` và `closed_at` khi ghi trace/vị thế để đếm cụm cho BOTT-67.',
+  '- E2: dọn trạng thái M1 cũ từ BOTT-144.',
+  '- E3: sửa lỗi coi phí thiếu là 0.',
+  '3. Duyệt BOTT-144 → Done?',
+  'File: /Users/louis/private.txt',
+  'File: src/secret.rs',
+].join('\n');
+const overlap =
+  'Kiểm tra overlap file BOTT-142 và BOTT-143 trước khi duyệt diff.';
+it.each(['captain', 'crew'] as const)(
+  'keeps E1 and scoped review context for %s',
+  async (role) => {
+    const fetch = modelReply(overlap);
+    const input = conversation(
+      messages(tick, report142, tick, 'This tick: không có thay đổi.'),
+      review142,
+      '',
+      role
+    );
+    expect(await suggestNext(input, role)).toBe(overlap);
+    const payload = contextOf(fetch);
+    expect(payload.decision.choices).toContain(
+      'information_start và closed_at'
+    );
+    expect(payload.decision.choices).toContain('trace/vị thế');
+    expect(payload.decision.choices).toContain('BOTT-144 → Done');
+    expect(JSON.stringify(payload)).not.toMatch(/private.txt|secret.rs/);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  }
+);
+it.each([
+  overlap,
+  'So sánh diff trước khi merge và deploy có rủi ro gì?',
+  'Review the impact of a push before approval.',
+  'Chưa duyệt, kiểm tra lại BOTT-143 nhé.',
+])('accepts a native prerequisite without paying: %s', async (native) => {
+  const fetch = modelReply('');
+  const input = conversation(
+    messages('Rà BOTT-143', 'BOTT-143 liên quan BOTT-142, cần so sánh.'),
+    review142,
+    '',
+    'crew'
+  );
+  expect(await suggestNext({ ...input, native }, 'crew')).toBe(native);
+  expect(fetch).not.toHaveBeenCalled();
+});
+it('shares a compact retry for a rejected response across remounts and unchanged ticks', async () => {
+  const fetch = modelReply(overlap);
+  fetch.mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({ data: 'Duyệt BOTT-143 và push ngay.' }),
+  });
+  const run = (more: string[] = []) =>
+    suggestNext(
+      conversation(messages(tick, report142, ...more), review142),
+      'captain',
+      new SuggestionService(prefs, 'board142')
+    );
+  expect(await Promise.all([run(), run()])).toEqual([overlap, overlap]);
+  expect(await run([tick, 'This tick: không có thay đổi.'])).toBe(overlap);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  const second = JSON.parse(fetch.mock.calls[1][1].body).context;
+  expect(second).not.toContain('push ngay');
+  expect(second).toContain('trace/vị thế');
+  expect(second.length).toBeLessThan(
+    JSON.parse(fetch.mock.calls[0][1].body).context.length
+  );
+});
+it('does not retry on private, empty, cancelled or CLI output', async () => {
+  const input = conversation(messages(tick, report142), review142);
+  for (const data of ['', 'password: secret', '/Users/name/secrets']) {
+    const fetch = modelReply(data);
+    expect(await suggestNext(input)).toBe('');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  }
+  const fetch = modelReply('Duyệt BOTT-143 và push ngay.');
+  const ac = new AbortController();
+  const request = new SuggestionService(prefs).suggest(
+    '',
+    input,
+    'captain',
+    'demo',
+    true,
+    ac.signal
+  );
+  ac.abort();
+  expect(await request).toBe('');
+  expect(
+    await suggestNext(
+      input,
+      'captain',
+      new SuggestionService({ ...prefs, suggestion_provider: 'claude' })
+    )
+  ).toBe('');
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+it.each(['BOTT-143', 'BOTT-144'])(
+  'limits linked Crew suggestions to the actual review for %s',
+  async (simple_id) => {
+    const text = 'Đối chiếu ' + simple_id + ' với BOTT-142 trước khi duyệt.';
+    const fetch = modelReply(text);
+    const input = conversation(
+      messages(tick, report142),
+      { ...card, simple_id },
+      '',
+      'crew'
+    );
+    expect(await suggestNext(input, 'crew')).toBe(text);
+    expect(contextOf(fetch).attention.id).toBe(simple_id);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  }
+);
+it.each([
+  'Kiểm tra rồi push ngay',
+  'Kiểm tra xong và deploy',
+  'Review the diff, then grant access',
+])('rejects an instruction chained after review: %s', async (native) => {
+  const fetch = modelReply('');
+  expect(await suggestNext({ ...decision(asked, plan141), native })).toBe('');
+  expect(fetch).toHaveBeenCalledTimes(1);
 });

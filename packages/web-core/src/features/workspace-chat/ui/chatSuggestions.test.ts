@@ -33,3 +33,16 @@ describe('inline chat suggestions', () => {
       expect(cleanSuffix('check', bad)).toBe('');
   });
 });
+it.each(['ghi trace/vị thế', 'so sánh A/B', 'đọc log/API'])(
+  'keeps ordinary slash pairs %s',
+  (value) => expect(eligible(value)).toBe(true)
+);
+it.each([
+  'mở ./config',
+  'đọc ~/.env',
+  'file:../private',
+  'file:src/main.rs',
+  'nested src/lib/private',
+  'C:\\home\\file',
+  'file:///Users/private',
+])('omits paths %s', (value) => expect(eligible(value)).toBe(false));

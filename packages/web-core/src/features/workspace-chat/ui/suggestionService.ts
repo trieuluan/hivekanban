@@ -9,7 +9,7 @@ import {
   isScheduledWakeupMessage,
   isStartupTick,
 } from '../model/autoTick';
-import { eligible, cleanSuffix } from './chatSuggestions';
+import { eligible, cleanSuffix, containsPath } from './chatSuggestions';
 
 export type Preferences = Pick<
   Config,
@@ -18,24 +18,41 @@ export type Preferences = Pick<
   | 'suggestion_base_url'
   | 'suggestion_long'
 >;
-const sensitive =
-  /(?:\b(?:yes|ok|deploy|merge|push|commit|approve|delete|drop|grant|authorize|rearm|sudo|ssh|reset|remove|execute|publish|ship)\b|đồng ý|xác nhận|cho phép|(?<!trình\s)duyệt|cấp quyền|xoá|xóa|(?<!kế hoạch\s)triển khai|thực thi|chạy lệnh|mở lệnh|đóng lệnh)/iu;
-function safe(text: string) {
-  return eligible(text) && !sensitive.test(text);
-}
 
+// Only direct requests at a clause boundary are actionable. Mentioning an
+// operation in a question, constraint or prerequisite is not authorization.
+const clauseBoundary =
+  /(?:[.!;,:。]|(?<=\?)|&&|\|\||\s+(?:rồi|sau đó|then)\s+)/iu;
+const directive =
+  /^(?:(?:hãy|vui lòng|giúp tôi|please|can you|could you|let's|git|tôi|mình)\s+)*(?:yes|ok|deploy|merge|push|commit|approve|delete|drop|grant|authorize|rearm|sudo|ssh|reset|remove|execute|publish|ship|đồng ý|xác nhận|cho phép|(?:phê )?duyệt|cấp quyền|xoá|xóa|triển khai|thực thi|chạy lệnh|mở lệnh|đóng lệnh)(?![\p{L}\p{N}_])/iu;
 const reviewRequest =
   /(?:duyệt|approve)\s+([A-Z][\w-]*-\d+)\s*(?:→|->|as)\s*done\b/iu;
 function draftSafe(value: string, reviewId?: string) {
   if (!eligible(value)) return false;
-  const checked = reviewId
-    ? value.replace(reviewRequest, (match, id: string) =>
-        id.toUpperCase() === reviewId ? id : match
-      )
-    : value;
-  return !sensitive.test(checked);
+  return value
+    .normalize('NFKC')
+    .split(clauseBoundary)
+    .every((part) => {
+      // Coordinated objects in a question share the same governing verb.
+      // Separate sequential commands are always checked independently.
+      const parts =
+        part.endsWith('?') &&
+        /(?:trước khi|sau khi|before|after)\s/iu.test(part)
+          ? [part]
+          : part.split(/\s+(?:và|and)\s+/iu);
+      return parts.every((segment) => {
+        const clause = segment.trim().replace(/^[\s*"'“”()-]+/u, '');
+        if (!directive.test(clause)) return true;
+        const review = reviewRequest.exec(clause);
+        return (
+          !!reviewId &&
+          review?.index === 0 &&
+          review[0] === clause &&
+          review[1].toUpperCase() === reviewId
+        );
+      });
+    });
 }
-
 const secretOrBidi =
   /[\u202a-\u202e\u2066-\u2069]|\b(?:password|secret|api[_ -]?key|authorization|bearer|private key|access[_ -]?token)\b/i;
 
@@ -50,7 +67,8 @@ export function extractAssistantExcerpt(markdown: string): string {
       .replace(/^\d+[.)]\s+/, '')
       .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
       .replace(/`([^`]+)`/g, '$1')
-      .replace(/[*_~]+/g, '')
+      .replace(/[*~]+/g, '')
+      .replace(/(?<!\w)(__?)(\S(?:.*?\S)?)\1(?!\w)/gu, '$2')
       .replace(/\s+/g, ' ')
       .trim();
     if (cleaned.length >= 3 && !secretOrBidi.test(cleaned)) {
@@ -226,16 +244,15 @@ function cardScope(card: NextCard, linkedCrew: boolean) {
 function contextLine(raw: string) {
   if (
     secretOrBidi.test(raw) ||
-    /\]\(|[\\/]|\b(?:token|credential|cookie|passwd|secret)\b/i.test(raw)
+    containsPath(raw) ||
+    /\]\(|\b(?:token|credential|cookie|passwd|secret)\b/i.test(raw)
   )
     return '';
   const line = extractAssistantExcerpt(raw);
   return eligible(line) ? line : '';
 }
 function excerpt(text: string) {
-  return eligible(text) && !/[\\/]/.test(text) && !secretOrBidi.test(text)
-    ? text.slice(0, 140)
-    : '';
+  return eligible(text) && !secretOrBidi.test(text) ? text.slice(0, 140) : '';
 }
 
 function summarizeReply(content: string) {
@@ -248,7 +265,6 @@ function summarizeReply(content: string) {
   for (const raw of lines.length > 64
     ? [...lines.slice(0, 40), ...lines.slice(-24)]
     : lines) {
-    if (secretOrBidi.test(raw) || /\]\(|[\\/]/.test(raw)) continue;
     const line = contextLine(raw);
     if (!line) continue;
     parts.push(line);
@@ -472,6 +488,7 @@ export function nextContext(
 // Share only next-turn results across editor remounts. Never retain typed drafts here.
 type Prediction = {
   result: Promise<string>;
+  retried?: boolean;
   expires: number;
 };
 const predictions = new Map<string, Prediction>();
@@ -586,7 +603,8 @@ export class SuggestionService {
         : undefined,
       previous: next
         ? undefined
-        : excerpt(info.history.find(safe) ?? '') || undefined,
+        : excerpt(info.history.find((text) => draftSafe(text)) ?? '') ||
+          undefined,
       reply: !next ? excerpt(info.reply) || undefined : undefined,
       unresolved: next ? excerpt(info.action) || undefined : undefined,
       attention:
@@ -645,7 +663,42 @@ export class SuggestionService {
         pool.set(key, prediction);
       }
       const value = await prediction.result;
-      return !signal.aborted && suitable(value) ? value : '';
+      if (signal.aborted || !value) return '';
+      if (suitable(value)) return value;
+      // A shared second attempt is for rejected drafts only. Never replay
+      // the rejected text, an inline prefix, or a failed network request.
+      if (
+        !info.card ||
+        !eligible(value) ||
+        cli ||
+        (typeof document !== 'undefined' && document.hidden)
+      )
+        return '';
+      if (!prediction.retried) {
+        if (Date.now() < this.retryAfter) return '';
+        const compact = JSON.stringify({
+          role,
+          language: payload.language,
+          attention: payload.attention,
+          decision: info.decision
+            ? { choices: info.decision.choices }
+            : undefined,
+          current_recommendation: info.planOption,
+          stage: payload.stage,
+          exchanges: info.exchanges.slice(-1),
+          intent:
+            'Write a different brief read-only check for the open issue. Do not authorize changes or repeat a previous question.',
+        });
+        if (encoder.encode(compact).length > 3000) return '';
+        prediction.retried = true;
+        // Replace rejected drafts, retaining only a valid result or a
+        // no-suggestion marker so another tick cannot start a retry loop.
+        prediction.result = this.request('', compact, false, limit).then(
+          (candidate) => (suitable(candidate) ? candidate : '')
+        );
+      }
+      const replacement = await prediction.result;
+      return !signal.aborted && suitable(replacement) ? replacement : '';
     }
     const id = JSON.stringify([info.turn, vi, context, prefix]);
     const hit = this.cache.get(id);
@@ -698,7 +751,7 @@ export class SuggestionService {
         if (!next) this.retryAfter = Date.now() + 4000;
       } else if (typeof data === 'string' && data.length <= limit) {
         const suffix = next ? data.trim() : cleanSuffix(prefix, data);
-        if (suffix && (next || safe(prefix + suffix))) return suffix;
+        if (suffix && (next || draftSafe(prefix + suffix))) return suffix;
       }
     } catch {
       if (!signal?.aborted) this.retryAfter = Date.now() + 15000;

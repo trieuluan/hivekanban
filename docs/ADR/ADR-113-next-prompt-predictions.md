@@ -24,12 +24,17 @@ launch prompt can be omitted while retaining its filtered conclusion.
 Exclude tool calls, fenced code, secrets and automated prompts. Include
 bounded decision details from automatic reports for a matching pending
 card. Reuse a decision on unchanged ticks. Routine ticks alone do not
-trigger inference. Drop older exchanges first to stay within 5000 bytes.
+trigger inference. Keep ordinary slash pairs in prose and exclude path-shaped
+values. Check direct instructions separately from references to actions in
+review questions. Drop older exchanges first to stay within 5000 bytes.
 
 Debounce visible editors and prefer the configured HiveRouter Fast role
 when the router has no explicit model. Share in-flight requests and up to
 32 results for ten minutes across remounts, keyed by session, role,
-turn or decision, card and provider settings. Keep typed drafts private
+turn or decision, card and provider settings. A rejected, nonempty card draft
+can trigger one shared compact retry with the latest exchange. Never include
+the rejected output. Skip retries for hidden or detached editors, CLI providers,
+private output, network errors, empty responses and inline completion. Keep typed drafts private
 to each editor. Show pending text separately after 180 ms.
 
 ## Consequences
