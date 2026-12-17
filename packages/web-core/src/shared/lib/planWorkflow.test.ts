@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractPlanOptionChips,
   getPlanWorkflowMeta,
   isHivekanbanArtifactFilePath,
   isPlanArtifactPath,
@@ -80,5 +81,20 @@ describe('planWorkflow', () => {
     expect(isHivekanbanArtifactFilePath('src/components/MockupView.tsx')).toBe(
       false
     );
+  });
+
+  it('extracts deduplicated plan option labels from headings and list leads', () => {
+    const md = `
+## Phương án A · Giữ hàm cũ
+- **Phương án B**: Tách deal_cost_audit
+### Option C: Fallback
+## Phương án A · Trùng
+`;
+    expect(extractPlanOptionChips(md)).toEqual([
+      'Phương án A',
+      'Phương án B',
+      'Option C',
+    ]);
+    expect(extractPlanOptionChips('')).toEqual([]);
   });
 });

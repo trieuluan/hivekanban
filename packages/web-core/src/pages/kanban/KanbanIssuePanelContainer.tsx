@@ -1,4 +1,7 @@
-import { useOperationsNavigation, usePreset } from '@/shared/hooks/useOperations';
+import {
+  useOperationsNavigation,
+  usePreset,
+} from '@/shared/hooks/useOperations';
 import { TaskOriginLinks } from '@/shared/components/TaskOriginLinks';
 import { indexTaskLinks } from '@/shared/lib/taskOrigin';
 import {
@@ -11,6 +14,7 @@ import {
 } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { useTranslation } from 'react-i18next';
+import { useQueryClient } from '@tanstack/react-query';
 import type { JsonValue } from 'shared/types';
 import type { IssuePriority, Workspace } from 'shared/remote-types';
 import { useDebouncedCallback } from '@/shared/hooks/useDebouncedCallback';
@@ -77,7 +81,8 @@ import {
   isDoneStatus,
 } from '@/features/kanban/model/useCollapsedStatuses';
 import { useIssueAttachments } from '@/shared/hooks/useIssueAttachments';
-import { attachmentsApi } from '@/shared/lib/api';
+import { attachmentsApi, kanbanApi } from '@/shared/lib/api';
+import { PlanReview } from '@/shared/components/PlanReview';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
 import { useCurrentKanbanRouteState } from '@/shared/hooks/useCurrentKanbanRouteState';
@@ -207,7 +212,12 @@ export function KanbanIssuePanelContainer({
   onExpectIssueOpen,
 }: KanbanIssuePanelContainerProps) {
   const { data: artifacts } = useArtifacts();
-  const { t } = useTranslation('common');
+  const { t, i18n } = useTranslation('common');
+  const isVi = (i18n.resolvedLanguage ?? i18n.language ?? 'vi').startsWith(
+    'vi'
+  );
+  const queryClient = useQueryClient();
+  const [isPlanReviewOpen, setIsPlanReviewOpen] = useState(false);
   const [showAdvanced] = useShowAdvanced();
   const appNavigation = useAppNavigation();
   const ops = useOperationsNavigation();
@@ -1279,23 +1289,52 @@ export function KanbanIssuePanelContainer({
   const handleTogglePlanFirst = useCallback(
     (enabled: boolean) => {
       if (!selectedKanbanIssueId || !selectedIssue) return;
+      if (!enabled) {
+        if (!selectedPlanWorkflow?.enabled) return;
+        void kanbanApi
+          .decidePlan(selectedKanbanIssueId, { action: 'disable' })
+          .then(() => {
+            for (const key of [
+              ['issue', selectedKanbanIssueId],
+              ['issues'],
+              ['plan-runs'],
+            ]) {
+              void queryClient.invalidateQueries({ queryKey: key });
+            }
+          })
+          .catch((err: Error) => {
+            void ConfirmDialog.show({
+              title: isVi
+                ? 'Không thể tắt Plan-First'
+                : 'Cannot disable Plan-First',
+              message: err.message,
+              confirmText: t('common:ok'),
+              showCancelButton: false,
+            });
+          });
+        return;
+      }
+      if (selectedPlanWorkflow?.enabled) return;
       const base = asJsonObject(selectedIssue.extension_metadata) ?? {};
       updateIssue(selectedKanbanIssueId, {
         extension_metadata: {
           ...base,
-          plan_workflow: enabled
-            ? {
-                enabled: true,
-                status: issuePlanArtifact ? 'awaiting_approval' : 'planning',
-                ...(issuePlanArtifact?.path
-                  ? { plan_path: issuePlanArtifact.path }
-                  : {}),
-              }
-            : { enabled: false },
+          plan_workflow: {
+            enabled: true,
+            status: 'planning',
+          },
         },
       });
     },
-    [issuePlanArtifact, selectedIssue, selectedKanbanIssueId, updateIssue]
+    [
+      isVi,
+      queryClient,
+      selectedIssue,
+      selectedKanbanIssueId,
+      selectedPlanWorkflow?.enabled,
+      t,
+      updateIssue,
+    ]
   );
 
   const reviewLocalWorkspaceId = useMemo(() => {
@@ -1305,12 +1344,29 @@ export function KanbanIssuePanelContainer({
         Boolean(w.local_workspace_id) &&
         localWorkspaceIds.has(w.local_workspace_id!)
     );
-    const preferred = linked.find((w) => !w.archived) ?? linked[0];
+    const bound = selectedPlanWorkflow?.workspace
+      ? linked.find(
+          (w) =>
+            w.local_workspace_id === selectedPlanWorkflow.workspace &&
+            !w.archived
+        )
+      : undefined;
+    const preferred = bound ?? linked.find((w) => !w.archived) ?? linked[0];
     return preferred?.local_workspace_id ?? null;
-  }, [getWorkspacesForIssue, localWorkspaceIds, selectedKanbanIssueId]);
+  }, [
+    getWorkspacesForIssue,
+    localWorkspaceIds,
+    selectedKanbanIssueId,
+    selectedPlanWorkflow?.workspace,
+  ]);
 
   const handleOpenPlanReview = useCallback(() => {
-    if (!reviewLocalWorkspaceId || !selectedKanbanIssueId) return;
+    if (!selectedKanbanIssueId) return;
+    if (selectedPlanWorkflow?.status === 'awaiting_approval') {
+      setIsPlanReviewOpen(true);
+      return;
+    }
+    if (!reviewLocalWorkspaceId) return;
     if (issuePlanArtifact) {
       openInWorkbench(reviewLocalWorkspaceId, {
         type: 'artifact',
@@ -1327,6 +1383,7 @@ export function KanbanIssuePanelContainer({
     issuePlanArtifact,
     reviewLocalWorkspaceId,
     selectedKanbanIssueId,
+    selectedPlanWorkflow?.status,
   ]);
 
   // Loading state
@@ -1347,166 +1404,205 @@ export function KanbanIssuePanelContainer({
   }
 
   return (
-    <KanbanIssuePanel
-      initialTab={
-        new URLSearchParams(window.location.search).get('tab') === 'artifacts'
-          ? 'artifacts'
-          : 'details'
-      }
-      artifactCount={
-        selectedKanbanIssueId ? artifacts?.[selectedKanbanIssueId]?.length : 0
-      }
-      renderArtifactsSection={(issueId) => (
-        <IssueArtifacts
-          key={issueId}
-          issueId={issueId}
-          description={displayData.description}
+    <>
+      <KanbanIssuePanel
+        initialTab={
+          new URLSearchParams(window.location.search).get('tab') === 'artifacts'
+            ? 'artifacts'
+            : 'details'
+        }
+        artifactCount={
+          selectedKanbanIssueId ? artifacts?.[selectedKanbanIssueId]?.length : 0
+        }
+        renderArtifactsSection={(issueId) => (
+          <IssueArtifacts
+            key={issueId}
+            issueId={issueId}
+            description={displayData.description}
+          />
+        )}
+        mode={mode}
+        displayId={displayId}
+        formData={displayData}
+        onFormChange={handlePropertyChange}
+        statuses={sortedStatuses}
+        tags={tags}
+        planWorkflowStatus={panelPlanWorkflowStatus}
+        canTogglePlanFirst={canTogglePlanFirst}
+        onTogglePlanFirst={handleTogglePlanFirst}
+        onOpenPlanReview={
+          selectedPlanWorkflow?.status === 'awaiting_approval' ||
+          reviewLocalWorkspaceId
+            ? handleOpenPlanReview
+            : undefined
+        }
+        issueId={selectedKanbanIssueId}
+        originLinks={
+          <TaskOriginLinks links={links} onOpen={openIssue} surface="detail" />
+        }
+        parentIssue={parentIssue}
+        onParentIssueClick={handleParentIssueClick}
+        onRemoveParentIssue={handleRemoveParentIssue}
+        linkedPrs={linkedPrs}
+        onLinkPr={mode === 'edit' ? handleLinkPr : undefined}
+        onClose={closeKanbanIssuePanel}
+        onSubmit={handleSubmit}
+        onCmdEnterSubmit={handleCmdEnterSubmit}
+        onCreateTag={handleCreateTag}
+        renderAddTagControl={({
+          tags,
+          selectedTagIds,
+          onTagToggle,
+          onCreateTag,
+          disabled,
+          trigger,
+        }) => (
+          <SearchableTagDropdownContainer
+            tags={tags}
+            selectedTagIds={selectedTagIds}
+            onTagToggle={onTagToggle}
+            onCreateTag={onCreateTag}
+            disabled={disabled}
+            contentClassName=""
+            trigger={trigger}
+          />
+        )}
+        isSubmitting={isSubmitting}
+        descriptionSaveStatus={
+          mode === 'edit' ? descriptionSaveStatus : undefined
+        }
+        onRetryDescriptionSave={() =>
+          queueDescriptionSave(latestDescriptionRef.current)
+        }
+        titleInputRef={titleInputRef}
+        onDeleteDraft={
+          mode === 'create' && isCreateDraftDirty
+            ? handleDeleteDraft
+            : undefined
+        }
+        onCopyLink={mode === 'edit' ? handleCopyLink : undefined}
+        onMoreActions={mode === 'edit' ? handleMoreActions : undefined}
+        onPasteFiles={onPasteFiles}
+        localAttachments={localAttachments}
+        dropzoneProps={{ getRootProps, getInputProps, isDragActive }}
+        onBrowseAttachment={openFilePicker}
+        isUploading={isUploading}
+        attachmentError={uploadError}
+        onDismissAttachmentError={clearUploadError}
+        renderDescriptionEditor={(props) => (
+          <WYSIWYGEditor {...props} localAttachments={localAttachments} />
+        )}
+        // ADR-034: spec intake and pipelines are advanced features.
+        renderIntake={
+          !showAdvanced
+            ? undefined
+            : () => (
+                <IssueIntakeSection
+                  projectId={projectId}
+                  title={displayData.title}
+                  description={displayData.description}
+                  disabled={isSubmitting}
+                  onGenerated={handleSpecGenerated}
+                />
+              )
+        }
+        renderPipeline={
+          !showAdvanced && !playbook
+            ? undefined
+            : () => (
+                <PipelineSection
+                  playbookProject={mode === 'edit' ? undefined : projectId}
+                  // PipelineSection seeds its internal state from `initialSelection`
+                  // only on mount (lazy useState initializers). The panel itself
+                  // isn't remounted when the operator switches between cards, so key
+                  // it on the edited issue (or the create-composer draft) to force a
+                  // fresh instance instead of leaking the previous card's selection.
+                  key={
+                    mode === 'edit'
+                      ? `edit:${selectedKanbanIssueId}`
+                      : `create:${issueComposerKey}`
+                  }
+                  profiles={profiles}
+                  disabled={isSubmitting}
+                  expanded
+                  initialSelection={
+                    mode === 'edit' ? editPipelineInitial : null
+                  }
+                  onChange={handlePipelineChange}
+                />
+              )
+        }
+        renderPipelineProgress={
+          pipelineStages.length > 0
+            ? () => (
+                <PipelineProgress
+                  stages={pipelineStages}
+                  currentStage={readCurrentPipelineStage(
+                    activePipelineWorkspace
+                  )}
+                />
+              )
+            : undefined
+        }
+        renderWorkspacesSection={(issueId) => (
+          <>
+            <div className="flex flex-wrap gap-2 p-3">
+              {(['progress', 'timeline'] as const).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => ops(v, issueId)}
+                  className="rounded-md border px-3 py-1.5 text-sm text-normal hover:text-brand"
+                >
+                  {v === 'progress' ? 'Task Progress' : 'Execution Timeline'}
+                </button>
+              ))}
+            </div>
+            <IssueWorkspacesSectionContainer issueId={issueId} />
+            <IssueDocumentsSection issueId={issueId} />
+          </>
+        )}
+        renderRelationshipsSection={(issueId) => (
+          <IssueRelationshipsSectionContainer
+            issueId={issueId}
+            visibleLinks={taskLinks.get(issueId)}
+          />
+        )}
+        renderSubIssuesSection={(issueId) => (
+          <IssueSubIssuesSectionContainer issueId={issueId} />
+        )}
+        renderCommentsSection={(issueId) => (
+          <IssueCommentsSectionContainer issueId={issueId} />
+        )}
+      />
+      {isPlanReviewOpen && selectedKanbanIssueId && (
+        <PlanReview
+          key={selectedKanbanIssueId}
+          issue={selectedKanbanIssueId}
+          label={displayId || selectedIssue?.simple_id || 'Plan'}
+          title={selectedIssue?.title}
+          workspaceId={
+            selectedPlanWorkflow?.workspace ??
+            reviewLocalWorkspaceId ??
+            undefined
+          }
+          vi={isVi}
+          variant="modal_only"
+          openInitially
+          onOpenWorkbench={(wsId, issId) => {
+            openInWorkbench(wsId, {
+              type: 'artifact',
+              issueId: issId,
+              path: issuePlanArtifact?.path ?? `${wsId}/plan.md`,
+              name: issuePlanArtifact?.name ?? 'plan.md',
+              mime: issuePlanArtifact?.mime,
+              sizeBytes: issuePlanArtifact?.size,
+            });
+            appNavigation.goToWorkspace(wsId);
+          }}
+          onClose={() => setIsPlanReviewOpen(false)}
         />
       )}
-      mode={mode}
-      displayId={displayId}
-      formData={displayData}
-      onFormChange={handlePropertyChange}
-      statuses={sortedStatuses}
-      tags={tags}
-      planWorkflowStatus={panelPlanWorkflowStatus}
-      canTogglePlanFirst={canTogglePlanFirst}
-      onTogglePlanFirst={handleTogglePlanFirst}
-      onOpenPlanReview={
-        reviewLocalWorkspaceId ? handleOpenPlanReview : undefined
-      }
-      issueId={selectedKanbanIssueId}
-      originLinks={
-        <TaskOriginLinks links={links} onOpen={openIssue} surface="detail" />
-      }
-      parentIssue={parentIssue}
-      onParentIssueClick={handleParentIssueClick}
-      onRemoveParentIssue={handleRemoveParentIssue}
-      linkedPrs={linkedPrs}
-      onLinkPr={mode === 'edit' ? handleLinkPr : undefined}
-      onClose={closeKanbanIssuePanel}
-      onSubmit={handleSubmit}
-      onCmdEnterSubmit={handleCmdEnterSubmit}
-      onCreateTag={handleCreateTag}
-      renderAddTagControl={({
-        tags,
-        selectedTagIds,
-        onTagToggle,
-        onCreateTag,
-        disabled,
-        trigger,
-      }) => (
-        <SearchableTagDropdownContainer
-          tags={tags}
-          selectedTagIds={selectedTagIds}
-          onTagToggle={onTagToggle}
-          onCreateTag={onCreateTag}
-          disabled={disabled}
-          contentClassName=""
-          trigger={trigger}
-        />
-      )}
-      isSubmitting={isSubmitting}
-      descriptionSaveStatus={
-        mode === 'edit' ? descriptionSaveStatus : undefined
-      }
-      onRetryDescriptionSave={() =>
-        queueDescriptionSave(latestDescriptionRef.current)
-      }
-      titleInputRef={titleInputRef}
-      onDeleteDraft={
-        mode === 'create' && isCreateDraftDirty ? handleDeleteDraft : undefined
-      }
-      onCopyLink={mode === 'edit' ? handleCopyLink : undefined}
-      onMoreActions={mode === 'edit' ? handleMoreActions : undefined}
-      onPasteFiles={onPasteFiles}
-      localAttachments={localAttachments}
-      dropzoneProps={{ getRootProps, getInputProps, isDragActive }}
-      onBrowseAttachment={openFilePicker}
-      isUploading={isUploading}
-      attachmentError={uploadError}
-      onDismissAttachmentError={clearUploadError}
-      renderDescriptionEditor={(props) => (
-        <WYSIWYGEditor {...props} localAttachments={localAttachments} />
-      )}
-      // ADR-034: spec intake and pipelines are advanced features.
-      renderIntake={
-        !showAdvanced
-          ? undefined
-          : () => (
-              <IssueIntakeSection
-                projectId={projectId}
-                title={displayData.title}
-                description={displayData.description}
-                disabled={isSubmitting}
-                onGenerated={handleSpecGenerated}
-              />
-            )
-      }
-      renderPipeline={
-        !showAdvanced && !playbook
-          ? undefined
-          : () => (
-              <PipelineSection
-                playbookProject={mode === 'edit' ? undefined : projectId}
-                // PipelineSection seeds its internal state from `initialSelection`
-                // only on mount (lazy useState initializers). The panel itself
-                // isn't remounted when the operator switches between cards, so key
-                // it on the edited issue (or the create-composer draft) to force a
-                // fresh instance instead of leaking the previous card's selection.
-                key={
-                  mode === 'edit'
-                    ? `edit:${selectedKanbanIssueId}`
-                    : `create:${issueComposerKey}`
-                }
-                profiles={profiles}
-                disabled={isSubmitting}
-                expanded
-                initialSelection={mode === 'edit' ? editPipelineInitial : null}
-                onChange={handlePipelineChange}
-              />
-            )
-      }
-      renderPipelineProgress={
-        pipelineStages.length > 0
-          ? () => (
-              <PipelineProgress
-                stages={pipelineStages}
-                currentStage={readCurrentPipelineStage(activePipelineWorkspace)}
-              />
-            )
-          : undefined
-      }
-      renderWorkspacesSection={(issueId) => (
-        <>
-          <div className="flex flex-wrap gap-2 p-3">
-            {(['progress', 'timeline'] as const).map((v) => (
-              <button
-                key={v}
-                type="button"
-                onClick={() => ops(v, issueId)}
-                className="rounded-md border px-3 py-1.5 text-sm text-normal hover:text-brand"
-              >
-                {v === 'progress' ? 'Task Progress' : 'Execution Timeline'}
-              </button>
-            ))}
-          </div>
-          <IssueWorkspacesSectionContainer issueId={issueId} />
-          <IssueDocumentsSection issueId={issueId} />
-        </>
-      )}
-      renderRelationshipsSection={(issueId) => (
-        <IssueRelationshipsSectionContainer
-          issueId={issueId}
-          visibleLinks={taskLinks.get(issueId)}
-        />
-      )}
-      renderSubIssuesSection={(issueId) => (
-        <IssueSubIssuesSectionContainer issueId={issueId} />
-      )}
-      renderCommentsSection={(issueId) => (
-        <IssueCommentsSectionContainer issueId={issueId} />
-      )}
-    />
+    </>
   );
 }

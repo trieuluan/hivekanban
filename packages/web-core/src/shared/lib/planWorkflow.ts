@@ -103,3 +103,29 @@ export function isHivekanbanArtifactCommand(command: string): boolean {
     MOCKUP_FILENAME_CMD_RE.test(command)
   );
 }
+
+const OPTION_LINE_RE =
+  /^(?:#{1,4}\s+|[-*]\s+(?:\*\*|__)?|\d+\.\s+(?:\*\*|__)?)(?:(?:Phương án|Phuong an|Option|Approach)\s+([A-Z0-9]{1,3}))\b/gim;
+
+/**
+ * Extracts explicit option labels (e.g. "Phương án A", "Phương án B", "Option 1")
+ * from plan Markdown headings or bold list leads for 1-click owner selection chips.
+ */
+export function extractPlanOptionChips(markdown: string): string[] {
+  if (!markdown.trim()) return [];
+  const seen = new Set<string>();
+  const chips: string[] = [];
+  for (const match of markdown.matchAll(OPTION_LINE_RE)) {
+    const rawLine = match[0]
+      .replace(/^(?:#{1,4}\s+|[-*]\s+|\d+\.\s+)/, '')
+      .replace(/[*_`]+/g, '')
+      .trim();
+    if (!rawLine) continue;
+    const normalizedKey = rawLine.toLowerCase();
+    if (seen.has(normalizedKey)) continue;
+    seen.add(normalizedKey);
+    chips.push(rawLine);
+    if (chips.length >= 4) break;
+  }
+  return chips;
+}

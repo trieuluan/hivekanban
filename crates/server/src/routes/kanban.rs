@@ -612,10 +612,24 @@ async fn create_issue(
     Ok(mutated(to_api_issue(issue)))
 }
 
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum PlanDecisionAction {
+    Approve,
+    Replan,
+    Disable,
+}
+
 #[derive(Deserialize)]
 struct PlanDecision {
-    snapshot: services::services::plan_first::Snapshot,
-    approve: bool,
+    #[serde(default)]
+    snapshot: Option<services::services::plan_first::Snapshot>,
+    #[serde(default)]
+    approve: Option<bool>,
+    #[serde(default)]
+    action: Option<PlanDecisionAction>,
+    #[serde(default)]
+    note: Option<String>,
 }
 
 async fn plan_review(
@@ -634,7 +648,7 @@ async fn decide_plan(
     Path(id): Path<Uuid>,
     headers: axum::http::HeaderMap,
     Json(req): Json<PlanDecision>,
-) -> Result<ResponseJson<ApiResponse<FollowUpResponse>>, ApiError> {
+) -> Result<ResponseJson<ApiResponse<serde_json::Value>>, ApiError> {
     use db::models::execution_process::ExecutionProcessStatus;
     use executors::model_selector::PermissionPolicy;
     use services::services::{container::ContainerService, plan_first};
@@ -647,12 +661,74 @@ async fn decide_plan(
             "Explicit owner confirmation required".into(),
         ));
     }
+    let action = req
+        .action
+        .or_else(|| {
+            req.approve.map(|a| {
+                if a {
+                    PlanDecisionAction::Approve
+                } else {
+                    PlanDecisionAction::Replan
+                }
+            })
+        })
+        .ok_or_else(|| ApiError::BadRequest("Missing plan decision action".into()))?;
+    let note = match req.note {
+        Some(raw) => {
+            let cleaned: String = raw.chars().filter(|&c| c != '\0').collect();
+            let trimmed = cleaned.trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.chars().count() > 4000 {
+                return Err(ApiError::BadRequest(
+                    "Decision note exceeds 4000 characters".into(),
+                ));
+            } else {
+                Some(trimmed)
+            }
+        }
+        None => None,
+    };
+
     let _lock = services::services::context_handoff::lock(id)
         .map_err(|_| ApiError::Conflict("Plan action in progress".into()))?;
     let pool = &deployment.db().pool;
     let conflict = |e: anyhow::Error| ApiError::Conflict(e.to_string());
+
+    if action == PlanDecisionAction::Disable {
+        if let Ok(current) = plan_first::review(pool, id).await
+            && !current.snapshot.execution.is_nil()
+            && let Ok(Some(process)) =
+                ExecutionProcess::find_by_id(pool, current.snapshot.execution).await
+            && process.status == ExecutionProcessStatus::Running
+        {
+            let approvals = deployment
+                .approvals()
+                .pending_infos_for_execution(process.id);
+            if approvals.len() == 1
+                && matches!(
+                    approvals[0].kind,
+                    utils::approvals::ApprovalKind::PlanApproval
+                )
+            {
+                deployment
+                    .container()
+                    .stop_execution(&process, ExecutionProcessStatus::Killed)
+                    .await?;
+            }
+        }
+        plan_first::disable(pool, id, req.snapshot.as_ref())
+            .await
+            .map_err(conflict)?;
+        return Ok(ok(serde_json::json!({ "disabled": true })));
+    }
+
+    let expected_snapshot = req
+        .snapshot
+        .ok_or_else(|| ApiError::BadRequest("Missing plan snapshot".into()))?;
+    let is_approve = action == PlanDecisionAction::Approve;
     let current = plan_first::review(pool, id).await.map_err(conflict)?;
-    if current.status != "awaiting_approval" || current.snapshot != req.snapshot {
+    if current.status != "awaiting_approval" || current.snapshot != expected_snapshot {
         return Err(ApiError::Conflict("Review is out of date".into()));
     }
     let session = Session::find_by_id(pool, current.session)
@@ -696,10 +772,10 @@ async fn decide_plan(
             .stop_execution(&process, ExecutionProcessStatus::Killed)
             .await?;
     }
-    let reviewed = plan_first::decide(pool, id, &req.snapshot, req.approve)
+    let reviewed = plan_first::decide(pool, id, &expected_snapshot, is_approve)
         .await
         .map_err(conflict)?;
-    let instruction = if req.approve {
+    let instruction = if is_approve {
         if config.variant.as_deref() == Some("PLAN") {
             config.variant = None;
         }
@@ -711,8 +787,17 @@ async fn decide_plan(
         config.permission_policy = Some(PermissionPolicy::Plan);
         "Review and revise the prior plan against the current checkout. Do not implement."
     };
+    let note_section = match (&note, is_approve) {
+        (Some(n), true) => format!(
+            "\n\nOwner decision note (authorizes choices among the reviewed local plan options only; still no push, deploy, remote access or external effects):\n{n}"
+        ),
+        (Some(n), false) => format!(
+            "\n\nOwner revision feedback (incorporate into the revised read-only plan; do not implement):\n{n}"
+        ),
+        (None, _) => String::new(),
+    };
     let prompt = format!(
-        "{instruction}\n\nPrior plan (reference only):\n{}",
+        "{instruction}{note_section}\n\nPrior plan (reference only):\n{}",
         reviewed.markdown
     );
     let result = super::sessions::dispatch_follow_up(
@@ -732,7 +817,14 @@ async fn decide_plan(
             .await
             .map_err(conflict)?;
     }
-    result
+    match result {
+        Ok(ResponseJson(api_resp)) => {
+            let value = serde_json::to_value(api_resp.into_data())
+                .map_err(|e| ApiError::Conflict(e.to_string()))?;
+            Ok(ok(value))
+        }
+        Err(err) => Err(err),
+    }
 }
 
 async fn resolve_review(

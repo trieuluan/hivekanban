@@ -7,7 +7,7 @@ import {
 } from '@/shared/hooks/usePlanRuns';
 import { priorityCard, conversation } from './suggestionService';
 import { recordFollowUp } from './ownerFollowUps';
-import { PlanReview } from './PlanReview';
+import { PlanReview } from '@/shared/components/PlanReview';
 import { CaptainDecisions } from './CaptainDecisions';
 import { ContextDialog } from './ContextDialog';
 import { compactFocus, historyEvent, type ContextMode } from './contextActions';
@@ -953,10 +953,108 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     [predictionScope, nextCard, isCaptain]
   );
 
+  const [reviewIssue, setReviewIssue] = useState<string>();
+
   const linkedPlanWorkflow = useMemo(
     () => getPlanWorkflowMeta(linkedIssue?.extension_metadata),
     [linkedIssue?.extension_metadata]
   );
+
+  const boundPlanWorkspaceId = linkedPlanWorkflow?.workspace ?? null;
+  const boundPlanWorkspaceName = useMemo(() => {
+    if (!boundPlanWorkspaceId) return null;
+    const found = allWorkspaces.find((w) => w.id === boundPlanWorkspaceId);
+    return found?.name || found?.branch || null;
+  }, [allWorkspaces, boundPlanWorkspaceId]);
+
+  const isWrongPlanWorkspace = Boolean(
+    !isCaptain &&
+      boundPlanWorkspaceId &&
+      workspaceId &&
+      boundPlanWorkspaceId !== workspaceId &&
+      (linkedPlanWorkflow?.status === 'awaiting_approval' ||
+        linkedPlanWorkflow?.status === 'approved')
+  );
+  const isAwaitingApprovalHere = Boolean(
+    !isCaptain &&
+      linkedIssueId &&
+      !isWrongPlanWorkspace &&
+      linkedPlanWorkflow?.status === 'awaiting_approval'
+  );
+  const isPlanningReadOnlyHere = Boolean(
+    !isCaptain && linkedIssueId && linkedPlanWorkflow?.status === 'planning'
+  );
+  const isPlanComposerLocked = Boolean(
+    !isCaptain && (isAwaitingApprovalHere || isWrongPlanWorkspace)
+  );
+
+  const openPlanInWorkbench = useCallback(
+    (targetWsId: string, targetIssueId: string) => {
+      openInWorkbench(targetWsId, {
+        type: 'artifact',
+        issueId: targetIssueId,
+        path: `${targetWsId}/plan.md`,
+        name: 'plan.md',
+      });
+      appNavigation.goToWorkspace(targetWsId);
+    },
+    [appNavigation]
+  );
+
+  const planHoldLockBanner = isPlanComposerLocked ? (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs">
+      <div className="min-w-0">
+        {isWrongPlanWorkspace ? (
+          <>
+            <span className="font-semibold text-amber-200">
+              {isVi
+                ? 'Workspace phụ đang bị khóa ghi (ADR-115)'
+                : 'Secondary workspace write-locked (ADR-115)'}
+            </span>
+            <span className="ml-1.5 text-amber-100/80">
+              {isVi
+                ? `— Plan gắn với ${boundPlanWorkspaceName || boundPlanWorkspaceId?.slice(0, 8)}; hãy chuyển về đó để duyệt/triển khai.`
+                : `— Plan is bound to ${boundPlanWorkspaceName || boundPlanWorkspaceId?.slice(0, 8)}. Switch there to review or implement.`}
+            </span>
+          </>
+        ) : (
+          <>
+            <span className="font-semibold text-amber-200">
+              {isVi
+                ? '🔒 Đang tạm khóa chat Crew khi chờ duyệt Plan'
+                : '🔒 Crew chat locked while plan awaits approval'}
+            </span>
+            <span className="ml-1.5 text-amber-100/80">
+              {isVi
+                ? '— Dùng nút "Xem & Duyệt Plan" hoặc "Góp ý lập lại Plan" phía trên (tránh lỗi 409).'
+                : '— Use "Review & Approve" or "Request revision" above instead of sending chat follow-ups.'}
+            </span>
+          </>
+        )}
+      </div>
+      <div className="flex items-center gap-1.5 shrink-0">
+        {isWrongPlanWorkspace && boundPlanWorkspaceId && (
+          <button
+            type="button"
+            onClick={() => appNavigation.goToWorkspace(boundPlanWorkspaceId)}
+            className="rounded bg-brand px-2.5 py-1 text-xs font-semibold text-on-brand hover:bg-brand-hover"
+          >
+            {isVi ? 'Mở workspace thực thi →' : 'Open plan workspace →'}
+          </button>
+        )}
+        {linkedIssueId &&
+          linkedPlanWorkflow?.status === 'awaiting_approval' && (
+            <button
+              type="button"
+              onClick={() => setReviewIssue(linkedIssueId)}
+              className="rounded border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-normal hover:text-high"
+            >
+              {isVi ? 'Xem & Duyệt Plan' : 'Review & Approve'}
+            </button>
+          )}
+      </div>
+    </div>
+  ) : undefined;
 
   const isIssuePlanFirstActive = Boolean(
     linkedPlanWorkflow?.enabled && linkedPlanWorkflow.status !== 'approved'
@@ -966,11 +1064,15 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     (enabled: boolean) => {
       if (!linkedIssueId) return;
       if (linkedPlanWorkflow?.enabled) {
+        if (linkedPlanWorkflow.status === 'awaiting_approval') {
+          setReviewIssue(linkedIssueId);
+          return;
+        }
         if (!enabled && linkedPlanWorkflow.status !== 'approved')
           setContextNotice(
             isVi
-              ? 'Hãy duyệt plan trước khi triển khai.'
-              : 'Review the plan before implementation.'
+              ? 'Mở hộp Plan hoặc hoàn tất lượt hiện tại để tắt khóa Plan-First.'
+              : 'Review the plan or wait for the active turn before disabling Plan-First.'
           );
         return;
       }
@@ -1641,7 +1743,6 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     void handleApprove();
   }, [pendingApproval, workspaceId, isCaptain, linkedIssueId, handleApprove]);
 
-  const [reviewIssue, setReviewIssue] = useState<string>();
   // Approve and immediately execute the reviewed plan from Right Workbench / Chat
   useEffect(() => {
     if (!workspaceId || isCaptain) return;
@@ -1982,6 +2083,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       !sessionId ||
       isNewSessionMode ||
       isBaseLocked ||
+      isPlanComposerLocked ||
       isInEditMode ||
       areAttachmentInputsDisabled
     )
@@ -2021,6 +2123,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     sessionId,
     isNewSessionMode,
     isBaseLocked,
+    isPlanComposerLocked,
     isInEditMode,
     areAttachmentInputsDisabled,
     effectiveStatus,
@@ -2704,31 +2807,137 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
             attentionGroups(attentionRuns, new Set()).decision
           )
             .filter((card) => card.plan_revision)
-            .map((card) => (
-              <PlanReview
-                key={card.id + card.plan_revision}
-                issue={card.id}
-                label={card.simple_id}
-                vi={isVi}
-              />
-            ))}
-        {!isCaptain &&
-          linkedIssueId &&
-          linkedPlanWorkflow?.status === 'awaiting_approval' && (
-            <PlanReview
-              key={linkedIssueId + (linkedPlanWorkflow.revision ?? 'legacy')}
-              issue={linkedIssueId}
-              label={linkedIssue?.simple_id ?? 'Plan'}
-              vi={isVi}
-            />
-          )}
+            .map((card) => {
+              const targetWs = card.plan_workspace
+                ? allWorkspaces.find((w) => w.id === card.plan_workspace)
+                : undefined;
+              return (
+                <PlanReview
+                  key={card.id + card.plan_revision}
+                  issue={card.id}
+                  label={card.simple_id}
+                  title={card.title}
+                  workspaceId={card.plan_workspace}
+                  workspaceName={targetWs?.name || targetWs?.branch || null}
+                  revision={card.plan_revision}
+                  variant="captain_card"
+                  vi={isVi}
+                  onOpenWorkbench={openPlanInWorkbench}
+                />
+              );
+            })}
+        {!isCaptain && linkedIssueId && isWrongPlanWorkspace && (
+          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-rose-200">
+                {isVi
+                  ? '⚠️ Workspace này không sở hữu bản Plan hiện tại'
+                  : '⚠️ This workspace does not own the bound plan'}
+              </span>
+              {boundPlanWorkspaceId && (
+                <span className="rounded border border-border bg-secondary px-2 py-0.5 font-ibm-plex-mono text-xs text-normal">
+                  {boundPlanWorkspaceName || boundPlanWorkspaceId.slice(0, 8)}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-low leading-relaxed">
+              {isVi
+                ? `Bản Plan của ${linkedIssue?.simple_id ?? 'thẻ'} gắn với workspace ${boundPlanWorkspaceName || boundPlanWorkspaceId?.slice(0, 8)}. Duyệt Plan sẽ chỉ mở quyền ghi tại workspace đó.`
+                : `The plan for ${linkedIssue?.simple_id ?? 'this issue'} is bound to ${boundPlanWorkspaceName || boundPlanWorkspaceId?.slice(0, 8)}. Approval only unlocks writes there.`}
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {boundPlanWorkspaceId && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    appNavigation.goToWorkspace(boundPlanWorkspaceId)
+                  }
+                  className="rounded-md bg-brand px-2.5 py-1 text-xs font-semibold text-on-brand hover:bg-brand-hover transition-colors"
+                >
+                  {isVi ? 'Mở workspace thực thi →' : 'Open plan workspace →'}
+                </button>
+              )}
+              {linkedPlanWorkflow?.status === 'awaiting_approval' && (
+                <PlanReview
+                  key={
+                    linkedIssueId + (linkedPlanWorkflow.revision ?? 'legacy')
+                  }
+                  issue={linkedIssueId}
+                  label={linkedIssue?.simple_id ?? 'Plan'}
+                  title={linkedIssue?.title}
+                  workspaceId={boundPlanWorkspaceId ?? undefined}
+                  workspaceName={boundPlanWorkspaceName}
+                  revision={linkedPlanWorkflow.revision}
+                  variant="compact_button"
+                  vi={isVi}
+                  onOpenWorkbench={openPlanInWorkbench}
+                />
+              )}
+            </div>
+          </div>
+        )}
+        {!isCaptain && linkedIssueId && isAwaitingApprovalHere && (
+          <PlanReview
+            key={linkedIssueId + (linkedPlanWorkflow?.revision ?? 'legacy')}
+            issue={linkedIssueId}
+            label={linkedIssue?.simple_id ?? 'Plan'}
+            title={linkedIssue?.title}
+            workspaceId={boundPlanWorkspaceId ?? workspaceId}
+            workspaceName={
+              boundPlanWorkspaceName ??
+              currentWorkspace?.name ??
+              currentWorkspace?.branch ??
+              null
+            }
+            revision={linkedPlanWorkflow?.revision}
+            variant="crew_banner"
+            vi={isVi}
+            onOpenWorkbench={openPlanInWorkbench}
+          />
+        )}
+        {!isCaptain && linkedIssueId && isPlanningReadOnlyHere && (
+          <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 p-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-semibold text-sky-200">
+                {isVi
+                  ? '🔒 Sandbox Chỉ đọc đang bật (Plan-First)'
+                  : '🔒 Read-only Sandbox active (Plan-First)'}
+              </div>
+              <p className="text-xs text-low">
+                {isVi
+                  ? 'Crew chỉ khảo sát & viết Plan. Host sẽ tự lưu plan.md khi hoàn tất lượt.'
+                  : 'Crew explores and proposes a plan only. Host saves plan.md automatically.'}
+              </p>
+            </div>
+            {effectiveStatus === 'idle' && (
+              <button
+                type="button"
+                onClick={() => setReviewIssue(linkedIssueId)}
+                className="shrink-0 rounded-md border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-normal hover:text-high transition-colors"
+              >
+                {isVi ? 'Tắt Plan-First…' : 'Manage Plan-First…'}
+              </button>
+            )}
+          </div>
+        )}
         {reviewIssue && reviewIssue === linkedIssueId && (
           <PlanReview
             key={reviewIssue}
             issue={reviewIssue}
             label={linkedIssue?.simple_id ?? 'Plan'}
+            title={linkedIssue?.title}
+            workspaceId={boundPlanWorkspaceId ?? workspaceId}
+            workspaceName={
+              boundPlanWorkspaceName ??
+              currentWorkspace?.name ??
+              currentWorkspace?.branch ??
+              null
+            }
+            revision={linkedPlanWorkflow?.revision}
+            variant="modal_only"
             vi={isVi}
             openInitially
+            onOpenWorkbench={openPlanInWorkbench}
             onClose={() => setReviewIssue(undefined)}
           />
         )}
@@ -2746,8 +2955,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         <SessionChatBox<BaseCodingAgent>
           isCaptain={isCaptain}
           chatSettingsSummary={chatSettingsSummary}
-          composerLocked={isBaseLocked}
-          composerLockBanner={baseGuardBanner}
+          composerLocked={isBaseLocked || isPlanComposerLocked}
+          composerLockBanner={baseGuardBanner ?? planHoldLockBanner}
           topBanner={combinedTopBanner}
           queueTray={
             queueTrayItems.length > 0
@@ -3035,7 +3244,11 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
           modelSelector={modelSelectorNode}
           suggestionControl={
             <ChatSuggestionQuickToggle
-              disabled={isBaseLocked || Boolean(currentWorkspace?.isArchived)}
+              disabled={
+                isBaseLocked ||
+                isPlanComposerLocked ||
+                Boolean(currentWorkspace?.isArchived)
+              }
             />
           }
         />

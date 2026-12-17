@@ -2235,26 +2235,75 @@ export interface PlanSnapshot {
   revision: string;
   bases: [string, string][];
 }
+
+export type PlanCheckoutState =
+  | 'ready'
+  | 'missing_base'
+  | 'base_changed'
+  | 'branch_changed'
+  | 'dirty_worktree'
+  | 'git_unwritable';
+
+export interface PlanCheckoutRepoStatus {
+  repo_id: string;
+  repo_name: string;
+  expected_sha: string;
+  current_sha: string | null;
+  expected_branch: string;
+  current_branch: string | null;
+  clean: boolean;
+}
+
+export interface PlanCheckoutInspection {
+  state: PlanCheckoutState;
+  message: string | null;
+  repos: PlanCheckoutRepoStatus[];
+}
+
+export interface PlanReviewResponse {
+  snapshot: PlanSnapshot;
+  markdown: string;
+  session: string;
+  status: string;
+  issue_simple_id?: string;
+  issue_title?: string;
+  workspace_name?: string | null;
+  workspace_branch?: string;
+  checkout?: PlanCheckoutInspection;
+}
+
+export type PlanDecisionAction = 'approve' | 'replan' | 'disable';
+
+export interface PlanDecisionPayload {
+  snapshot?: PlanSnapshot | null;
+  action: PlanDecisionAction;
+  note?: string;
+}
+
 export const kanbanApi = {
   planReview: async (id: string) =>
-    handleApiResponse<{
-      snapshot: PlanSnapshot;
-      markdown: string;
-      session: string;
-      status: string;
-    }>(
+    handleApiResponse<PlanReviewResponse>(
       await makeRequest('/api/issues/' + id + '/plan-review', {
         cache: 'no-store',
       })
     ),
-  decidePlan: async (id: string, snapshot: PlanSnapshot, approve: boolean) =>
-    handleApiResponse<ExecutionProcess>(
+  decidePlan: async (id: string, decision: PlanDecisionPayload) => {
+    const trimmedNote = decision.note?.trim();
+    return handleApiResponse<ExecutionProcess | { disabled: boolean }>(
       await makeRequest('/api/issues/' + id + '/plan-review', {
         method: 'POST',
         headers: { 'x-hivekanban-owner-action': 'plan-review' },
-        body: JSON.stringify({ snapshot, approve }),
+        body: JSON.stringify({
+          ...(decision.snapshot ? { snapshot: decision.snapshot } : {}),
+          ...(decision.action !== 'disable'
+            ? { approve: decision.action === 'approve' }
+            : {}),
+          action: decision.action,
+          ...(trimmedNote ? { note: trimmedNote } : {}),
+        }),
       })
-    ),
+    );
+  },
   getProjectWorkspaceLineage: async (
     projectId: string
   ): Promise<WorkspaceLineageNode[]> => {

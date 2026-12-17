@@ -17,6 +17,12 @@ and records the workspace, execution, base commits and SHA-256 digest in
 issue metadata. Captain, Crew and the workbench fetch that revision on demand.
 
 An explicit local review action checks the revision and execution holds.
+`GET /issues/{id}/plan-review` returns the verified revision alongside checkout
+preflight status (`ready`, `base_changed`, `branch_changed`, `dirty_worktree`,
+`git_unwritable`, `missing_base`) so owners see mismatches before clicking
+approve. `POST /issues/{id}/plan-review` (with `x-hivekanban-owner-action:
+plan-review`) supports `approve` and `replan` with an optional owner decision
+or revision `note`, plus explicit owner `disable` when no execution is active.
 Approval starts a fresh executor in the linked workspace and session.
 Re-planning retains read-only restrictions. Old unversioned plans require
 re-planning. Review does not grant isolated execution under ADR-096 or any

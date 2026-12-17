@@ -108,10 +108,7 @@ import { KanbanCardContent } from '@vibe/ui/components/KanbanCardContent';
 import { PriorityIcon } from '@vibe/ui/components/PriorityIcon';
 import { KanbanWorkspaceDispatch } from '@vibe/ui/components/KanbanWorkspaceDispatch';
 import { handleApiResponse } from '@/shared/lib/api';
-import {
-  getPlanWorkflowMeta,
-  isPlanArtifactPath,
-} from '@/shared/lib/planWorkflow';
+import { getPlanWorkflowMeta } from '@/shared/lib/planWorkflow';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import { workspaceSummaryKeys } from '@/shared/hooks/workspaceSummaryKeys';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -149,6 +146,7 @@ import {
   KanbanDiffDialog,
   type KanbanDiffTarget,
 } from '@/shared/dialogs/kanban/KanbanDiffDialog';
+import { PlanReview } from '@/shared/components/PlanReview';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -309,6 +307,7 @@ export function KanbanContainer({
   const isMobile = useIsMobile();
   const { t, i18n } = useTranslation('common');
   const locale = i18n?.language || 'vi';
+  const isVi = locale.startsWith('vi');
   const appNavigation = useAppNavigation();
   const routeState = useCurrentKanbanRouteState();
 
@@ -741,6 +740,12 @@ export function KanbanContainer({
   itemsRef.current = items;
   const [isFiltersDialogOpen, setIsFiltersDialogOpen] = useState(false);
   const [diffTarget, setDiffTarget] = useState<KanbanDiffTarget | null>(null);
+  const [planReviewModalIssue, setPlanReviewModalIssue] = useState<{
+    id: string;
+    simpleId: string;
+    title: string;
+    workspaceId?: string;
+  } | null>(null);
 
   // Sync items from filtered issues when they change
   const localWorkspacesById = useMemo(() => {
@@ -3011,16 +3016,6 @@ export function KanbanContainer({
                                       (!childFinished &&
                                         (child.status_id === reviewStatusId ||
                                           ownerRequests.has(child.id)));
-                                    const childArtifacts =
-                                      artifacts?.[child.id] ?? [];
-                                    const childPlanArtifact =
-                                      childArtifacts.find((a) =>
-                                        /(^|\/)plan\.md$/i.test(a.path)
-                                      ) ??
-                                      childArtifacts.find((a) =>
-                                        isPlanArtifactPath(a.path)
-                                      ) ??
-                                      null;
                                     const childSpotlightRole =
                                       activeSpotlight?.roles.get(child.id) ??
                                       null;
@@ -3324,89 +3319,29 @@ export function KanbanContainer({
                                             }
                                           >
                                             <span className="truncate text-[11px] text-amber-200/80">
-                                              {childPrimaryWs?.localWorkspaceId
-                                                ? 'Plan sẵn sàng duyệt'
-                                                : 'Chờ duyệt để khởi chạy'}
+                                              {childPlanMeta?.workspace
+                                                ? `Plan sẵn sàng duyệt (${childPlanMeta.workspace.slice(0, 8)})`
+                                                : 'Plan sẵn sàng duyệt'}
                                             </span>
                                             <div className="flex shrink-0 items-center gap-1.5">
-                                              {childPrimaryWs?.localWorkspaceId ? (
-                                                <button
-                                                  type="button"
-                                                  onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    if (childPlanArtifact) {
-                                                      openInWorkbench(
-                                                        childPrimaryWs.localWorkspaceId!,
-                                                        {
-                                                          type: 'artifact',
-                                                          issueId: child.id,
-                                                          path: childPlanArtifact.path,
-                                                          name: childPlanArtifact.name,
-                                                          mime: childPlanArtifact.mime,
-                                                          sizeBytes:
-                                                            childPlanArtifact.size,
-                                                        }
-                                                      );
-                                                    }
-                                                    openIssueWorkspace(
-                                                      child.id,
-                                                      childPrimaryWs.localWorkspaceId!
-                                                    );
-                                                  }}
-                                                  className="inline-flex h-6 shrink-0 items-center rounded bg-brand px-2.5 text-[11px] font-semibold text-on-brand hover:bg-brand-hover transition-colors"
-                                                >
-                                                  Xem &amp; Duyệt Plan
-                                                </button>
-                                              ) : (
-                                                <>
-                                                  <button
-                                                    type="button"
-                                                    onClick={(e) => {
-                                                      e.stopPropagation();
-                                                      openIssue(child.id);
-                                                    }}
-                                                    className="inline-flex h-6 shrink-0 items-center rounded border border-border bg-secondary px-2 text-[11px] font-medium text-normal hover:text-high transition-colors"
-                                                  >
-                                                    Xem Plan
-                                                  </button>
-                                                  <button
-                                                    type="button"
-                                                    onClick={(e) => {
-                                                      e.stopPropagation();
-                                                      const baseMeta =
-                                                        child.extension_metadata &&
-                                                        typeof child.extension_metadata ===
-                                                          'object' &&
-                                                        !Array.isArray(
-                                                          child.extension_metadata
-                                                        )
-                                                          ? (child.extension_metadata as Record<
-                                                              string,
-                                                              unknown
-                                                            >)
-                                                          : {};
-                                                      updateIssue(child.id, {
-                                                        extension_metadata: {
-                                                          ...baseMeta,
-                                                          plan_workflow: {
-                                                            enabled: true,
-                                                            status: 'approved',
-                                                            plan_path:
-                                                              childPlanArtifact?.path ??
-                                                              childPlanMeta?.plan_path ??
-                                                              'plan.md',
-                                                            approved_at:
-                                                              new Date().toISOString(),
-                                                          },
-                                                        },
-                                                      });
-                                                    }}
-                                                    className="inline-flex h-6 shrink-0 items-center rounded bg-brand px-2.5 text-[11px] font-semibold text-on-brand hover:bg-brand-hover transition-colors"
-                                                  >
-                                                    ✓ Duyệt Plan
-                                                  </button>
-                                                </>
-                                              )}
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  setPlanReviewModalIssue({
+                                                    id: child.id,
+                                                    simpleId: child.simple_id,
+                                                    title: child.title,
+                                                    workspaceId:
+                                                      childPlanMeta?.workspace ??
+                                                      childPrimaryWs?.localWorkspaceId ??
+                                                      undefined,
+                                                  });
+                                                }}
+                                                className="inline-flex h-6 shrink-0 items-center rounded bg-brand px-2.5 text-[11px] font-semibold text-on-brand hover:bg-brand-hover transition-colors"
+                                              >
+                                                Xem &amp; Duyệt Plan
+                                              </button>
                                             </div>
                                           </div>
                                         )}
@@ -3505,6 +3440,38 @@ export function KanbanContainer({
                                     )}
                                 </div>
                               )}
+                              {cardPlanWorkflowStatus ===
+                                'awaiting_approval' && (
+                                <div
+                                  className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5"
+                                  onClick={(e) => e.stopPropagation()}
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                >
+                                  <span className="truncate text-xs font-medium text-amber-200">
+                                    Plan sẵn sàng duyệt
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setPlanReviewModalIssue({
+                                        id: issue.id,
+                                        simpleId: issue.simple_id,
+                                        title: issue.title,
+                                        workspaceId:
+                                          planWorkflow?.workspace ??
+                                          issueWorkspaces[0]
+                                            ?.localWorkspaceId ??
+                                          undefined,
+                                      });
+                                    }}
+                                    className="inline-flex h-6 shrink-0 items-center rounded bg-brand px-2.5 text-xs font-semibold text-on-brand hover:bg-brand-hover transition-colors"
+                                  >
+                                    Xem &amp; Duyệt Plan
+                                  </button>
+                                </div>
+                              )}
                               {visibleCardContinuation && (
                                 <div className="mt-2">
                                   <CaptainContinuationStrip
@@ -3579,22 +3546,34 @@ export function KanbanContainer({
                                             'hivedeck/verify/'
                                           )
                                         }
-                                        parentLabel={
-                                          workspace.parentWorkspaceId
-                                            ? (() => {
-                                                const pIdx =
-                                                  issueWorkspaces.findIndex(
-                                                    (w) =>
-                                                      (w.localWorkspaceId ??
-                                                        w.id) ===
-                                                      workspace.parentWorkspaceId
-                                                  );
-                                                return pIdx >= 0
-                                                  ? `từ #${pIdx + 1}`
-                                                  : undefined;
-                                              })()
-                                            : undefined
-                                        }
+                                        parentLabel={(() => {
+                                          const baseParentLabel =
+                                            workspace.parentWorkspaceId
+                                              ? (() => {
+                                                  const pIdx =
+                                                    issueWorkspaces.findIndex(
+                                                      (w) =>
+                                                        (w.localWorkspaceId ??
+                                                          w.id) ===
+                                                        workspace.parentWorkspaceId
+                                                    );
+                                                  return pIdx >= 0
+                                                    ? `từ #${pIdx + 1}`
+                                                    : undefined;
+                                                })()
+                                              : undefined;
+                                          const isPlanOwner =
+                                            issueWorkspaces.length >= 2 &&
+                                            Boolean(planWorkflow?.workspace) &&
+                                            workspace.localWorkspaceId ===
+                                              planWorkflow?.workspace;
+                                          if (isPlanOwner) {
+                                            return baseParentLabel
+                                              ? `📌 Plan · ${baseParentLabel}`
+                                              : '📌 Plan';
+                                          }
+                                          return baseParentLabel;
+                                        })()}
                                         pipelineStage={
                                           workspace.currentPipelineStage
                                         }
@@ -3969,6 +3948,28 @@ export function KanbanContainer({
           openIssueWorkspace(issueId, wsId);
         }}
       />
+      {planReviewModalIssue && (
+        <PlanReview
+          key={planReviewModalIssue.id}
+          issue={planReviewModalIssue.id}
+          label={planReviewModalIssue.simpleId}
+          title={planReviewModalIssue.title}
+          workspaceId={planReviewModalIssue.workspaceId}
+          vi={isVi}
+          variant="modal_only"
+          openInitially
+          onOpenWorkbench={(wsId, issId) => {
+            openInWorkbench(wsId, {
+              type: 'artifact',
+              issueId: issId,
+              path: `${wsId}/plan.md`,
+              name: 'plan.md',
+            });
+            openIssueWorkspace(issId, wsId);
+          }}
+          onClose={() => setPlanReviewModalIssue(null)}
+        />
+      )}
     </div>
   );
 }

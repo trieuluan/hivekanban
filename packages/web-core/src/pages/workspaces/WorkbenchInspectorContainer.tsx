@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
 import { InteractiveImageViewer } from '@vibe/ui/components/InteractiveImageViewer';
 import {
   ArrowsClockwiseIcon,
@@ -88,6 +89,7 @@ import { getLatestConfigFromProcesses } from '@/shared/lib/executor';
 import { useWorkspaceExecution } from '@/shared/hooks/useWorkspaceExecution';
 import { kanbanApi } from '@/shared/lib/api';
 import { useOpenInEditor } from '@/shared/hooks/useOpenInEditor';
+import { PlanReview } from '@/shared/components/PlanReview';
 import { useWorkspaceRepo } from '@/shared/hooks/useWorkspaceRepo';
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
 import { useWorkspacesContext } from '@/shared/hooks/useWorkspacesContext';
@@ -277,6 +279,11 @@ function InlineArtifactDocViewer({
   workspaceId: string;
   tab: WorkbenchInspectorTab;
 }) {
+  const { i18n } = useTranslation('common');
+  const isVi = (i18n.resolvedLanguage ?? i18n.language ?? 'vi').startsWith(
+    'vi'
+  );
+  const queryClient = useQueryClient();
   const { theme } = useTheme();
   const actualTheme = getActualTheme(theme);
   const updateTab = useWorkbenchInspectorStore((s) => s.updateInspectorTab);
@@ -290,6 +297,11 @@ function InlineArtifactDocViewer({
   );
   const [copied, setCopied] = useState(false);
   const [isStartingExecution, setIsStartingExecution] = useState(false);
+  const [showInlineReplanBar, setShowInlineReplanBar] = useState(false);
+  const [replanDraft, setReplanDraft] = useState('');
+  const [isSubmittingReplan, setIsSubmittingReplan] = useState(false);
+  const [replanError, setReplanError] = useState<string | null>(null);
+  const [showPlanApproveModal, setShowPlanApproveModal] = useState(false);
 
   useEffect(() => {
     if (isAttemptRunning && isStartingExecution) {
@@ -483,6 +495,19 @@ function InlineArtifactDocViewer({
 
   const handleCommentSection = useCallback(
     (heading: string) => {
+      if (
+        planWorkflow?.enabled &&
+        planWorkflow.status === 'awaiting_approval' &&
+        linkedIssueId
+      ) {
+        setShowInlineReplanBar(true);
+        setReplanDraft((prev) =>
+          prev.trim()
+            ? `${prev.trimEnd()}\n- Mục "${heading}": `
+            : `Mục "${heading}": `
+        );
+        return;
+      }
       window.dispatchEvent(
         new CustomEvent('hivekanban:insert-chat-markdown', {
           detail: {
@@ -492,10 +517,19 @@ function InlineArtifactDocViewer({
         })
       );
     },
-    [workspaceId]
+    [linkedIssueId, planWorkflow?.enabled, planWorkflow?.status, workspaceId]
   );
 
   const handleRequestRevision = useCallback(() => {
+    if (
+      planWorkflow?.enabled &&
+      planWorkflow.status === 'awaiting_approval' &&
+      linkedIssueId
+    ) {
+      setReplanError(null);
+      setShowInlineReplanBar((prev) => !prev);
+      return;
+    }
     window.dispatchEvent(
       new CustomEvent('hivekanban:insert-chat-markdown', {
         detail: {
@@ -504,9 +538,51 @@ function InlineArtifactDocViewer({
         },
       })
     );
-  }, [workspaceId]);
+  }, [linkedIssueId, planWorkflow?.enabled, planWorkflow?.status, workspaceId]);
+
+  const handleSubmitInlineReplan = useCallback(async () => {
+    if (!linkedIssueId || isSubmittingReplan) return;
+    setIsSubmittingReplan(true);
+    setReplanError(null);
+    try {
+      const currentReview = await kanbanApi.planReview(linkedIssueId);
+      await kanbanApi.decidePlan(linkedIssueId, {
+        snapshot: currentReview.snapshot,
+        action: 'replan',
+        note: replanDraft,
+      });
+      if (currentReview.snapshot.workspace) {
+        useUniversalPlanStore
+          .getState()
+          .setPlanMode(currentReview.snapshot.workspace, true);
+      }
+      setShowInlineReplanBar(false);
+      setReplanDraft('');
+      for (const key of [
+        ['issue', linkedIssueId],
+        ['issues'],
+        ['plan-runs'],
+        ['artifacts', linkedIssueId],
+        ['workbench-artifact-text', linkedIssueId],
+      ]) {
+        void queryClient.invalidateQueries({ queryKey: key });
+      }
+    } catch (e) {
+      setReplanError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setIsSubmittingReplan(false);
+    }
+  }, [isSubmittingReplan, linkedIssueId, queryClient, replanDraft]);
 
   const handleApproveAndExecute = useCallback(() => {
+    if (
+      planWorkflow?.enabled &&
+      planWorkflow.status === 'awaiting_approval' &&
+      linkedIssueId
+    ) {
+      setShowPlanApproveModal(true);
+      return;
+    }
     setIsStartingExecution(true);
     window.dispatchEvent(
       new CustomEvent('hivekanban:approve-and-execute-plan', {
@@ -526,7 +602,10 @@ function InlineArtifactDocViewer({
     effectiveArtifactPath,
     hasDiskFile,
     htmlMockup,
+    linkedIssueId,
     planKey,
+    planWorkflow?.enabled,
+    planWorkflow?.status,
     tab.inlineContent,
     tab.planApprovalId,
     tab.planExecutionProcessId,
@@ -920,7 +999,78 @@ function InlineArtifactDocViewer({
               )}
             </div>
           </div>
+          {showInlineReplanBar &&
+            lifecycleStage === 'awaiting_approval' &&
+            planWorkflow?.enabled &&
+            linkedIssueId && (
+              <div className="border-t border-border/70 bg-background/50 px-3 py-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-amber-200">
+                    {isVi
+                      ? 'Gửi yêu cầu lập lại Plan (giữ sandbox chỉ đọc · không bị lỗi 409)'
+                      : 'Send revision feedback to re-plan (stays read-only · no 409 lock)'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isSubmittingReplan}
+                    onClick={() => setShowInlineReplanBar(false)}
+                    className="text-xs text-low hover:text-high"
+                  >
+                    {isVi ? 'Đóng' : 'Close'}
+                  </button>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    disabled={isSubmittingReplan}
+                    value={replanDraft}
+                    onChange={(e) => setReplanDraft(e.target.value)}
+                    placeholder={
+                      isVi
+                        ? 'Nhập điểm cần Crew chỉnh sửa lại trong Plan...'
+                        : 'Describe what Crew should adjust in the plan...'
+                    }
+                    className="flex-1 rounded border border-border bg-primary px-2.5 py-1.5 text-xs text-high placeholder:text-low focus:border-brand focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={isSubmittingReplan}
+                    onClick={() => void handleSubmitInlineReplan()}
+                    className="inline-flex items-center justify-center rounded bg-brand px-3 py-1.5 text-xs font-semibold text-on-brand hover:bg-brand-hover transition-colors disabled:opacity-50 shrink-0"
+                  >
+                    {isSubmittingReplan
+                      ? isVi
+                        ? 'Đang gửi…'
+                        : 'Sending…'
+                      : isVi
+                        ? 'Gửi & Lập lại Plan'
+                        : 'Submit & Re-plan'}
+                  </button>
+                </div>
+                {replanError && (
+                  <p role="alert" className="text-xs text-error">
+                    {replanError}
+                  </p>
+                )}
+              </div>
+            )}
         </div>
+      )}
+      {showPlanApproveModal && linkedIssueId && (
+        <PlanReview
+          issue={linkedIssueId}
+          label={linkedIssue?.simple_id ?? 'Plan'}
+          title={linkedIssue?.title}
+          workspaceId={planWorkflow?.workspace ?? workspaceId}
+          vi={isVi}
+          variant="modal_only"
+          openInitially
+          initialFocus="approve"
+          onClose={() => {
+            setShowPlanApproveModal(false);
+            setIsStartingExecution(false);
+          }}
+        />
       )}
 
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-secondary/30 px-3 text-xs">

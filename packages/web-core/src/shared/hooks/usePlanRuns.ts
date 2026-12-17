@@ -28,6 +28,7 @@ export function requiresReviewAttention(state?: PlanRunContinuation) {
 
 export interface AttentionCard {
   plan_revision?: string;
+  plan_workspace?: string;
   id: string;
   simple_id: string;
   title: string;
