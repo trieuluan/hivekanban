@@ -86,3 +86,14 @@ content before selecting a UTF-8 tail of at most 1,600 bytes. It sends a short
 conversation excerpt, pending choices and owner preferences when available.
 HTTP output budgets are 64 tokens by default and 128 for more detail. The
 previous 96, 160 and 384 character cutoffs no longer apply to inline drafts.
+
+## Live review context (2026-12-17)
+
+Captain matches report items against up to eight live attention cards in
+priority order. Crew stays linked to its workspace issue. Both use Markdown
+structure and card references so changing the language of a section heading
+preserves the choices. The model interprets the sanitized evidence. Local
+checks still enforce privacy, scope and approval constraints.
+
+The editor exposes a transient `data-chat-suggestion-status` for diagnostics.
+Its values describe the request state or skip reason and contain no chat text.

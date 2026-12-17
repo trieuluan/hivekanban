@@ -1,14 +1,39 @@
 // Rebuild only from the current session. Never store messages or proposals on disk.
 export type Turn = { owner: string; reply: string; automatic: boolean };
-const marker =
-  /^(?:needs you|cần bạn quyết(?: định)?|decision required|next steps?|bước tiếp theo|card tiếp theo|tạo card tiếp|follow-ups?)\s*[:：]/iu;
-export function hasDecisionSection(reply: string) {
+// Keep Markdown structure, independent of section names and locale.
+const item = /^\s*(?:[-•+*]|\d+[.)])\s+/u;
+export function reportLines(reply: string) {
   return reply
     .slice(0, 12000)
-    .replace(/[*#]/g, '')
+    .replace(/```[\s\S]*?(?:```|$)/g, '')
     .split('\n')
-    .some((line) => marker.test(line.trim()));
+    .map((raw) =>
+      raw
+        .trim()
+        .replace(/^\*\s+/, '- ')
+        .replace(/[*#]/g, '')
+        .trim()
+    )
+    .filter(Boolean);
 }
+
+export function listStart(lines: string[]) {
+  let start = -1;
+  let boundary = true;
+  let scoped = false;
+  for (const [i, line] of lines.entries()) {
+    if (item.test(line) || label.test(line)) {
+      // A run of card-led items can follow unlabelled report bullets.
+      const named = /^[-•+]\s+[a-z][\w-]*-\d+\b/iu.test(line);
+      if (boundary || (named && !scoped)) start = i;
+      if (boundary) scoped = false;
+      scoped ||= named || /^\d+[.)]/u.test(line);
+      boundary = false;
+    } else if (/[:：]$/u.test(line)) boundary = true;
+  }
+  return start;
+}
+
 const label = /^([a-z]+\d+)\s*[:.)]/iu;
 const issue = /\b[A-Z][\w-]*-\d+\b/gi;
 const closed =
@@ -40,13 +65,10 @@ export function pendingDecisions(
   const owners: string[] = [];
   const resolved = new Set<string>();
   for (const [i, turn] of turns.entries()) {
-    const plain = turn.reply
-      .slice(0, 12000)
-      .replace(/```[\s\S]*?(?:```|$)/g, '')
-      .replace(/[*#]/g, '');
     if (stop.test(turn.owner)) return;
-    const lines = plain.split('\n');
-    const start = lines.findIndex((line) => marker.test(line.trim()));
+    const lines = reportLines(turn.reply);
+    const plain = lines.join('\n');
+    const start = listStart(lines);
     if (start >= 0) {
       if (!i && (primary || !turn.automatic)) return; // already supplied by the live decision
       const ids = new Set(
@@ -72,10 +94,10 @@ export function pendingDecisions(
       const excluded: string[] = [];
       for (const raw of lines.slice(start, start + 24)) {
         const line = clean(raw);
-        if (!line || marker.test(line) || /^(?:active|this tick):/i.test(line))
-          continue;
+        if (!line) continue;
         const key = label.exec(line)?.[1];
-        if (!key && !/^\s*(?:[-•+]|\d+[.)])\s+/u.test(raw)) continue;
+        if (!key && !item.test(raw)) continue;
+        if (!primary && !key) continue;
         const refs = key ? [key] : (line.match(issue) ?? []);
         if (
           refs.length &&
@@ -87,11 +109,7 @@ export function pendingDecisions(
         if (!key && line.endsWith(':')) continue;
         if (!proposals.includes(line)) proposals.push(line);
       }
-      if (
-        !proposals.length ||
-        (!primary && !updates.length && !proposals.some((x) => label.test(x)))
-      )
-        return;
+      if (!proposals.length) return;
       return {
         excluded,
         proposals: proposals.slice(0, 8).map((x) => x.slice(0, 135)),
@@ -99,12 +117,8 @@ export function pendingDecisions(
       };
     }
     if (stop.test(plain)) return;
-    if (
-      turn.automatic &&
-      /không có thay đổi|no changes?|unchanged/iu.test(plain)
-    )
-      continue;
-    if (!turn.automatic && !turn.owner) return;
+    if (turn.automatic) continue;
+    if (!turn.owner) return;
     if (turn.owner) owners.push(turn.owner);
     const safe = lines.slice(-24).map(clean).filter(Boolean);
     for (const line of [...safe, turn.owner]) {

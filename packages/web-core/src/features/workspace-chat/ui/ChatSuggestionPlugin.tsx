@@ -22,6 +22,7 @@ import {
   conversation,
   type Preferences,
   nextContext,
+  nextSkipReason,
   type NextCard,
 } from './suggestionService';
 
@@ -138,6 +139,7 @@ export function ChatSuggestionPlugin({
     [entries, card, scope, role, next]
   );
   const context = info && nextContext(info, sentTurn);
+  const skipped = info && !context ? nextSkipReason(info, sentTurn) : undefined;
   const key =
     context &&
     JSON.stringify([
@@ -178,7 +180,13 @@ export function ChatSuggestionPlugin({
       | undefined;
 
     const read = () => editor.getEditorState().read($readSuggestionDraft);
+    function status(reason?: string) {
+      const root = editor.getRootElement();
+      if (reason) root?.setAttribute('data-chat-suggestion-status', reason);
+      else root?.removeAttribute('data-chat-suggestion-status');
+    }
     function clear() {
+      status();
       clearTimeout(timer);
       timer = undefined;
       clearPending();
@@ -212,6 +220,7 @@ export function ChatSuggestionPlugin({
         current.text !== text
       )
         return;
+      status('shown');
       shown = { key, text, suffix, element };
       element.setAttribute('data-chat-suggestion', suffix);
       if (text) {
@@ -266,6 +275,7 @@ export function ChatSuggestionPlugin({
       // Local and cached results settle before this timer. Keep pending text
       // outside the draft so it cannot be accepted by Tab or copied.
       if (!text) {
+        status('pending');
         pendingTimer = setTimeout(() => {
           if (controller !== request || !focused(true) || read()?.text !== '')
             return;
@@ -283,7 +293,12 @@ export function ChatSuggestionPlugin({
           role,
           workspace,
           vi,
-          controller.signal
+          controller.signal,
+          text
+            ? undefined
+            : (reason) => {
+                if (request === controller) status(reason);
+              }
         );
         if (controller === request && !controller.signal.aborted) {
           if (!text && key && suffix) saved.current = { key, suffix };
@@ -304,7 +319,7 @@ export function ChatSuggestionPlugin({
       const draft = read();
       if (!draft) return;
       if (!draft.text) {
-        if (!key) return;
+        if (!key) return status(skipped);
         if (saved.current?.key === key) {
           show(draft.key, '', saved.current.suffix);
           return;
@@ -463,6 +478,7 @@ export function ChatSuggestionPlugin({
     sessionId,
     scope,
     key,
+    skipped,
     isOpen,
     role,
     next,

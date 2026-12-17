@@ -953,3 +953,76 @@ it.each(['captain', 'crew'] as const)(
     expect(request.context).not.toMatch(/private|auto-tick/);
   }
 );
+
+const waiting145 = [
+  '**Active:** none',
+  '**This tick:** BOTT-145 (E1) → In Review.',
+  '**BOTT-145:**',
+  '- Test 78 pass.',
+  '**Chờ bạn:**',
+  '- **BOTT-145 (E1):** duyệt diff `c7fe9b6`.',
+  '- **BOTT-146 (E2):** duyệt diff `4024575`.',
+  '- **BOTT-147 (E3):** chọn phương án B hay khác, cho phép SELECT VPS, Telegram, badge UI.',
+  'Kiểm overlap giữa E1 và E2 trước khi merge.',
+].join('\n');
+for (const role of ['captain', 'crew'] as const) {
+  it.each(['BOTT-145', 'BOTT-146', 'BOTT-147'])(
+    'reads ' + role + ' attention for %s without relying on wording',
+    async (simple_id) => {
+      const fetch = modelReply(
+        'Kiểm tra lại ' + simple_id + ' trước khi quyết định nhé.'
+      );
+      const service = new SuggestionService(prefs);
+      const run = (...reports: string[]) =>
+        suggestNext(
+          conversation(
+            messages(...reports.flatMap((r) => [tick, r])),
+            { ...card, simple_id },
+            '',
+            role
+          ),
+          role,
+          service
+        );
+      for (const heading of ['**Chờ bạn:**', '## 確認事項', '']) {
+        expect(
+          await run(waiting145.replace('**Chờ bạn:**', heading))
+        ).toContain(simple_id);
+      }
+      await run(waiting145, 'Résumé inchangé.');
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const { decision } = contextOf(fetch);
+      for (const value of ['c7fe9b6', '4024575', 'Telegram', 'overlap'])
+        expect(decision.choices).toContain(value);
+      await run(waiting145.replace('4024575', 'ffff123'));
+      expect(fetch).toHaveBeenCalledTimes(2);
+    }
+  );
+}
+it('selects a matching live Captain card and leaves unrelated Crew out', () => {
+  const entries = messages(tick, waiting145);
+  const cards = { ...card, others: [{ ...card, simple_id: 'BOTT-146' }] };
+  expect(conversation(entries, cards).card?.simple_id).toBe('BOTT-146');
+  expect(nextContext(conversation(entries, cards, '', 'crew'), '')).toBe('');
+  expect(nextContext(conversation(entries), '')).toBe('');
+});
+it('reuses the same decision after board reordering and accepts prose scoped to a card', async () => {
+  const first = { ...card, simple_id: 'BOTT-145' };
+  const second = { ...card, simple_id: 'BOTT-147' };
+  const service = new SuggestionService(prefs);
+  const fetch = modelReply('Kiểm tra thêm BOTT-145 nhé.');
+  for (const current of [
+    { ...first, others: [second] },
+    { ...second, others: [first] },
+  ]) {
+    const input = conversation(messages(tick, waiting145), current);
+    expect(input.card?.simple_id).toBe(first.simple_id);
+    await suggestNext(input, 'captain', service);
+  }
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const plain = conversation(
+    messages(tick, 'BOTT-145: đối chiếu diff trước khi gộp.'),
+    first
+  );
+  expect(plain.decision?.choices).toContain('đối chiếu');
+});

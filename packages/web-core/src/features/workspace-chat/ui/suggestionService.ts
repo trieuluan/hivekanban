@@ -1,5 +1,6 @@
 import {
-  hasDecisionSection,
+  listStart,
+  reportLines,
   ownerStyle,
   pendingDecisions,
   repeatsAgent,
@@ -118,52 +119,39 @@ export function extractAssistantExcerpt(markdown: string): string {
   return '';
 }
 
-export type NextCard = Pick<AttentionCard, 'simple_id' | 'title'> & {
+type LiveCard = Pick<AttentionCard, 'simple_id' | 'title'> & {
   group: NonNullable<AttentionCard['group']>;
 };
+
+export type NextCard = LiveCard & { others?: LiveCard[] };
 
 export function priorityCard(
   groups: Record<'decision' | 'review' | 'suggestion', AttentionCard[]>,
   issueId?: string
 ): NextCard | undefined {
+  const cards: LiveCard[] = [];
   for (const group of ['decision', 'review', 'suggestion'] as const) {
-    const card = groups[group].find((c) => !issueId || c.id === issueId);
-    if (card) return { group, simple_id: card.simple_id, title: card.title };
+    for (const { id, simple_id, title } of groups[group]) {
+      if (issueId) {
+        if (id === issueId) return { group, simple_id, title };
+        continue;
+      }
+      cards.push({ group, simple_id, title });
+      if (cards.length === 8) break;
+    }
+    if (cards.length === 8) break;
   }
+  const [first, ...others] = cards;
+  return others.length ? { ...first, others } : first;
 }
 
-// Prefer an unresolved point over a status headline. Ignore historical attention
-// summaries, which can outlive the authoritative card state.
 function actionLine(markdown: string) {
-  const lines = markdown
-    .slice(0, 8000)
-    .replace(/```[\s\S]*?```/g, '')
-    .replace(/```[\s\S]*$/, '')
-    .split('\n');
-  let action = '';
-  for (const raw of lines) {
-    const line = extractAssistantExcerpt(raw);
-    if (/^(needs you|cần bạn)\s*:/i.test(line)) break;
-    if (!line || !eligible(line) || /^(active|this tick)\s*:/i.test(line))
-      continue;
-    if (
-      /^(?:done|completed|đã hoàn (?:tất|thành)|xong)|(?:no (?:remaining|further)|nothing left|không còn|không cần thêm|all tests passed|tests passed|đã (?:sửa|khắc phục) (?:xong )?lỗi)/i.test(
-        line
-      ) &&
-      !/\?|\bbut\b|nhưng|vẫn còn/i.test(line)
-    )
-      continue;
-    if (/^(?:0 failed|0 tests? failed|no failures|không còn lỗi)/i.test(line))
-      continue;
-    if (/\?$/.test(line)) return line;
-    if (
-      /\b(?:failed|failing|blocked|unresolved|pending|remaining|next steps?|untested|proposal|proposed|open findings?)\b|thất bại|vẫn lỗi|đang lỗi|gặp lỗi|chưa (?:xong|kiểm|test|hoàn|xử lý)|còn (?:lại|lỗi|thiếu)|bước tiếp theo|đề xuất|đang chặn|bị chặn/i.test(
-        line
-      )
-    )
-      action = line;
-  }
-  return action;
+  const lines = reportLines(markdown);
+  const question = lines.reverse().find((line) => /[?？]$/u.test(line));
+  if (question) return contextLine(question);
+  return lines.length === 1 && lines[0].length >= 24
+    ? contextLine(lines[0])
+    : '';
 }
 
 // Keep comparisons local. A fresh execution ID does not mean a new question.
@@ -189,38 +177,61 @@ function cardSection(line: string) {
 
 // Automatic reports are data, never the automation prompt or tool output.
 // A stable decision survives later status-only ticks for the same open card.
-function report(markdown: string, card?: NextCard) {
-  const plain = markdown
-    .slice(0, 12000)
-    .replace(/```[\s\S]*?(?:```|$)/g, '')
-    .replace(/[*#]/g, '');
-  const parts = plain.split(
-    /(?:^|\n)\s*(?:needs you|cần bạn quyết(?: định)?|decision required)\s*:/iu
-  );
-  if (!card || parts.length < 2) return;
-  const primary = card.simple_id.toUpperCase();
-  const ids = cardIds(plain);
-  if (!ids.has(primary)) return;
-  const active = plain.match(/^Active:.*$/im)?.[0];
-  const specific = cardIds(plain.replace(/^Active:.*$/gim, ''));
-  if (specific.size && !specific.has(primary)) return;
-  const decision = parts.at(-1)!.split(/\n(?:Active|This tick)\s*:/i)[0];
-  const clean = (text: string) =>
-    text
-      .split('\n')
-      .map((line) => contextLine(line))
-      .filter(Boolean);
-  const choices = clean(decision).join(' ').slice(0, 550);
-  if (!choices || /^(?:none|không có|nothing pending)\b/iu.test(choices))
+function report(markdown: string, card: NextCard, linked: boolean) {
+  const lines = reportLines(markdown);
+  const start = listStart(lines);
+  const question = lines.some((line) => /[?？]$/u.test(line));
+  if (
+    start < 0 &&
+    !question &&
+    lines.length < 3 &&
+    !lines.some((line) => cardSection(line))
+  )
     return;
-  const details = clean(parts[0]).filter(
-    (line) => !/^(active|this tick):/i.test(line)
-  );
+  const rows = lines.map((raw) => ({ raw, text: contextLine(raw) }));
+  const safe = rows.filter((row) => row.text);
+  const body = rows.slice(Math.max(start, 0)).filter((row) => row.text);
+  if (!body.length) return;
+  const ids = cardIds(safe.map((row) => row.raw).join('\n'));
+  const refs = cardIds(body.map((row) => row.raw).join('\n'));
+  const live = linked ? [card] : [card, ...(card.others ?? [])];
+  // Keep the group's priority, then use report order to break ties. Board
+  // refreshes may reorder cards without changing the owner's choices.
+  const order = [...(refs.size ? refs : ids)];
+  const matched = live.filter((c) => order.includes(c.simple_id.toUpperCase()));
+  const match =
+    matched
+      .filter((c) => c.group === matched[0]?.group)
+      .sort(
+        (a, b) =>
+          order.indexOf(a.simple_id.toUpperCase()) -
+          order.indexOf(b.simple_id.toUpperCase())
+      )[0] ??
+    (linked && ids.has(card.simple_id.toUpperCase()) ? card : undefined) ??
+    (!ids.size &&
+    live.length === 1 &&
+    (start >= 0 || question) &&
+    !cardIds(lines.join('\n')).size
+      ? card
+      : undefined);
+  if (!match) return;
+  const choices = body
+    .map((row) => row.text)
+    .join(' ')
+    .slice(0, 550);
+  const summary =
+    start > 0
+      ? rows
+          .slice(0, start)
+          .map((row) => row.text)
+          .filter((line) => line && !/[:：]$/u.test(line))
+          .slice(-4)
+          .join(' ')
+          .slice(-500)
+      : '';
   return {
-    choices,
-    summary: details.slice(-4).join(' ').slice(-500),
-    active: active ? contextLine(active) : undefined,
-    related: [...ids].slice(0, 8),
+    match,
+    evidence: { choices, summary, related: [...ids].slice(0, 8) },
   };
 }
 
@@ -338,7 +349,7 @@ export function conversation(
   role: 'captain' | 'crew' = 'captain'
 ) {
   let native = '';
-  let decision: ReturnType<typeof report>;
+  let decision: NonNullable<ReturnType<typeof report>>['evidence'] | undefined;
   let scanTicks = true;
   let latestReply = '';
   let latestRequest = '';
@@ -355,7 +366,7 @@ export function conversation(
   const exchanges: Exchange[] = [];
   let finalReply: string | undefined;
 
-  const cards = card && cardScope(card, role === 'crew');
+  let cards = card && cardScope(card, role === 'crew');
   let inScope = true;
   let foundUser = false;
   for (
@@ -401,29 +412,26 @@ export function conversation(
         automatic = auto;
         latestRequest = ownerText;
       }
-      if (!foundUser && !auto && finalReply && card)
-        decision = report(finalReply, card);
-      if (scanTicks && auto && finalReply && !decision && card) {
-        decision = report(finalReply, card);
-        if (
-          !decision &&
-          !/(?:không có thay đổi|no changes?|unchanged)/iu.test(finalReply)
-        )
-          scanTicks = false;
+      if (
+        finalReply &&
+        card &&
+        !decision &&
+        turns.length < 10 &&
+        (!foundUser || (scanTicks && auto))
+      ) {
+        const result = report(finalReply, card, role === 'crew');
+        if (result) {
+          decision = result.evidence;
+          if (card !== result.match)
+            cards = cardScope(result.match, role === 'crew');
+          card = result.match;
+        }
       }
       if (!auto) scanTicks = false;
       foundUser = true;
       const previous = !auto && eligible(ownerText, true) ? ownerText : '';
       if (previous) history.push(previous);
-      if (
-        finalReply &&
-        turns.length < 10 &&
-        !(
-          auto &&
-          /không có thay đổi|no changes?|unchanged/iu.test(finalReply) &&
-          !hasDecisionSection(finalReply)
-        )
-      )
+      if (finalReply && turns.length < 10)
         turns.push({ owner: previous, reply: finalReply, automatic: auto });
       if (!auto && finalReply && inScope && exchanges.length < 3) {
         if (cards && !cards.include(ownerText, finalReply)) inScope = false;
@@ -474,7 +482,7 @@ export function conversation(
       : undefined;
   if (native && !draftSafe(native, reviewId, decision?.choices)) native = '';
   const pending =
-    !decision && turn && turns.some((t) => hasDecisionSection(t.reply))
+    !decision && turn
       ? pendingDecisions(turns, contextLine, card?.simple_id)
       : undefined;
   const stage =
@@ -507,22 +515,25 @@ export function conversation(
     history,
 
     action: automatic ? '' : action,
-    card: turn ? card : undefined,
+    card:
+      turn && card
+        ? { simple_id: card.simple_id, title: card.title, group: card.group }
+        : undefined,
   };
 }
 
-export function nextContext(
+export function nextSkipReason(
   info: ReturnType<typeof conversation>,
   sentTurn: string
 ) {
-  if (
-    !info.turn ||
-    info.turn === sentTurn ||
-    info.reference === 'other' ||
-    (info.progress === 'finished' && !info.pending && !info.decision)
-  )
-    return '';
-  if (info.automatic && !info.decision && !info.pending) return '';
+  if (!info.turn) return 'unfinished';
+  if (info.turn === sentTurn) return 'sent';
+  if (info.reference === 'other') return 'different-card';
+  if (!info.pending && !info.decision) {
+    if (info.progress === 'finished') return 'finished';
+    if (info.automatic)
+      return info.card ? 'no-matching-report' : 'no-live-card';
+  }
   // A substantive human exchange does not need to match a local keyword.
   if (
     !info.card &&
@@ -532,7 +543,13 @@ export function nextContext(
     !info.stage &&
     (info.exchanges.at(-1)?.assistant.length ?? 0) < 48
   )
-    return '';
+    return 'insufficient-context';
+}
+export function nextContext(
+  info: ReturnType<typeof conversation>,
+  sentTurn: string
+) {
+  if (nextSkipReason(info, sentTurn)) return '';
   return JSON.stringify([
     info.card,
     info.decision,
@@ -571,11 +588,17 @@ export class SuggestionService {
     role: string,
     workspace: string,
     vi: boolean,
-    signal: AbortSignal
+    signal: AbortSignal,
+    status?: (reason: string) => void
   ) {
+    const skip = (reason: string) => {
+      status?.(reason);
+      return '';
+    };
     if (signal.aborted) return '';
     const next = !prefix;
-    if (next && !nextContext(info, '')) return '';
+    const reason = next && nextSkipReason(info, '');
+    if (reason) return skip(reason);
     const {
       suggestion_provider: provider,
       suggestion_model: model,
@@ -668,7 +691,7 @@ export class SuggestionService {
       provider === 'local' ||
       (next && !info.exchanges.length && !info.decision && !info.pending)
     )
-      return '';
+      return skip(provider === 'local' ? 'native-only' : 'no-evidence');
     const payload = {
       role,
       workspace: next
@@ -730,7 +753,7 @@ export class SuggestionService {
       }
       if (!exchanges.length && !info.decision && !info.pending) return '';
     }
-    if (encoder.encode(context).length > 5000) return '';
+    if (encoder.encode(context).length > 5000) return skip('context-budget');
     const cli = ['claude', 'codex', 'gemini'].includes(provider);
     const throttled =
       Date.now() < this.retryAfter ||
@@ -757,7 +780,7 @@ export class SuggestionService {
       const pool = this.sessionId ? predictions : this.sessionlessPredictions;
       let prediction = pool.get(key);
       if (!prediction || prediction.expires <= Date.now()) {
-        if (throttled) return '';
+        if (throttled) return skip('throttled');
         prediction = {
           expires: Date.now() + 600000,
           result: this.request(prefix, context, cli),
@@ -766,8 +789,10 @@ export class SuggestionService {
         pool.set(key, prediction);
       }
       const value = await prediction.result;
-      if (signal.aborted || !value) return '';
+      if (signal.aborted) return '';
+      if (!value) return skip('empty-or-unavailable');
       if (suitable(value)) return value;
+      status?.('rejected');
       // A shared second attempt is for rejected drafts only. Never replay
       // the rejected text, an inline prefix, or a failed network request.
       if (
