@@ -170,3 +170,84 @@ export function extractPlanOptionChips(markdown: string): string[] {
   }
   return chips;
 }
+
+export type PlanTransitionKind = 'approved' | 'owner_replan' | 'captain_replan';
+
+export interface PlanTransitionInfo {
+  kind: PlanTransitionKind;
+  instruction: string;
+  note: string | null;
+  priorPlan: string | null;
+}
+
+const APPROVED_TRANSITION_PREFIX = 'Implement only the reviewed local changes.';
+const OWNER_REPLAN_TRANSITION_PREFIX =
+  'Review and revise the prior plan against the current checkout.';
+const CAPTAIN_REPLAN_TRANSITION_PREFIX = 'Captain plan review feedback';
+const PRIOR_PLAN_MARKER = '\n\nPrior plan (reference only):\n';
+const OWNER_DECISION_NOTE_RE = /\n\nOwner decision note \([^)]*\):\n([\s\S]*)$/;
+const OWNER_REVISION_NOTE_RE =
+  /\n\nOwner revision feedback \([^)]*\):\n([\s\S]*)$/;
+const CAPTAIN_FEEDBACK_PREFIX_RE =
+  /^Captain plan review feedback \([^)]*\):\n([\s\S]*)$/;
+
+/**
+ * Detects host-generated Plan-First transition prompts (`approved`, `owner_replan`,
+ * `captain_replan`) so the chat timeline can render a compact transition card
+ * instead of repeating the full `plan.md` text verbatim.
+ */
+export function parsePlanTransitionMessage(
+  content: string
+): PlanTransitionInfo | null {
+  const trimmed = content.trim();
+  if (!trimmed) return null;
+
+  let kind: PlanTransitionKind | null = null;
+  if (trimmed.startsWith(APPROVED_TRANSITION_PREFIX)) {
+    kind = 'approved';
+  } else if (trimmed.startsWith(OWNER_REPLAN_TRANSITION_PREFIX)) {
+    kind = 'owner_replan';
+  } else if (trimmed.startsWith(CAPTAIN_REPLAN_TRANSITION_PREFIX)) {
+    kind = 'captain_replan';
+  }
+  if (!kind) return null;
+
+  const markerIdx = trimmed.indexOf(PRIOR_PLAN_MARKER);
+  const head = markerIdx >= 0 ? trimmed.slice(0, markerIdx) : trimmed;
+  const priorPlan =
+    markerIdx >= 0
+      ? trimmed.slice(markerIdx + PRIOR_PLAN_MARKER.length).trim() || null
+      : null;
+
+  let instruction = head.trim();
+  let note: string | null = null;
+
+  if (kind === 'approved') {
+    const m = head.match(OWNER_DECISION_NOTE_RE);
+    if (m) {
+      note = m[1]?.trim() || null;
+      instruction = head.slice(0, m.index).trim();
+    }
+  } else if (kind === 'owner_replan') {
+    const m = head.match(OWNER_REVISION_NOTE_RE);
+    if (m) {
+      note = m[1]?.trim() || null;
+      instruction = head.slice(0, m.index).trim();
+    }
+  } else {
+    const m = head.match(CAPTAIN_FEEDBACK_PREFIX_RE);
+    if (m) {
+      note = m[1]?.trim() || null;
+      instruction =
+        head.slice(0, head.indexOf(':')).trim() ||
+        CAPTAIN_REPLAN_TRANSITION_PREFIX;
+    }
+  }
+
+  return {
+    kind,
+    instruction,
+    note,
+    priorPlan,
+  };
+}

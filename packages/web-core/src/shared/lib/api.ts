@@ -14,6 +14,7 @@ import {
   ExecutionProcess,
   ExecutionProcessRepoState,
   GitBranch,
+  PermissionPolicy,
   Repo,
   RepoWithTargetBranch,
   UpdateRepo,
@@ -2284,6 +2285,7 @@ export interface PlanDecisionPayload {
   action: PlanDecisionAction;
   note?: string;
   clear_queue?: boolean;
+  execution_policy?: PermissionPolicy;
 }
 
 export const kanbanApi = {
@@ -2307,6 +2309,9 @@ export const kanbanApi = {
           action: decision.action,
           ...(trimmedNote ? { note: trimmedNote } : {}),
           ...(decision.clear_queue ? { clear_queue: true } : {}),
+          ...(decision.action === 'approve' && decision.execution_policy
+            ? { execution_policy: decision.execution_policy }
+            : {}),
         }),
       })
     );

@@ -5,6 +5,7 @@ import {
   isHivekanbanArtifactFilePath,
   isPlanArtifactPath,
   isPlanPendingReview,
+  parsePlanTransitionMessage,
 } from './planWorkflow';
 
 describe('planWorkflow', () => {
@@ -123,5 +124,44 @@ describe('planWorkflow', () => {
       'Option C',
     ]);
     expect(extractPlanOptionChips('')).toEqual([]);
+  });
+
+  it('parses host-generated plan transition prompts for approved, owner_replan, and captain_replan', () => {
+    const approved = parsePlanTransitionMessage(
+      'Implement only the reviewed local changes. No external effects.\n\nOwner decision note (authorizes choices):\nUse sha256 hex32.\n\nPrior plan (reference only):\n# Plan body\nStep 1'
+    );
+    expect(approved).toEqual({
+      kind: 'approved',
+      instruction:
+        'Implement only the reviewed local changes. No external effects.',
+      note: 'Use sha256 hex32.',
+      priorPlan: '# Plan body\nStep 1',
+    });
+
+    const ownerReplan = parsePlanTransitionMessage(
+      'Review and revise the prior plan against the current checkout. Do not implement.\n\nOwner revision feedback (incorporate into the revised read-only plan; do not implement):\nAdd rollback step\n\nPrior plan (reference only):\n# Old Plan'
+    );
+    expect(ownerReplan).toEqual({
+      kind: 'owner_replan',
+      instruction:
+        'Review and revise the prior plan against the current checkout. Do not implement.',
+      note: 'Add rollback step',
+      priorPlan: '# Old Plan',
+    });
+
+    const captainReplan = parsePlanTransitionMessage(
+      'Captain plan review feedback (revise the plan in read-only mode; do not implement codebase files):\nMissing edge case test.\n\nPrior plan (reference only):\n# Draft'
+    );
+    expect(captainReplan).toEqual({
+      kind: 'captain_replan',
+      instruction:
+        'Captain plan review feedback (revise the plan in read-only mode; do not implement codebase files)',
+      note: 'Missing edge case test.',
+      priorPlan: '# Draft',
+    });
+
+    expect(
+      parsePlanTransitionMessage('Hello crew, please check tests')
+    ).toBeNull();
   });
 });

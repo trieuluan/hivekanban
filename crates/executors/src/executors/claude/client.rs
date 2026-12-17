@@ -276,6 +276,9 @@ impl ClaudeAgentClient {
         tool_use_id: &str,
         err: &ExecutorApprovalError,
     ) -> Result<(), ExecutorError> {
+        if matches!(err, ExecutorApprovalError::Cancelled) && tool_name == EXIT_PLAN_MODE_NAME {
+            return Ok(());
+        }
         if !matches!(err, ExecutorApprovalError::Cancelled) {
             tracing::error!(
                 "Claude approval failed for tool={} call_id={}: {err}",
@@ -340,6 +343,12 @@ impl ClaudeAgentClient {
             }
         }
         if tool_name == ASK_USER_QUESTION_NAME {
+            if !self.is_plan_mode_active() && is_always_safe_read_only_tool(&tool_name) {
+                return Ok(PermissionResult::Allow {
+                    updated_input: input,
+                    updated_permissions: session_scoped_updates(permission_suggestions, &tool_name),
+                });
+            }
             if let Some(latest_tool_use_id) = tool_use_id {
                 return self
                     .handle_question(latest_tool_use_id, tool_name, input)
@@ -441,6 +450,12 @@ impl ClaudeAgentClient {
                     });
                 }
             }
+        }
+        if !self.is_plan_mode_active() && is_always_safe_read_only_tool(&tool_name) {
+            return Ok(PermissionResult::Allow {
+                updated_input: input,
+                updated_permissions: session_scoped_updates(permission_suggestions, &tool_name),
+            });
         }
         if let Some(latest_tool_use_id) = tool_use_id {
             self.handle_approval(
@@ -641,7 +656,7 @@ fn is_plan_write_tool(tool_name: &str) -> bool {
     matches!(tool_name, "Write" | "Edit" | "MultiEdit" | "NotebookEdit")
 }
 
-fn is_plan_read_only_tool(tool_name: &str) -> bool {
+fn is_always_safe_read_only_tool(tool_name: &str) -> bool {
     matches!(
         tool_name,
         "Read"
@@ -649,20 +664,27 @@ fn is_plan_read_only_tool(tool_name: &str) -> bool {
             | "Grep"
             | "LS"
             | "NotebookRead"
-            | "Task"
-            | "Agent"
             | "ToolSearch"
             | "TodoWrite"
             | "TodoRead"
-            | "TaskCreate"
-            | "TaskUpdate"
             | "TaskList"
             | "TaskGet"
-            | "WebFetch"
-            | "WebSearch"
-            | "EnterPlanMode"
-            | "Skill"
     )
+}
+
+fn is_plan_read_only_tool(tool_name: &str) -> bool {
+    is_always_safe_read_only_tool(tool_name)
+        || matches!(
+            tool_name,
+            "Task"
+                | "Agent"
+                | "TaskCreate"
+                | "TaskUpdate"
+                | "WebFetch"
+                | "WebSearch"
+                | "EnterPlanMode"
+                | "Skill"
+        )
 }
 
 fn is_mutating_mcp_tool(tool_name: &str) -> bool {
@@ -1136,6 +1158,89 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(temp.path().join("plan.md")).unwrap(),
             "# My Plan\n\n## Step 1\nDo X\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn supervised_mode_auto_allows_tool_search_and_skips_cancelled_exit_plan_log() {
+        let counting_sup = Arc::new(CountingApprovalService {
+            policy: None,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            remember_for_session: false,
+        });
+        let client = ClaudeAgentClient::new(
+            LogWriter::new(tokio::io::sink()),
+            Some(counting_sup.clone()),
+            false,
+            false,
+            None,
+            RepoContext::default(),
+            String::new(),
+            CancellationToken::new(),
+        );
+        let res = client
+            .on_can_use_tool(
+                "ToolSearch".to_string(),
+                serde_json::json!({ "query": "runner_stop" }),
+                None,
+                Some("tu_search".to_string()),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(res, PermissionResult::Allow { .. }));
+        assert_eq!(
+            counting_sup.calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "ToolSearch must be auto-allowed even when Supervised mode is active"
+        );
+
+        let sink = Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
+        struct SharedBuf(Arc<tokio::sync::Mutex<Vec<u8>>>);
+        impl tokio::io::AsyncWrite for SharedBuf {
+            fn poll_write(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                buf: &[u8],
+            ) -> std::task::Poll<std::io::Result<usize>> {
+                if let Ok(mut g) = self.0.try_lock() {
+                    g.extend_from_slice(buf);
+                }
+                std::task::Poll::Ready(Ok(buf.len()))
+            }
+            fn poll_flush(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+        let log_client = ClaudeAgentClient::new(
+            LogWriter::new(SharedBuf(sink.clone())),
+            None,
+            false,
+            true,
+            None,
+            RepoContext::default(),
+            String::new(),
+            CancellationToken::new(),
+        );
+        log_client
+            .handle_approval_error(
+                EXIT_PLAN_MODE_NAME,
+                "tu_exit",
+                &ExecutorApprovalError::Cancelled,
+            )
+            .await
+            .unwrap();
+        assert!(
+            sink.lock().await.is_empty(),
+            "Cancelled ExitPlanMode must not emit fake Denied error log"
         );
     }
 }

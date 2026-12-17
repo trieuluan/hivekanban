@@ -632,6 +632,8 @@ struct PlanDecision {
     note: Option<String>,
     #[serde(default)]
     clear_queue: Option<bool>,
+    #[serde(default)]
+    execution_policy: Option<executors::model_selector::PermissionPolicy>,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -691,6 +693,19 @@ async fn authorize_captain_workspace(
     .await
 }
 
+fn resolve_post_approval_execution_policy(
+    requested: Option<executors::model_selector::PermissionPolicy>,
+) -> Result<executors::model_selector::PermissionPolicy, ApiError> {
+    use executors::model_selector::PermissionPolicy;
+    let policy = requested.unwrap_or(PermissionPolicy::Auto);
+    if policy == PermissionPolicy::Plan {
+        return Err(ApiError::BadRequest(
+            "Execution policy after approval cannot remain Plan".into(),
+        ));
+    }
+    Ok(policy)
+}
+
 // Owner UI only. No MCP tool accepts a free-form agent assertion of approval.
 async fn decide_plan(
     State(deployment): State<DeploymentImpl>,
@@ -733,6 +748,14 @@ async fn decide_plan(
             }
         }
         None => None,
+    };
+
+    let target_execution_policy = if action == PlanDecisionAction::Approve {
+        Some(resolve_post_approval_execution_policy(
+            req.execution_policy,
+        )?)
+    } else {
+        None
     };
 
     let _lock = services::services::context_handoff::lock(id)
@@ -833,8 +856,8 @@ async fn decide_plan(
         if config.variant.as_deref() == Some("PLAN") {
             config.variant = None;
         }
-        if config.permission_policy == Some(PermissionPolicy::Plan) {
-            config.permission_policy = Some(PermissionPolicy::Supervised);
+        if let Some(policy) = target_execution_policy {
+            config.permission_policy = Some(policy);
         }
         "Implement only the reviewed local changes. No external effects, permissions, push, deploy, remote access or unresolved choices are authorized. Respect existing restrictions. Verify workspace and Git write access first. Stop on failure."
     } else {
@@ -2670,5 +2693,30 @@ mod tests {
         assert!(qms.has_queued(sess_id));
         qms.clear_session(sess_id);
         assert!(!qms.has_queued(sess_id));
+    }
+
+    #[test]
+    fn plan_decision_defaults_to_auto_and_rejects_plan_policy() {
+        use executors::model_selector::PermissionPolicy;
+
+        let default_req: super::PlanDecision = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            super::resolve_post_approval_execution_policy(default_req.execution_policy).unwrap(),
+            PermissionPolicy::Auto
+        );
+
+        let sup_req: super::PlanDecision =
+            serde_json::from_str(r#"{"execution_policy":"SUPERVISED"}"#).unwrap();
+        assert_eq!(
+            super::resolve_post_approval_execution_policy(sup_req.execution_policy).unwrap(),
+            PermissionPolicy::Supervised
+        );
+
+        let invalid_req: super::PlanDecision =
+            serde_json::from_str(r#"{"execution_policy":"PLAN"}"#).unwrap();
+        assert!(matches!(
+            super::resolve_post_approval_execution_policy(invalid_req.execution_policy),
+            Err(super::ApiError::BadRequest(_))
+        ));
     }
 }

@@ -64,6 +64,10 @@ import {
   isCanonicalPrimaryPlanKey,
   useUniversalPlanStore,
 } from '@/shared/stores/useUniversalPlanStore';
+import {
+  parsePlanTransitionMessage,
+  type PlanTransitionInfo,
+} from '@/shared/lib/planWorkflow';
 import { hasSteerMetadata } from '../model/deriveConversationSemanticTimeline';
 import { cn } from '@/shared/lib/utils';
 import {
@@ -1582,6 +1586,22 @@ function UserMessageEntry({
     );
   }
 
+  const planTransition = useMemo(
+    () => parsePlanTransitionMessage(content),
+    [content]
+  );
+
+  if (planTransition) {
+    return (
+      <PlanTransitionCard
+        transition={planTransition}
+        timestamp={timestamp}
+        expanded={tickExpanded}
+        onToggle={toggleTick}
+      />
+    );
+  }
+
   return (
     <ChatUserMessage
       content={content}
@@ -1650,6 +1670,85 @@ function UserMessageEntry({
   );
 }
 
+function PlanTransitionCard({
+  transition,
+  timestamp,
+  expanded,
+  onToggle,
+}: {
+  transition: PlanTransitionInfo;
+  timestamp: string | null;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const toneClass =
+    transition.kind === 'approved'
+      ? 'border-emerald-500/40 bg-emerald-500/10'
+      : transition.kind === 'captain_replan'
+        ? 'border-indigo-500/40 bg-indigo-500/10'
+        : 'border-amber-500/40 bg-amber-500/10';
+  const titleClass =
+    transition.kind === 'approved'
+      ? 'text-emerald-300'
+      : transition.kind === 'captain_replan'
+        ? 'text-indigo-200'
+        : 'text-amber-200';
+  const title =
+    transition.kind === 'approved'
+      ? '✓ Đã phê duyệt Plan · Triển khai code'
+      : transition.kind === 'captain_replan'
+        ? '🛡️ Captain yêu cầu rà & sửa Plan'
+        : '↻ Yêu cầu Crew chỉnh lại Plan (chỉ đọc)';
+  const timeLabel = timestamp
+    ? new Date(timestamp).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : null;
+
+  return (
+    <div className="py-2">
+      <div
+        className={cn(
+          'rounded-xl border px-3.5 py-2.5 text-xs space-y-1.5',
+          toneClass
+        )}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className={cn('font-semibold', titleClass)}>{title}</span>
+            {timeLabel && (
+              <span className="text-[11px] text-low">{timeLabel}</span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onToggle}
+            className="text-[11px] text-low hover:text-high underline shrink-0"
+          >
+            {expanded ? 'Ẩn chi tiết ▴' : 'Xem prompt hệ thống ⌄'}
+          </button>
+        </div>
+        {transition.note && (
+          <p className="text-xs text-high leading-relaxed whitespace-pre-wrap break-words">
+            {transition.note}
+          </p>
+        )}
+        {expanded && (
+          <div className="mt-1.5 space-y-1.5 rounded-lg border border-border/70 bg-primary/70 p-2.5 text-[11px] text-low font-ibm-plex-mono whitespace-pre-wrap break-words max-h-56 overflow-y-auto">
+            <div>{transition.instruction}</div>
+            {transition.priorPlan && (
+              <div className="border-t border-border/60 pt-1.5 opacity-85">
+                {transition.priorPlan}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /**
  * User feedback entry for denied tool calls
  */
@@ -1665,6 +1764,13 @@ function UserFeedbackEntry({
   sessionId: string | undefined;
 }) {
   const { t } = useTranslation('common');
+
+  if (
+    content.includes('executor approval request cancelled') &&
+    (deniedTool === 'ExitPlanMode' || deniedTool === 'codex.plan')
+  ) {
+    return null;
+  }
 
   return (
     <div className="py-2">

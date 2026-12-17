@@ -8,6 +8,8 @@ import {
   ArrowsOutSimpleIcon,
   ArrowSquareOutIcon,
   AtIcon,
+  CaretDownIcon,
+  CaretUpIcon,
   CheckIcon,
   CheckCircleIcon,
   ClipboardTextIcon,
@@ -17,10 +19,12 @@ import {
   DownloadSimpleIcon,
   FileTextIcon,
   GlobeIcon,
+  LightningIcon,
   ListChecksIcon,
   MagnifyingGlassIcon,
   PaperclipIcon,
   PencilSimpleIcon,
+  ShieldCheckIcon,
   SpinnerIcon,
   TerminalWindowIcon,
   WarningCircleIcon,
@@ -81,6 +85,7 @@ import {
 } from '@/shared/stores/useUniversalPlanStore';
 import { useApprovals } from '@/shared/hooks/useApprovals';
 import {
+  extractPlanOptionChips,
   getPlanWorkflowMeta,
   isPlanArtifactPath,
 } from '@/shared/lib/planWorkflow';
@@ -302,6 +307,16 @@ function InlineArtifactDocViewer({
   const [isSubmittingReplan, setIsSubmittingReplan] = useState(false);
   const [replanError, setReplanError] = useState<string | null>(null);
   const [showPlanApproveModal, setShowPlanApproveModal] = useState(false);
+  const [selectedExecutionPolicy, setSelectedExecutionPolicy] =
+    useState<PermissionPolicy>(PermissionPolicy.AUTO);
+  const [showApproveOptions, setShowApproveOptions] = useState(false);
+  const [approveNote, setApproveNote] = useState('');
+  const [clearApproveQueue, setClearApproveQueue] = useState(true);
+  const [isApprovingInline, setIsApprovingInline] = useState(false);
+  const [approveInlineError, setApproveInlineError] = useState<string | null>(
+    null
+  );
+  const [isCaptainNoteExpanded, setIsCaptainNoteExpanded] = useState(false);
 
   useEffect(() => {
     if (isAttemptRunning && isStartingExecution) {
@@ -346,6 +361,22 @@ function InlineArtifactDocViewer({
     enabled: isPlanTab && Boolean(linkedIssueId),
   });
 
+  const issuePlanWorkflowStatus = useMemo(
+    () => getPlanWorkflowMeta(linkedIssue?.extension_metadata)?.status ?? null,
+    [linkedIssue?.extension_metadata]
+  );
+
+  const { data: planReviewPreflight } = useQuery({
+    queryKey: ['plan-review', linkedIssueId],
+    queryFn: () => kanbanApi.planReview(linkedIssueId!),
+    enabled:
+      isPlanTab &&
+      Boolean(linkedIssueId) &&
+      (issuePlanWorkflowStatus === 'awaiting_approval' ||
+        issuePlanWorkflowStatus === 'captain_review'),
+    refetchInterval: 5000,
+  });
+
   const htmlMockup = useMemo(
     () => artifactFiles.find((f) => /\.html?$/i.test(f.name)) ?? null,
     [artifactFiles]
@@ -362,6 +393,10 @@ function InlineArtifactDocViewer({
   }, [artifactFiles, isPlanTab, tab.path]);
 
   const effectiveArtifactPath = matchedPlanArtifact?.path ?? tab.path;
+  const displayArtifactPath = useMemo(() => {
+    const stripped = effectiveArtifactPath.replace(/^[0-9a-f-]{36}\//i, '');
+    return stripped || effectiveArtifactPath;
+  }, [effectiveArtifactPath]);
   const hasDiskFile = isPlanTab
     ? Boolean(matchedPlanArtifact)
     : !tab.inlineContent || artifactFiles.some((f) => f.path === tab.path);
@@ -576,14 +611,76 @@ function InlineArtifactDocViewer({
     }
   }, [isSubmittingReplan, linkedIssueId, queryClient, replanDraft]);
 
-  const handleApproveAndExecute = useCallback(() => {
+  const optionChips = useMemo(
+    () => (content ? extractPlanOptionChips(content) : []),
+    [content]
+  );
+
+  const handleApproveAndExecute = useCallback(async () => {
     if (
       planWorkflow?.enabled &&
       (planWorkflow.status === 'awaiting_approval' ||
         planWorkflow.status === 'captain_review') &&
       linkedIssueId
     ) {
-      setShowPlanApproveModal(true);
+      const preflight = planReviewPreflight;
+      const checkoutState = preflight?.checkout?.state;
+      const hasReadySnapshot =
+        Boolean(preflight?.snapshot?.revision) &&
+        (!checkoutState || checkoutState === 'ready');
+      if (!preflight || !hasReadySnapshot) {
+        setShowPlanApproveModal(true);
+        return;
+      }
+      if ((preflight.queued_count ?? 0) > 0 && !showApproveOptions) {
+        setShowApproveOptions(true);
+        return;
+      }
+      if (isApprovingInline) return;
+      setIsApprovingInline(true);
+      setIsStartingExecution(true);
+      setApproveInlineError(null);
+      try {
+        await kanbanApi.decidePlan(linkedIssueId, {
+          snapshot: preflight.snapshot,
+          action: 'approve',
+          note: approveNote,
+          execution_policy: selectedExecutionPolicy,
+          ...(clearApproveQueue && (preflight.queued_count ?? 0) > 0
+            ? { clear_queue: true }
+            : {}),
+        });
+        const targetWs = preflight.snapshot.workspace || workspaceId;
+        if (targetWs) {
+          useUniversalPlanStore.getState().setPlanMode(targetWs, false);
+          window.dispatchEvent(
+            new CustomEvent('hivekanban:plan-decision-applied', {
+              detail: {
+                workspaceId: targetWs,
+                action: 'approve',
+                executionPolicy: selectedExecutionPolicy,
+              },
+            })
+          );
+        }
+        setShowApproveOptions(false);
+        setApproveNote('');
+        for (const key of [
+          ['issue', linkedIssueId],
+          ['issues'],
+          ['plan-runs'],
+          ['plan-review', linkedIssueId],
+          ['artifacts', linkedIssueId],
+          ['workbench-artifact-text', linkedIssueId],
+        ]) {
+          void queryClient.invalidateQueries({ queryKey: key });
+        }
+      } catch (e) {
+        setApproveInlineError(e instanceof Error ? e.message : String(e));
+        setIsStartingExecution(false);
+      } finally {
+        setIsApprovingInline(false);
+      }
       return;
     }
     setIsStartingExecution(true);
@@ -602,13 +699,20 @@ function InlineArtifactDocViewer({
       })
     );
   }, [
+    approveNote,
+    clearApproveQueue,
     effectiveArtifactPath,
     hasDiskFile,
     htmlMockup,
+    isApprovingInline,
     linkedIssueId,
     planKey,
+    planReviewPreflight,
     planWorkflow?.enabled,
     planWorkflow?.status,
+    queryClient,
+    selectedExecutionPolicy,
+    showApproveOptions,
     tab.inlineContent,
     tab.planApprovalId,
     tab.planExecutionProcessId,
@@ -750,9 +854,26 @@ function InlineArtifactDocViewer({
             <div className="flex flex-col gap-1 min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 {lifecycleStage === 'awaiting_approval' ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
-                    🟡 Chờ duyệt Plan
-                  </span>
+                  <>
+                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
+                      🟡 Chờ duyệt Plan
+                    </span>
+                    {planReviewPreflight?.checkout?.state === 'ready' && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                        🟢 Worktree sạch
+                      </span>
+                    )}
+                    {planReviewPreflight?.checkout &&
+                      planReviewPreflight.checkout.state !== 'ready' && (
+                        <button
+                          type="button"
+                          onClick={() => setShowPlanApproveModal(true)}
+                          className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20"
+                        >
+                          ⚠️ Kiểm tra Git
+                        </button>
+                      )}
+                  </>
                 ) : lifecycleStage === 'captain_review' ? (
                   <span className="inline-flex items-center gap-1 rounded-full border border-indigo-500/45 bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-200">
                     🟣 Captain đang rà Plan ({planWorkflow?.captain_rounds ?? 0}
@@ -876,19 +997,49 @@ function InlineArtifactDocViewer({
                     <PencilSimpleIcon className="size-3.5" />
                     <span>Yêu cầu chỉnh Plan</span>
                   </button>
-                  <button
-                    type="button"
-                    disabled={isFinishingPlanTurn || isStartingExecution}
-                    onClick={handleApproveAndExecute}
-                    className="inline-flex h-7 items-center gap-1 rounded border border-emerald-500/50 bg-emerald-500/20 px-2.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    <CheckIcon className="size-3.5" weight="bold" />
-                    <span>
-                      {isFinishingPlanTurn
-                        ? 'Đang hoàn tất Plan…'
-                        : '✅ Duyệt & Thực thi ngay'}
-                    </span>
-                  </button>
+                  <div className="inline-flex items-center">
+                    <button
+                      type="button"
+                      disabled={
+                        isFinishingPlanTurn ||
+                        isStartingExecution ||
+                        isApprovingInline
+                      }
+                      onClick={() => void handleApproveAndExecute()}
+                      className={cn(
+                        'inline-flex h-7 items-center gap-1 border border-emerald-500/50 bg-emerald-500/20 px-2.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed',
+                        planWorkflow?.enabled && linkedIssueId
+                          ? 'rounded-l border-r-0'
+                          : 'rounded'
+                      )}
+                    >
+                      <CheckIcon className="size-3.5" weight="bold" />
+                      <span>
+                        {isFinishingPlanTurn || isApprovingInline
+                          ? 'Đang duyệt & chạy…'
+                          : planWorkflow?.enabled
+                            ? selectedExecutionPolicy === PermissionPolicy.AUTO
+                              ? 'Duyệt & Chạy (Auto)'
+                              : 'Duyệt & Chạy (Hỏi quyền)'
+                            : '✅ Duyệt & Thực thi ngay'}
+                      </span>
+                    </button>
+                    {planWorkflow?.enabled && linkedIssueId && (
+                      <button
+                        type="button"
+                        disabled={isApprovingInline}
+                        onClick={() => setShowApproveOptions((prev) => !prev)}
+                        title="Tuỳ chọn chế độ chạy & ghi chú khi duyệt"
+                        className="inline-flex h-7 items-center justify-center rounded-r border border-emerald-500/50 bg-emerald-500/15 px-1.5 text-[11px] text-emerald-200 hover:bg-emerald-500/30 transition-colors"
+                      >
+                        {showApproveOptions ? (
+                          <CaretUpIcon className="size-3" />
+                        ) : (
+                          <CaretDownIcon className="size-3" />
+                        )}
+                      </button>
+                    )}
+                  </div>
                 </>
               )}
 
@@ -1010,25 +1161,180 @@ function InlineArtifactDocViewer({
               )}
             </div>
           </div>
-          {planWorkflow?.captain_note && (
-            <div
-              className={cn(
-                'flex flex-wrap items-center gap-2 border-t border-border/60 px-3 py-1.5 text-[11px]',
-                planWorkflow.captain_note_kind === 'endorsed'
-                  ? 'bg-emerald-500/10 text-emerald-100'
-                  : 'bg-indigo-500/10 text-indigo-100'
-              )}
-            >
-              <span className="font-semibold shrink-0">
-                {planWorkflow.captain_note_kind === 'endorsed'
-                  ? 'Captain đã rà:'
-                  : 'Ghi chú Captain:'}
-              </span>
-              <span className="min-w-0 flex-1 truncate sm:whitespace-normal">
-                {planWorkflow.captain_note}
-              </span>
-            </div>
-          )}
+          {showApproveOptions &&
+            (lifecycleStage === 'awaiting_approval' ||
+              lifecycleStage === 'captain_review') &&
+            planWorkflow?.enabled &&
+            linkedIssueId && (
+              <div className="border-t border-border/70 bg-background/60 px-3 py-2.5 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-high">
+                    {isVi
+                      ? 'Chế độ chạy code sau khi duyệt:'
+                      : 'Execution mode after approval:'}
+                  </span>
+                  <div className="inline-flex rounded-lg border border-border bg-secondary p-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedExecutionPolicy(PermissionPolicy.AUTO)
+                      }
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors',
+                        selectedExecutionPolicy === PermissionPolicy.AUTO
+                          ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-500/40'
+                          : 'text-low hover:text-high'
+                      )}
+                    >
+                      <LightningIcon className="size-3" weight="bold" />
+                      <span>Tự động (Auto)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedExecutionPolicy(PermissionPolicy.SUPERVISED)
+                      }
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors',
+                        selectedExecutionPolicy === PermissionPolicy.SUPERVISED
+                          ? 'bg-amber-500/25 text-amber-200 border border-amber-500/40'
+                          : 'text-low hover:text-high'
+                      )}
+                    >
+                      <ShieldCheckIcon className="size-3" weight="bold" />
+                      <span>Hỏi quyền</span>
+                    </button>
+                  </div>
+                </div>
+                {(planReviewPreflight?.queued_count ?? 0) > 0 && (
+                  <label className="flex items-center gap-2 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-100 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={clearApproveQueue}
+                      onChange={(e) => setClearApproveQueue(e.target.checked)}
+                      className="accent-amber-400"
+                    />
+                    <span>
+                      Xoá {planReviewPreflight?.queued_count} tin nhắn đang chờ
+                      trong hàng đợi trước khi chuyển chế độ
+                    </span>
+                  </label>
+                )}
+                {optionChips.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {optionChips.map((chip) => (
+                      <button
+                        key={chip}
+                        type="button"
+                        onClick={() =>
+                          setApproveNote((prev) =>
+                            prev.trim()
+                              ? `${prev.trimEnd()} Duyệt ${chip}.`
+                              : `Duyệt ${chip}.`
+                          )
+                        }
+                        className="rounded-full border border-brand/40 bg-brand/10 px-2 py-0.5 text-[11px] font-medium text-brand hover:bg-brand/20"
+                      >
+                        + {chip}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="flex flex-col sm:flex-row sm:items-end gap-2">
+                  <textarea
+                    rows={2}
+                    value={approveNote}
+                    onChange={(e) => setApproveNote(e.target.value)}
+                    placeholder={
+                      isVi
+                        ? 'Ghi chú chỉ đạo thực thi (tuỳ chọn)...'
+                        : 'Implementation note (optional)...'
+                    }
+                    className="flex-1 rounded border border-border bg-primary px-2.5 py-1.5 text-xs text-high placeholder:text-low focus:border-brand focus:outline-none resize-y"
+                  />
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowPlanApproveModal(true)}
+                      className="rounded border border-border bg-secondary px-2.5 py-1.5 text-[11px] text-normal hover:text-high"
+                    >
+                      Mở hộp chi tiết
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isApprovingInline}
+                      onClick={() => void handleApproveAndExecute()}
+                      className="rounded bg-brand px-3 py-1.5 text-[11px] font-semibold text-on-brand hover:bg-brand-hover disabled:opacity-50"
+                    >
+                      {isApprovingInline ? 'Đang chạy…' : 'Xác nhận chạy'}
+                    </button>
+                  </div>
+                </div>
+                {approveInlineError && (
+                  <p role="alert" className="text-xs text-error">
+                    {approveInlineError}
+                  </p>
+                )}
+              </div>
+            )}
+          {planWorkflow?.captain_note &&
+            (lifecycleStage === 'awaiting_approval' ||
+            lifecycleStage === 'captain_review' ||
+            isCaptainNoteExpanded ? (
+              <div
+                className={cn(
+                  'border-t border-border/60 px-3 py-2 space-y-1 text-xs',
+                  planWorkflow.captain_note_kind === 'endorsed'
+                    ? 'bg-emerald-500/10 text-emerald-100'
+                    : 'bg-indigo-500/10 text-indigo-100'
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                    <ShieldCheckIcon className="size-3.5 shrink-0" />
+                    <span>
+                      {planWorkflow.captain_note_kind === 'endorsed'
+                        ? 'Captain đã rà & trình bạn duyệt'
+                        : 'Ghi chú từ Captain'}
+                    </span>
+                  </span>
+                  {lifecycleStage !== 'awaiting_approval' &&
+                    lifecycleStage !== 'captain_review' && (
+                      <button
+                        type="button"
+                        onClick={() => setIsCaptainNoteExpanded(false)}
+                        className="inline-flex items-center gap-0.5 text-[11px] text-low hover:text-high"
+                      >
+                        <span>Thu gọn</span>
+                        <CaretUpIcon className="size-3" />
+                      </button>
+                    )}
+                </div>
+                <div className="text-[11px] leading-relaxed [&_p]:m-0">
+                  <MarkdownPreview
+                    content={planWorkflow.captain_note}
+                    theme={actualTheme}
+                  />
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIsCaptainNoteExpanded(true)}
+                className="w-full text-left border-t border-border/60 bg-emerald-500/5 px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] hover:bg-emerald-500/10 transition-colors"
+              >
+                <span className="min-w-0 truncate">
+                  <span className="font-semibold text-emerald-300">
+                    🛡️ Captain đã rà:
+                  </span>{' '}
+                  <span className="text-low">{planWorkflow.captain_note}</span>
+                </span>
+                <span className="inline-flex items-center gap-0.5 text-low shrink-0">
+                  <span>Xem</span>
+                  <CaretDownIcon className="size-3" />
+                </span>
+              </button>
+            ))}
           {showInlineReplanBar &&
             (lifecycleStage === 'awaiting_approval' ||
               lifecycleStage === 'captain_review') &&
@@ -1105,18 +1411,25 @@ function InlineArtifactDocViewer({
       )}
 
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-secondary/30 px-3 text-xs">
-        <span
-          className="truncate font-ibm-plex-mono text-normal"
-          title={
-            isViewingHistoricalMilestone && activeMilestone
-              ? activeMilestone.toolName
-              : effectiveArtifactPath
-          }
-        >
-          {isViewingHistoricalMilestone && activeMilestone
-            ? `${activeMilestone.chipLabel} · ${activeMilestone.toolName}`
-            : effectiveArtifactPath}
-        </span>
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className="truncate font-ibm-plex-mono text-normal"
+            title={
+              isViewingHistoricalMilestone && activeMilestone
+                ? activeMilestone.toolName
+                : effectiveArtifactPath
+            }
+          >
+            {isViewingHistoricalMilestone && activeMilestone
+              ? `${activeMilestone.chipLabel} · ${activeMilestone.toolName}`
+              : displayArtifactPath}
+          </span>
+          {linkedIssue?.simple_id && !isViewingHistoricalMilestone && (
+            <span className="shrink-0 rounded border border-border bg-primary px-1.5 py-0.5 font-ibm-plex-mono text-[10px] text-low">
+              {linkedIssue.simple_id}
+            </span>
+          )}
+        </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {(isMarkdown || isJsonLike) && (
             <div className="inline-flex rounded-sm border border-border bg-primary p-0.5">

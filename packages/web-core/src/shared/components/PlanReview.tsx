@@ -5,12 +5,14 @@ import {
   ArrowsClockwiseIcon,
   CheckIcon,
   GitBranchIcon,
+  LightningIcon,
   LockKeyOpenIcon,
   PencilSimpleIcon,
   ShieldCheckIcon,
   WarningCircleIcon,
   XIcon,
 } from '@phosphor-icons/react';
+import { PermissionPolicy } from 'shared/types';
 import {
   kanbanApi,
   type PlanCheckoutInspection,
@@ -164,6 +166,9 @@ export function PlanReview({
   const [viewMode, setViewMode] = useState<'rendered' | 'raw'>('rendered');
   const [note, setNote] = useState('');
   const [clearQueue, setClearQueue] = useState(true);
+  const [executionPolicy, setExecutionPolicy] = useState<PermissionPolicy>(
+    PermissionPolicy.AUTO
+  );
   const [confirmDisable, setConfirmDisable] = useState(false);
   const locked = useRef(false);
 
@@ -263,6 +268,7 @@ export function PlanReview({
         snapshot: review.snapshot.workspace ? review.snapshot : undefined,
         action,
         note: action === 'disable' ? undefined : note,
+        ...(action === 'approve' ? { execution_policy: executionPolicy } : {}),
         ...(clearQueue && (review.queued_count ?? 0) > 0 && action !== 'disable'
           ? { clear_queue: true }
           : {}),
@@ -271,6 +277,16 @@ export function PlanReview({
         useUniversalPlanStore
           .getState()
           .setPlanMode(review.snapshot.workspace, action === 'replan');
+        window.dispatchEvent(
+          new CustomEvent('hivekanban:plan-decision-applied', {
+            detail: {
+              workspaceId: review.snapshot.workspace,
+              action,
+              executionPolicy:
+                action === 'approve' ? executionPolicy : PermissionPolicy.PLAN,
+            },
+          })
+        );
       }
       if (dialog.current?.open) {
         dialog.current.close();
@@ -707,6 +723,50 @@ export function PlanReview({
                   {/* Owner decision / revision note */}
                   {isOwnerDecisionStage && (
                     <div className="space-y-2 pt-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs">
+                        <span className="font-semibold text-high">
+                          {vi
+                            ? 'Chế độ chạy code sau khi duyệt:'
+                            : 'Execution mode after approval:'}
+                        </span>
+                        <div className="inline-flex rounded-lg border border-border bg-primary p-0.5">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              setExecutionPolicy(PermissionPolicy.AUTO)
+                            }
+                            className={cn(
+                              'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors',
+                              executionPolicy === PermissionPolicy.AUTO
+                                ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-200'
+                                : 'text-low hover:text-high'
+                            )}
+                          >
+                            <LightningIcon className="size-3.5" weight="bold" />
+                            <span>{vi ? 'Tự động (Auto)' : 'Auto'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              setExecutionPolicy(PermissionPolicy.SUPERVISED)
+                            }
+                            className={cn(
+                              'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors',
+                              executionPolicy === PermissionPolicy.SUPERVISED
+                                ? 'border border-amber-500/40 bg-amber-500/20 text-amber-200'
+                                : 'text-low hover:text-high'
+                            )}
+                          >
+                            <ShieldCheckIcon
+                              className="size-3.5"
+                              weight="bold"
+                            />
+                            <span>{vi ? 'Hỏi quyền' : 'Supervised'}</span>
+                          </button>
+                        </div>
+                      </div>
                       {(review.queued_count ?? 0) > 0 && (
                         <label className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-100 cursor-pointer">
                           <input

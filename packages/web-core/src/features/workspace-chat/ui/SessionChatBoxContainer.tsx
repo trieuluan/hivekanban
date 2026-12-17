@@ -1937,10 +1937,35 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       'hivekanban:approve-and-execute-plan',
       onApproveAndExecute
     );
+    const onPlanDecisionApplied = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          workspaceId?: string;
+          action?: string;
+          executionPolicy?: PermissionPolicy;
+        }>
+      ).detail;
+      if (!detail || detail.workspaceId !== workspaceId) return;
+      if (detail.action === 'approve') {
+        setExecutorOverrides({
+          permission_policy: detail.executionPolicy ?? PermissionPolicy.AUTO,
+        });
+      } else if (detail.action === 'replan') {
+        setExecutorOverrides({ permission_policy: PermissionPolicy.PLAN });
+      }
+    };
+    window.addEventListener(
+      'hivekanban:plan-decision-applied',
+      onPlanDecisionApplied
+    );
     return () => {
       window.removeEventListener(
         'hivekanban:approve-and-execute-plan',
         onApproveAndExecute
+      );
+      window.removeEventListener(
+        'hivekanban:plan-decision-applied',
+        onPlanDecisionApplied
       );
     };
   }, [
