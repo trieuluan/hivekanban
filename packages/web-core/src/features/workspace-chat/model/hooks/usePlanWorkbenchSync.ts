@@ -146,6 +146,7 @@ export function usePlanWorkbenchSync({
         );
     const shouldAutoOpenOnMount =
       planWorkflow?.status === 'awaiting_approval' ||
+      planWorkflow?.status === 'captain_review' ||
       (!isApprovedAnywhere && !executionSummary.hasExecutionWorkAfterPlan);
 
     lastOpenedArtifactSigRef.current = sig;
@@ -253,6 +254,7 @@ export function usePlanWorkbenchSync({
         isUnapprovedIssuePlanFirst) &&
       (latestMilestone.status.status === 'pending_approval' ||
         planWorkflow?.status === 'awaiting_approval' ||
+        planWorkflow?.status === 'captain_review' ||
         (!isInlineApprovedLocally &&
           planWorkflow?.status !== 'approved' &&
           !executionSummary.hasExecutionWorkAfterPlan));

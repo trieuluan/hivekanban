@@ -1155,13 +1155,11 @@ impl ClaudeCode {
         }
         if env.planning_crew {
             args.retain(|arg| {
-                !arg.starts_with("--permission-mode=")
-                    && !arg.starts_with("--mcp-config=")
-                    && arg != "--dangerously-skip-permissions"
+                !arg.starts_with("--permission-mode=") && arg != "--dangerously-skip-permissions"
             });
             args.push("--permission-mode=plan".into());
             args.push("--strict-mcp-config".into());
-            args.push("--disallowedTools=Bash,Agent,Task,WebFetch,WebSearch,NotebookEdit".into());
+            args.push("--disallowedTools=NotebookEdit".into());
         }
         let combined_prompt = self.append_prompt.combine_prompt(prompt);
 

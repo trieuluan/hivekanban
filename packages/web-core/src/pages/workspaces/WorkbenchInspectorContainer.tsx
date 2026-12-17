@@ -497,7 +497,8 @@ function InlineArtifactDocViewer({
     (heading: string) => {
       if (
         planWorkflow?.enabled &&
-        planWorkflow.status === 'awaiting_approval' &&
+        (planWorkflow.status === 'awaiting_approval' ||
+          planWorkflow.status === 'captain_review') &&
         linkedIssueId
       ) {
         setShowInlineReplanBar(true);
@@ -523,7 +524,8 @@ function InlineArtifactDocViewer({
   const handleRequestRevision = useCallback(() => {
     if (
       planWorkflow?.enabled &&
-      planWorkflow.status === 'awaiting_approval' &&
+      (planWorkflow.status === 'awaiting_approval' ||
+        planWorkflow.status === 'captain_review') &&
       linkedIssueId
     ) {
       setReplanError(null);
@@ -577,7 +579,8 @@ function InlineArtifactDocViewer({
   const handleApproveAndExecute = useCallback(() => {
     if (
       planWorkflow?.enabled &&
-      planWorkflow.status === 'awaiting_approval' &&
+      (planWorkflow.status === 'awaiting_approval' ||
+        planWorkflow.status === 'captain_review') &&
       linkedIssueId
     ) {
       setShowPlanApproveModal(true);
@@ -672,15 +675,17 @@ function InlineArtifactDocViewer({
             'flex flex-col border-b border-border text-xs shrink-0',
             lifecycleStage === 'awaiting_approval'
               ? 'bg-gradient-to-r from-amber-500/15 via-secondary/60 to-secondary/40'
-              : lifecycleStage === 'running'
-                ? 'bg-gradient-to-r from-sky-500/15 via-secondary/60 to-secondary/40'
-                : lifecycleStage === 'stopped'
-                  ? 'bg-gradient-to-r from-orange-500/20 via-secondary/60 to-secondary/40'
-                  : activeMilestone?.semanticKind === 'enter_cadence'
-                    ? 'bg-gradient-to-r from-indigo-500/15 via-secondary/60 to-secondary/40'
-                    : activeMilestone?.semanticKind === 'enter_replan'
-                      ? 'bg-gradient-to-r from-amber-500/20 via-secondary/60 to-secondary/40'
-                      : 'bg-gradient-to-r from-emerald-500/15 via-secondary/60 to-secondary/40'
+              : lifecycleStage === 'captain_review'
+                ? 'bg-gradient-to-r from-indigo-500/15 via-secondary/60 to-secondary/40'
+                : lifecycleStage === 'running'
+                  ? 'bg-gradient-to-r from-sky-500/15 via-secondary/60 to-secondary/40'
+                  : lifecycleStage === 'stopped'
+                    ? 'bg-gradient-to-r from-orange-500/20 via-secondary/60 to-secondary/40'
+                    : activeMilestone?.semanticKind === 'enter_cadence'
+                      ? 'bg-gradient-to-r from-indigo-500/15 via-secondary/60 to-secondary/40'
+                      : activeMilestone?.semanticKind === 'enter_replan'
+                        ? 'bg-gradient-to-r from-amber-500/20 via-secondary/60 to-secondary/40'
+                        : 'bg-gradient-to-r from-emerald-500/15 via-secondary/60 to-secondary/40'
           )}
         >
           {milestones.length > 1 && (
@@ -747,6 +752,11 @@ function InlineArtifactDocViewer({
                 {lifecycleStage === 'awaiting_approval' ? (
                   <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
                     🟡 Chờ duyệt Plan
+                  </span>
+                ) : lifecycleStage === 'captain_review' ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-indigo-500/45 bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-200">
+                    🟣 Captain đang rà Plan ({planWorkflow?.captain_rounds ?? 0}
+                    /2)
                   </span>
                 ) : lifecycleStage === 'running' ? (
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/45 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-200">
@@ -855,7 +865,8 @@ function InlineArtifactDocViewer({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-              {lifecycleStage === 'awaiting_approval' && (
+              {(lifecycleStage === 'awaiting_approval' ||
+                lifecycleStage === 'captain_review') && (
                 <>
                   <button
                     type="button"
@@ -999,8 +1010,28 @@ function InlineArtifactDocViewer({
               )}
             </div>
           </div>
+          {planWorkflow?.captain_note && (
+            <div
+              className={cn(
+                'flex flex-wrap items-center gap-2 border-t border-border/60 px-3 py-1.5 text-[11px]',
+                planWorkflow.captain_note_kind === 'endorsed'
+                  ? 'bg-emerald-500/10 text-emerald-100'
+                  : 'bg-indigo-500/10 text-indigo-100'
+              )}
+            >
+              <span className="font-semibold shrink-0">
+                {planWorkflow.captain_note_kind === 'endorsed'
+                  ? 'Captain đã rà:'
+                  : 'Ghi chú Captain:'}
+              </span>
+              <span className="min-w-0 flex-1 truncate sm:whitespace-normal">
+                {planWorkflow.captain_note}
+              </span>
+            </div>
+          )}
           {showInlineReplanBar &&
-            lifecycleStage === 'awaiting_approval' &&
+            (lifecycleStage === 'awaiting_approval' ||
+              lifecycleStage === 'captain_review') &&
             planWorkflow?.enabled &&
             linkedIssueId && (
               <div className="border-t border-border/70 bg-background/50 px-3 py-2.5 space-y-2">
@@ -1019,9 +1050,9 @@ function InlineArtifactDocViewer({
                     {isVi ? 'Đóng' : 'Close'}
                   </button>
                 </div>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
+                <div className="flex flex-col sm:flex-row sm:items-end gap-2">
+                  <textarea
+                    rows={2}
                     disabled={isSubmittingReplan}
                     value={replanDraft}
                     onChange={(e) => setReplanDraft(e.target.value)}
@@ -1030,7 +1061,7 @@ function InlineArtifactDocViewer({
                         ? 'Nhập điểm cần Crew chỉnh sửa lại trong Plan...'
                         : 'Describe what Crew should adjust in the plan...'
                     }
-                    className="flex-1 rounded border border-border bg-primary px-2.5 py-1.5 text-xs text-high placeholder:text-low focus:border-brand focus:outline-none"
+                    className="flex-1 rounded border border-border bg-primary px-2.5 py-1.5 text-xs text-high placeholder:text-low focus:border-brand focus:outline-none resize-y"
                   />
                   <button
                     type="button"

@@ -7,14 +7,68 @@ use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-pub const INSTRUCTION: &str = "\n\nPlan-First: read-only. Return the complete proposed plan in the final assistant message between <!-- hivekanban:plan --> and <!-- /hivekanban:plan -->. The host saves plan.md. Do not attempt writes, commits or implementation. If blocked, explain without these markers.";
+use std::sync::{Arc, OnceLock};
+
+pub const MAX_CAPTAIN_PLAN_ROUNDS: u32 = 2;
+pub const CAPTAIN_REVIEW_WATCHDOG_SECS: i64 = 120;
+
+pub const INSTRUCTION: &str = "\n\nPlan-First: repository files are strictly read-only (do NOT modify, create or delete tracked/worktree source files, commit or implement). You MAY write UI mockups or preview assets (such as mockup.html) inside $HIVEKANBAN_ARTIFACTS_DIR when needed. Return the complete proposed plan in the final assistant message between <!-- hivekanban:plan --> and <!-- /hivekanban:plan --> (or call ExitPlanMode). The host saves plan.md. If blocked, explain without these markers.";
+
 pub fn markdown(text: &str) -> Option<&str> {
-    if !text.trim_end().ends_with("<!-- /hivekanban:plan -->") {
+    let (before_close, _) = text.rsplit_once("<!-- /hivekanban:plan -->")?;
+    let (_, body) = before_close.rsplit_once("<!-- hivekanban:plan -->")?;
+    let after_last_open = text.rsplit_once("<!-- hivekanban:plan -->")?.1;
+    if !after_last_open.contains("<!-- /hivekanban:plan -->") {
         return None;
     }
-    let (_, body) = text.rsplit_once("<!-- hivekanban:plan -->")?;
-    let (body, tail) = body.split_once("<!-- /hivekanban:plan -->")?;
-    (tail.trim().is_empty() && !body.trim().is_empty()).then(|| body.trim())
+    let trimmed = body.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+type WatcherProbe = Arc<dyn Fn(Uuid) -> bool + Send + Sync>;
+static CAPTAIN_WATCHER_PROBE: OnceLock<WatcherProbe> = OnceLock::new();
+
+pub fn register_captain_watcher_probe(probe: WatcherProbe) {
+    let _ = CAPTAIN_WATCHER_PROBE.set(probe);
+}
+
+async fn has_active_captain_for_project(pool: &SqlitePool, project_id: Uuid) -> bool {
+    let rows: Vec<(Uuid, bool, bool)> = sqlx::query_as(
+        "SELECT w.id,
+            EXISTS(SELECT 1 FROM captain_loop_intent l WHERE l.workspace=w.id) AS has_intent,
+            EXISTS(
+                SELECT 1 FROM sessions s
+                JOIN execution_processes e ON e.session_id=s.id
+                WHERE s.workspace_id=w.id AND e.status='running' AND e.run_reason='codingagent' AND e.dropped=0
+            ) AS has_running
+         FROM workspaces w
+         WHERE w.kind='orchestrator' AND w.archived=0 AND (w.captain_project_id=?1 OR w.captain_project_id IS NULL)
+         ORDER BY w.captain_project_id IS NULL ASC",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    let budget = super::captain_policy::Policy::current()
+        .remediation
+        .captain_tokens;
+    for (ws_id, has_intent, has_running) in rows {
+        let live_by_probe = CAPTAIN_WATCHER_PROBE.get().is_some_and(|f| f(ws_id));
+        if !live_by_probe && !has_intent && !has_running {
+            continue;
+        }
+        if budget > 0
+            && remediation::usage::recent(pool, ws_id, "captain")
+                .await
+                .unwrap_or(0)
+                >= budget as i64
+        {
+            continue;
+        }
+        return true;
+    }
+    false
 }
 pub fn digest(body: &str) -> String {
     format!("{:x}", Sha256::digest(body.trim().as_bytes()))
@@ -64,32 +118,46 @@ pub async fn publish(
     body: &str,
     root: Option<&std::path::Path>,
 ) -> Result<()> {
-    let Some((issue, session)) = sqlx::query_as::<_, (Uuid, Uuid)>(
-        "SELECT i.id,s.id
-            FROM issues i
-            JOIN issue_workspaces l ON l.issue_id=i.id
-            JOIN sessions s ON s.workspace_id=l.workspace_id
-            JOIN execution_processes e ON e.session_id=s.id
-            WHERE e.id=?
-            AND l.workspace_id=?
-            AND i.completed_at IS NULL
-            AND json_extract(i.extension_metadata,'$.plan_workflow.enabled')=1
-            AND json_extract(i.extension_metadata,'$.plan_workflow.status')='planning'
-            AND e.dropped=0
-            AND e.run_reason='codingagent'
-            AND e.status IN ('running','completed')
-            AND NOT EXISTS(SELECT 1
-            FROM execution_processes n
-            JOIN sessions ns ON ns.id=n.session_id
-            WHERE ns.workspace_id=s.workspace_id
-            AND n.run_reason='codingagent'
-            AND n.created_at>e.created_at
-            AND n.dropped=0)",
-    )
-    .bind(exec)
-    .bind(ws)
-    .fetch_optional(pool)
-    .await?
+    let Some((issue, project_id, session, current_status, captain_rounds, old_note, old_note_kind)) =
+        sqlx::query_as::<_, (Uuid, Uuid, Uuid, String, i64, Option<String>, Option<String>)>(
+            "SELECT i.id,
+                    i.project_id,
+                    s.id,
+                    coalesce(json_extract(i.extension_metadata,'$.plan_workflow.status'),'planning'),
+                    coalesce(json_extract(i.extension_metadata,'$.plan_workflow.captain_rounds'),0),
+                    json_extract(i.extension_metadata,'$.plan_workflow.captain_note'),
+                    json_extract(i.extension_metadata,'$.plan_workflow.captain_note_kind')
+                FROM issues i
+                JOIN issue_workspaces l ON l.issue_id=i.id
+                JOIN sessions s ON s.workspace_id=l.workspace_id
+                JOIN execution_processes e ON e.session_id=s.id
+                WHERE e.id=?1
+                AND l.workspace_id=?2
+                AND i.completed_at IS NULL
+                AND json_extract(i.extension_metadata,'$.plan_workflow.enabled')=1
+                AND (
+                    json_extract(i.extension_metadata,'$.plan_workflow.status')='planning'
+                    OR (
+                        json_extract(i.extension_metadata,'$.plan_workflow.status') IN ('captain_review','awaiting_approval')
+                        AND e.status='running'
+                        AND lower(replace(coalesce(json_extract(i.extension_metadata,'$.plan_workflow.snapshot.execution'),''),'-',''))=lower(hex(e.id))
+                    )
+                )
+                AND e.dropped=0
+                AND e.run_reason='codingagent'
+                AND e.status IN ('running','completed')
+                AND NOT EXISTS(SELECT 1
+                FROM execution_processes n
+                JOIN sessions ns ON ns.id=n.session_id
+                WHERE ns.workspace_id=s.workspace_id
+                AND n.run_reason='codingagent'
+                AND n.created_at>e.created_at
+                AND n.dropped=0)",
+        )
+        .bind(exec)
+        .bind(ws)
+        .fetch_optional(pool)
+        .await?
     else {
         return Ok(());
     };
@@ -117,21 +185,68 @@ pub async fn publish(
         revision: digest(body),
         bases,
     };
+    let rounds = u32::try_from(captain_rounds.max(0)).unwrap_or(0);
+    let route_to_captain =
+        rounds < MAX_CAPTAIN_PLAN_ROUNDS && has_active_captain_for_project(pool, project_id).await;
+    let next_status = if route_to_captain {
+        "captain_review"
+    } else {
+        "awaiting_approval"
+    };
+    let review_started_at = route_to_captain.then(|| chrono::Utc::now().to_rfc3339());
+    let (next_note, next_note_kind): (Option<String>, Option<String>) = if !route_to_captain
+        && rounds >= MAX_CAPTAIN_PLAN_ROUNDS
+        && old_note_kind.as_deref() != Some("endorsed")
+    {
+        let note = old_note
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                "Đã qua tối đa 2 vòng chỉnh sửa tự động với Captain. Mời bạn xem và chốt duyệt."
+                    .into()
+            });
+        (Some(note), Some("max_rounds_reached".into()))
+    } else if route_to_captain {
+        (old_note, old_note_kind)
+    } else {
+        (old_note, old_note_kind)
+    };
     let mut tx = pool.begin().await?;
-    let result=sqlx::query("UPDATE issues
-            SET extension_metadata=json_set(extension_metadata,'$.plan_workflow.status','awaiting_approval','$.plan_workflow.plan_path','plan.md','$.plan_workflow.snapshot',json(?)),updated_at=datetime('now','subsec')
-            WHERE id=?
+    let result = sqlx::query(
+        "UPDATE issues
+            SET extension_metadata=json_set(
+                extension_metadata,
+                '$.plan_workflow.status',?1,
+                '$.plan_workflow.plan_path','plan.md',
+                '$.plan_workflow.snapshot',json(?2),
+                '$.plan_workflow.captain_rounds',?3,
+                '$.plan_workflow.captain_review_started_at',?4,
+                '$.plan_workflow.captain_note',?5,
+                '$.plan_workflow.captain_note_kind',?6
+            ),updated_at=datetime('now','subsec')
+            WHERE id=?7
             AND completed_at IS NULL
-            AND json_extract(extension_metadata,'$.plan_workflow.status')='planning'
+            AND coalesce(json_extract(extension_metadata,'$.plan_workflow.status'),'planning')=?8
             AND EXISTS(SELECT 1
             FROM workspaces
-            WHERE id=?
+            WHERE id=?9
             AND archived=0)
             AND EXISTS(SELECT 1
             FROM sessions
-            WHERE id=?
-            AND workspace_id=?)")
- .bind(serde_json::to_string(&snap)?).bind(issue).bind(ws).bind(session).bind(ws).execute(&mut *tx).await?;
+            WHERE id=?10
+            AND workspace_id=?9)",
+    )
+    .bind(next_status)
+    .bind(serde_json::to_string(&snap)?)
+    .bind(i64::from(rounds))
+    .bind(review_started_at)
+    .bind(next_note)
+    .bind(next_note_kind)
+    .bind(issue)
+    .bind(&current_status)
+    .bind(ws)
+    .bind(session)
+    .execute(&mut *tx)
+    .await?;
     if result.rows_affected() != 1 {
         return Ok(());
     }
@@ -159,6 +274,11 @@ pub struct Review {
     pub workspace_name: Option<String>,
     pub workspace_branch: String,
     pub checkout: CheckoutInspection,
+    pub captain_rounds: u32,
+    pub captain_note: Option<String>,
+    pub captain_note_kind: Option<String>,
+    pub captain_review_started_at: Option<String>,
+    pub queued_count: usize,
     #[serde(skip)]
     raw: String,
     #[serde(skip)]
@@ -176,6 +296,14 @@ fn missing_base_checkout(msg: &str) -> CheckoutInspection {
 }
 
 pub async fn review(pool: &SqlitePool, issue: Uuid) -> Result<Review> {
+    review_with_root(pool, issue, None).await
+}
+
+pub(crate) async fn review_with_root(
+    pool: &SqlitePool,
+    issue: Uuid,
+    root: Option<&std::path::Path>,
+) -> Result<Review> {
     let (issue_simple_id, issue_title, raw): (String, String, String) = sqlx::query_as(
         "SELECT simple_id,title,json_extract(extension_metadata,'$.plan_workflow')
             FROM issues
@@ -187,8 +315,32 @@ pub async fn review(pool: &SqlitePool, issue: Uuid) -> Result<Review> {
     .fetch_one(pool)
     .await?;
     let wf: Value = serde_json::from_str(&raw)?;
-    let wf_status = wf["status"].as_str().unwrap_or_default();
-    if wf["snapshot"].is_null() && matches!(wf_status, "planning" | "awaiting_approval") {
+    let wf_status = wf["status"].as_str().unwrap_or_default().to_owned();
+    let captain_rounds = wf["captain_rounds"]
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(0);
+    let captain_note = wf["captain_note"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let captain_note_kind = wf["captain_note_kind"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let captain_review_started_at = wf["captain_review_started_at"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if wf["snapshot"].is_null()
+        && matches!(
+            wf_status.as_str(),
+            "planning" | "captain_review" | "awaiting_approval"
+        )
+    {
         let linked = sqlx::query_as::<_, (Uuid, Uuid, Uuid, Option<String>, String)>(
             "SELECT w.id,e.id,s.id,w.name,w.branch
             FROM issue_workspaces l
@@ -251,6 +403,11 @@ pub async fn review(pool: &SqlitePool, issue: Uuid) -> Result<Review> {
                 workspace_branch,
                 checkout: missing_base_checkout("Plan is still in progress."),
                 markdown: String::new(),
+                captain_rounds,
+                captain_note,
+                captain_note_kind,
+                captain_review_started_at,
+                queued_count: 0,
             });
         }
         // Legacy plans have no trustworthy association with a base. Offer a
@@ -268,7 +425,7 @@ pub async fn review(pool: &SqlitePool, issue: Uuid) -> Result<Review> {
                 bases: vec![],
             },
             session,
-            status: "awaiting_approval".into(),
+            status: wf_status,
             issue_simple_id,
             issue_title,
             workspace_name,
@@ -277,6 +434,11 @@ pub async fn review(pool: &SqlitePool, issue: Uuid) -> Result<Review> {
                 "Legacy plan without a verified base. Re-plan before approval.",
             ),
             markdown: "Legacy plan without a verified base. Re-plan before approval.".into(),
+            captain_rounds,
+            captain_note,
+            captain_note_kind,
+            captain_review_started_at,
+            queued_count: 0,
         });
     }
     let mut snapshot: Snapshot =
@@ -302,7 +464,7 @@ pub async fn review(pool: &SqlitePool, issue: Uuid) -> Result<Review> {
         .fetch_one(pool)
         .await
         .context("Plan workspace or session is no longer active")?;
-    let path = resolve_workspace_artifacts_dir(pool, ws, None)
+    let path = resolve_workspace_artifacts_dir(pool, ws, root)
         .await
         .context("No plan directory")?
         .join("plan.md");
@@ -337,6 +499,11 @@ pub async fn review(pool: &SqlitePool, issue: Uuid) -> Result<Review> {
         workspace_name,
         workspace_branch,
         checkout,
+        captain_rounds,
+        captain_note,
+        captain_note_kind,
+        captain_review_started_at,
+        queued_count: 0,
     })
 }
 
@@ -481,7 +648,8 @@ pub async fn decide(
 ) -> Result<Review> {
     let mut r = review(pool, issue).await?;
     ensure!(
-        r.status == "awaiting_approval" && r.snapshot == *expected,
+        matches!(r.status.as_str(), "awaiting_approval" | "captain_review")
+            && r.snapshot == *expected,
         "Plan is stale or already handled"
     );
     let boundary = remediation::admission(pool, expected.workspace, true).await?;
@@ -500,9 +668,19 @@ pub async fn decide(
         validate_checkout(pool, expected).await?;
     }
     let mut patch = if approve {
-        json!({"status":"approved","approved_at":chrono::Utc::now().to_rfc3339()})
+        json!({
+            "status":"approved",
+            "approved_at":chrono::Utc::now().to_rfc3339(),
+            "captain_review_started_at":null
+        })
     } else {
-        json!({"status":"planning","snapshot":null,"approved_at":null,"plan_path":null})
+        json!({
+            "status":"planning",
+            "snapshot":null,
+            "approved_at":null,
+            "plan_path":null,
+            "captain_review_started_at":null
+        })
     };
     let token = Uuid::new_v4();
     patch["decision_id"] = json!(token);
@@ -511,7 +689,7 @@ pub async fn decide(
             SET extension_metadata=json_patch(extension_metadata,json_object('plan_workflow',json(?))),updated_at=datetime('now','subsec')
             WHERE id=?
             AND completed_at IS NULL
-            AND json_extract(extension_metadata,'$.plan_workflow.status')='awaiting_approval'
+            AND json_extract(extension_metadata,'$.plan_workflow.status') IN ('awaiting_approval','captain_review')
             AND json(json_extract(extension_metadata,'$.plan_workflow'))=json(?)
             AND NOT EXISTS(SELECT 1
             FROM execution_processes e
@@ -525,6 +703,276 @@ pub async fn decide(
     );
     remediation::changed_card(issue);
     Ok(r)
+}
+
+/// Resets `plan_workflow` back to `planning` when an active `ExitPlanMode` /
+/// `codex.plan` approval is denied in-session so the subsequent revised plan in
+/// the same execution publishes a fresh snapshot hash.
+pub async fn reset_for_denied_exit_plan(pool: &SqlitePool, execution: Uuid) -> Result<()> {
+    let issues: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT i.id
+            FROM issues i
+            JOIN issue_workspaces l ON l.issue_id=i.id
+            JOIN sessions s ON s.workspace_id=l.workspace_id
+            JOIN execution_processes e ON e.session_id=s.id
+            WHERE e.id=?1
+            AND i.completed_at IS NULL
+            AND json_extract(i.extension_metadata,'$.plan_workflow.enabled')=1
+            AND json_extract(i.extension_metadata,'$.plan_workflow.status') IN ('captain_review','awaiting_approval')
+            AND lower(replace(coalesce(json_extract(i.extension_metadata,'$.plan_workflow.snapshot.execution'),''),'-',''))=lower(hex(?1))",
+    )
+    .bind(execution)
+    .fetch_all(pool)
+    .await?;
+
+    for issue in issues {
+        let res = sqlx::query(
+            "UPDATE issues
+                SET extension_metadata=json_patch(
+                    extension_metadata,
+                    json_object('plan_workflow',json('{\"status\":\"planning\",\"snapshot\":null,\"approved_at\":null,\"plan_path\":null,\"captain_review_started_at\":null}'))
+                ),updated_at=datetime('now','subsec')
+                WHERE id=?1
+                AND json_extract(extension_metadata,'$.plan_workflow.status') IN ('captain_review','awaiting_approval')",
+        )
+        .bind(issue)
+        .execute(pool)
+        .await?;
+        if res.rows_affected() == 1 {
+            remediation::changed_card(issue);
+        }
+    }
+    Ok(())
+}
+
+/// Transitions a `captain_review` or `awaiting_approval` plan back to read-only
+/// `planning`. When `count_captain_round` is true (automatic Captain review),
+/// enforces `MAX_CAPTAIN_PLAN_ROUNDS`.
+pub async fn begin_replan(
+    pool: &SqlitePool,
+    issue: Uuid,
+    expected_revision: Option<&str>,
+    count_captain_round: bool,
+    captain_feedback_note: Option<&str>,
+) -> Result<Review> {
+    begin_replan_with_root(
+        pool,
+        issue,
+        expected_revision,
+        count_captain_round,
+        captain_feedback_note,
+        None,
+    )
+    .await
+}
+
+pub async fn begin_replan_with_root(
+    pool: &SqlitePool,
+    issue: Uuid,
+    expected_revision: Option<&str>,
+    count_captain_round: bool,
+    captain_feedback_note: Option<&str>,
+    root: Option<&std::path::Path>,
+) -> Result<Review> {
+    let mut r = review_with_root(pool, issue, root).await?;
+    ensure!(
+        matches!(r.status.as_str(), "captain_review" | "awaiting_approval"),
+        "Plan is not awaiting review"
+    );
+    if let Some(exp_rev) = expected_revision {
+        ensure!(
+            !exp_rev.trim().is_empty() && r.snapshot.revision == exp_rev.trim(),
+            "Plan is stale or already handled"
+        );
+    }
+    let boundary = remediation::admission(pool, r.snapshot.workspace, true).await?;
+    ensure!(!boundary.held && !boundary.scoped, "Owner hold");
+    ensure!(
+        !remediation::usage::card_limited(
+            pool,
+            issue,
+            &super::captain_policy::Policy::current().remediation
+        )
+        .await?,
+        "Execution budget exhausted"
+    );
+    if count_captain_round {
+        ensure!(
+            r.captain_rounds < MAX_CAPTAIN_PLAN_ROUNDS,
+            "Captain automatic revision limit (2 rounds) reached; call endorse_plan_for_owner with remaining caveats so the Owner can decide"
+        );
+    }
+    let next_rounds = if count_captain_round {
+        r.captain_rounds + 1
+    } else {
+        r.captain_rounds
+    };
+    let mut patch = json!({
+        "status": "planning",
+        "snapshot": null,
+        "approved_at": null,
+        "plan_path": null,
+        "captain_review_started_at": null,
+        "captain_rounds": next_rounds,
+    });
+    if let Some(note) = captain_feedback_note
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let truncated: String = note.chars().take(1000).collect();
+        patch["captain_note"] = json!(truncated);
+        patch["captain_note_kind"] = json!("revision_requested");
+    }
+    let token = Uuid::new_v4();
+    patch["decision_id"] = json!(token);
+    r.decision = Some(token);
+    let result = sqlx::query(
+        "UPDATE issues
+            SET extension_metadata=json_patch(extension_metadata,json_object('plan_workflow',json(?))),updated_at=datetime('now','subsec')
+            WHERE id=?
+            AND completed_at IS NULL
+            AND json_extract(extension_metadata,'$.plan_workflow.status') IN ('captain_review','awaiting_approval')
+            AND json(json_extract(extension_metadata,'$.plan_workflow'))=json(?)
+            AND NOT EXISTS(SELECT 1
+            FROM execution_processes e
+            JOIN sessions s ON s.id=e.session_id
+            JOIN issue_workspaces l ON l.workspace_id=s.workspace_id
+            WHERE l.issue_id=issues.id
+            AND e.status='running')",
+    )
+    .bind(patch.to_string())
+    .bind(issue)
+    .bind(&r.raw)
+    .execute(pool)
+    .await?;
+    ensure!(
+        result.rows_affected() == 1,
+        "Plan changed or another execution is active"
+    );
+    remediation::changed_card(issue);
+    Ok(r)
+}
+
+/// Captain endorses a `captain_review` plan revision, surfacing it to the Owner
+/// in `awaiting_approval` with a concise assessment note.
+pub async fn endorse(
+    pool: &SqlitePool,
+    issue: Uuid,
+    expected_revision: &str,
+    note: &str,
+) -> Result<Review> {
+    let trimmed = note.trim();
+    ensure!(
+        !trimmed.is_empty() && trimmed.chars().count() <= 1000,
+        "Captain assessment note must be 1..=1000 characters"
+    );
+    let r = review(pool, issue).await?;
+    ensure!(
+        r.status == "captain_review"
+            && !expected_revision.trim().is_empty()
+            && r.snapshot.revision == expected_revision.trim(),
+        "Plan is not in captain_review or revision is stale"
+    );
+    let boundary = remediation::admission(pool, r.snapshot.workspace, true).await?;
+    ensure!(!boundary.held && !boundary.scoped, "Owner hold");
+    let patch = json!({
+        "status": "awaiting_approval",
+        "captain_note": trimmed,
+        "captain_note_kind": "endorsed",
+        "captain_review_started_at": null,
+    });
+    let result = sqlx::query(
+        "UPDATE issues
+            SET extension_metadata=json_patch(extension_metadata,json_object('plan_workflow',json(?))),updated_at=datetime('now','subsec')
+            WHERE id=?
+            AND completed_at IS NULL
+            AND json_extract(extension_metadata,'$.plan_workflow.status')='captain_review'
+            AND json(json_extract(extension_metadata,'$.plan_workflow'))=json(?)",
+    )
+    .bind(patch.to_string())
+    .bind(issue)
+    .bind(&r.raw)
+    .execute(pool)
+    .await?;
+    ensure!(
+        result.rows_affected() == 1,
+        "Plan state changed concurrently"
+    );
+    remediation::changed_card(issue);
+    review(pool, issue).await
+}
+
+/// Watchdog promotion: any card stuck in `captain_review` beyond
+/// `CAPTAIN_REVIEW_WATCHDOG_SECS` (or whose Captain watcher turned off / hit budget)
+/// is promoted to `awaiting_approval` so no card ever stalls.
+pub async fn promote_expired_captain_reviews(
+    pool: &SqlitePool,
+    project: Option<Uuid>,
+) -> Result<u64> {
+    let rows: Vec<(Uuid, Uuid, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT id,
+                project_id,
+                json_extract(CASE WHEN json_valid(extension_metadata) THEN extension_metadata END,'$.plan_workflow.captain_review_started_at'),
+                json_extract(CASE WHEN json_valid(extension_metadata) THEN extension_metadata END,'$.plan_workflow.captain_note')
+         FROM issues
+         WHERE completed_at IS NULL
+           AND (?1 IS NULL OR project_id=?1)
+           AND json_extract(CASE WHEN json_valid(extension_metadata) THEN extension_metadata END,'$.plan_workflow.enabled')=1
+           AND json_extract(CASE WHEN json_valid(extension_metadata) THEN extension_metadata END,'$.plan_workflow.status')='captain_review'",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?;
+
+    let now = chrono::Utc::now();
+    let mut promoted = 0u64;
+    for (issue_id, project_id, started_at, existing_note) in rows {
+        let expired = started_at
+            .as_deref()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .is_none_or(|dt| {
+                (now - dt.with_timezone(&chrono::Utc)).num_seconds() >= CAPTAIN_REVIEW_WATCHDOG_SECS
+            });
+        let watcher_active = if expired {
+            true
+        } else {
+            has_active_captain_for_project(pool, project_id).await
+        };
+        if !expired && watcher_active {
+            continue;
+        }
+        let fallback_note = existing_note
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                "Tự động chuyển sang chờ bạn duyệt (Captain đang tạm nghỉ hoặc quá 120s chưa phản hồi)."
+                    .to_string()
+            });
+        let patch = json!({
+            "status": "awaiting_approval",
+            "captain_note": fallback_note,
+            "captain_note_kind": "watchdog_fallback",
+            "captain_review_started_at": null,
+        });
+        let res = sqlx::query(
+            "UPDATE issues
+             SET extension_metadata=json_patch(extension_metadata,json_object('plan_workflow',json(?1))),updated_at=datetime('now','subsec')
+             WHERE id=?2
+               AND completed_at IS NULL
+               AND json_extract(extension_metadata,'$.plan_workflow.status')='captain_review'",
+        )
+        .bind(patch.to_string())
+        .bind(issue_id)
+        .execute(pool)
+        .await?;
+        if res.rows_affected() == 1 {
+            remediation::changed_card(issue_id);
+            promoted += 1;
+        }
+    }
+    Ok(promoted)
 }
 
 /// Explicit Owner disable action when Plan-First gating is no longer wanted
@@ -583,7 +1031,7 @@ pub async fn disable(pool: &SqlitePool, issue: Uuid, expected: Option<&Snapshot>
             WHERE id=?
             AND completed_at IS NULL
             AND json_extract(extension_metadata,'$.plan_workflow.enabled')=1
-            AND json_extract(extension_metadata,'$.plan_workflow.status') IN ('planning','awaiting_approval')
+            AND json_extract(extension_metadata,'$.plan_workflow.status') IN ('planning','captain_review','awaiting_approval')
             AND json(json_extract(extension_metadata,'$.plan_workflow'))=json(?)
             AND NOT EXISTS(SELECT 1
             FROM execution_processes e
@@ -658,6 +1106,12 @@ mod tests {
         );
         assert_eq!(
             markdown("<!-- hivekanban:plan -->abc<!-- /hivekanban:plan --> blocked"),
+            Some("abc")
+        );
+        assert_eq!(
+            markdown(
+                "<!-- hivekanban:plan -->abc<!-- /hivekanban:plan --> <!-- hivekanban:plan -->unclosed"
+            ),
             None
         );
         assert_eq!(
@@ -665,6 +1119,109 @@ mod tests {
             Some("# steps")
         );
         assert_ne!(digest("A"), digest("B"));
+    }
+
+    #[tokio::test]
+    async fn captain_review_routing_round_cap_and_watchdog() -> Result<()> {
+        let (pool, id) = super::super::remediation::tests::fixture().await;
+        let tmp = tempfile::tempdir()?;
+        let captain_ws = Uuid::new_v4();
+        sqlx::query("INSERT INTO workspaces(id,branch,kind,captain_project_id) VALUES(?1,'watch','orchestrator',?2)")
+            .bind(captain_ws)
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO captain_loop_intent VALUES(?1,?2,randomblob(16),'CLAUDE_CODE','watch')",
+        )
+        .bind(captain_ws)
+        .bind(id)
+        .execute(&pool)
+        .await?;
+        sqlx::query("UPDATE issues SET extension_metadata=?")
+            .bind(json!({"plan_workflow":{"enabled":true,"status":"planning"}}).to_string())
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO execution_processes(id,session_id,run_reason,status) VALUES(?1,?1,'codingagent','running')")
+            .bind(id)
+            .execute(&pool)
+            .await?;
+
+        // V1 enters captain_review when Captain watcher is active.
+        publish(&pool, id, id, "# Plan V1", Some(tmp.path())).await?;
+        let r1 = review_with_root(&pool, id, Some(tmp.path())).await?;
+        assert_eq!(r1.status, "captain_review");
+        assert_eq!(r1.captain_rounds, 0);
+
+        // Same running execution re-emitting ExitPlanMode updates snapshot atomically.
+        publish(&pool, id, id, "# Plan V1b", Some(tmp.path())).await?;
+        let r1b = review_with_root(&pool, id, Some(tmp.path())).await?;
+        assert_eq!(r1b.status, "captain_review");
+        assert_ne!(r1b.snapshot.revision, r1.snapshot.revision);
+
+        // Complete turn so begin_replan can transition cleanly.
+        sqlx::query("UPDATE execution_processes SET status='completed' WHERE id=?")
+            .bind(id)
+            .execute(&pool)
+            .await?;
+
+        // Round 1 -> planning -> V2 -> captain_review.
+        begin_replan_with_root(
+            &pool,
+            id,
+            Some(&r1b.snapshot.revision),
+            true,
+            Some("Add tests"),
+            Some(tmp.path()),
+        )
+        .await?;
+        publish(&pool, id, id, "# Plan V2", Some(tmp.path())).await?;
+        let r2 = review_with_root(&pool, id, Some(tmp.path())).await?;
+        assert_eq!(r2.status, "captain_review");
+        assert_eq!(r2.captain_rounds, 1);
+
+        // Round 2 -> planning -> V3 -> forced awaiting_approval (max_rounds_reached).
+        begin_replan_with_root(
+            &pool,
+            id,
+            Some(&r2.snapshot.revision),
+            true,
+            Some("Add rollback"),
+            Some(tmp.path()),
+        )
+        .await?;
+        publish(&pool, id, id, "# Plan V3", Some(tmp.path())).await?;
+        let r3 = review_with_root(&pool, id, Some(tmp.path())).await?;
+        assert_eq!(r3.status, "awaiting_approval");
+        assert_eq!(r3.captain_rounds, 2);
+        assert_eq!(r3.captain_note_kind.as_deref(), Some("max_rounds_reached"));
+
+        // Owner-directed revision does not increment captain_rounds and bypasses the 2-round cap.
+        begin_replan_with_root(
+            &pool,
+            id,
+            Some(&r3.snapshot.revision),
+            false,
+            None,
+            Some(tmp.path()),
+        )
+        .await?;
+        publish(&pool, id, id, "# Plan V4", Some(tmp.path())).await?;
+        let r4 = review_with_root(&pool, id, Some(tmp.path())).await?;
+        assert_eq!(r4.status, "awaiting_approval");
+        assert_eq!(r4.captain_rounds, 2);
+
+        // Watchdog promotes expired captain_review cards.
+        sqlx::query("UPDATE issues SET extension_metadata=json_set(extension_metadata,'$.plan_workflow.status','captain_review','$.plan_workflow.captain_review_started_at','2020-01-01T00:00:00Z') WHERE id=?")
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        let promoted = promote_expired_captain_reviews(&pool, Some(id)).await?;
+        assert_eq!(promoted, 1);
+        let r_wd = review_with_root(&pool, id, Some(tmp.path())).await?;
+        assert_eq!(r_wd.status, "awaiting_approval");
+        assert_eq!(r_wd.captain_note_kind.as_deref(), Some("watchdog_fallback"));
+        Ok(())
     }
 
     #[tokio::test]

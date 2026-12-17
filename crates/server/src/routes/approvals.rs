@@ -302,6 +302,12 @@ async fn respond_to_approval(
 ) -> Result<ResponseJson<ApiResponse<ApprovalOutcome>>, StatusCode> {
     let service = deployment.approvals();
 
+    let denied_plan_execution = if matches!(request.status, ApprovalOutcome::Denied { .. }) {
+        service.pending_plan_execution(&id)
+    } else {
+        None
+    };
+
     if matches!(request.status, ApprovalOutcome::Approved { .. })
         && let Some(execution) = service.pending_plan_execution(&id)
     {
@@ -312,13 +318,28 @@ async fn respond_to_approval(
             JOIN issues i ON i.id=l.issue_id
             WHERE e.id=?
             AND json_extract(i.extension_metadata,'$.plan_workflow.enabled')=1
-            AND json_extract(i.extension_metadata,'$.plan_workflow.status') IN ('planning','awaiting_approval'))").bind(execution).fetch_one(&deployment.db().pool).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
+            AND json_extract(i.extension_metadata,'$.plan_workflow.status') IN ('planning','captain_review','awaiting_approval'))").bind(execution).fetch_one(&deployment.db().pool).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
         if gated {
             return Err(StatusCode::CONFLICT);
         }
     }
     match service.respond(&id, request).await {
-        Ok((outcome, _context)) => Ok(ResponseJson(ApiResponse::success(outcome))),
+        Ok((outcome, _context)) => {
+            if let Some(execution) = denied_plan_execution
+                && let Err(e) = services::services::plan_first::reset_for_denied_exit_plan(
+                    &deployment.db().pool,
+                    execution,
+                )
+                .await
+            {
+                tracing::warn!(
+                    execution_id = %execution,
+                    error = %e,
+                    "Failed to reset denied plan workflow state"
+                );
+            }
+            Ok(ResponseJson(ApiResponse::success(outcome)))
+        }
         Err(e) => {
             tracing::error!("Failed to respond to approval: {:?}", e);
             Err(StatusCode::INTERNAL_SERVER_ERROR)

@@ -36,6 +36,38 @@ pub(super) async fn due(pool: &SqlitePool, project: Uuid) -> Result<Vec<Review>,
                 tracing::warn!(%error,"Could not read task progress");
                 " Progress unavailable. Inspect the card and last execution.".into()
             });
+        } else if item.reason == "plan" {
+            if let Ok(review) = services::services::plan_first::review(pool, item.issue).await {
+                let excerpt: String = review.markdown.chars().take(1800).collect();
+                let truncated = if review.markdown.chars().count() > 1800 {
+                    "..."
+                } else {
+                    ""
+                };
+                item.checkpoint = format!(
+                    " plan_revision={} captain_rounds={}/{} workspace_branch={}\nplan_excerpt:\n{}{}",
+                    review.snapshot.revision,
+                    review.captain_rounds,
+                    services::services::plan_first::MAX_CAPTAIN_PLAN_ROUNDS,
+                    review.workspace_branch,
+                    excerpt,
+                    truncated
+                );
+            } else if let Ok(Some(meta_raw)) = sqlx::query_scalar::<_, String>(
+                "SELECT json_extract(extension_metadata,'$.plan_workflow') FROM issues WHERE id=?",
+            )
+            .bind(item.issue)
+            .fetch_optional(pool)
+            .await
+            && let Ok(meta) = serde_json::from_str::<serde_json::Value>(&meta_raw)
+            {
+                let rev = meta["snapshot"]["revision"].as_str().unwrap_or("unknown");
+                let rounds = meta["captain_rounds"].as_u64().unwrap_or(0);
+                item.checkpoint = format!(
+                    " plan_revision={rev} captain_rounds={rounds}/{} (inspect plan.md artifact with get_issue/list_artifacts)",
+                    services::services::plan_first::MAX_CAPTAIN_PLAN_ROUNDS
+                );
+            }
         }
     }
     Ok(items)
@@ -45,16 +77,25 @@ pub(super) fn append(message: &mut String, items: &[Review]) {
     if items.is_empty() {
         return;
     }
-    message.push_str("\n[Review due] For EACH receipt call resolve_review(issue, receipt, outcome, summary) after assessing it. Use the issue UUID. A chat report alone leaves the review open. Do not repeat a previous report just to acknowledge it. If a newer event superseded a receipt, never replay actions. Inspect changed evidence and direct children. Continue useful work or delegate prerequisites. Respect Owner pauses. Never replay uncertain effects. A plan or process exit alone does not prove acceptance. Trace blockers to their sources. Correct unsupported assumptions in your own assignment and resume within scope. If still blocked, report the missing dependency and resume condition in the Owner’s language.\n");
-    message.push_str("\nCompare the current card and original Owner intent against all evidence, including omitted criteria. Preserve required coverage in every handoff. For actionable partial results resume the existing session with concrete missing steps, then acknowledge delegated. Reconcile uncertain effects before any retry. Do not invent per-turn limits or request permission twice. Retry only with new evidence, a changed approach or a recoverable dependency. Respect stops, approvals, budgets and holds. Ask only for a missing decision or access. Do not count a checkpoint as completion. For predeclared read_only_criteria independently inspect all evidence and the full request. If complete with no edits or Owner gate, resolve_review with accept_read_only directly before changing status or description. Otherwise preserve gaps and continue actionable work. Do not use ordinary status changes to bypass a rejected acceptance.\n");
+    let has_plan_items = items.iter().any(|r| r.reason == "plan");
+    let has_non_plan_items = items.iter().any(|r| r.reason != "plan");
+    if has_non_plan_items {
+        message.push_str("\n[Review due] For EACH non-plan receipt call resolve_review(issue, receipt, outcome, summary) after assessing it. Use the issue UUID. A chat report alone leaves the review open. Do not repeat a previous report just to acknowledge it. If a newer event superseded a receipt, never replay actions. Inspect changed evidence and direct children. Continue useful work or delegate prerequisites. Respect Owner pauses. Never replay uncertain effects. A plan or process exit alone does not prove acceptance. Trace blockers to their sources. Correct unsupported assumptions in your own assignment and resume within scope. If still blocked, report the missing dependency and resume condition in the Owner’s language.\n");
+        message.push_str("\nCompare the current card and original Owner intent against all evidence, including omitted criteria. Preserve required coverage in every handoff. For actionable partial results resume the existing session with concrete missing steps, then acknowledge delegated. Reconcile uncertain effects before any retry. Do not invent per-turn limits or request permission twice. Retry only with new evidence, a changed approach or a recoverable dependency. Respect stops, approvals, budgets and holds. Ask only for a missing decision or access. Do not count a checkpoint as completion. For predeclared read_only_criteria independently inspect all evidence and the full request. If complete with no edits or Owner gate, resolve_review with accept_read_only directly before changing status or description. Otherwise preserve gaps and continue actionable work. Do not use ordinary status changes to bypass a rejected acceptance.\n");
+    }
+    if has_plan_items {
+        message.push_str("\n[Plan Pre-Review due (`captain_review`)] For EACH `reason=plan` item, inspect the plan (`plan.md` excerpt below or `list_artifacts` + `mockup.html` for UI tasks) against the card goal, existing codebase/ADRs, and edge cases. If concrete gaps remain and `captain_rounds < 2`, call `request_plan_revision(issue, revision, feedback)` directly (do NOT bother the Owner yet). When ready for Owner approval—or if `captain_rounds >= 2` with remaining caveats—call `endorse_plan_for_owner(issue, revision, note)`. Both tools automatically resolve this notice; NEVER call `resolve_review(accept_read_only)` to approve a plan, and NEVER edit code or grant execution approval.\n");
+    }
     for r in items {
         let key = match r.reason.as_str() {
             "crew" | "obstacle" => "session_id",
+            "plan" => "plan_issue_id",
             "child" | "unassigned" => "child_issue_id",
             _ => "dependency_issue_id",
         };
         message.push_str(&format!(
-            "\ncard={} issue={} {key}={} historical_result={} previous_turn={} receipt={}",
+            "\nreason={} card={} issue={} {key}={} historical_result={} previous_turn={} receipt={}",
+            r.reason,
             r.card,
             r.issue,
             r.source,
@@ -906,5 +947,44 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(integrity, "ok");
+    }
+
+    #[tokio::test]
+    async fn plan_review_trigger_wakes_captain_on_standalone_card_even_with_parked_execution() {
+        let (pool, p, _captain) = fixture().await;
+        // Simulate Crew parked in running ExitPlanMode on the standalone card.
+        sqlx::query("UPDATE execution_processes SET status='running' WHERE id=?1")
+            .bind(p)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE issues SET extension_metadata=json_object('plan_workflow',json_object('enabled',1,'status','captain_review','captain_rounds',0,'snapshot',json_object('revision','rev-1','workspace',?2,'execution',?2))) WHERE id=?1",
+        )
+        .bind(p)
+        .bind(p.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let items = due(&pool, p).await.unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].reason, "plan");
+        assert!(items[0].checkpoint.contains("plan_revision=rev-1"));
+
+        let mut msg = String::new();
+        append(&mut msg, &items);
+        assert!(msg.contains("request_plan_revision"));
+        assert!(msg.contains("endorse_plan_for_owner"));
+
+        // Transitioning out of `captain_review` retires the notice via trigger.
+        sqlx::query(
+            "UPDATE issues SET extension_metadata=json_patch(extension_metadata,json_object('plan_workflow',json_object('status','awaiting_approval'))) WHERE id=?1",
+        )
+        .bind(p)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(due(&pool, p).await.unwrap().is_empty());
     }
 }

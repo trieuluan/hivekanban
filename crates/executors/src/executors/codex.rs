@@ -750,13 +750,16 @@ impl Codex {
             prefs.disabled_mcp.remove(&server.name);
         }
         if env.planning_crew {
-            return vec![
-                ("mcp_servers".into(), serde_json::json!({})),
+            let mut overrides = vec![
                 ("plugins".into(), serde_json::json!({})),
                 ("features.apps".into(), Value::Bool(false)),
                 ("features.computer_use".into(), Value::Bool(false)),
-                ("features.multi_agent".into(), Value::Bool(false)),
+                ("features.multi_agent".into(), Value::Bool(true)),
             ];
+            if env.mcp_servers.is_empty() {
+                overrides.insert(0, ("mcp_servers".into(), serde_json::json!({})));
+            }
+            return overrides;
         }
         crate::extensions::codex_config_overrides(&prefs)
     }
@@ -810,12 +813,19 @@ impl Codex {
             use serde_json::json;
             params.sandbox = Some(V2SandboxMode::ReadOnly);
             params.approval_policy = Some(V2AskForApproval::Never);
+            let writable_roots: Vec<String> = env
+                .vars
+                .get("HIVEKANBAN_ARTIFACTS_DIR")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| vec![s.to_string()])
+                .unwrap_or_default();
             let cfg = params.config.get_or_insert_with(HashMap::new);
             cfg.insert(
                 "sandbox_workspace_write".into(),
-                json!({"network_access":false,"writable_roots":[]}),
+                json!({"network_access":false,"writable_roots":writable_roots}),
             );
-            cfg.insert("web_search".into(), json!("disabled"));
+            cfg.insert("web_search".into(), json!("live"));
             cfg.insert("include_apply_patch_tool".into(), Value::Bool(false));
         } else if env.captain_read_only {
             params.sandbox = Some(V2SandboxMode::ReadOnly);
@@ -953,6 +963,17 @@ impl Codex {
                 .unwrap_or(args.len());
             args.splice(at..at, captain_codex_restriction_args());
         }
+        let ext_args: Vec<String> = Self::codex_extension_overrides(env)
+            .into_iter()
+            .flat_map(|(key, value)| ["-c".to_string(), format!("{key}={value}")])
+            .collect();
+        if !ext_args.is_empty() {
+            let at = args
+                .iter()
+                .position(|arg| arg == "app-server")
+                .unwrap_or(args.len());
+            args.splice(at..at, ext_args);
+        }
         let at = args
             .iter()
             .position(|arg| arg == "app-server")
@@ -966,17 +987,6 @@ impl Codex {
             at..at,
             crate::mcp_registry::codex_disable_args(disabled_registry_names),
         );
-        let ext_args: Vec<String> = Self::codex_extension_overrides(env)
-            .into_iter()
-            .flat_map(|(key, value)| ["-c".to_string(), format!("{key}={value}")])
-            .collect();
-        if !ext_args.is_empty() {
-            let at = args
-                .iter()
-                .position(|arg| arg == "app-server")
-                .unwrap_or(args.len());
-            args.splice(at..at, ext_args);
-        }
 
         let mut process = Command::new(program_path);
         process
@@ -1290,9 +1300,25 @@ mod tests {
         let mut env =
             crate::env::ExecutionEnv::new(crate::env::RepoContext::default(), false, String::new());
         env.planning_crew = true;
+        env.insert("HIVEKANBAN_ARTIFACTS_DIR", "/tmp/hk-artifacts");
         let plan = codex.build_captain_aware_thread_start_params(std::path::Path::new("."), &env);
         assert_eq!(plan.sandbox, Some(super::V2SandboxMode::ReadOnly));
+        let plan_cfg = plan
+            .config
+            .expect("plan config overrides should be present");
+        assert_eq!(
+            plan_cfg.get("include_apply_patch_tool"),
+            Some(&serde_json::Value::Bool(false))
+        );
+        assert_eq!(
+            plan_cfg.get("sandbox_workspace_write"),
+            Some(&serde_json::json!({
+                "network_access": false,
+                "writable_roots": ["/tmp/hk-artifacts"]
+            }))
+        );
 
+        env.vars.remove("HIVEKANBAN_ARTIFACTS_DIR");
         env.planning_crew = false;
         env.insert(super::CAPTAIN_INSTRUCTIONS_ENV, "Review the project");
         let normal = codex.build_thread_start_params(std::path::Path::new("."));

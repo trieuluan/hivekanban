@@ -4,6 +4,7 @@ import {
   getPlanWorkflowMeta,
   isHivekanbanArtifactFilePath,
   isPlanArtifactPath,
+  isPlanPendingReview,
 } from './planWorkflow';
 
 describe('planWorkflow', () => {
@@ -42,6 +43,32 @@ describe('planWorkflow', () => {
       plan_path: 'plan.md',
       approved_at: undefined,
     });
+
+    expect(
+      getPlanWorkflowMeta({
+        plan_workflow: {
+          enabled: true,
+          status: 'captain_review',
+          captain_rounds: 1,
+          captain_note: 'Thiếu edge case timezone.',
+          captain_note_kind: 'revision_requested',
+          captain_review_started_at: '2026-12-17T10:00:00Z',
+        },
+      })
+    ).toEqual({
+      enabled: true,
+      status: 'captain_review',
+      plan_path: undefined,
+      approved_at: undefined,
+      captain_rounds: 1,
+      captain_note: 'Thiếu edge case timezone.',
+      captain_note_kind: 'revision_requested',
+      captain_review_started_at: '2026-12-17T10:00:00Z',
+    });
+
+    expect(isPlanPendingReview('captain_review')).toBe(true);
+    expect(isPlanPendingReview('awaiting_approval')).toBe(true);
+    expect(isPlanPendingReview('planning')).toBe(false);
 
     expect(
       getPlanWorkflowMeta({

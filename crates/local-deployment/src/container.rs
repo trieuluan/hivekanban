@@ -1568,6 +1568,9 @@ impl LocalContainerService {
                                 .await
                             {
                                 tracing::error!("Failed to start queued follow-up: {}", e);
+                                container
+                                    .queued_message_service
+                                    .requeue_front(ctx.session.id, queued_msg);
                                 // Fall back to finalization if follow-up fails
                                 container.finalize_task(&ctx).await;
                             } else {
@@ -1650,6 +1653,9 @@ impl LocalContainerService {
                                 "Failed to start queued follow-up from setup script completion: {}",
                                 e
                             );
+                            container
+                                .queued_message_service
+                                .requeue_front(ctx.session.id, queued_msg);
                         }
                     }
                 }
@@ -3897,9 +3903,7 @@ impl ContainerService for LocalContainerService {
         let registry_cli = executor_action
             .base_executor()
             .and_then(executors::plugins::plugin_cli_key);
-        if let Some(cli) = registry_cli
-            && !env.planning_crew
-        {
+        if let Some(cli) = registry_cli {
             let dir = utils::assets::asset_dir();
             let plugins = executors::plugins::read_plugins(&dir)
                 .map_err(|error| anyhow!("Invalid plugins registry: {error}"))?;
@@ -3939,7 +3943,7 @@ impl ContainerService for LocalContainerService {
                 }
             }
 
-            if !captain {
+            if !captain && !env.planning_crew {
                 if mcp_changed {
                     let _ = Workspace::set_selected_mcp_servers(
                         &self.db().pool,
@@ -4046,7 +4050,10 @@ impl ContainerService for LocalContainerService {
                     });
                 }
             }
-            if !captain && !servers.iter().any(|s| s.name == "hivekanban-wakeup") {
+            if !captain
+                && !env.planning_crew
+                && !servers.iter().any(|s| s.name == "hivekanban-wakeup")
+            {
                 if let Ok(port) = utils::port_file::read_port_file("hivekanban").await {
                     servers.push(executors::mcp_registry::InjectedMcpServer {
                         name: "hivekanban-wakeup".to_string(),
@@ -4065,6 +4072,14 @@ impl ContainerService for LocalContainerService {
                         ),
                     });
                 }
+            }
+            if env.planning_crew {
+                servers.retain(|s| {
+                    matches!(
+                        s.name.as_str(),
+                        "codemap" | "hivekanban-preview" | "hivekanban-memory" | "context7"
+                    )
+                });
             }
             available_mcp = servers.iter().map(|s| s.name.clone()).collect();
             executors::mcp_oauth::spawn_background_instruction_probe(dir.clone(), plugins.clone());
@@ -4307,13 +4322,21 @@ impl ContainerService for LocalContainerService {
                     && !prompt.trim_start().starts_with('/')
                 {
                     // The injected generic planner block asks agents to write
-                    // artifacts themselves. Only the host can write in this mode.
-                    if let Some(rest) = prompt.strip_prefix("<!-- vk:plan-mode:start -->")
-                        && let Some((_, tail)) = rest.split_once("<!-- vk:plan-mode:end -->")
+                    // artifacts themselves. Only the host writes plan.md in this mode.
+                    if let (Some(start), Some(end)) = (
+                        prompt.find("<!-- vk:plan-mode:start -->"),
+                        prompt.find("<!-- vk:plan-mode:end -->"),
+                    ) && end >= start
                     {
-                        *prompt = tail.to_owned();
+                        let after_end = end + "<!-- vk:plan-mode:end -->".len();
+                        let mut cleaned = String::with_capacity(prompt.len());
+                        cleaned.push_str(&prompt[..start]);
+                        cleaned.push_str(&prompt[after_end..]);
+                        *prompt = cleaned;
                     }
-                    prompt.push_str(services::services::plan_first::INSTRUCTION);
+                    if !prompt.contains("<!-- hivekanban:plan -->") {
+                        prompt.push_str(services::services::plan_first::INSTRUCTION);
+                    }
                 }
             } else if let Some((cfg, prompt)) = plan_target
                 && cfg.permission_policy == Some(executors::model_selector::PermissionPolicy::Plan)

@@ -73,7 +73,7 @@ pub(super) async fn admission(
  SELECT i.id,i.project_id,1 FROM issues i JOIN issue_workspaces l ON l.issue_id=i.id WHERE l.workspace_id=?1
  UNION SELECT p.id,p.project_id,0 FROM tree t JOIN issues i ON i.id=t.id JOIN issues p ON p.id=i.parent_issue_id AND p.project_id=t.project
  ), facts AS (SELECT t.id,t.direct,json_extract(CASE WHEN json_valid(i.extension_metadata) THEN i.extension_metadata END,'$.plan_workflow.status') plan, json_extract(CASE WHEN json_valid(i.extension_metadata) THEN i.extension_metadata END,'$.plan_workflow.snapshot.workspace') owner_ws FROM tree t JOIN issues i ON i.id=t.id)
- SELECT EXISTS(SELECT 1 FROM facts WHERE direct AND ((plan='awaiting_approval' AND NOT ?2) OR (plan='approved' AND replace(lower(owner_ws),'-','')!=lower(hex(?1)))))
+ SELECT EXISTS(SELECT 1 FROM facts WHERE direct AND ((plan IN ('captain_review','awaiting_approval') AND NOT ?2) OR (plan='approved' AND replace(lower(owner_ws),'-','')!=lower(hex(?1)))))
  OR EXISTS(SELECT 1 FROM facts t JOIN remediation_findings f ON f.issue=t.id WHERE f.paused AND f.kind!='PASS') AS held,
  EXISTS(SELECT 1 FROM facts WHERE direct AND plan='planning') AS planning,
  EXISTS(SELECT 1 FROM facts t JOIN execution_holds h ON h.issue=t.id) AS scoped")
@@ -99,7 +99,7 @@ pub async fn live_blocked(pool: &SqlitePool, session: Uuid) -> Result<bool, sqlx
     else {
         return Ok(true);
     };
-    Ok(check_launch(pool, ws).await.is_err() || boundary(pool, ws).await?.planning)
+    Ok(check_launch(pool, ws).await.is_err())
 }
 
 pub async fn guard(pool: &SqlitePool, issue: Uuid) -> Result<()> {
@@ -160,11 +160,12 @@ pub(super) mod tests {
     #[tokio::test]
     async fn plan_review_is_bound_to_the_selected_checkout() {
         let (pool, id) = fixture().await;
-        for (status, workspace, held, planning) in [
-            ("planning", id, false, true),
-            ("awaiting_approval", id, true, false),
-            ("approved", Uuid::new_v4(), true, false),
-            ("approved", id, false, false),
+        for (status, workspace, held, planning, blocked_live) in [
+            ("planning", id, false, true, false),
+            ("captain_review", id, true, false, true),
+            ("awaiting_approval", id, true, false, true),
+            ("approved", Uuid::new_v4(), true, false, true),
+            ("approved", id, false, false, false),
         ] {
             let metadata = json!({"plan_workflow":{"enabled":true,"status":status,"snapshot":{"workspace":workspace}}});
             sqlx::query("UPDATE issues SET extension_metadata=?")
@@ -174,6 +175,7 @@ pub(super) mod tests {
                 .unwrap();
             let b = boundary(&pool, id).await.unwrap();
             assert_eq!((b.held, b.planning), (held, planning));
+            assert_eq!(live_blocked(&pool, id).await.unwrap(), blocked_live);
         }
     }
 

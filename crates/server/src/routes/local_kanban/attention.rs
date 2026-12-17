@@ -94,20 +94,24 @@ pub(super) async fn project(
             || meta["hivedeck_approval_proposal"].is_object()
         {
             Some("decision")
-        } else if c.busy || c.approved || state == Some("stopped") {
+        } else if c.busy || c.approved || state == Some("stopped") || plan == Some("captain_review")
+        {
             None
         } else if matches!(
             state,
             Some("awaiting_owner" | "blocked" | "turn_failed" | "unconfirmed")
         ) {
             Some("decision")
-        } else if super::is_review_status_name(&c.name) && plan != Some("planning") {
+        } else if super::is_review_status_name(&c.name)
+            && !matches!(plan, Some("planning" | "captain_review"))
+        {
             Some("review")
         } else if meta["suggestion"] == true && !c.linked && state.is_none() {
             Some("suggestion")
         } else {
             None
         };
+        let state_str = state.map(str::to_owned);
         if group.is_some() || !c.workspaces.is_empty() {
             let reason = if c.pending_git {
                 "git"
@@ -118,9 +122,9 @@ pub(super) async fn project(
             {
                 "revision"
             } else {
-                state.unwrap_or_default()
+                state_str.as_deref().unwrap_or_default()
             };
-            value[key]["attention"] = json!({
+            value[&key]["attention"] = json!({
                 "plan_revision": if plan == Some("awaiting_approval") { meta.pointer("/plan_workflow/snapshot/revision") } else { None },
                 "plan_workspace": if plan == Some("awaiting_approval") { meta.pointer("/plan_workflow/snapshot/workspace") } else { None },
                 "reason": reason,
@@ -133,6 +137,12 @@ pub(super) async fn project(
                 "group": group,
                 "workspaces": c.workspaces.split(',').filter_map(|v| Uuid::parse_str(v).ok()).collect::<Vec<_>>()
             });
+        }
+        if plan == Some("captain_review") && state_str.as_deref() != Some("stopped") {
+            if value[&key].is_null() {
+                value[&key] = json!({});
+            }
+            value[&key]["continuation"] = json!("captain_review");
         }
         visit(OpenCard {
             id: c.id,

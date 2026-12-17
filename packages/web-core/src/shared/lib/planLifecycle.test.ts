@@ -105,6 +105,18 @@ describe('planLifecycle', () => {
         isInternalHandoff: false,
         isPendingToolApproval: false,
         isPlanApproved: false,
+        planWorkflowStatus: 'captain_review',
+        diffFilesChanged: 0,
+        executionSummary: summary,
+      })
+    ).toBe('captain_review');
+
+    expect(
+      resolvePlanLifecycleStage({
+        isAttemptRunning: false,
+        isInternalHandoff: false,
+        isPendingToolApproval: false,
+        isPlanApproved: false,
         planWorkflowStatus: 'awaiting_approval',
         diffFilesChanged: 0,
         executionSummary: summary,

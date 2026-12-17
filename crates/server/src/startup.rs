@@ -53,6 +53,10 @@ impl ServerHandle {
             &self.deployment.config().read().await.allowed_origins,
         );
 
+        services::services::plan_first::register_captain_watcher_probe(std::sync::Arc::new(|ws| {
+            crate::captain_loop::active(ws).is_some()
+        }));
+
         // ADR-026: start the embedded 9router in the background if enabled.
         services::services::nine_router::spawn_autostart(
             self.deployment.config().read().await.nine_router.clone(),

@@ -65,6 +65,10 @@ pub mod wakeups;
 pub mod workspaces;
 
 pub fn router(deployment: DeploymentImpl) -> IntoMakeService<Router> {
+    services::services::plan_first::register_captain_watcher_probe(std::sync::Arc::new(|ws| {
+        crate::captain_loop::active(ws).is_some()
+    }));
+
     let protected_api_routes = Router::new()
         .route("/health", get(health::health_check))
         .route(

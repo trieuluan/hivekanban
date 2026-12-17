@@ -1,4 +1,13 @@
-export type PlanWorkflowStatus = 'planning' | 'awaiting_approval' | 'approved';
+export type PlanWorkflowStatus =
+  | 'planning'
+  | 'captain_review'
+  | 'awaiting_approval'
+  | 'approved';
+
+export type CaptainNoteKind =
+  | 'endorsed'
+  | 'revision_requested'
+  | 'watchdog_fallback';
 
 export interface PlanWorkflowMeta {
   enabled: boolean;
@@ -7,13 +16,30 @@ export interface PlanWorkflowMeta {
   approved_at?: string;
   revision?: string;
   workspace?: string;
+  captain_rounds?: number;
+  captain_note?: string | null;
+  captain_note_kind?: CaptainNoteKind | null;
+  captain_review_started_at?: string | null;
 }
 
 const VALID_STATUSES = new Set<PlanWorkflowStatus>([
   'planning',
+  'captain_review',
   'awaiting_approval',
   'approved',
 ]);
+
+const VALID_CAPTAIN_NOTE_KINDS = new Set<CaptainNoteKind>([
+  'endorsed',
+  'revision_requested',
+  'watchdog_fallback',
+]);
+
+export function isPlanPendingReview(
+  status?: PlanWorkflowStatus | string | null
+): boolean {
+  return status === 'captain_review' || status === 'awaiting_approval';
+}
 
 /**
  * Safely parses `extension_metadata.plan_workflow` from an issue record.
@@ -41,6 +67,11 @@ export function getPlanWorkflowMeta(
       : 'planning';
 
   const snapshot = obj.snapshot as Record<string, unknown> | null;
+  const captainNoteKind =
+    typeof obj.captain_note_kind === 'string' &&
+    VALID_CAPTAIN_NOTE_KINDS.has(obj.captain_note_kind as CaptainNoteKind)
+      ? (obj.captain_note_kind as CaptainNoteKind)
+      : undefined;
   return {
     enabled: true,
     ...(typeof snapshot?.revision === 'string' &&
@@ -51,6 +82,16 @@ export function getPlanWorkflowMeta(
     plan_path: typeof obj.plan_path === 'string' ? obj.plan_path : undefined,
     approved_at:
       typeof obj.approved_at === 'string' ? obj.approved_at : undefined,
+    ...(typeof obj.captain_rounds === 'number'
+      ? { captain_rounds: obj.captain_rounds }
+      : {}),
+    ...(typeof obj.captain_note === 'string'
+      ? { captain_note: obj.captain_note }
+      : {}),
+    ...(captainNoteKind ? { captain_note_kind: captainNoteKind } : {}),
+    ...(typeof obj.captain_review_started_at === 'string'
+      ? { captain_review_started_at: obj.captain_review_started_at }
+      : {}),
   };
 }
 

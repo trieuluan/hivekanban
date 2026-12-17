@@ -21,6 +21,7 @@ export function getContinuationTier(
 ): ContinuationTier {
   switch (continuation) {
     case 'queued':
+    case 'captain_review':
     case 'recheck':
     case 'reviewing':
       return 'auto';
@@ -84,6 +85,23 @@ export function CaptainContinuationStrip({
 
   const getPresentation = (): ContinuationPresentation => {
     switch (continuation) {
+      case 'captain_review':
+        return {
+          fullText: t('continuation.captain_review'),
+          shortText: t('continuation.short.captain_review'),
+          actionLabel: openCaptainLabel,
+          isViewSubIssuesAction: false,
+          icon: (
+            <span
+              className="inline-flex size-3.5 shrink-0 items-center justify-center"
+              aria-hidden="true"
+            >
+              <span className="size-2 rounded-full bg-indigo-400 animate-pulse motion-reduce:animate-none" />
+            </span>
+          ),
+          surfaceClass:
+            'border-indigo-500/35 bg-indigo-500/10 text-indigo-200 hover:border-indigo-400/50 hover:bg-indigo-500/15',
+        };
       case 'reviewing':
         return {
           fullText: t('continuation.reviewing'),

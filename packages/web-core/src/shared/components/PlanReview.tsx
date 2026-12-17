@@ -163,6 +163,7 @@ export function PlanReview({
   const [busy, setBusy] = useState(false);
   const [viewMode, setViewMode] = useState<'rendered' | 'raw'>('rendered');
   const [note, setNote] = useState('');
+  const [clearQueue, setClearQueue] = useState(true);
   const [confirmDisable, setConfirmDisable] = useState(false);
   const locked = useRef(false);
 
@@ -175,6 +176,7 @@ export function PlanReview({
     }
     setError('');
     setReview(undefined);
+    setClearQueue(true);
     setConfirmDisable(false);
     void kanbanApi
       .planReview(issue)
@@ -209,8 +211,10 @@ export function PlanReview({
 
   const hasRevision = Boolean(review?.snapshot.revision);
   const checkoutReady = !review?.checkout || review.checkout.state === 'ready';
-  const canApprove =
-    review?.status === 'awaiting_approval' && hasRevision && checkoutReady;
+  const isCaptainReview = review?.status === 'captain_review';
+  const isOwnerDecisionStage =
+    isCaptainReview || review?.status === 'awaiting_approval';
+  const canApprove = isOwnerDecisionStage && hasRevision && checkoutReady;
   const resolvedWorkspaceId =
     review?.snapshot.workspace || workspaceId || undefined;
   const shortWs = resolvedWorkspaceId ? resolvedWorkspaceId.slice(0, 8) : null;
@@ -259,6 +263,9 @@ export function PlanReview({
         snapshot: review.snapshot.workspace ? review.snapshot : undefined,
         action,
         note: action === 'disable' ? undefined : note,
+        ...(clearQueue && (review.queued_count ?? 0) > 0 && action !== 'disable'
+          ? { clear_queue: true }
+          : {}),
       });
       if (review.snapshot.workspace) {
         useUniversalPlanStore
@@ -353,8 +360,8 @@ export function PlanReview({
           </div>
           <p className="text-xs text-low leading-relaxed">
             {vi
-              ? 'Crew đang giữ sandbox chỉ đọc và khóa gửi tin mới cho đến khi bạn duyệt Plan hoặc yêu cầu lập lại.'
-              : 'Crew stays read-only and chat follow-ups are held until you approve or request a re-plan.'}
+              ? 'Crew đang giữ sandbox chỉ đọc. Bạn có thể gõ góp ý trực tiếp vào ô chat Crew để sửa plan, hoặc bấm nút dưới để phê duyệt chạy code.'
+              : 'Crew stays read-only. You can type feedback directly in Crew chat to revise the plan, or approve execution below.'}
           </p>
           <div className="flex flex-wrap items-center gap-1.5">
             <button
@@ -369,7 +376,7 @@ export function PlanReview({
               onClick={() => openModal('replan')}
               className="rounded-md border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-normal hover:text-high transition-colors"
             >
-              {vi ? 'Góp ý lập lại Plan' : 'Request revision'}
+              {vi ? 'Yêu cầu sửa lại Plan' : 'Request revision'}
             </button>
           </div>
         </div>
@@ -410,7 +417,9 @@ export function PlanReview({
                         ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
                         : review?.status === 'planning'
                           ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
-                          : 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                          : review?.status === 'captain_review'
+                            ? 'border-indigo-500/45 bg-indigo-500/15 text-indigo-200'
+                            : 'border-amber-500/45 bg-amber-500/15 text-amber-200'
                     )}
                   >
                     {review?.status === 'approved'
@@ -421,9 +430,13 @@ export function PlanReview({
                         ? vi
                           ? '🔵 Đang lập Plan'
                           : '🔵 Planning'
-                        : vi
-                          ? '🟡 Chờ bạn duyệt Plan'
-                          : '🟡 Awaiting approval'}
+                        : review?.status === 'captain_review'
+                          ? vi
+                            ? '🟣 Captain đang rà Plan'
+                            : '🟣 Captain reviewing'
+                          : vi
+                            ? '🟡 Chờ bạn duyệt Plan'
+                            : '🟡 Awaiting approval'}
                   </span>
                   {shortRevision && (
                     <span className="rounded-full border border-brand/35 bg-brand/10 px-2.5 py-0.5 font-ibm-plex-mono text-xs text-brand">
@@ -555,26 +568,79 @@ export function PlanReview({
                     </div>
                   </div>
 
-                  {/* Checkout mismatch alert */}
-                  {review.status === 'awaiting_approval' &&
-                    (!checkoutReady || !hasRevision) && (
-                      <div className="flex items-start gap-2 rounded-lg border border-amber-500/45 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100">
-                        <WarningCircleIcon className="size-4 shrink-0 mt-0.5 text-amber-300" />
-                        <div className="space-y-1">
-                          <div className="font-semibold">
+                  {/* Captain Assessment Banner (ADR-116) */}
+                  {(isCaptainReview || Boolean(review.captain_note)) && (
+                    <div
+                      className={cn(
+                        'rounded-lg border px-3 py-2.5 text-xs space-y-1',
+                        review.captain_note_kind === 'endorsed'
+                          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-100'
+                          : review.captain_note_kind === 'watchdog_fallback'
+                            ? 'border-border bg-secondary/50 text-normal'
+                            : 'border-indigo-500/35 bg-indigo-500/10 text-indigo-100'
+                      )}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold">
+                          {isCaptainReview
+                            ? vi
+                              ? 'Captain đang tự rà soát Plan trước khi trình bạn duyệt'
+                              : 'Captain is pre-reviewing this plan before escalating to you'
+                            : review.captain_note_kind === 'endorsed'
+                              ? vi
+                                ? 'Đánh giá từ Captain (đã trình bạn duyệt)'
+                                : 'Captain assessment (endorsed for your review)'
+                              : review.captain_note_kind === 'watchdog_fallback'
+                                ? vi
+                                  ? 'Tự động chuyển sang chờ bạn duyệt'
+                                  : 'Promoted to your review queue'
+                                : vi
+                                  ? 'Ghi chú từ Captain'
+                                  : 'Captain note'}
+                        </span>
+                        {(review.captain_rounds ?? 0) > 0 && (
+                          <span className="rounded border border-current/25 px-1.5 py-0.5 font-ibm-plex-mono text-[11px]">
                             {vi
-                              ? 'Không thể duyệt trực tiếp bản Plan này'
-                              : 'This plan revision cannot be approved directly'}
-                          </div>
-                          <p className="text-amber-100/85">
-                            {checkoutInfo.detail} ·{' '}
-                            {vi
-                              ? 'Hãy bấm "Lập lại Plan" để Crew đối chiếu nhanh checkout hiện tại và xuất snapshot mới.'
-                              : 'Click "Re-plan" so Crew inspects the current checkout and emits a fresh verified snapshot.'}
-                          </p>
-                        </div>
+                              ? `Vòng rà ${review.captain_rounds}/2`
+                              : `Captain round ${review.captain_rounds}/2`}
+                          </span>
+                        )}
                       </div>
-                    )}
+                      {review.captain_note ? (
+                        <p className="leading-relaxed opacity-90 whitespace-pre-wrap">
+                          {review.captain_note}
+                        </p>
+                      ) : (
+                        isCaptainReview && (
+                          <p className="leading-relaxed opacity-85">
+                            {vi
+                              ? 'Nếu phát hiện thiếu sót, Captain sẽ tự gửi yêu cầu sửa cho Crew (tối đa 2 vòng). Bạn vẫn có thể duyệt trực tiếp hoặc gửi góp ý ngay nếu cần.'
+                              : 'If gaps are found, Captain can request up to 2 automatic revisions in Plan Mode. You can still override and approve or request changes now.'}
+                          </p>
+                        )
+                      )}
+                    </div>
+                  )}
+
+                  {/* Checkout mismatch alert */}
+                  {isOwnerDecisionStage && (!checkoutReady || !hasRevision) && (
+                    <div className="flex items-start gap-2 rounded-lg border border-amber-500/45 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100">
+                      <WarningCircleIcon className="size-4 shrink-0 mt-0.5 text-amber-300" />
+                      <div className="space-y-1">
+                        <div className="font-semibold">
+                          {vi
+                            ? 'Không thể duyệt trực tiếp bản Plan này'
+                            : 'This plan revision cannot be approved directly'}
+                        </div>
+                        <p className="text-amber-100/85">
+                          {checkoutInfo.detail} ·{' '}
+                          {vi
+                            ? 'Hãy bấm "Lập lại Plan" để Crew đối chiếu nhanh checkout hiện tại và xuất snapshot mới.'
+                            : 'Click "Re-plan" so Crew inspects the current checkout and emits a fresh verified snapshot.'}
+                        </p>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Plan Content Viewer Header */}
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -639,8 +705,24 @@ export function PlanReview({
                   </div>
 
                   {/* Owner decision / revision note */}
-                  {review.status === 'awaiting_approval' && (
+                  {isOwnerDecisionStage && (
                     <div className="space-y-2 pt-1">
+                      {(review.queued_count ?? 0) > 0 && (
+                        <label className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-100 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5 accent-amber-400"
+                            checked={clearQueue}
+                            disabled={busy}
+                            onChange={(e) => setClearQueue(e.target.checked)}
+                          />
+                          <span>
+                            {vi
+                              ? `Xoá ${review.queued_count} tin nhắn đang chờ trong hàng đợi trước khi chuyển chế độ`
+                              : `Clear ${review.queued_count} pending queued message(s) before switching mode`}
+                          </span>
+                        </label>
+                      )}
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label
                           htmlFor={`plan-owner-note-${issue}`}
@@ -704,6 +786,7 @@ export function PlanReview({
               <div className="flex flex-wrap items-center gap-2">
                 {review &&
                   (review.status === 'planning' ||
+                    review.status === 'captain_review' ||
                     review.status === 'awaiting_approval') &&
                   (confirmDisable ? (
                     <div className="flex items-center gap-1.5">
@@ -750,7 +833,7 @@ export function PlanReview({
                 >
                   {vi ? 'Đóng' : 'Close'}
                 </button>
-                {review?.status === 'awaiting_approval' && (
+                {isOwnerDecisionStage && (
                   <>
                     <button
                       type="button"
@@ -774,8 +857,8 @@ export function PlanReview({
                             ? 'Lập lại Plan trên base mới'
                             : 'Re-plan on current base'
                           : vi
-                            ? 'Yêu cầu lập lại Plan'
-                            : 'Re-plan'}
+                            ? 'Yêu cầu sửa lại Plan'
+                            : 'Request Plan Revision'}
                       </span>
                     </button>
                     {hasRevision && (
@@ -787,9 +870,13 @@ export function PlanReview({
                       >
                         <CheckIcon className="size-3.5" weight="bold" />
                         <span>
-                          {vi
-                            ? 'Duyệt & Triển khai ngay'
-                            : 'Approve and implement'}
+                          {isCaptainReview
+                            ? vi
+                              ? 'Duyệt & Chạy ngay (Bỏ qua rà soát)'
+                              : 'Approve & Implement (Override)'
+                            : vi
+                              ? 'Phê duyệt & Chạy code'
+                              : 'Approve & Implement'}
                         </span>
                       </button>
                     )}

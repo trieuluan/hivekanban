@@ -2637,13 +2637,15 @@ export function KanbanContainer({
                               ? 'border-l-2 border-l-rose-500'
                               : cardPlanWorkflowStatus === 'awaiting_approval'
                                 ? 'border-l-2 border-l-amber-400'
-                                : hasRunningCardWorkspace ||
-                                    visibleCardContinuation === 'reviewing'
-                                  ? 'border-l-2 border-l-sky-500'
-                                  : status.id === reviewStatusId ||
-                                      continuationTier === 'warning'
-                                    ? 'border-l-2 border-l-amber-500'
-                                    : null;
+                                : cardPlanWorkflowStatus === 'captain_review'
+                                  ? 'border-l-2 border-l-indigo-400'
+                                  : hasRunningCardWorkspace ||
+                                      visibleCardContinuation === 'reviewing'
+                                    ? 'border-l-2 border-l-sky-500'
+                                    : status.id === reviewStatusId ||
+                                        continuationTier === 'warning'
+                                      ? 'border-l-2 border-l-amber-500'
+                                      : null;
 
                           const issueUsage = issueUsageById.get(issue.id);
                           const tokenLimits = projectTokenUsage?.limits;
@@ -3438,6 +3440,37 @@ export function KanbanContainer({
                                         issue con khác…
                                       </button>
                                     )}
+                                </div>
+                              )}
+                              {cardPlanWorkflowStatus === 'captain_review' && (
+                                <div
+                                  className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1.5"
+                                  onClick={(e) => e.stopPropagation()}
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                >
+                                  <span className="truncate text-xs font-medium text-indigo-200">
+                                    Captain đang rà plan…
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setPlanReviewModalIssue({
+                                        id: issue.id,
+                                        simpleId: issue.simple_id,
+                                        title: issue.title,
+                                        workspaceId:
+                                          planWorkflow?.workspace ??
+                                          issueWorkspaces[0]
+                                            ?.localWorkspaceId ??
+                                          undefined,
+                                      });
+                                    }}
+                                    className="shrink-0 rounded border border-indigo-400/40 bg-indigo-500/15 px-2 py-0.5 text-xs font-semibold text-indigo-100 hover:bg-indigo-500/25 transition-colors"
+                                  >
+                                    Xem
+                                  </button>
                                 </div>
                               )}
                               {cardPlanWorkflowStatus ===

@@ -630,16 +630,65 @@ struct PlanDecision {
     action: Option<PlanDecisionAction>,
     #[serde(default)]
     note: Option<String>,
+    #[serde(default)]
+    clear_queue: Option<bool>,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum CaptainPlanDecisionAction {
+    RequestRevision,
+    Endorse,
+}
+
+#[derive(Deserialize)]
+struct CaptainPlanDecision {
+    workspace: Uuid,
+    action: CaptainPlanDecisionAction,
+    #[serde(default)]
+    revision: Option<String>,
+    note: String,
 }
 
 async fn plan_review(
     State(deployment): State<DeploymentImpl>,
     Path(id): Path<Uuid>,
 ) -> Result<ResponseJson<ApiResponse<services::services::plan_first::Review>>, ApiError> {
-    services::services::plan_first::review(&deployment.db().pool, id)
+    let pool = &deployment.db().pool;
+    let _ = services::services::plan_first::promote_expired_captain_reviews(pool, None).await;
+    let mut review = services::services::plan_first::review(pool, id)
         .await
-        .map(ok)
-        .map_err(|e| ApiError::Conflict(e.to_string()))
+        .map_err(|e| ApiError::Conflict(e.to_string()))?;
+    review.queued_count = deployment
+        .queued_message_service()
+        .list_messages(review.session)
+        .len();
+    Ok(ok(review))
+}
+
+fn has_owner_plan_review_header(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get("x-hivekanban-owner-action")
+        .and_then(|h| h.to_str().ok())
+        == Some("plan-review")
+}
+
+async fn authorize_captain_workspace(
+    pool: &sqlx::SqlitePool,
+    issue_id: Uuid,
+    workspace_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM issues i
+            JOIN workspaces w ON w.captain_project_id = i.project_id
+            WHERE i.id = ?1 AND w.id = ?2 AND w.kind = 'orchestrator' AND w.archived = 0
+        )",
+    )
+    .bind(issue_id)
+    .bind(workspace_id)
+    .fetch_one(pool)
+    .await
 }
 
 // Owner UI only. No MCP tool accepts a free-form agent assertion of approval.
@@ -652,11 +701,7 @@ async fn decide_plan(
     use db::models::execution_process::ExecutionProcessStatus;
     use executors::model_selector::PermissionPolicy;
     use services::services::{container::ContainerService, plan_first};
-    if headers
-        .get("x-hivekanban-owner-action")
-        .and_then(|h| h.to_str().ok())
-        != Some("plan-review")
-    {
+    if !has_owner_plan_review_header(&headers) {
         return Err(ApiError::BadRequest(
             "Explicit owner confirmation required".into(),
         ));
@@ -728,7 +773,11 @@ async fn decide_plan(
         .ok_or_else(|| ApiError::BadRequest("Missing plan snapshot".into()))?;
     let is_approve = action == PlanDecisionAction::Approve;
     let current = plan_first::review(pool, id).await.map_err(conflict)?;
-    if current.status != "awaiting_approval" || current.snapshot != expected_snapshot {
+    if !matches!(
+        current.status.as_str(),
+        "captain_review" | "awaiting_approval"
+    ) || current.snapshot != expected_snapshot
+    {
         return Err(ApiError::Conflict("Review is out of date".into()));
     }
     let session = Session::find_by_id(pool, current.session)
@@ -737,6 +786,11 @@ async fn decide_plan(
     let workspace = Workspace::find_by_id(pool, current.snapshot.workspace)
         .await?
         .ok_or_else(|| ApiError::BadRequest("Missing workspace".into()))?;
+    if req.clear_queue.unwrap_or(false) {
+        deployment
+            .queued_message_service()
+            .clear_session(session.id);
+    }
     if deployment.queued_message_service().has_queued(session.id) {
         return Err(ApiError::Conflict(
             "Review pending messages before switching plan mode".into(),
@@ -824,6 +878,152 @@ async fn decide_plan(
             Ok(ok(value))
         }
         Err(err) => Err(err),
+    }
+}
+
+/// Captain-only plan review endpoint: can request bounded automatic revisions
+/// (`request_revision`, max `MAX_CAPTAIN_PLAN_ROUNDS` rounds) or endorse a
+/// `captain_review` plan to Owner (`endorse`). Never grants approval (`approved`).
+async fn captain_decide_plan(
+    State(deployment): State<DeploymentImpl>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<CaptainPlanDecision>,
+) -> Result<ResponseJson<ApiResponse<serde_json::Value>>, ApiError> {
+    use db::models::execution_process::ExecutionProcessStatus;
+    use executors::model_selector::PermissionPolicy;
+    use services::services::{container::ContainerService, plan_first};
+
+    let cleaned_note: String = req.note.chars().filter(|&c| c != '\0').collect();
+    let trimmed_note = cleaned_note.trim().to_string();
+    let max_note_chars = match req.action {
+        CaptainPlanDecisionAction::Endorse => 1000,
+        CaptainPlanDecisionAction::RequestRevision => 2000,
+    };
+    if trimmed_note.is_empty() || trimmed_note.chars().count() > max_note_chars {
+        return Err(ApiError::BadRequest(format!(
+            "Captain note must be 1..={max_note_chars} characters"
+        )));
+    }
+
+    let pool = &deployment.db().pool;
+    if !authorize_captain_workspace(pool, id, req.workspace).await? {
+        return Err(ApiError::BadRequest(
+            "Active project Captain workspace required".into(),
+        ));
+    }
+
+    let _lock = services::services::context_handoff::lock(id)
+        .map_err(|_| ApiError::Conflict("Plan action in progress".into()))?;
+    let conflict = |e: anyhow::Error| ApiError::Conflict(e.to_string());
+
+    match req.action {
+        CaptainPlanDecisionAction::Endorse => {
+            let revision = req
+                .revision
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ApiError::BadRequest("Missing plan revision".into()))?;
+            let endorsed = plan_first::endorse(pool, id, revision, &trimmed_note)
+                .await
+                .map_err(conflict)?;
+            let value =
+                serde_json::to_value(endorsed).map_err(|e| ApiError::Conflict(e.to_string()))?;
+            Ok(ok(value))
+        }
+        CaptainPlanDecisionAction::RequestRevision => {
+            let current = plan_first::review(pool, id).await.map_err(conflict)?;
+            if current.status != "captain_review" {
+                return Err(ApiError::Conflict(
+                    "Plan is not in captain_review stage".into(),
+                ));
+            }
+            if let Some(exp) = req
+                .revision
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && current.snapshot.revision != exp
+            {
+                return Err(ApiError::Conflict("Plan revision is stale".into()));
+            }
+            let session = Session::find_by_id(pool, current.session)
+                .await?
+                .ok_or_else(|| ApiError::BadRequest("Missing session".into()))?;
+            let workspace = Workspace::find_by_id(pool, current.snapshot.workspace)
+                .await?
+                .ok_or_else(|| ApiError::BadRequest("Missing workspace".into()))?;
+            if deployment.queued_message_service().has_queued(session.id) {
+                return Err(ApiError::Conflict(
+                    "Pending user messages in Crew queue; wait before automatic revision".into(),
+                ));
+            }
+            let process = ExecutionProcess::find_by_id(pool, current.snapshot.execution)
+                .await?
+                .ok_or_else(|| ApiError::BadRequest("No planning turn".into()))?;
+            let mut config = process
+                .executor_action()
+                .map_err(conflict)?
+                .executor_config()
+                .cloned()
+                .ok_or_else(|| ApiError::BadRequest("No planning executor".into()))?;
+            if process.status == ExecutionProcessStatus::Running {
+                let approvals = deployment
+                    .approvals()
+                    .pending_infos_for_execution(process.id);
+                if approvals.len() != 1
+                    || !matches!(
+                        approvals[0].kind,
+                        utils::approvals::ApprovalKind::PlanApproval
+                    )
+                {
+                    return Err(ApiError::Conflict(
+                        "Wait for the planning turn to finish".into(),
+                    ));
+                }
+                deployment
+                    .container()
+                    .stop_execution(&process, ExecutionProcessStatus::Killed)
+                    .await?;
+            }
+            let replan = plan_first::begin_replan(
+                pool,
+                id,
+                req.revision.as_deref(),
+                true,
+                Some(&trimmed_note),
+            )
+            .await
+            .map_err(conflict)?;
+            config.permission_policy = Some(PermissionPolicy::Plan);
+            let prompt = format!(
+                "Captain plan review feedback (revise the plan in read-only mode; do not implement codebase files):\n{trimmed_note}\n\nPrior plan (reference only):\n{}",
+                replan.markdown
+            );
+            let result = super::sessions::dispatch_follow_up(
+                &deployment,
+                session,
+                workspace,
+                prompt,
+                config,
+                None,
+                None,
+                None,
+                true,
+            )
+            .await;
+            if result.is_err() {
+                let _ = plan_first::restore_failed_dispatch(pool, id, &replan).await;
+            }
+            match result {
+                Ok(ResponseJson(api_resp)) => {
+                    let value = serde_json::to_value(api_resp.into_data())
+                        .map_err(|e| ApiError::Conflict(e.to_string()))?;
+                    Ok(ok(value))
+                }
+                Err(err) => Err(err),
+            }
+        }
     }
 }
 
@@ -1461,6 +1661,10 @@ pub fn router(_deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
         .route(
             "/issues/{id}/plan-review",
             get(plan_review).post(decide_plan),
+        )
+        .route(
+            "/issues/{id}/captain-plan-review",
+            post(captain_decide_plan),
         )
         .route("/issues/{id}/resolve-review", post(resolve_review))
         .route("/issues/{id}/approve", post(approve_issue))
@@ -2335,5 +2539,136 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn plan_first_v2_captain_scope_denied_exit_plan_and_owner_override() {
+        use axum::http::HeaderMap;
+        use services::services::{plan_first, queued_message::QueuedMessageService};
+
+        let pool = pool().await;
+        let project = Uuid::new_v4();
+        let status = Uuid::new_v4();
+        let issue = Uuid::new_v4();
+        let crew_ws = Uuid::new_v4();
+        let captain_ws = Uuid::new_v4();
+        let sess_id = Uuid::new_v4();
+        let exec_id = Uuid::new_v4();
+
+        sqlx::query("INSERT INTO projects(id,name,key) VALUES(?1,'PlanV2','PV2')")
+            .bind(project)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO project_statuses(id,project_id,name,color) VALUES(?1,?2,'Working','#888')",
+        )
+        .bind(status)
+        .bind(project)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO issues(id,project_id,issue_number,simple_id,status_id,title) VALUES(?1,?2,1,'PV2-1',?3,'Card')")
+            .bind(issue)
+            .bind(project)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO workspaces(id,branch) VALUES(?1,'crew')")
+            .bind(crew_ws)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO workspaces(id,branch,kind,captain_project_id) VALUES(?1,'captain','orchestrator',?2)")
+            .bind(captain_ws)
+            .bind(project)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO issue_workspaces(id,issue_id,workspace_id) VALUES(?1,?2,?1)")
+            .bind(crew_ws)
+            .bind(issue)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO sessions(id,workspace_id) VALUES(?1,?2)")
+            .bind(sess_id)
+            .bind(crew_ws)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO execution_processes(id,session_id,status,run_reason) VALUES(?1,?2,'running','codingagent')")
+            .bind(exec_id)
+            .bind(sess_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Header enforcement for Owner Override route.
+        assert!(!super::has_owner_plan_review_header(&HeaderMap::new()));
+        let mut owner_headers = HeaderMap::new();
+        owner_headers.insert("x-hivekanban-owner-action", "plan-review".parse().unwrap());
+        assert!(super::has_owner_plan_review_header(&owner_headers));
+
+        // Captain scope accepts active orchestrator workspace, rejects crew workspace.
+        assert!(
+            super::authorize_captain_workspace(&pool, issue, captain_ws)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !super::authorize_captain_workspace(&pool, issue, crew_ws)
+                .await
+                .unwrap()
+        );
+
+        // Denied ExitPlanMode resets `captain_review` / `awaiting_approval` back to `planning`.
+        sqlx::query("UPDATE issues SET extension_metadata=?1 WHERE id=?2")
+            .bind(
+                serde_json::json!({
+                    "plan_workflow": {
+                        "enabled": true,
+                        "status": "captain_review",
+                        "snapshot": {
+                            "workspace": crew_ws,
+                            "execution": exec_id,
+                            "revision": "hash-1",
+                            "bases": []
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .bind(issue)
+            .execute(&pool)
+            .await
+            .unwrap();
+        plan_first::reset_for_denied_exit_plan(&pool, exec_id)
+            .await
+            .unwrap();
+        let reset_status: String = sqlx::query_scalar(
+            "SELECT json_extract(extension_metadata,'$.plan_workflow.status') FROM issues WHERE id=?1",
+        )
+        .bind(issue)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(reset_status, "planning");
+
+        // `QueuedMessageService::clear_session` supports `clear_queue: true` path.
+        let qms = QueuedMessageService::new();
+        qms.enqueue_message(
+            sess_id,
+            db::models::scratch::DraftFollowUpData {
+                message: "stale".into(),
+                executor_config: executors::profile::ExecutorConfig::new(
+                    executors::executors::BaseCodingAgent::ClaudeCode,
+                ),
+            },
+        );
+        assert!(qms.has_queued(sess_id));
+        qms.clear_session(sess_id);
+        assert!(!qms.has_queued(sess_id));
     }
 }

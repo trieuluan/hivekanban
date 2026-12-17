@@ -171,22 +171,194 @@ fn should_deliver_to_live_session(
             .unwrap_or(false)
 }
 
-async fn reject_pending_plan(pool: &sqlx::SqlitePool, workspace: Uuid) -> Result<(), ApiError> {
-    if services::services::remediation::boundary(pool, workspace)
-        .await?
-        .held
+async fn enforce_planning_executor_config(
+    pool: &sqlx::SqlitePool,
+    executor_config: &mut ExecutorConfig,
+) {
+    let profiles = executors::profile::ExecutorConfigs::get_cached();
+    let _ = pool;
+    if matches!(
+        executor_config.executor,
+        executors::executors::BaseCodingAgent::ClaudeCode
+            | executors::executors::BaseCodingAgent::ClaudeCodeHeaded
+            | executors::executors::BaseCodingAgent::Codex
+    ) {
+        executor_config.permission_policy = Some(executors::model_selector::PermissionPolicy::Plan);
+        if executor_config.variant.as_deref() == Some("PLAN")
+            && !profiles.has_variant(executor_config.executor, "PLAN")
+        {
+            executor_config.variant = None;
+        }
+    } else if executor_config.variant.is_none()
+        && profiles.has_variant(executor_config.executor, "PLAN")
     {
+        executor_config.variant = Some("PLAN".to_string());
+    }
+}
+
+pub(super) async fn prepare_plan_follow_up(
+    deployment: &DeploymentImpl,
+    session: &Session,
+    executor_config: &mut ExecutorConfig,
+    headers: Option<&axum::http::HeaderMap>,
+) -> Result<(), ApiError> {
+    let pool = &deployment.db().pool;
+    prepare_plan_follow_up_with_stopper(
+        pool,
+        session,
+        executor_config,
+        headers,
+        None,
+        |exec_id| async move {
+            let Some(process) = ExecutionProcess::find_by_id(pool, exec_id).await? else {
+                return Ok(());
+            };
+            if process.status != db::models::execution_process::ExecutionProcessStatus::Running {
+                return Ok(());
+            }
+            let approvals = deployment
+                .approvals()
+                .pending_infos_for_execution(process.id);
+            if approvals.len() == 1
+                && matches!(
+                    approvals[0].kind,
+                    utils::approvals::ApprovalKind::PlanApproval
+                )
+            {
+                deployment
+                    .container()
+                    .stop_execution(
+                        &process,
+                        db::models::execution_process::ExecutionProcessStatus::Killed,
+                    )
+                    .await?;
+                Ok(())
+            } else {
+                Err(ApiError::Conflict(
+                    "Wait for the planning turn to finish".into(),
+                ))
+            }
+        },
+    )
+    .await
+}
+
+async fn prepare_plan_follow_up_with_stopper<F, Fut>(
+    pool: &sqlx::SqlitePool,
+    session: &Session,
+    executor_config: &mut ExecutorConfig,
+    headers: Option<&axum::http::HeaderMap>,
+    artifact_root: Option<&std::path::Path>,
+    stop_parked: F,
+) -> Result<(), ApiError>
+where
+    F: FnOnce(Uuid) -> Fut,
+    Fut: std::future::Future<Output = Result<(), ApiError>>,
+{
+    let boundary = services::services::remediation::boundary(pool, session.workspace_id).await?;
+    if !boundary.held && !boundary.scoped {
+        if boundary.planning {
+            enforce_planning_executor_config(pool, executor_config).await;
+        }
+        return Ok(());
+    }
+    if boundary.scoped {
         return Err(ApiError::Conflict(
             "Owner hold or pending review. Resolve it before sending a new turn.".into(),
         ));
     }
+
+    let linked_plan: Option<(Uuid, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT i.id,
+                json_extract(i.extension_metadata,'$.plan_workflow.status'),
+                json_extract(i.extension_metadata,'$.plan_workflow.snapshot.workspace'),
+                json_extract(i.extension_metadata,'$.plan_workflow.snapshot.execution')
+         FROM issues i
+         JOIN issue_workspaces l ON l.issue_id=i.id
+         WHERE l.workspace_id=?1
+           AND i.completed_at IS NULL
+           AND json_extract(i.extension_metadata,'$.plan_workflow.enabled')=1
+           AND json_extract(i.extension_metadata,'$.plan_workflow.status') IN ('captain_review','awaiting_approval')
+         LIMIT 1",
+    )
+    .bind(session.workspace_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some((issue_id, plan_status, owner_ws_raw, parked_exec_raw)) = linked_plan else {
+        return Err(ApiError::Conflict(
+            "Owner hold or pending review. Resolve it before sending a new turn.".into(),
+        ));
+    };
+    let owner_ws = owner_ws_raw
+        .as_deref()
+        .and_then(|s| Uuid::parse_str(s.trim()).ok());
+    let parked_exec = parked_exec_raw
+        .as_deref()
+        .and_then(|s| Uuid::parse_str(s.trim()).ok());
+
+    if owner_ws != Some(session.workspace_id) {
+        return Err(ApiError::Conflict(
+            "Plan is bound to another workspace. Switch to the bound workspace to revise it."
+                .into(),
+        ));
+    }
+
+    let mcp_workspace_header = headers
+        .and_then(|h| h.get("x-hivekanban-mcp-workspace"))
+        .and_then(|v| v.to_str().ok());
+    let is_mcp_caller = mcp_workspace_header.is_some()
+        || headers.is_some_and(|h| h.contains_key("x-hivekanban-mcp-caller"));
+    let count_captain_round = if is_mcp_caller {
+        let mut owner_chat_authorized = false;
+        if let Some(cap_ws) = mcp_workspace_header.and_then(|raw| Uuid::parse_str(raw.trim()).ok())
+            && let Ok(cap_sessions) = Session::find_by_workspace_id(pool, cap_ws).await
+        {
+            owner_chat_authorized = cap_sessions
+                .iter()
+                .any(|s| crate::captain_loop::is_owner_chat_turn(s.id));
+        }
+        if !owner_chat_authorized {
+            if plan_status == "awaiting_approval" {
+                return Err(ApiError::Conflict(
+                    "Plan is awaiting Owner approval; unattended Captain turns cannot reopen it"
+                        .into(),
+                ));
+            }
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    let _lock = services::services::context_handoff::lock(issue_id)
+        .map_err(|_| ApiError::Conflict("Plan action in progress".into()))?;
+
+    if let Some(exec_id) = parked_exec {
+        stop_parked(exec_id).await?;
+    }
+
+    services::services::plan_first::begin_replan_with_root(
+        pool,
+        issue_id,
+        None,
+        count_captain_round,
+        None,
+        artifact_root,
+    )
+    .await
+    .map_err(|e| ApiError::Conflict(e.to_string()))?;
+    enforce_planning_executor_config(pool, executor_config).await;
     Ok(())
 }
 
 pub async fn follow_up(
     Extension(session): Extension<Session>,
     State(deployment): State<DeploymentImpl>,
-    Json(payload): Json<CreateFollowUpAttempt>,
+    headers: axum::http::HeaderMap,
+    Json(mut payload): Json<CreateFollowUpAttempt>,
 ) -> Result<ResponseJson<ApiResponse<FollowUpResponse>>, ApiError> {
     let pool = &deployment.db().pool;
 
@@ -206,7 +378,13 @@ pub async fn follow_up(
             delivered_to_live_session: false,
         })));
     }
-    reject_pending_plan(pool, session.workspace_id).await?;
+    prepare_plan_follow_up(
+        &deployment,
+        &session,
+        &mut payload.executor_config,
+        Some(&headers),
+    )
+    .await?;
     // Headless race guard: if a turn (such as Captain auto-tick) started just before
     // this follow-up arrived, enqueue it FIFO instead of failing with 409 Conflict.
     if payload.retry_process_id.is_none()
@@ -286,7 +464,7 @@ pub(crate) async fn dispatch_follow_up(
     retry_process_id: Option<Uuid>,
     force_when_dirty: Option<bool>,
     perform_git_reset: Option<bool>,
-    fresh: bool,
+    force_new_process: bool,
 ) -> Result<ResponseJson<ApiResponse<FollowUpResponse>>, ApiError> {
     let pool = &deployment.db().pool;
 
@@ -339,11 +517,7 @@ pub(crate) async fn dispatch_follow_up(
             .await?;
     }
 
-    let latest_session_info = if fresh {
-        None
-    } else {
-        CodingAgentTurn::find_latest_session_info(pool, session.id).await?
-    };
+    let latest_session_info = CodingAgentTurn::find_latest_session_info(pool, session.id).await?;
 
     let repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id).await?;
     let cleanup_action = deployment.container().cleanup_actions_for_repos(&repos);
@@ -381,7 +555,7 @@ pub(crate) async fn dispatch_follow_up(
     // second `--resume` agent. Falls back to the normal spawn path when no live
     // session exists, or if the session dies between the liveness check and the
     // send (so the prompt is never silently dropped).
-    if !fresh
+    if !force_new_process
         && want_interactive
         && retry_process_id.is_none()
         && let Some(candidate) =
@@ -463,7 +637,9 @@ pub(crate) async fn dispatch_follow_up(
 
     // Clear the draft follow-up scratch on successful spawn
     // This ensures the scratch is wiped even if the user navigates away quickly
-    if !fresh && let Err(e) = Scratch::delete(pool, session.id, &ScratchType::DraftFollowUp).await {
+    if !force_new_process
+        && let Err(e) = Scratch::delete(pool, session.id, &ScratchType::DraftFollowUp).await
+    {
         // Log but don't fail the request - scratch deletion is best-effort
         tracing::debug!(
             "Failed to delete draft follow-up scratch for session {}: {}",
@@ -661,5 +837,229 @@ mod tests {
     #[test]
     fn spawns_when_no_candidate() {
         assert!(!should_deliver_to_live_session(true, None, true));
+    }
+
+    #[tokio::test]
+    async fn plan_follow_up_allows_owner_chat_replan_and_enforces_mcp_round_limit() {
+        use executors::model_selector::PermissionPolicy;
+        use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
+
+        let pool: SqlitePool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+
+        let project = Uuid::new_v4();
+        let status = Uuid::new_v4();
+        let issue = Uuid::new_v4();
+        let bound_ws = Uuid::new_v4();
+        let secondary_ws = Uuid::new_v4();
+        let captain_ws = Uuid::new_v4();
+        let bound_sess = Uuid::new_v4();
+        let secondary_sess = Uuid::new_v4();
+        let captain_sess = Uuid::new_v4();
+        let exec_id = Uuid::new_v4();
+
+        sqlx::query("INSERT INTO projects(id,name,key) VALUES(?1,'PlanTest','PT')")
+            .bind(project)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO project_statuses(id,project_id,name,color) VALUES(?1,?2,'In Progress','#888')")
+            .bind(status)
+            .bind(project)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO issues(id,project_id,issue_number,simple_id,status_id,title) VALUES(?1,?2,1,'PT-1',?3,'Test Plan')")
+            .bind(issue)
+            .bind(project)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO workspaces(id,branch) VALUES(?1,'bound'),(?2,'secondary')")
+            .bind(bound_ws)
+            .bind(secondary_ws)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO workspaces(id,branch,kind,captain_project_id) VALUES(?1,'captain','orchestrator',?2)")
+            .bind(captain_ws)
+            .bind(project)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO issue_workspaces(id,issue_id,workspace_id) VALUES(?1,?2,?1),(?3,?2,?3)",
+        )
+        .bind(bound_ws)
+        .bind(issue)
+        .bind(secondary_ws)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO sessions(id,workspace_id) VALUES(?1,?2),(?3,?4),(?5,?6)")
+            .bind(bound_sess)
+            .bind(bound_ws)
+            .bind(secondary_sess)
+            .bind(secondary_ws)
+            .bind(captain_sess)
+            .bind(captain_ws)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO execution_processes(id,session_id,status,run_reason) VALUES(?1,?2,'completed','codingagent')")
+            .bind(exec_id)
+            .bind(bound_sess)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let set_state = |status_name: &'static str, rounds: u32| {
+            let pool = pool.clone();
+            let root = tmp.path().to_path_buf();
+            async move {
+                let meta = serde_json::json!({
+                    "plan_workflow": {
+                        "enabled": true,
+                        "status": status_name,
+                        "captain_rounds": rounds,
+                        "snapshot": {
+                            "workspace": bound_ws,
+                            "execution": exec_id,
+                            "revision": "rev-1",
+                            "bases": []
+                        }
+                    }
+                });
+                sqlx::query("UPDATE issues SET extension_metadata=?1 WHERE id=?2")
+                    .bind(meta.to_string())
+                    .bind(issue)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                let plan_dir = root.join(bound_ws.to_string());
+                std::fs::create_dir_all(&plan_dir).unwrap();
+                std::fs::write(plan_dir.join("plan.md"), "# Test plan\n").unwrap();
+            }
+        };
+
+        let bound_session = Session::find_by_id(&pool, bound_sess)
+            .await
+            .unwrap()
+            .unwrap();
+        let secondary_session = Session::find_by_id(&pool, secondary_sess)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut cfg = ExecutorConfig::new(BaseCodingAgent::ClaudeCode);
+        cfg.permission_policy = Some(PermissionPolicy::Supervised);
+
+        // 1. Secondary workspace must stay locked (409 Conflict).
+        set_state("awaiting_approval", 0).await;
+        let sec_res = prepare_plan_follow_up_with_stopper(
+            &pool,
+            &secondary_session,
+            &mut cfg,
+            None,
+            Some(tmp.path()),
+            |_| async { Ok(()) },
+        )
+        .await;
+        assert!(matches!(sec_res, Err(ApiError::Conflict(_))));
+
+        // 2. Owner UI on bound workspace reopens awaiting_approval -> planning without counting rounds.
+        prepare_plan_follow_up_with_stopper(
+            &pool,
+            &bound_session,
+            &mut cfg,
+            None,
+            Some(tmp.path()),
+            |_| async { Ok(()) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(cfg.permission_policy, Some(PermissionPolicy::Plan));
+        let (st, rounds): (String, u32) = sqlx::query_as(
+            "SELECT json_extract(extension_metadata,'$.plan_workflow.status'),
+                    coalesce(json_extract(extension_metadata,'$.plan_workflow.captain_rounds'),0)
+             FROM issues WHERE id=?1",
+        )
+        .bind(issue)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(st, "planning");
+        assert_eq!(rounds, 0);
+
+        // 3. Unattended MCP caller cannot reopen awaiting_approval.
+        let mut mcp_headers = axum::http::HeaderMap::new();
+        mcp_headers.insert(
+            "x-hivekanban-mcp-workspace",
+            captain_ws.to_string().parse().unwrap(),
+        );
+        set_state("awaiting_approval", 0).await;
+        let unattended_res = prepare_plan_follow_up_with_stopper(
+            &pool,
+            &bound_session,
+            &mut cfg,
+            Some(&mcp_headers),
+            Some(tmp.path()),
+            |_| async { Ok(()) },
+        )
+        .await;
+        assert!(matches!(unattended_res, Err(ApiError::Conflict(_))));
+
+        // 4. Unattended MCP caller in captain_review counts rounds up to MAX (2), fails on round >= 2.
+        set_state("captain_review", 1).await;
+        prepare_plan_follow_up_with_stopper(
+            &pool,
+            &bound_session,
+            &mut cfg,
+            Some(&mcp_headers),
+            Some(tmp.path()),
+            |_| async { Ok(()) },
+        )
+        .await
+        .unwrap();
+        let rounds_after: u32 = sqlx::query_scalar(
+            "SELECT json_extract(extension_metadata,'$.plan_workflow.captain_rounds') FROM issues WHERE id=?1",
+        )
+        .bind(issue)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rounds_after, 2);
+
+        set_state("captain_review", 2).await;
+        let cap_hit = prepare_plan_follow_up_with_stopper(
+            &pool,
+            &bound_session,
+            &mut cfg,
+            Some(&mcp_headers),
+            Some(tmp.path()),
+            |_| async { Ok(()) },
+        )
+        .await;
+        assert!(matches!(cap_hit, Err(ApiError::Conflict(_))));
+
+        // 5. Captain during an active Owner chat turn can reopen awaiting_approval unlimited times.
+        crate::captain_loop::record_prompt_turn_source(captain_sess, "Please add retry handling");
+        set_state("awaiting_approval", 2).await;
+        prepare_plan_follow_up_with_stopper(
+            &pool,
+            &bound_session,
+            &mut cfg,
+            Some(&mcp_headers),
+            Some(tmp.path()),
+            |_| async { Ok(()) },
+        )
+        .await
+        .unwrap();
+        crate::captain_loop::clear_owner_chat_prompt(captain_sess);
     }
 }

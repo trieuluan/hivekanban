@@ -32,6 +32,7 @@ const ALL_CONTINUATIONS: PlanRunContinuation[] = [
   'watcher_off',
   'budget',
   'queued',
+  'captain_review',
   'recheck',
   'reviewing',
   'overdue',
@@ -46,6 +47,7 @@ const ALL_CONTINUATIONS: PlanRunContinuation[] = [
 describe('CaptainContinuationStrip', () => {
   it('maps every continuation state to the expected visual tier', () => {
     expect(getContinuationTier('queued')).toBe('auto');
+    expect(getContinuationTier('captain_review')).toBe('auto');
     expect(getContinuationTier('recheck')).toBe('auto');
     expect(getContinuationTier('reviewing')).toBe('auto');
 

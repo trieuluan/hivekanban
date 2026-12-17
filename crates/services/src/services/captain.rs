@@ -144,6 +144,8 @@ mod tests {
             "list_memories",
             "upsert_memory",
             "resolve_review",
+            "request_plan_revision",
+            "endorse_plan_for_owner",
             "review_memory_proposal",
             "delete_memory",
             "schedule_wakeup",

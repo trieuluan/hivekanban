@@ -270,6 +270,65 @@ async fn run_plan_artifact_mirror_watcher(
             }
         }
     }
+    if last.is_none()
+        && let Ok(still_planning) = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(
+                SELECT 1
+                FROM issues i
+                JOIN issue_workspaces l ON l.issue_id=i.id
+                WHERE l.workspace_id=?1
+                  AND i.completed_at IS NULL
+                  AND json_extract(i.extension_metadata,'$.plan_workflow.enabled')=1
+                  AND json_extract(i.extension_metadata,'$.plan_workflow.status')='planning'
+            )",
+        )
+        .bind(workspace_id)
+        .fetch_one(&db.pool)
+        .await
+        && still_planning
+        && let Some(dir) = match &cached_dir {
+            Some(dir) => dir.as_deref(),
+            None => {
+                let resolved = resolve_workspace_artifacts_dir(
+                    &db.pool,
+                    workspace_id,
+                    root_override.as_deref(),
+                )
+                .await;
+                cached_dir = Some(resolved);
+                cached_dir.as_ref().and_then(|d| d.as_deref())
+            }
+        }
+    {
+        let plan_path = dir.join("plan.md");
+        if let Ok(meta) = tokio::fs::symlink_metadata(&plan_path).await
+            && meta.is_file()
+            && meta.len() > 0
+            && meta.len() <= 1024 * 1024
+        {
+            let started_secs = sqlx::query_scalar::<_, i64>(
+                "SELECT unixepoch(started_at) FROM execution_processes WHERE id=?1",
+            )
+            .bind(execution)
+            .fetch_optional(&db.pool)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+            let modified_secs = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|d| i64::try_from(d.as_secs()).ok())
+                .unwrap_or(0);
+            if modified_secs + 2 >= started_secs
+                && let Ok(disk_body) = tokio::fs::read_to_string(&plan_path).await
+                && !disk_body.trim().is_empty()
+            {
+                last = Some(disk_body);
+            }
+        }
+    }
     if let Some(body) = last
         && let Err(error) = super::plan_first::publish(
             &db.pool,

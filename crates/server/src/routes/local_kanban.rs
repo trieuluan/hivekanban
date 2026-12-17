@@ -213,6 +213,11 @@ pub(crate) async fn attention_snapshot(
     pool: &SqlitePool,
     project: Uuid,
 ) -> Result<Value, sqlx::Error> {
+    if let Err(err) =
+        services::services::plan_first::promote_expired_captain_reviews(pool, Some(project)).await
+    {
+        tracing::warn!(project_id = %project, error = %err, "Failed Captain plan review watchdog check");
+    }
     let mut tx = pool.begin().await?;
     let result = attention_in(&mut tx, Some(project)).await?;
     tx.commit().await?;
@@ -1432,7 +1437,10 @@ pub(crate) async fn merge_and_update_issue(
         && (old["enabled"] == true && old["status"] != "approved"
             || old.get("snapshot").is_some()
             || new_plan.get("snapshot").is_some()
-            || new_plan["status"] == "approved")
+            || matches!(
+                new_plan["status"].as_str(),
+                Some("approved" | "captain_review" | "awaiting_approval")
+            ))
     {
         return Err(ApiError::Conflict(
             "Use the revision-bound plan decision action".into(),

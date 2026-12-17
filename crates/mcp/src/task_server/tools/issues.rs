@@ -293,7 +293,7 @@ struct IssueDetails {
     #[schemars(description = "When the approval was recorded, if any")]
     approval_at: Option<String>,
     #[schemars(
-        description = "Single-card Plan-First workflow state (`enabled`, `status`: 'planning' | 'awaiting_approval' | 'approved', `plan_path`, `approved_at`), omitted when unset"
+        description = "Single-card Plan-First workflow state (`enabled`, `status`: 'planning' | 'captain_review' | 'awaiting_approval' | 'approved', `captain_rounds`, `captain_note`, `captain_note_kind`, `captain_review_started_at`, `plan_path`, `approved_at`), omitted when unset"
     )]
     #[serde(skip_serializing_if = "Option::is_none")]
     plan_workflow: Option<serde_json::Value>,

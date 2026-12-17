@@ -2270,6 +2270,11 @@ export interface PlanReviewResponse {
   workspace_name?: string | null;
   workspace_branch?: string;
   checkout?: PlanCheckoutInspection;
+  captain_rounds?: number;
+  captain_note?: string | null;
+  captain_note_kind?: string | null;
+  captain_review_started_at?: string | null;
+  queued_count?: number;
 }
 
 export type PlanDecisionAction = 'approve' | 'replan' | 'disable';
@@ -2278,6 +2283,7 @@ export interface PlanDecisionPayload {
   snapshot?: PlanSnapshot | null;
   action: PlanDecisionAction;
   note?: string;
+  clear_queue?: boolean;
 }
 
 export const kanbanApi = {
@@ -2300,6 +2306,7 @@ export const kanbanApi = {
             : {}),
           action: decision.action,
           ...(trimmedNote ? { note: trimmedNote } : {}),
+          ...(decision.clear_queue ? { clear_queue: true } : {}),
         }),
       })
     );

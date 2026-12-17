@@ -63,6 +63,13 @@ impl QueuedMessageService {
         self.enqueue_message(session_id, data)
     }
 
+    /// Re-insert a popped queued item at the front of the session's FIFO queue
+    /// (for example when steering or follow-up dispatch fails after dequeue).
+    pub fn requeue_front(&self, session_id: Uuid, item: QueuedMessage) {
+        let mut entry = self.queue.entry(session_id).or_default();
+        entry.push_front(item);
+    }
+
     /// Remove and return the oldest queued message (FIFO) for a session.
     pub fn pop_front(&self, session_id: Uuid) -> Option<QueuedMessage> {
         let mut entry = self.queue.get_mut(&session_id)?;
@@ -218,6 +225,23 @@ mod tests {
 
         assert_eq!(svc.clear_session(sid).len(), 2);
         assert!(!svc.has_queued(sid));
+    }
+
+    #[test]
+    fn requeue_front_restores_item_to_head_of_queue() {
+        let svc = QueuedMessageService::new();
+        let sid = Uuid::new_v4();
+        let first = svc.enqueue_message(sid, sample_data("first"));
+        let second = svc.enqueue_message(sid, sample_data("second"));
+
+        let popped = svc.pop_front(sid).unwrap();
+        assert_eq!(popped.id, first.id);
+        svc.requeue_front(sid, popped);
+
+        let ordered = svc.list_messages(sid);
+        assert_eq!(ordered.len(), 2);
+        assert_eq!(ordered[0].id, first.id);
+        assert_eq!(ordered[1].id, second.id);
     }
 
     #[test]

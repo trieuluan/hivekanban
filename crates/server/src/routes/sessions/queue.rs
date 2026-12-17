@@ -87,7 +87,8 @@ async fn has_active_session_execution(
 async fn queue_message(
     Extension(session): Extension<Session>,
     State(deployment): State<DeploymentImpl>,
-    Json(payload): Json<QueueMessageRequest>,
+    headers: axum::http::HeaderMap,
+    Json(mut payload): Json<QueueMessageRequest>,
 ) -> Result<ResponseJson<ApiResponse<QueueStatus>>, ApiError> {
     if let Some(focus) = services::services::context_handoff::slash(&payload.message) {
         super::context::compact(&deployment, &session, focus).await?;
@@ -95,7 +96,13 @@ async fn queue_message(
             deployment.queued_message_service().get_status(session.id),
         )));
     }
-    super::reject_pending_plan(&deployment.db().pool, session.workspace_id).await?;
+    super::prepare_plan_follow_up(
+        &deployment,
+        &session,
+        &mut payload.executor_config,
+        Some(&headers),
+    )
+    .await?;
     let is_busy = has_active_session_execution(&deployment, session.id).await?;
     let has_prior_queue = deployment.queued_message_service().has_queued(session.id);
 
@@ -306,6 +313,7 @@ pub(super) async fn execute_steer_for_session(
 async fn steer_queued_item(
     Path((session_id, item_id)): Path<(Uuid, Uuid)>,
     State(deployment): State<DeploymentImpl>,
+    headers: axum::http::HeaderMap,
 ) -> Result<ResponseJson<ApiResponse<SteerQueueResponse>>, ApiError> {
     let session = Session::find_by_id(&deployment.db().pool, session_id)
         .await?
@@ -313,14 +321,37 @@ async fn steer_queued_item(
             db::models::session::SessionError::NotFound,
         ))?;
 
-    let Some(item) = deployment
+    let Some(mut item) = deployment
         .queued_message_service()
         .take_by_id(session.id, item_id)
     else {
         return Err(ApiError::NotFound("Queued message not found".to_string()));
     };
 
-    let delivery = execute_steer_for_session(&deployment, &session, item.data).await?;
+    if let Err(err) = super::prepare_plan_follow_up(
+        &deployment,
+        &session,
+        &mut item.data.executor_config,
+        Some(&headers),
+    )
+    .await
+    {
+        deployment
+            .queued_message_service()
+            .requeue_front(session.id, item);
+        return Err(err);
+    }
+
+    let item_backup = item.clone();
+    let delivery = match execute_steer_for_session(&deployment, &session, item.data).await {
+        Ok(delivery) => delivery,
+        Err(err) => {
+            deployment
+                .queued_message_service()
+                .requeue_front(session.id, item_backup);
+            return Err(err);
+        }
+    };
     let queue = deployment.queued_message_service().get_status(session.id);
     Ok(ResponseJson(ApiResponse::success(SteerQueueResponse {
         delivery,
@@ -332,13 +363,21 @@ async fn steer_queued_item(
 pub(super) async fn steer_session_direct(
     Extension(session): Extension<Session>,
     State(deployment): State<DeploymentImpl>,
-    Json(payload): Json<QueueMessageRequest>,
+    headers: axum::http::HeaderMap,
+    Json(mut payload): Json<QueueMessageRequest>,
 ) -> Result<ResponseJson<ApiResponse<SteerQueueResponse>>, ApiError> {
     if services::services::context_handoff::slash(&payload.message).is_some() {
         return Err(ApiError::BadRequest(
             "Use context_compact instead of steering".into(),
         ));
     }
+    super::prepare_plan_follow_up(
+        &deployment,
+        &session,
+        &mut payload.executor_config,
+        Some(&headers),
+    )
+    .await?;
     let data = DraftFollowUpData {
         message: payload.message,
         executor_config: payload.executor_config,

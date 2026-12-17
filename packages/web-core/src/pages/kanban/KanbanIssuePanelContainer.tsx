@@ -1362,7 +1362,10 @@ export function KanbanIssuePanelContainer({
 
   const handleOpenPlanReview = useCallback(() => {
     if (!selectedKanbanIssueId) return;
-    if (selectedPlanWorkflow?.status === 'awaiting_approval') {
+    if (
+      selectedPlanWorkflow?.status === 'awaiting_approval' ||
+      selectedPlanWorkflow?.status === 'captain_review'
+    ) {
       setIsPlanReviewOpen(true);
       return;
     }
@@ -1432,6 +1435,7 @@ export function KanbanIssuePanelContainer({
         onTogglePlanFirst={handleTogglePlanFirst}
         onOpenPlanReview={
           selectedPlanWorkflow?.status === 'awaiting_approval' ||
+          selectedPlanWorkflow?.status === 'captain_review' ||
           reviewLocalWorkspaceId
             ? handleOpenPlanReview
             : undefined

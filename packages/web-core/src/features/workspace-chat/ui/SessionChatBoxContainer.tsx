@@ -972,8 +972,15 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       boundPlanWorkspaceId &&
       workspaceId &&
       boundPlanWorkspaceId !== workspaceId &&
-      (linkedPlanWorkflow?.status === 'awaiting_approval' ||
+      (linkedPlanWorkflow?.status === 'captain_review' ||
+        linkedPlanWorkflow?.status === 'awaiting_approval' ||
         linkedPlanWorkflow?.status === 'approved')
+  );
+  const isCaptainReviewHere = Boolean(
+    !isCaptain &&
+      linkedIssueId &&
+      !isWrongPlanWorkspace &&
+      linkedPlanWorkflow?.status === 'captain_review'
   );
   const isAwaitingApprovalHere = Boolean(
     !isCaptain &&
@@ -984,9 +991,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
   const isPlanningReadOnlyHere = Boolean(
     !isCaptain && linkedIssueId && linkedPlanWorkflow?.status === 'planning'
   );
-  const isPlanComposerLocked = Boolean(
-    !isCaptain && (isAwaitingApprovalHere || isWrongPlanWorkspace)
-  );
+  const isPlanComposerLocked = Boolean(!isCaptain && isWrongPlanWorkspace);
 
   const openPlanInWorkbench = useCallback(
     (targetWsId: string, targetIssueId: string) => {
@@ -1064,7 +1069,10 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     (enabled: boolean) => {
       if (!linkedIssueId) return;
       if (linkedPlanWorkflow?.enabled) {
-        if (linkedPlanWorkflow.status === 'awaiting_approval') {
+        if (
+          linkedPlanWorkflow.status === 'awaiting_approval' ||
+          linkedPlanWorkflow.status === 'captain_review'
+        ) {
           setReviewIssue(linkedIssueId);
           return;
         }
@@ -1772,7 +1780,10 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
               wf.status === 'approved' && detail.mode === 'continue_interrupted'
             )
           ) {
-            if (wf.status === 'awaiting_approval')
+            if (
+              wf.status === 'awaiting_approval' ||
+              wf.status === 'captain_review'
+            )
               setReviewIssue(linkedIssueId);
             else
               setContextNotice(
@@ -2857,7 +2868,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
                   {isVi ? 'Mở workspace thực thi →' : 'Open plan workspace →'}
                 </button>
               )}
-              {linkedPlanWorkflow?.status === 'awaiting_approval' && (
+              {(linkedPlanWorkflow?.status === 'awaiting_approval' ||
+                linkedPlanWorkflow?.status === 'captain_review') && (
                 <PlanReview
                   key={
                     linkedIssueId + (linkedPlanWorkflow.revision ?? 'legacy')
@@ -2874,6 +2886,29 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
                 />
               )}
             </div>
+          </div>
+        )}
+        {!isCaptain && linkedIssueId && isCaptainReviewHere && (
+          <div className="rounded-xl border border-indigo-500/35 bg-indigo-500/10 p-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-semibold text-indigo-200">
+                {isVi
+                  ? `🟣 Captain đang rà soát Plan (Vòng ${linkedPlanWorkflow?.captain_rounds ?? 0}/2)`
+                  : `🟣 Captain reviewing plan (Round ${linkedPlanWorkflow?.captain_rounds ?? 0}/2)`}
+              </div>
+              <p className="text-xs text-low">
+                {isVi
+                  ? 'Crew vẫn giữ sandbox chỉ đọc. Bạn có thể gõ góp ý ngay vào ô chat, hoặc mở hộp Plan để duyệt trực tiếp.'
+                  : 'Crew remains read-only. Type feedback directly in chat or open the Plan modal to approve immediately.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setReviewIssue(linkedIssueId)}
+              className="shrink-0 rounded-md border border-indigo-400/40 bg-indigo-500/15 px-2.5 py-1 text-xs font-medium text-indigo-100 hover:bg-indigo-500/25 transition-colors"
+            >
+              {isVi ? 'Xem & Duyệt ngay' : 'Review / Override'}
+            </button>
           </div>
         )}
         {!isCaptain && linkedIssueId && isAwaitingApprovalHere && (
@@ -3021,6 +3056,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
                   variantOptions={variantOptions}
                   onVariantChange={setSelectedVariant}
                   issuePlanFirstActive={isIssuePlanFirstActive}
+                  issuePlanStatus={linkedPlanWorkflow?.status ?? null}
                   onIssuePlanFirstChange={
                     linkedIssueId ? handleIssuePlanFirstChange : undefined
                   }
@@ -3106,7 +3142,14 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
               : undefined
           }
           pendingApprovalTray={
-            pendingApproval && !pendingApproval.isQuestion
+            pendingApproval &&
+            !pendingApproval.isQuestion &&
+            !(
+              !isCaptain &&
+              pendingApproval.isPlanApproval &&
+              linkedPlanWorkflow?.enabled &&
+              linkedPlanWorkflow.status !== 'approved'
+            )
               ? {
                   approvalId: pendingApproval.approvalId,
                   kind: pendingApproval.gitAction

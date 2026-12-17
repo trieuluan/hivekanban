@@ -185,6 +185,14 @@ impl McpServer {
         &self,
         rb: reqwest::RequestBuilder,
     ) -> Result<T, ToolError> {
+        let rb = if let Some(ws) = self
+            .default_workspace_id
+            .or_else(|| self.scoped_workspace_id())
+        {
+            rb.header("x-hivekanban-mcp-workspace", ws.to_string())
+        } else {
+            rb.header("x-hivekanban-mcp-caller", "1")
+        };
         let resp = rb.send().await.map_err(|error| {
             ToolError::new("Failed to connect to VK API", Some(error.to_string()))
         })?;
@@ -519,6 +527,7 @@ mod tests {
             "cancel_wakeup".to_string(),
             "create_session".to_string(),
             "delete_memory".to_string(),
+            "endorse_plan_for_owner".to_string(),
             "context_status".to_string(),
             "context_policy".to_string(),
             "context_checkpoints".to_string(),
@@ -539,6 +548,7 @@ mod tests {
             // stop the agents it drives (mirrors global mode).
             "list_pending_approvals".to_string(),
             "list_wakeups".to_string(),
+            "request_plan_revision".to_string(),
             "respond_to_approval".to_string(),
             "resolve_review".to_string(),
             "review_memory_proposal".to_string(),
@@ -597,6 +607,7 @@ mod tests {
             "delete_issue_relationship".to_string(),
             "delete_memory".to_string(),
             "delete_workspace".to_string(),
+            "endorse_plan_for_owner".to_string(),
             "context_status".to_string(),
             "context_policy".to_string(),
             "context_checkpoints".to_string(),
@@ -632,6 +643,7 @@ mod tests {
             "propose_revision_approval".to_string(),
             "read_artifact".to_string(),
             "remove_issue_tag".to_string(),
+            "request_plan_revision".to_string(),
             "respond_to_approval".to_string(),
             "resolve_review".to_string(),
             "review_memory_proposal".to_string(),

@@ -1,8 +1,8 @@
-'use client';
+"use client";
 
-import type { MouseEvent, ReactNode } from 'react';
-import { useMemo } from 'react';
-import { useTranslation } from 'react-i18next';
+import type { MouseEvent, ReactNode } from "react";
+import { useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import {
   ArrowSquareOutIcon,
   CaretRightIcon,
@@ -13,23 +13,23 @@ import {
   KanbanIcon,
   LightningIcon,
   PlusIcon,
-} from '@phosphor-icons/react';
-import { cn } from '../lib/cn';
+} from "@phosphor-icons/react";
+import { cn } from "../lib/cn";
 import {
   formatCompactTokens,
   getBudgetAlertTier,
   getBudgetPercent,
   type BudgetAlertTier,
-} from '../lib/tokenBudgetFormat';
-import { PriorityIcon, type PriorityLevel } from './PriorityIcon';
-import { KanbanBadge } from './KanbanBadge';
-import { RunningDots } from './RunningDots';
-import { PrBadge, type PrBadgeStatus } from './PrBadge';
+} from "../lib/tokenBudgetFormat";
+import { PriorityIcon, type PriorityLevel } from "./PriorityIcon";
+import { KanbanBadge } from "./KanbanBadge";
+import { RunningDots } from "./RunningDots";
+import { PrBadge, type PrBadgeStatus } from "./PrBadge";
 import {
   RelationshipBadge,
   type RelationshipDisplayType,
-} from './RelationshipBadge';
-import type { RelationPreviewData } from './RelationPreviewTooltip';
+} from "./RelationshipBadge";
+import type { RelationPreviewData } from "./RelationPreviewTooltip";
 
 export interface KanbanTag {
   id: string;
@@ -48,11 +48,11 @@ export interface KanbanRelationship {
 }
 
 export type KanbanSpotlightTone =
-  | 'focus'
-  | 'blocking'
-  | 'verification'
-  | 'follow_up'
-  | 'hierarchy';
+  | "focus"
+  | "blocking"
+  | "verification"
+  | "follow_up"
+  | "hierarchy";
 
 export interface KanbanSpotlightRole {
   label: string;
@@ -108,7 +108,7 @@ function formatKanbanDescriptionPreview(
     imageWithNameLabel: (name: string) => string;
     fileLabel: string;
     fileWithNameLabel: (name: string) => string;
-  }
+  },
 ): string {
   return markdown
     .replace(/```[\s\S]*?```/g, options.codeBlockLabel)
@@ -118,7 +118,7 @@ function formatKanbanDescriptionPreview(
         const normalizedAlt = altText.trim();
         const normalizedUrl = url.trim();
         const isImageAttachment =
-          normalizedUrl.startsWith('/api/attachments/') &&
+          normalizedUrl.startsWith("/api/attachments/") &&
           isImageLikeAttachmentName(normalizedAlt);
 
         if (isImageAttachment) {
@@ -130,7 +130,7 @@ function formatKanbanDescriptionPreview(
         return normalizedAlt
           ? options.fileWithNameLabel(normalizedAlt)
           : options.fileLabel;
-      }
+      },
     )
     .replace(
       /(?<!!)\[([^\]]*)\]\((\/api\/attachments\/[^)]+\/file|\.vibe-attachments\/[^)]+)\)/g,
@@ -139,19 +139,19 @@ function formatKanbanDescriptionPreview(
         return normalizedLabel
           ? options.fileWithNameLabel(normalizedLabel)
           : options.fileLabel;
-      }
+      },
     )
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^\s*>\s?/gm, '')
-    .replace(/^\s*([-*+]|\d+\.)\s+/gm, '')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1')
-    .replace(/_([^_]+)_/g, '$1')
-    .replace(/~~([^~]+)~~/g, '$1')
-    .replace(/\s+/g, ' ')
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/^\s*([-*+]|\d+\.)\s+/gm, "")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/_([^_]+)_/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/\s+/g, " ")
     .trim();
 }
 
@@ -161,7 +161,12 @@ export type KanbanCardContentProps<TTag extends KanbanTag = KanbanTag> = {
   statusName?: string;
   cancelReason?: string | null;
   /** Optional single-card Plan-First workflow state badge. */
-  planWorkflowStatus?: 'planning' | 'awaiting_approval' | 'approved' | null;
+  planWorkflowStatus?:
+    | "planning"
+    | "captain_review"
+    | "awaiting_approval"
+    | "approved"
+    | null;
   description?: string | null;
   priority: PriorityLevel | null;
   tags: KanbanTag[];
@@ -182,7 +187,7 @@ export type KanbanCardContentProps<TTag extends KanbanTag = KanbanTag> = {
     runningCount: number;
     reviewCount: number;
     urgentCount?: number;
-    segments?: Array<'done' | 'urgent' | 'running' | 'idle'>;
+    segments?: Array<"done" | "urgent" | "running" | "idle">;
   } | null;
   /** Whether this card's sub-issues are currently expanded. */
   isSubIssuesExpanded?: boolean;
@@ -230,58 +235,58 @@ export interface KanbanCardTokenUsage {
 
 function getTokenBarClass(tier: BudgetAlertTier): string {
   switch (tier) {
-    case 'exhausted100':
-    case 'critical95':
-      return 'bg-error';
-    case 'warning80':
-      return 'bg-amber-400';
-    case 'normal':
-      return 'bg-brand';
-    case 'unlimited':
-      return 'bg-sky-400';
+    case "exhausted100":
+    case "critical95":
+      return "bg-error";
+    case "warning80":
+      return "bg-amber-400";
+    case "normal":
+      return "bg-brand";
+    case "unlimited":
+      return "bg-sky-400";
   }
 }
 
 function getTokenTextClass(tier: BudgetAlertTier): string {
   switch (tier) {
-    case 'exhausted100':
-    case 'critical95':
-      return 'text-error font-semibold';
-    case 'warning80':
-      return 'text-amber-300 font-semibold';
-    case 'normal':
-    case 'unlimited':
-      return 'text-normal';
+    case "exhausted100":
+    case "critical95":
+      return "text-error font-semibold";
+    case "warning80":
+      return "text-amber-300 font-semibold";
+    case "normal":
+    case "unlimited":
+      return "text-normal";
   }
 }
 
 function getSpotlightRoleClass(tone: KanbanSpotlightTone): string {
   switch (tone) {
-    case 'focus':
-      return 'border-brand/45 bg-brand/15 text-brand';
-    case 'blocking':
-      return 'border-error/45 bg-error/15 text-error';
-    case 'verification':
-      return 'border-sky-500/45 bg-sky-500/15 text-sky-300';
-    case 'follow_up':
-      return 'border-violet-500/45 bg-violet-500/15 text-violet-300';
-    case 'hierarchy':
-      return 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300';
+    case "focus":
+      return "border-brand/45 bg-brand/15 text-brand";
+    case "blocking":
+      return "border-error/45 bg-error/15 text-error";
+    case "verification":
+      return "border-sky-500/45 bg-sky-500/15 text-sky-300";
+    case "follow_up":
+      return "border-violet-500/45 bg-violet-500/15 text-violet-300";
+    case "hierarchy":
+      return "border-emerald-500/45 bg-emerald-500/15 text-emerald-300";
   }
 }
 
 function getSubIssueSegmentClass(
-  segment: 'done' | 'urgent' | 'running' | 'idle'
+  segment: "done" | "urgent" | "running" | "idle",
 ): string {
   switch (segment) {
-    case 'done':
-      return 'bg-emerald-400';
-    case 'urgent':
-      return 'bg-amber-400/80';
-    case 'running':
-      return 'bg-sky-400';
-    case 'idle':
-      return 'bg-border';
+    case "done":
+      return "bg-emerald-400";
+    case "urgent":
+      return "bg-amber-400/80";
+    case "running":
+      return "bg-sky-400";
+    case "idle":
+      return "bg-border";
   }
 }
 
@@ -321,34 +326,34 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
   pendingWakeupReason,
   tokenUsage,
 }: KanbanCardContentProps<TTag>) {
-  const normalizedStatus = statusName?.trim().toLowerCase() ?? '';
+  const normalizedStatus = statusName?.trim().toLowerCase() ?? "";
   const isCancelledStatus =
-    normalizedStatus === 'cancelled' || normalizedStatus === 'canceled';
+    normalizedStatus === "cancelled" || normalizedStatus === "canceled";
   const statusPillClass =
-    normalizedStatus === 'done'
-      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-      : normalizedStatus === 'in review' || normalizedStatus === 'review'
-        ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-        : normalizedStatus === 'in progress'
-          ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
+    normalizedStatus === "done"
+      ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+      : normalizedStatus === "in review" || normalizedStatus === "review"
+        ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+        : normalizedStatus === "in progress"
+          ? "bg-sky-500/15 text-sky-300 border border-sky-500/30"
           : isCancelledStatus
-            ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
-            : 'bg-secondary text-normal border border-border/60';
-  const { t, i18n } = useTranslation('common');
-  const locale = i18n?.language || 'vi';
+            ? "bg-rose-500/15 text-rose-300 border border-rose-500/30"
+            : "bg-secondary text-normal border border-border/60";
+  const { t, i18n } = useTranslation("common");
+  const locale = i18n?.language || "vi";
   const previewDescription = useMemo(() => {
     if (!description) {
       return null;
     }
 
     const formatted = formatKanbanDescriptionPreview(description, {
-      codeBlockLabel: t('kanban.previewCodeBlock'),
-      imageLabel: t('kanban.previewImage'),
+      codeBlockLabel: t("kanban.previewCodeBlock"),
+      imageLabel: t("kanban.previewImage"),
       imageWithNameLabel: (name: string) =>
-        t('kanban.previewImageWithName', { name }),
-      fileLabel: t('kanban.previewFile'),
+        t("kanban.previewImageWithName", { name }),
+      fileLabel: t("kanban.previewFile"),
       fileWithNameLabel: (name: string) =>
-        t('kanban.previewFileWithName', { name }),
+        t("kanban.previewFileWithName", { name }),
     });
     return formatted.length > 0 ? formatted : null;
   }, [description, t]);
@@ -370,8 +375,8 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
     <button
       type="button"
       onClick={(e) => e.stopPropagation()}
-      aria-label={t('kanban.tags')}
-      title={t('kanban.tags')}
+      aria-label={t("kanban.tags")}
+      title={t("kanban.tags")}
       className="relative after:absolute after:left-1/2 after:top-1/2 after:size-8 after:-translate-x-1/2 after:-translate-y-1/2 after:content-[''] flex items-center gap-half cursor-pointer hover:bg-secondary rounded-sm transition-colors"
     >
       {tagsDisplay}
@@ -379,7 +384,7 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
   );
 
   return (
-    <div className={cn('flex flex-col gap-2.5 min-w-0', className)}>
+    <div className={cn("flex flex-col gap-2.5 min-w-0", className)}>
       <div className="flex items-start justify-between gap-2 min-w-0">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -395,7 +400,7 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
                     onMouseDown={(e) => e.stopPropagation()}
                     onPointerDown={(e) => e.stopPropagation()}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
+                      if (e.key === "Enter" || e.key === " ") {
                         e.stopPropagation();
                       }
                     }}
@@ -407,18 +412,18 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
                     className="inline-flex items-center gap-0.5 rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 font-ibm-plex-mono text-[11px] font-medium text-sky-300 hover:bg-sky-500/20 transition-colors"
                   >
                     <span>
-                      {t('kanban.subIssueIndicator')} {parentIssue.displayId}
+                      {t("kanban.subIssueIndicator")} {parentIssue.displayId}
                     </span>
                     <CaretRightIcon className="size-2.5" weight="bold" />
                   </button>
                 ) : (
                   <span className="inline-flex items-center gap-0.5 rounded border border-border bg-secondary px-1.5 py-0.5 font-ibm-plex-mono text-[11px] font-medium text-low">
-                    {t('kanban.subIssueIndicator')} {parentIssue.displayId}
+                    {t("kanban.subIssueIndicator")} {parentIssue.displayId}
                   </span>
                 )
               ) : (
                 <span className="text-xs text-low">
-                  {t('kanban.subIssueIndicator')}
+                  {t("kanban.subIssueIndicator")}
                 </span>
               ))}
             <span className="font-ibm-plex-mono text-xs font-medium text-low">
@@ -427,8 +432,8 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
             {spotlightRole && (
               <span
                 className={cn(
-                  'inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold',
-                  getSpotlightRoleClass(spotlightRole.tone)
+                  "inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold",
+                  getSpotlightRoleClass(spotlightRole.tone),
                 )}
               >
                 {spotlightRole.label}
@@ -437,8 +442,8 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
           </div>
           <span
             className={cn(
-              'mt-1 block text-lg font-semibold leading-snug line-clamp-2 break-words',
-              isCancelledStatus ? 'line-through text-low' : 'text-high'
+              "mt-1 block text-lg font-semibold leading-snug line-clamp-2 break-words",
+              isCancelledStatus ? "line-through text-low" : "text-high",
             )}
             title={title}
           >
@@ -451,18 +456,18 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
               <span
                 title={
                   pendingWakeupReason
-                    ? `${new Date(pendingWakeupAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} — ${pendingWakeupReason}`
+                    ? `${new Date(pendingWakeupAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} — ${pendingWakeupReason}`
                     : new Date(pendingWakeupAt).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
+                        hour: "2-digit",
+                        minute: "2-digit",
                       })
                 }
                 className="inline-flex items-center gap-0.5 rounded border border-brand/35 bg-brand/10 px-1.5 py-0.5 font-ibm-plex-mono text-[11px] font-medium tabular-nums text-brand shrink-0"
               >
-                ⏱{' '}
+                ⏱{" "}
                 {new Date(pendingWakeupAt).toLocaleTimeString([], {
-                  hour: '2-digit',
-                  minute: '2-digit',
+                  hour: "2-digit",
+                  minute: "2-digit",
                 })}
               </span>
             )}
@@ -477,8 +482,8 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
                 }}
                 onMouseDown={(e) => e.stopPropagation()}
                 className="-mr-1 -mt-1 rounded p-1.5 text-low hover:text-high hover:bg-secondary focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand"
-                aria-label={t('common:ui.moreActions')}
-                title={t('common:ui.moreActions')}
+                aria-label={t("common:ui.moreActions")}
+                title={t("common:ui.moreActions")}
               >
                 <DotsThreeIcon className="size-4" weight="bold" />
               </button>
@@ -491,8 +496,8 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
             type="button"
             onClick={onPriorityClick}
             onMouseDown={(e) => e.stopPropagation()}
-            aria-label={t('kanban.priority')}
-            title={t('kanban.priority')}
+            aria-label={t("kanban.priority")}
+            title={t("kanban.priority")}
             className="flex shrink-0 items-center gap-1 rounded bg-secondary px-1.5 py-1 text-xs font-medium text-normal hover:text-high focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand"
           >
             <PriorityIcon priority={priority} />
@@ -505,7 +510,7 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
             <span>
               {priority
                 ? t(`createIssueDialog.priority.${priority}`)
-                : t('kanban.priority')}
+                : t("kanban.priority")}
             </span>
           </button>
         ) : (
@@ -514,15 +519,27 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
         {statusName && (
           <span
             className={cn(
-              'rounded px-2 py-0.5 text-xs font-medium',
-              statusPillClass
+              "rounded px-2 py-0.5 text-xs font-medium",
+              statusPillClass,
             )}
             title={statusName}
           >
             {statusName}
           </span>
         )}
-        {planWorkflowStatus === 'awaiting_approval' && (
+        {planWorkflowStatus === "captain_review" && (
+          <span
+            className="inline-flex items-center gap-1.5 rounded border border-indigo-500/45 bg-indigo-500/15 px-2 py-0.5 text-xs font-medium text-indigo-200"
+            title="Captain đang rà soát bản Plan trước khi trình bạn duyệt"
+          >
+            <span
+              className="size-1.5 rounded-full bg-indigo-400 shrink-0"
+              aria-hidden="true"
+            />
+            <span>Captain đang rà Plan</span>
+          </span>
+        )}
+        {planWorkflowStatus === "awaiting_approval" && (
           <span
             className="inline-flex items-center gap-1.5 rounded border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-300"
             title="Plan đã sẵn sàng trên Right Workbench, chờ bạn duyệt để thực thi"
@@ -534,7 +551,7 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
             <span>Chờ duyệt Plan</span>
           </span>
         )}
-        {planWorkflowStatus === 'planning' && (
+        {planWorkflowStatus === "planning" && (
           <span
             className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-200/90"
             title="Thẻ sẽ lên Plan trước khi Agent sửa code"
@@ -542,7 +559,7 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
             📋 Plan-First
           </span>
         )}
-        {planWorkflowStatus === 'approved' && (
+        {planWorkflowStatus === "approved" && (
           <span
             className="rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-300"
             title="Plan đã được duyệt và đang triển khai"
@@ -591,7 +608,7 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
       {/* Row 3: Description (optional, short; full text in the tooltip) */}
       {isCancelledStatus && cancelReason?.trim() && (
         <div className="rounded border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-200/90">
-          <span className="font-semibold text-rose-300">Cancelled:</span>{' '}
+          <span className="font-semibold text-rose-300">Cancelled:</span>{" "}
           <span>{cancelReason.trim()}</span>
         </div>
       )}
@@ -656,14 +673,14 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
               <span>
                 {retainedWorkspace.count > 1
                   ? `${retainedWorkspace.count} ws`
-                  : 'Workspace'}
+                  : "Workspace"}
               </span>
               {((retainedWorkspace.linesAdded ?? 0) > 0 ||
                 (retainedWorkspace.linesRemoved ?? 0) > 0) && (
                 <span className="font-ibm-plex-mono text-[10px] tabular-nums">
                   <span className="text-emerald-300">
                     +{retainedWorkspace.linesAdded ?? 0}
-                  </span>{' '}
+                  </span>{" "}
                   <span className="text-rose-400">
                     -{retainedWorkspace.linesRemoved ?? 0}
                   </span>
@@ -698,22 +715,22 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
                 onMouseDown={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
                 aria-expanded={isSubIssuesExpanded}
-                aria-label={t('kanban.subIssuesCount', {
+                aria-label={t("kanban.subIssuesCount", {
                   count: subIssueCount,
                 })}
                 className="flex min-h-8 items-center gap-1 rounded border border-border bg-secondary/60 px-2 text-normal hover:text-high hover:bg-secondary focus-visible:outline focus-visible:outline-1 focus-visible:outline-brand"
               >
                 <CaretRightIcon
                   className={cn(
-                    'size-3 transition-transform',
-                    isSubIssuesExpanded && 'rotate-90'
+                    "size-3 transition-transform",
+                    isSubIssuesExpanded && "rotate-90",
                   )}
                   weight="bold"
                 />
                 <span className="text-sm font-medium">
                   {subIssueSummary
                     ? `${subIssueSummary.doneCount}/${subIssueCount} issue con`
-                    : t('kanban.subIssuesCount', { count: subIssueCount })}
+                    : t("kanban.subIssuesCount", { count: subIssueCount })}
                 </span>
                 {subIssueCount >= 2 &&
                   subIssueSummary?.segments &&
@@ -727,8 +744,8 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
                         <span
                           key={idx}
                           className={cn(
-                            'h-1.5 w-2 rounded-full',
-                            getSubIssueSegmentClass(seg)
+                            "h-1.5 w-2 rounded-full",
+                            getSubIssueSegmentClass(seg),
                           )}
                         />
                       ))}
@@ -772,8 +789,8 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
                   onOpenSubBoard();
                 }}
                 onMouseDown={(e) => e.stopPropagation()}
-                aria-label={t('kanban.subIssueBoardTitle')}
-                title={t('kanban.subIssueBoardTitle')}
+                aria-label={t("kanban.subIssueBoardTitle")}
+                title={t("kanban.subIssueBoardTitle")}
                 className="relative after:absolute after:left-1/2 after:top-1/2 after:size-8 after:-translate-x-1/2 after:-translate-y-1/2 after:content-[''] -m-half ml-auto flex items-center p-half rounded-sm text-low hover:text-normal hover:bg-secondary transition-colors"
               >
                 <KanbanIcon className="size-icon-xs" weight="bold" />
@@ -788,21 +805,21 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
           const hasCardLimit = tokenUsage.cardLimitTokens > 0;
           const crewFmt = formatCompactTokens(
             tokenUsage.crewUsedTokens,
-            locale
+            locale,
           );
           const cardFmt = formatCompactTokens(
             tokenUsage.cardUsedTokens,
-            locale
+            locale,
           );
-          const crewLabel = tokenUsage.crewLabel ?? t('tokenUsage.cardCrew');
-          const totalLabel = tokenUsage.totalLabel ?? t('tokenUsage.cardTotal');
+          const crewLabel = tokenUsage.crewLabel ?? t("tokenUsage.cardCrew");
+          const totalLabel = tokenUsage.totalLabel ?? t("tokenUsage.cardTotal");
           const winPrefix =
-            tokenUsage.windowLabel ?? t('tokenUsage.cardWindowPrefix');
+            tokenUsage.windowLabel ?? t("tokenUsage.cardWindowPrefix");
 
           const wrapClass = cn(
-            'w-full text-left border-t border-border/60 pt-1.5 transition-colors',
+            "w-full text-left border-t border-border/60 pt-1.5 transition-colors",
             tokenUsage.onClick &&
-              'cursor-pointer rounded-sm hover:bg-secondary/50 px-1 py-0.5'
+              "cursor-pointer rounded-sm hover:bg-secondary/50 px-1 py-0.5",
           );
 
           const content =
@@ -825,11 +842,11 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
                 {(() => {
                   const crewTier = getBudgetAlertTier(
                     tokenUsage.crewUsedTokens,
-                    tokenUsage.crewLimitTokens
+                    tokenUsage.crewLimitTokens,
                   );
                   const crewPct = getBudgetPercent(
                     tokenUsage.crewUsedTokens,
-                    tokenUsage.crewLimitTokens
+                    tokenUsage.crewLimitTokens,
                   );
                   return (
                     <div className="space-y-0.5">
@@ -837,12 +854,12 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
                         <span className="text-low">{crewLabel}</span>
                         <span
                           className={cn(
-                            'font-ibm-plex-mono tabular-nums',
-                            getTokenTextClass(crewTier)
+                            "font-ibm-plex-mono tabular-nums",
+                            getTokenTextClass(crewTier),
                           )}
                         >
                           {hasCrewLimit
-                            ? `${crewFmt} / ${formatCompactTokens(tokenUsage.crewLimitTokens, locale)}${crewPct !== null ? ` (${crewPct}%)` : ''}`
+                            ? `${crewFmt} / ${formatCompactTokens(tokenUsage.crewLimitTokens, locale)}${crewPct !== null ? ` (${crewPct}%)` : ""}`
                             : crewFmt}
                         </span>
                       </div>
@@ -850,8 +867,8 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
                         <div className="h-1 w-full overflow-hidden rounded-full bg-secondary">
                           <div
                             className={cn(
-                              'h-full rounded-full transition-all',
-                              getTokenBarClass(crewTier)
+                              "h-full rounded-full transition-all",
+                              getTokenBarClass(crewTier),
                             )}
                             style={{ width: `${Math.min(100, crewPct)}%` }}
                           />
@@ -863,11 +880,11 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
                 {(() => {
                   const cardTier = getBudgetAlertTier(
                     tokenUsage.cardUsedTokens,
-                    tokenUsage.cardLimitTokens
+                    tokenUsage.cardLimitTokens,
                   );
                   const cardPct = getBudgetPercent(
                     tokenUsage.cardUsedTokens,
-                    tokenUsage.cardLimitTokens
+                    tokenUsage.cardLimitTokens,
                   );
                   return (
                     <div className="space-y-0.5">
@@ -875,12 +892,12 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
                         <span className="text-low">{totalLabel}</span>
                         <span
                           className={cn(
-                            'font-ibm-plex-mono tabular-nums',
-                            getTokenTextClass(cardTier)
+                            "font-ibm-plex-mono tabular-nums",
+                            getTokenTextClass(cardTier),
                           )}
                         >
                           {hasCardLimit
-                            ? `${cardFmt} / ${formatCompactTokens(tokenUsage.cardLimitTokens, locale)}${cardPct !== null ? ` (${cardPct}%)` : ''}`
+                            ? `${cardFmt} / ${formatCompactTokens(tokenUsage.cardLimitTokens, locale)}${cardPct !== null ? ` (${cardPct}%)` : ""}`
                             : cardFmt}
                         </span>
                       </div>
@@ -888,8 +905,8 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
                         <div className="h-1 w-full overflow-hidden rounded-full bg-secondary">
                           <div
                             className={cn(
-                              'h-full rounded-full transition-all',
-                              getTokenBarClass(cardTier)
+                              "h-full rounded-full transition-all",
+                              getTokenBarClass(cardTier),
                             )}
                             style={{ width: `${Math.min(100, cardPct)}%` }}
                           />

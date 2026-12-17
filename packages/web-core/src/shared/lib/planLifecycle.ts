@@ -9,6 +9,7 @@ import {
 import type { TodoInspectorPayload } from '@/shared/stores/useWorkbenchInspectorStore';
 
 export type PlanLifecycleStage =
+  | 'captain_review'
   | 'awaiting_approval'
   | 'running'
   | 'completed'
@@ -171,8 +172,13 @@ export function resolvePlanLifecycleStage(opts: {
     return 'awaiting_approval';
   }
 
+  if (opts.planWorkflowStatus === 'captain_review' && !opts.isPlanApproved) {
+    return 'captain_review';
+  }
+
   const isExplicitPlanFirstUnapproved =
     opts.planWorkflowStatus === 'planning' ||
+    opts.planWorkflowStatus === 'captain_review' ||
     opts.planWorkflowStatus === 'awaiting_approval';
   const isUnapprovedPlanFirst =
     !opts.isPlanApproved &&
@@ -198,6 +204,7 @@ export function resolvePlanLifecycleStage(opts: {
     Boolean(opts.executionSummary?.hasSourceFileEditAfterPlan) ||
     (opts.diffFilesChanged > 0 &&
       opts.planWorkflowStatus !== 'awaiting_approval' &&
+      opts.planWorkflowStatus !== 'captain_review' &&
       opts.planWorkflowStatus !== 'planning');
 
   if (!hasImplementationOccurred) {

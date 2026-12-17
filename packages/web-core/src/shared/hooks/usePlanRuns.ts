@@ -7,6 +7,7 @@ export type PlanRunContinuation =
   | 'watcher_off'
   | 'budget'
   | 'queued'
+  | 'captain_review'
   | 'recheck'
   | 'reviewing'
   | 'overdue'
