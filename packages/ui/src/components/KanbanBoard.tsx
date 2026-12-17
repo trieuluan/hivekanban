@@ -328,6 +328,8 @@ export const KanbanCards = ({
   return (
     <div
       ref={columnRef}
+      data-kanban-column={id}
+      style={{ overflowAnchor: 'none' }}
       className={cn(
         'flex flex-1 min-h-0 flex-col gap-1.5 p-1.5 overflow-y-auto transition-colors',
         isColumnCandidate &&

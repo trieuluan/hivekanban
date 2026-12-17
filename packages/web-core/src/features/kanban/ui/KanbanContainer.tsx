@@ -85,7 +85,8 @@ import {
   isReviewMoveTargetStatus,
   showOpenSubIssuesBlockedDialog,
 } from '../model/subIssueDoneGuard';
-import { useFlipCards } from '../model/useFlipCards';
+import { FlipBoard } from './FlipBoard';
+import { sameGroups } from '../model/cardLayout';
 import { Actions } from '@/shared/actions';
 import {
   buildKanbanIssueComposerKey,
@@ -365,9 +366,6 @@ export function KanbanContainer({
     [memoryCounts, projectId]
   );
   const { isCollapsed: isColumnCollapsed } = useCollapsedStatuses(projectId);
-  // Cards slide to their new place when they change column or order.
-  const boardRef = useRef<HTMLDivElement>(null);
-  useFlipCards(boardRef);
 
   const selectedKanbanIssueId = routeState.issueId;
   // Sub-issue board mode (2026-08-07): when on the sub-board route, the
@@ -818,7 +816,7 @@ export function KanbanContainer({
 
       grouped[status.id] = statusIssues.map((i) => i.id);
     }
-    setItems(grouped);
+    setItems((prev) => (sameGroups(prev, grouped) ? prev : grouped));
   }, [
     filteredIssues,
     statuses,
@@ -1657,6 +1655,29 @@ export function KanbanContainer({
 
   const spotlightStageRef = useRef<HTMLDivElement>(null);
   const isDragActive = useDragActive();
+  const columns = useMemo(
+    () =>
+      boardStatusesFiltered.map((status) => {
+        const allIssueIds = items[status.id] ?? [];
+        const isTerminalColumn =
+          isDoneStatus(status) || isCancelledStatusName(status.name);
+        const limit =
+          columnLimits[status.id] ??
+          (isTerminalColumn ? 20 : allIssueIds.length);
+        const issueIds = allIssueIds.slice(0, limit);
+        const remainingCount = allIssueIds.length - issueIds.length;
+
+        return {
+          id: status.id,
+          status,
+          issueIds,
+          limit,
+          remainingCount,
+          total: allIssueIds.length,
+        };
+      }),
+    [items, boardStatusesFiltered, columnLimits]
+  );
   const [hoveredSpotlightIssueId, setHoveredSpotlightIssueId] = useState<
     string | null
   >(null);
@@ -2281,8 +2302,9 @@ export function KanbanContainer({
             <p className="text-low">{t('kanban.noVisibleStatuses')}</p>
           </div>
         ) : (
-          <div
-            ref={boardRef}
+          <FlipBoard
+            columns={columns}
+            disabled={isDragActive}
             className="flex-1 min-h-0 overflow-x-auto overflow-y-hidden px-double"
           >
             <div
@@ -2300,16 +2322,9 @@ export function KanbanContainer({
                   gridTemplateColumns: `repeat(${boardStatusesFiltered.length}, 380px)`,
                 }}
               >
-                {boardStatusesFiltered.map((status) => {
-                  const allIssueIds = items[status.id] ?? [];
-                  const isTerminalColumn =
-                    isDoneStatus(status) || isCancelledStatusName(status.name);
-                  const limit =
-                    columnLimits[status.id] ??
-                    (isTerminalColumn ? 20 : allIssueIds.length);
-                  const issueIds = allIssueIds.slice(0, limit);
-                  const remainingCount = allIssueIds.length - issueIds.length;
-
+                {columns.map((column) => {
+                  const { status, issueIds, limit, remainingCount, total } =
+                    column;
                   return (
                     <KanbanBoard
                       key={status.id}
@@ -2329,7 +2344,7 @@ export function KanbanContainer({
                               {status.name}
                             </p>
                             <span className="rounded-full bg-primary/70 px-2 py-0.5 text-[11px] font-medium text-low tabular-nums">
-                              {allIssueIds.length}
+                              {total}
                             </span>
                           </div>
                           {!parentIssueId && (
@@ -3912,7 +3927,7 @@ export function KanbanContainer({
                 })}
               </KanbanProvider>
             </div>
-          </div>
+          </FlipBoard>
         )
       ) : (
         <div className="flex-1 overflow-y-auto px-double">
