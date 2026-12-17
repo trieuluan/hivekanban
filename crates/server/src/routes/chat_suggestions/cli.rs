@@ -54,10 +54,22 @@ fn resolve_binary(name: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+fn selected(bin: &str) -> Command {
+    let (exe, args) = executors::versions::package(bin)
+        .expect("registered provider")
+        .launch();
+    let mut cmd = Command::new(if Path::new(&exe).is_absolute() {
+        PathBuf::from(exe)
+    } else {
+        resolve_binary(&exe)
+    });
+    cmd.args(args);
+    cmd
+}
 fn command(provider: Provider, model: &str, dir: &Path) -> Option<Command> {
     let mut cmd = match provider {
         Provider::Claude => {
-            let mut c = Command::new(resolve_binary("claude"));
+            let mut c = selected("claude");
             c.args([
                 "--print",
                 "--safe-mode",
@@ -72,7 +84,7 @@ fn command(provider: Provider, model: &str, dir: &Path) -> Option<Command> {
             c
         }
         Provider::Codex => {
-            let mut c = Command::new(resolve_binary("codex"));
+            let mut c = selected("codex");
             c.args([
                 "exec",
                 "--ephemeral",
@@ -98,7 +110,7 @@ fn command(provider: Provider, model: &str, dir: &Path) -> Option<Command> {
             c
         }
         Provider::Gemini => {
-            let mut c = Command::new(resolve_binary("gemini"));
+            let mut c = selected("gemini");
             // Isolate hooks, extensions and config. Use API-key auth without copying credentials.
             let settings = dir.join(".gemini");
             std::fs::create_dir(&settings).ok()?;

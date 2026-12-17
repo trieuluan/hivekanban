@@ -45,7 +45,7 @@ impl QwenCode {
         &self,
         env: &ExecutionEnv,
     ) -> Result<CommandBuilder, CommandBuildError> {
-        let mut builder = CommandBuilder::new("npx -y @qwen-code/qwen-code@0.9.1");
+        let mut builder = CommandBuilder::new(crate::versions::profile_command("qwen", &self.cmd));
 
         if let Some(model) = &self.model {
             builder = builder.extend_params(["--model", model.as_str()]);

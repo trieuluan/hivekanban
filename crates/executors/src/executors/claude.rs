@@ -73,15 +73,12 @@ const SUPPRESSED_STDERR_PATTERNS: &[&str] = &[
     "claude.ai connectors are disabled because",
 ];
 
-/// Headless runs always use the newest Claude Code: Anthropic gates new
-/// models on a minimum CLI version, so a pinned version ends up refused
-/// ("Claude Code X does not support this model"). `npx` re-resolves the
-/// `latest` tag on each spawn and reuses its cache when nothing changed.
-fn base_command(claude_code_router: bool) -> &'static str {
+/// The router is versioned independently from the Claude CLI.
+fn base_command(claude_code_router: bool) -> String {
     if claude_code_router {
-        "npx -y @musistudio/claude-code-router@1.0.66 code"
+        format!("{} code", crate::versions::command("ccr"))
     } else {
-        "npx -y @anthropic-ai/claude-code@latest"
+        crate::versions::command("claude")
     }
 }
 
@@ -171,9 +168,13 @@ impl ClaudeCode {
             );
         }
 
-        let mut builder =
-            CommandBuilder::new(base_command(self.claude_code_router.unwrap_or(false)))
-                .params(["-p"]);
+        let mut builder = CommandBuilder::new(
+            self.cmd
+                .base_command_override
+                .clone()
+                .unwrap_or_else(|| base_command(self.claude_code_router.unwrap_or(false))),
+        )
+        .params(["-p"]);
 
         let plan = self.plan.unwrap_or(false);
         let approvals = self.approvals.unwrap_or(false);
@@ -268,8 +269,12 @@ impl ClaudeCode {
         session_uuid: &str,
         resume: bool,
     ) -> Result<CommandBuilder, CommandBuildError> {
-        let mut builder =
-            CommandBuilder::new(base_command(self.claude_code_router.unwrap_or(false)));
+        let mut builder = CommandBuilder::new(
+            self.cmd
+                .base_command_override
+                .clone()
+                .unwrap_or_else(|| base_command(self.claude_code_router.unwrap_or(false))),
+        );
 
         if self.dangerously_skip_permissions.unwrap_or(false)
             && !self.plan.unwrap_or(false)
@@ -893,10 +898,17 @@ pub const CAPTAIN_ALLOWED_TOOLS: &str =
     "mcp__hivekanban,Read,Glob,Grep,NotebookRead,WebFetch,WebSearch,TodoWrite,Skill,ToolSearch";
 pub const CAPTAIN_DISALLOWED_TOOLS: &str = "Bash,Edit,Write,MultiEdit,NotebookEdit";
 
-fn should_request_prediction(args: &[String], prompt: &str) -> bool {
+fn should_request_prediction(args: &[String], prompt: &str, managed: bool) -> bool {
     // Only the standard, current Claude CLI supports this flag reliably.
-    args.iter()
-        .any(|arg| arg == "@anthropic-ai/claude-code@latest")
+    (managed
+        || args.iter().any(|arg| {
+            arg == "@anthropic-ai/claude-code@latest"
+                || arg
+                    == &format!(
+                        "@anthropic-ai/claude-code@{}",
+                        crate::versions::CLAUDE_BASELINE
+                    )
+        }))
         && !args
             .iter()
             .any(|arg| arg.starts_with("--prompt-suggestions"))
@@ -1088,7 +1100,11 @@ impl ClaudeCode {
             && !env.planning_crew
             && !env.captain_read_only
             && !self.plan.unwrap_or(false)
-            && should_request_prediction(&args, prompt)
+            && should_request_prediction(
+                &args,
+                prompt,
+                program_path.starts_with(crate::versions::root().join("claude")),
+            )
         {
             args.push("--prompt-suggestions".into());
         }
@@ -4453,14 +4469,15 @@ mod tests {
     #[test]
     fn native_prompt_suggestion_is_hidden_and_scoped() {
         let mut args = vec!["@anthropic-ai/claude-code@latest".to_string(), "-p".into()];
-        assert!(super::should_request_prediction(&args, "check"));
+        assert!(super::should_request_prediction(&args, "check", false));
         assert!(!super::should_request_prediction(
             &args,
-            "<!-- hivekanban:auto-tick -->"
+            "<!-- hivekanban:auto-tick -->",
+            false
         ));
-        assert!(!super::should_request_prediction(&[], "check"));
+        assert!(!super::should_request_prediction(&[], "check", false));
         args.push("--prompt-suggestions=false".into());
-        assert!(!super::should_request_prediction(&args, "check"));
+        assert!(!super::should_request_prediction(&args, "check", false));
         let mut processor = ClaudeLogProcessor::new();
         let idx = EntryIndexProvider::test_new();
         for (payload, valid) in [

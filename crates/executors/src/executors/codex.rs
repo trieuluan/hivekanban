@@ -547,8 +547,8 @@ pub fn has_explicit_model(config: &ExecutorConfig) -> bool {
 }
 
 impl Codex {
-    pub fn base_command() -> &'static str {
-        "npx -y @openai/codex@0.152.1"
+    pub fn base_command() -> String {
+        crate::versions::command("codex")
     }
 
     /// Static model catalog (verbatim from the pinned Codex `rust-v0.152.1`
@@ -566,7 +566,7 @@ impl Codex {
     /// after `app-server` silently dropped `model_provider` and sent combo
     /// names like "planner" to ChatGPT.
     fn build_command_builder(&self) -> Result<CommandBuilder, CommandBuildError> {
-        let mut builder = CommandBuilder::new(Self::base_command());
+        let mut builder = CommandBuilder::new(crate::versions::profile_command("codex", &self.cmd));
         if let Some(catalog_path) = materialize_static_model_catalog() {
             builder = builder.extend_params([
                 "-c".to_string(),

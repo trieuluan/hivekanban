@@ -87,7 +87,10 @@ async fn get_setup_helper_action(codex: &Codex) -> Result<ExecutorAction, ApiErr
         .into_resolved()
         .await
         .map_err(ApiError::Executor)?;
-    let login_script = format!("{} {}", program_path.to_string_lossy(), args.join(" "));
+    let program = program_path.to_string_lossy();
+    let login_script =
+        shlex::try_join(std::iter::once(program.as_ref()).chain(args.iter().map(String::as_str)))
+            .map_err(executors::command::CommandBuildError::QuoteError)?;
     let login_request = ScriptRequest {
         script: login_script,
         language: ScriptRequestLanguage::Bash,

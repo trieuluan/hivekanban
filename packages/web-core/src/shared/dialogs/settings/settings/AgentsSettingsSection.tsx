@@ -1,13 +1,13 @@
+import { ExecutorVersionPanel } from './ExecutorVersionPanel';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   SpinnerIcon,
   PlusIcon,
   TrashIcon,
   DotsThreeIcon,
   StarIcon,
-  ArrowsClockwiseIcon,
 } from '@phosphor-icons/react';
 import {
   DropdownMenu,
@@ -55,6 +55,7 @@ function canonicalCliAgent(agent: BaseCodingAgent): BaseCodingAgent {
 
 export function AgentsSettingsSection() {
   const { t } = useTranslation(['settings', 'common']);
+  const queryClient = useQueryClient();
   const { setDirty: setContextDirty } = useSettingsDirty();
   const machineClient = useSettingsMachineClient();
 
@@ -118,7 +119,10 @@ export function AgentsSettingsSection() {
     try {
       const res = await configApi.installCli(agent);
       setCliActionNotice({ agent, ok: res.ok, message: res.message });
-      await refetchCliStatuses();
+      await Promise.all([
+        refetchCliStatuses(),
+        queryClient.invalidateQueries({ queryKey: ['agents', 'version'] }),
+      ]);
     } catch (err) {
       setCliActionNotice({
         agent,
@@ -601,141 +605,51 @@ export function AgentsSettingsSection() {
                 const canonical = canonicalCliAgent(selectedExecutorType);
                 const status = cliStatusMap.get(canonical);
                 if (!status) return null;
+                const profile = executorsMap?.[selectedExecutorType]?.[
+                  selectedConfiguration
+                ]?.[selectedExecutorType] as
+                  | Record<string, unknown>
+                  | undefined;
+                const bin = profile?.claude_code_router
+                  ? 'ccr'
+                  : status.binary_name;
+                const customCommand =
+                  typeof profile?.base_command_override === 'string'
+                    ? profile.base_command_override
+                    : undefined;
+                const override =
+                  !!customCommand ||
+                  !!profile?.base_command_override ||
+                  (selectedExecutorType === 'CLAUDE_CODE_HEADED' &&
+                    profile?.local_binary !== false);
                 const routed = isExecutorRouted(selectedExecutorType);
                 const installing = cliActionBusy === `install:${canonical}`;
                 const loggingIn = cliActionBusy === `login:${canonical}`;
                 const label = getAgentName(selectedExecutorType);
-                const needsInstall =
-                  status.install_mode === 'binary' && !status.installed;
 
                 return (
-                  <div className="mb-4 space-y-2 border-b border-border/60 pb-3">
-                    <div className="flex items-center justify-between gap-3 max-sm:flex-col max-sm:items-start">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 text-sm font-medium text-high">
-                          <span
-                            className={cn(
-                              'size-2 shrink-0 rounded-full',
-                              needsInstall || (!routed && !status.logged_in)
-                                ? 'bg-warning'
-                                : 'bg-success'
-                            )}
-                          />
-                          {needsInstall ? (
-                            <span>
-                              {label} (
-                              <code className="rounded bg-secondary px-1 py-0.5 font-mono text-xs">
-                                {status.binary_name}
-                              </code>
-                              ) not installed
-                            </span>
-                          ) : routed ? (
-                            <span>Routed via HiveRouter</span>
-                          ) : status.logged_in ? (
-                            <span>Logged in</span>
-                          ) : (
-                            <span>
-                              {status.install_mode === 'npx'
-                                ? 'Ready · npx (not signed in)'
-                                : 'Installed · Not signed in'}
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-0.5 truncate text-xs text-low">
-                          {needsInstall
-                            ? `Required to run ${label} crews in Direct mode. Installs ${status.binary_name} to ~/.local/bin.`
-                            : routed
-                              ? 'Uses HiveRouter providers & role combos instead of native CLI login.'
-                              : status.binary_path
-                                ? `Binary: ${status.binary_path}`
-                                : `Managed via npx · ${status.login_command}`}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => refetchCliStatuses()}
-                          disabled={cliStatusFetching || cliActionBusy !== null}
-                          title="Refresh CLI status"
-                          className="rounded border border-border bg-panel p-1.5 text-low hover:text-high disabled:opacity-50"
-                        >
-                          <ArrowsClockwiseIcon
-                            className={cn(
-                              'size-3.5',
-                              cliStatusFetching && 'animate-spin'
-                            )}
-                          />
-                        </button>
-                        {needsInstall ? (
-                          <button
-                            type="button"
-                            onClick={() => handleInstallCli(canonical)}
-                            disabled={
-                              !status.install_supported ||
-                              cliActionBusy !== null
-                            }
-                            className="inline-flex items-center gap-1.5 rounded bg-brand px-3 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
-                          >
-                            {installing && (
-                              <SpinnerIcon className="size-3 animate-spin" />
-                            )}
-                            Install {status.binary_name}
-                          </button>
-                        ) : (
-                          <>
-                            {status.install_mode === 'binary' &&
-                              status.install_supported && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleInstallCli(canonical)}
-                                  disabled={cliActionBusy !== null}
-                                  className="inline-flex items-center gap-1 rounded border border-border bg-panel px-2.5 py-1 text-xs font-medium text-normal hover:text-high disabled:opacity-50"
-                                >
-                                  {installing && (
-                                    <SpinnerIcon className="size-3 animate-spin" />
-                                  )}
-                                  Update
-                                </button>
-                              )}
-                            <button
-                              type="button"
-                              onClick={() => handleLoginCli(canonical)}
-                              disabled={routed || cliActionBusy !== null}
-                              title={
-                                routed
-                                  ? 'Disabled while routed via HiveRouter. Switch to Direct in Router → Routing to use native login.'
-                                  : `Open Terminal to run: ${status.login_command}`
-                              }
-                              className={cn(
-                                'inline-flex items-center gap-1 rounded px-3 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50',
-                                status.logged_in || routed
-                                  ? 'border border-border bg-panel text-normal hover:text-high'
-                                  : 'bg-brand text-white hover:opacity-90'
-                              )}
-                            >
-                              {loggingIn && (
-                                <SpinnerIcon className="size-3 animate-spin" />
-                              )}
-                              {routed
-                                ? 'Sign in'
-                                : status.logged_in
-                                  ? 'Re-auth'
-                                  : 'Sign in'}
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    {cliActionNotice?.agent === canonical && (
-                      <p
-                        className={cn(
-                          'text-xs',
-                          cliActionNotice.ok ? 'text-success' : 'text-error'
-                        )}
-                      >
-                        {cliActionNotice.message}
-                      </p>
-                    )}
+                  <div className="mb-4">
+                    <ExecutorVersionPanel
+                      key={bin}
+                      bin={bin}
+                      agentLabel={label}
+                      status={status}
+                      routed={routed}
+                      override={override}
+                      customCommand={customCommand}
+                      cliActionBusy={cliActionBusy !== null}
+                      installing={installing}
+                      loggingIn={loggingIn}
+                      cliStatusFetching={cliStatusFetching}
+                      actionNotice={
+                        cliActionNotice?.agent === canonical
+                          ? cliActionNotice
+                          : null
+                      }
+                      onRefreshStatus={() => refetchCliStatuses()}
+                      onInstallCli={() => handleInstallCli(canonical)}
+                      onLoginCli={() => handleLoginCli(canonical)}
+                    />
                   </div>
                 );
               })()}

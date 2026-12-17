@@ -37,7 +37,7 @@ impl Amp {
         &self,
         env: &ExecutionEnv,
     ) -> Result<CommandBuilder, CommandBuildError> {
-        let mut builder = CommandBuilder::new("npx -y @sourcegraph/amp@latest")
+        let mut builder = CommandBuilder::new(crate::versions::profile_command("amp", &self.cmd))
             .params(["--execute", "--stream-json"]);
         if self.dangerously_allow_all.unwrap_or(false) {
             builder = builder.extend_params(["--dangerously-allow-all"]);

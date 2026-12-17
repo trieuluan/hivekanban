@@ -54,7 +54,8 @@ impl Copilot {
         &self,
         env: &ExecutionEnv,
     ) -> Result<CommandBuilder, CommandBuildError> {
-        let mut builder = CommandBuilder::new("npx -y @github/copilot@0.0.403");
+        let mut builder =
+            CommandBuilder::new(crate::versions::profile_command("copilot", &self.cmd));
 
         if self.allow_all_tools.unwrap_or(false) {
             builder = builder.extend_params(["--allow-all-tools"]);

@@ -226,6 +226,7 @@ async fn main() -> Result<(), HiveKanbanError> {
         }
     });
     server::routes::resources::spawn(deployment.clone(), shutdown_token.clone());
+    routes::config::versions::spawn(shutdown_token.clone());
     server::notifications::spawn(deployment.clone(), shutdown_token.clone());
     server::wakeup_scheduler::spawn(deployment.clone(), shutdown_token.clone());
 

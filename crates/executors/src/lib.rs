@@ -18,3 +18,4 @@ pub mod plugins;
 pub mod profile;
 pub mod runtime_ignore;
 pub mod stdout_dup;
+pub mod versions;

@@ -49,7 +49,8 @@ impl Gemini {
         &self,
         env: &ExecutionEnv,
     ) -> Result<CommandBuilder, CommandBuildError> {
-        let mut builder = CommandBuilder::new("npx -y @google/gemini-cli@0.29.3");
+        let mut builder =
+            CommandBuilder::new(crate::versions::profile_command("gemini", &self.cmd));
 
         if let Some(model) = &self.model {
             builder = builder.extend_params(["--model", model.as_str()]);

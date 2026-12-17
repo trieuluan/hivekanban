@@ -1312,7 +1312,33 @@ export const issuePrsApi = {
 };
 
 // Config APIs (backwards compatible)
+export type VersionPolicy = 'auto_stable' | 'latest' | 'pinned' | 'local';
+export type VersionAction =
+  | { action: 'check' | 'update' | 'rollback' }
+  | { action: 'set'; policy: VersionPolicy; version?: string };
+export type ExecutorVersion = {
+  policy: VersionPolicy;
+  source: 'local' | 'managed' | 'npx';
+  active: string | null;
+  previous: string | null;
+  checked: number;
+  latest: string | null;
+  error: string | null;
+  package: string | null;
+};
 export const configApi = {
+  executorVersion: async (
+    bin: string,
+    action?: VersionAction
+  ): Promise<ExecutorVersion> => {
+    const response = await makeRequest(
+      '/api/agents/versions/' + encodeURIComponent(bin),
+      action
+        ? { method: 'POST', body: JSON.stringify(action) }
+        : { cache: 'no-store' }
+    );
+    return handleApiResponse<ExecutorVersion>(response);
+  },
   getConfig: async (hostId?: string | null): Promise<UserSystemInfo> => {
     const response = await makeHostAwareRequest('/api/info', hostId, {
       cache: 'no-store',

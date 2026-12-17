@@ -4570,6 +4570,13 @@ impl ContainerService for LocalContainerService {
         // wrapper still creates the MsgStore + turn and wires up `normalize_logs`
         // and raw-log persistence, so we only need to launch the session and
         // start mirroring its transcript here.
+        let binding = (
+            execution_process.session_id,
+            matches!(
+                executor_action.typ(),
+                ExecutorActionType::CodingAgentFollowUpRequest(_)
+            ),
+        );
         if let Some(cfg) = executor_action.interactive_config() {
             let effective_dir = match executor_action.typ() {
                 ExecutorActionType::CodingAgentInitialRequest(req) => {
@@ -4580,14 +4587,17 @@ impl ContainerService for LocalContainerService {
                 }
                 _ => current_dir.clone(),
             };
-            let result = self
-                .start_detached_tmux(
-                    execution_process,
-                    executor_action,
-                    cfg,
-                    &effective_dir,
-                    &workspace.branch,
-                    env,
+            let result = executors::versions::SESSION
+                .scope(
+                    binding,
+                    self.start_detached_tmux(
+                        execution_process,
+                        executor_action,
+                        cfg,
+                        &effective_dir,
+                        &workspace.branch,
+                        env,
+                    ),
                 )
                 .await;
             if result.is_err()
@@ -4604,7 +4614,10 @@ impl ContainerService for LocalContainerService {
         // Create the child and stream, add to execution tracker with timeout
         let spawned_res = tokio::time::timeout(
             Duration::from_secs(30),
-            executor_action.spawn(&current_dir, approvals_service, &env),
+            executors::versions::SESSION.scope(
+                binding,
+                executor_action.spawn(&current_dir, approvals_service, &env),
+            ),
         )
         .await;
         let mut spawned = match spawned_res {

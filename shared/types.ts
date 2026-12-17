@@ -1340,7 +1340,7 @@ export type AvailabilityInfo = { "type": "LOGIN_DETECTED", last_auth_timestamp: 
 
 export type CliInstallMode = "npx" | "binary";
 
-export type CliStatusInfo = { agent: BaseCodingAgent, binary_name: string, install_mode: CliInstallMode, installed: boolean, binary_path: string | null, logged_in: boolean, install_supported: boolean, login_command: string, };
+export type CliStatusInfo = { agent: BaseCodingAgent, binary_name: string, install_mode: CliInstallMode, installed: boolean, binary_path: string | null, logged_in: boolean, install_supported: boolean, install_command: string | null, login_command: string, };
 
 export type CliAgentRequest = { executor: BaseCodingAgent, };
 

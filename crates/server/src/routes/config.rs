@@ -30,6 +30,7 @@ use utils::{assets::config_path, log_msg::LogMsg, response::ApiResponse};
 use uuid::Uuid;
 
 mod marketplace;
+pub mod versions;
 
 use crate::{
     DeploymentImpl,
@@ -55,6 +56,10 @@ pub fn router() -> Router<DeploymentImpl> {
             get(check_editor_availability),
         )
         .route("/agents/check-availability", get(check_agent_availability))
+        .route(
+            "/agents/versions/{bin}",
+            get(versions::get).post(versions::change),
+        )
         .route("/agents/cli-status", get(get_cli_statuses))
         .route("/agents/cli-install", post(install_cli))
         .route("/agents/cli-login", post(login_cli))
@@ -378,6 +383,7 @@ pub struct CliStatusInfo {
     pub binary_path: Option<String>,
     pub logged_in: bool,
     pub install_supported: bool,
+    pub install_command: Option<String>,
     pub login_command: String,
 }
 
@@ -401,6 +407,15 @@ struct CliSpec {
     login_command: &'static str,
 }
 
+impl CliSpec {
+    fn login(&self) -> String {
+        if let Some(p) = executors::versions::package(self.binary_name) {
+            format!("{}{}", p.command(), self.login_command)
+        } else {
+            self.login_command.into()
+        }
+    }
+}
 const CLI_SPECS: &[CliSpec] = &[
     CliSpec {
         agent: BaseCodingAgent::ClaudeCode,
@@ -408,7 +423,7 @@ const CLI_SPECS: &[CliSpec] = &[
         install_mode: CliInstallMode::Npx,
         install_unix: None,
         install_win: None,
-        login_command: "npx -y @anthropic-ai/claude-code@latest",
+        login_command: "",
     },
     CliSpec {
         agent: BaseCodingAgent::Antigravity,
@@ -424,7 +439,7 @@ const CLI_SPECS: &[CliSpec] = &[
         install_mode: CliInstallMode::Npx,
         install_unix: None,
         install_win: None,
-        login_command: "npx -y @openai/codex@0.152.1 login",
+        login_command: " login",
     },
     CliSpec {
         agent: BaseCodingAgent::Gemini,
@@ -432,7 +447,7 @@ const CLI_SPECS: &[CliSpec] = &[
         install_mode: CliInstallMode::Npx,
         install_unix: None,
         install_win: None,
-        login_command: "npx -y @google/gemini-cli@0.29.3",
+        login_command: "",
     },
     CliSpec {
         agent: BaseCodingAgent::Opencode,
@@ -472,7 +487,7 @@ const CLI_SPECS: &[CliSpec] = &[
         install_mode: CliInstallMode::Npx,
         install_unix: None,
         install_win: None,
-        login_command: "npx -y @qwen-code/qwen-code@0.9.1",
+        login_command: "",
     },
     CliSpec {
         agent: BaseCodingAgent::Copilot,
@@ -480,7 +495,7 @@ const CLI_SPECS: &[CliSpec] = &[
         install_mode: CliInstallMode::Npx,
         install_unix: None,
         install_win: None,
-        login_command: "npx -y @github/copilot@0.0.403",
+        login_command: "",
     },
     CliSpec {
         agent: BaseCodingAgent::Amp,
@@ -488,7 +503,7 @@ const CLI_SPECS: &[CliSpec] = &[
         install_mode: CliInstallMode::Npx,
         install_unix: None,
         install_win: None,
-        login_command: "npx -y @sourcegraph/amp@latest login",
+        login_command: " login",
     },
 ];
 
@@ -553,7 +568,19 @@ pub(crate) fn is_npx_available() -> bool {
 
 fn cli_spec_installed(spec: &CliSpec, npx_available: bool) -> (bool, Option<String>) {
     match spec.install_mode {
-        CliInstallMode::Npx => (npx_available, None),
+        CliInstallMode::Npx => {
+            let (program, _) = executors::versions::package(spec.binary_name)
+                .expect("registered CLI")
+                .launch();
+            if program == "npx" {
+                (npx_available, None)
+            } else if std::path::Path::new(&program).is_absolute() {
+                (std::path::Path::new(&program).is_file(), Some(program))
+            } else {
+                let path = find_cli_binary(&program);
+                (path.is_some(), path)
+            }
+        }
         CliInstallMode::Binary => {
             let path = find_cli_binary(spec.binary_name);
             (path.is_some(), path)
@@ -588,11 +615,12 @@ async fn get_cli_statuses(
             let (installed, binary_path) = cli_spec_installed(spec, npx_available);
 
             let logged_in = matches!(availability, AvailabilityInfo::LoginDetected { .. });
-            let install_supported = if cfg!(windows) {
-                spec.install_win.is_some()
+            let install_cmd = if cfg!(windows) {
+                spec.install_win
             } else {
-                spec.install_unix.is_some()
+                spec.install_unix
             };
+            let install_supported = install_cmd.is_some();
 
             CliStatusInfo {
                 agent: spec.agent,
@@ -602,7 +630,8 @@ async fn get_cli_statuses(
                 binary_path,
                 logged_in,
                 install_supported,
-                login_command: spec.login_command.to_string(),
+                install_command: install_cmd.map(str::to_owned),
+                login_command: spec.login(),
             }
         })
         .collect();
@@ -700,9 +729,9 @@ async fn login_cli(
     let full_cmd = if spec.install_mode == CliInstallMode::Binary {
         find_cli_binary(spec.binary_name)
             .map(|bin| spec.login_command.replacen(spec.binary_name, &bin, 1))
-            .unwrap_or_else(|| spec.login_command.to_string())
+            .unwrap_or_else(|| spec.login())
     } else {
-        spec.login_command.to_string()
+        spec.login()
     };
 
     #[cfg(target_os = "macos")]

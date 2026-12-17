@@ -72,27 +72,11 @@ impl AgentCli {
         }
     }
 
-    /// Official npm package to run when the binary isn't installed (the same
-    /// packages HiveKanban's executors use). Cursor ships no npm package.
-    fn npx_fallback(self) -> Option<&'static str> {
-        match self {
-            AgentCli::Claude => Some("@anthropic-ai/claude-code@latest"),
-            AgentCli::Codex => Some("@openai/codex@0.152.1"),
-            AgentCli::Opencode => Some("opencode-ai@latest"),
-            AgentCli::Gemini => Some("@google/gemini-cli@latest"),
-            AgentCli::Cursor => None,
-        }
-    }
-
-    /// The line typed into the shell: the installed CLI, else its npm package.
     fn command(self) -> String {
         let bin = self.binary();
-        match self.npx_fallback() {
-            Some(pkg) => {
-                format!("command -v {bin} >/dev/null 2>&1 && {bin} || npx -y {pkg}")
-            }
-            None => bin.to_string(),
-        }
+        executors::versions::package(bin)
+            .map(|p| p.command())
+            .unwrap_or_else(|| bin.into())
     }
 }
 
@@ -556,10 +540,10 @@ mod agent_cli_tests {
     use super::AgentCli;
 
     #[test]
-    fn commands_fall_back_to_official_packages() {
+    fn commands_match_executor_policy() {
         assert_eq!(
             AgentCli::Codex.command(),
-            "command -v codex >/dev/null 2>&1 && codex || npx -y @openai/codex@0.152.1"
+            executors::versions::command("codex")
         );
         assert_eq!(AgentCli::Cursor.command(), "cursor-agent");
     }
