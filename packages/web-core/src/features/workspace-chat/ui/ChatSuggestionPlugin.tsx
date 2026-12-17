@@ -38,13 +38,13 @@ function mentionSummaryToken(pill: LexicalNode): string {
   return clean.slice(0, 24) || data.kind;
 }
 
-function $draft() {
+export function $readSuggestionDraft() {
   const root = $getRoot();
   const first = root.getFirstChild();
   if (
-    root.getChildrenSize() === 1 &&
-    $isParagraphNode(first) &&
-    first.isEmpty()
+    // MarkdownSyncPlugin clears the root on empty controlled values.
+    root.isEmpty() ||
+    (root.getChildrenSize() === 1 && $isParagraphNode(first) && first.isEmpty())
   )
     return { key: root.getKey(), text: '', trailingText: '', selection: null };
   const selection = $getSelection();
@@ -165,7 +165,7 @@ export function ChatSuggestionPlugin({
     let composing = false;
     let remainder: string | undefined;
 
-    const read = () => editor.getEditorState().read($draft);
+    const read = () => editor.getEditorState().read($readSuggestionDraft);
     function clear() {
       clearTimeout(timer);
       timer = undefined;
@@ -335,7 +335,7 @@ export function ChatSuggestionPlugin({
         event.shiftKey
       )
         return false;
-      const draft = $draft();
+      const draft = $readSuggestionDraft();
       if (!draft || draft.key !== shown.key || draft.text !== shown.text)
         return false;
       const insertion = word ? firstWord(shown.suffix) : shown.suffix;
