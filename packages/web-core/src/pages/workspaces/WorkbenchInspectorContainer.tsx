@@ -1,3 +1,4 @@
+import { usePlanAgent } from '@/shared/components/PlanAgent';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -480,6 +481,12 @@ function InlineArtifactDocViewer({
     isStoredWorkspacePlanMode ||
     latestProcessConfig?.permission_policy === PermissionPolicy.PLAN ||
     latestProcessConfig?.variant === 'PLAN';
+  const {
+    agent,
+    selector,
+    label: agentLabel,
+    unsupported,
+  } = usePlanAgent(planReviewPreflight, selectedExecutionPolicy);
   const planWorkflow = getPlanWorkflowMeta(linkedIssue?.extension_metadata);
   const effectiveSemanticKind = activeMilestone?.semanticKind;
   const isInternalHandoff =
@@ -646,6 +653,7 @@ function InlineArtifactDocViewer({
           action: 'approve',
           note: approveNote,
           execution_policy: selectedExecutionPolicy,
+          execution_agent: agent,
           ...(clearApproveQueue && (preflight.queued_count ?? 0) > 0
             ? { clear_queue: true }
             : {}),
@@ -712,6 +720,7 @@ function InlineArtifactDocViewer({
     planWorkflow?.status,
     queryClient,
     selectedExecutionPolicy,
+    agent,
     showApproveOptions,
     tab.inlineContent,
     tab.planApprovalId,
@@ -891,6 +900,10 @@ function InlineArtifactDocViewer({
                         : 'Đang triển khai theo Plan…'}
                     </span>
                   </span>
+                ) : lifecycleStage === 'unverified' ? (
+                  <span className="text-sm text-low">
+                    Đã duyệt · Chưa xác nhận triển khai
+                  </span>
                 ) : lifecycleStage === 'stopped' ? (
                   <span className="inline-flex items-center gap-1 rounded-full border border-orange-500/45 bg-orange-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-orange-200">
                     {totalSteps > 0
@@ -977,6 +990,10 @@ function InlineArtifactDocViewer({
                   Bản kế hoạch đã duyệt &amp; thực thi xong (Chỉ đọc để nghiệm
                   thu)
                 </div>
+              ) : lifecycleStage === 'unverified' ? (
+                <div className="text-xs text-low">
+                  Chưa có bằng chứng sửa mã nguồn sau khi duyệt.
+                </div>
               ) : lifecycleStage === 'stopped' ? (
                 <div className="text-[11px] text-low">
                   Phiên thực thi bị dừng trước khi hoàn tất — có thể tiếp tục
@@ -1001,6 +1018,7 @@ function InlineArtifactDocViewer({
                     <button
                       type="button"
                       disabled={
+                        Boolean(planWorkflow?.enabled && unsupported) ||
                         isFinishingPlanTurn ||
                         isStartingExecution ||
                         isApprovingInline
@@ -1019,8 +1037,8 @@ function InlineArtifactDocViewer({
                           ? 'Đang duyệt & chạy…'
                           : planWorkflow?.enabled
                             ? selectedExecutionPolicy === PermissionPolicy.AUTO
-                              ? 'Duyệt & Chạy (Auto)'
-                              : 'Duyệt & Chạy (Hỏi quyền)'
+                              ? `Duyệt & Chạy ${agentLabel ?? ''} (Auto)`
+                              : `Duyệt & Chạy ${agentLabel ?? ''} (Hỏi quyền)`
                             : '✅ Duyệt & Thực thi ngay'}
                       </span>
                     </button>
@@ -1167,6 +1185,7 @@ function InlineArtifactDocViewer({
             planWorkflow?.enabled &&
             linkedIssueId && (
               <div className="border-t border-border/70 bg-background/60 px-3 py-2.5 space-y-2 text-xs">
+                {selector(isVi)}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold text-high">
                     {isVi

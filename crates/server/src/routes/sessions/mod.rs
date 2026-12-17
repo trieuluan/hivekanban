@@ -449,9 +449,16 @@ pub(crate) async fn run_follow_up(
         retry_process_id,
         force_when_dirty,
         perform_git_reset,
-        false,
+        DispatchMode::Chat,
     )
     .await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DispatchMode {
+    Chat,
+    Revise,
+    Implement,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -464,7 +471,7 @@ pub(crate) async fn dispatch_follow_up(
     retry_process_id: Option<Uuid>,
     force_when_dirty: Option<bool>,
     perform_git_reset: Option<bool>,
-    force_new_process: bool,
+    mode: DispatchMode,
 ) -> Result<ResponseJson<ApiResponse<FollowUpResponse>>, ApiError> {
     let pool = &deployment.db().pool;
 
@@ -517,7 +524,13 @@ pub(crate) async fn dispatch_follow_up(
             .await?;
     }
 
-    let latest_session_info = CodingAgentTurn::find_latest_session_info(pool, session.id).await?;
+    // A new OS process can still --resume the old read-only design conversation.
+    let force_new_process = mode != DispatchMode::Chat;
+    let latest_session_info = if mode == DispatchMode::Implement {
+        None
+    } else {
+        CodingAgentTurn::find_latest_session_info(pool, session.id).await?
+    };
 
     let repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id).await?;
     let cleanup_action = deployment.container().cleanup_actions_for_repos(&repos);

@@ -634,6 +634,7 @@ struct PlanDecision {
     clear_queue: Option<bool>,
     #[serde(default)]
     execution_policy: Option<executors::model_selector::PermissionPolicy>,
+    execution_agent: Option<BaseCodingAgent>,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -652,6 +653,21 @@ struct CaptainPlanDecision {
     note: String,
 }
 
+// AGY resolves a PLAN preset to a concrete Gemini model. Removing the
+// preset alone would silently switch back to the DEFAULT model.
+async fn retain_planner_model(
+    pool: &sqlx::SqlitePool,
+    execution: Uuid,
+    cfg: &mut ExecutorConfig,
+) -> Result<(), ApiError> {
+    if cfg.executor == BaseCodingAgent::Antigravity && cfg.model_id.is_none() {
+        use executors::executors::StandardCodingAgentExecutor;
+        cfg.model_id=sqlx::query_scalar::<_,String>("SELECT model FROM remediation_usage WHERE execution=? AND model IS NOT NULL AND trim(model)<>''").bind(execution).fetch_optional(pool).await?
+        .or_else(||executors::profile::ExecutorConfigs::get_cached().get_coding_agent(&cfg.profile_id())?.get_preset_options().model_id);
+    }
+    Ok(())
+}
+
 async fn plan_review(
     State(deployment): State<DeploymentImpl>,
     Path(id): Path<Uuid>,
@@ -661,6 +677,15 @@ async fn plan_review(
     let mut review = services::services::plan_first::review(pool, id)
         .await
         .map_err(|e| ApiError::Conflict(e.to_string()))?;
+    if let Some(proc) = ExecutionProcess::find_by_id(pool, review.snapshot.execution).await?
+        && let Ok(action) = proc.executor_action()
+        && let Some(cfg) = action.executor_config()
+    {
+        review.planner = Some(cfg.executor);
+        let mut effective = cfg.clone();
+        retain_planner_model(pool, review.snapshot.execution, &mut effective).await?;
+        review.planner_model = effective.model_id;
+    }
     review.queued_count = deployment
         .queued_message_service()
         .list_messages(review.session)
@@ -704,6 +729,41 @@ fn resolve_post_approval_execution_policy(
         ));
     }
     Ok(policy)
+}
+
+fn implementation_config(
+    mut config: ExecutorConfig,
+    selected: Option<BaseCodingAgent>,
+    policy: executors::model_selector::PermissionPolicy,
+) -> Result<ExecutorConfig, ApiError> {
+    use executors::{model_selector::PermissionPolicy, profile::ExecutorConfigs};
+    if let Some(agent) = selected
+        && agent != config.executor
+    {
+        config = ExecutorConfig::new(agent);
+        if ExecutorConfigs::get_cached()
+            .get_coding_agent(&config.profile_id())
+            .is_none()
+        {
+            return Err(ApiError::BadRequest(
+                "No configured profile for the selected agent".into(),
+            ));
+        }
+    }
+    if config.executor == BaseCodingAgent::Antigravity && policy != PermissionPolicy::Auto {
+        return Err(ApiError::BadRequest(
+            "Antigravity cannot run supervised. Select an agent with interactive approval.".into(),
+        ));
+    }
+    if config
+        .variant
+        .as_deref()
+        .is_some_and(|v| v.eq_ignore_ascii_case("PLAN"))
+    {
+        config.variant = None;
+    }
+    config.permission_policy = Some(policy);
+    Ok(config)
 }
 
 // Owner UI only. No MCP tool accepts a free-form agent assertion of approval.
@@ -809,6 +869,20 @@ async fn decide_plan(
     let workspace = Workspace::find_by_id(pool, current.snapshot.workspace)
         .await?
         .ok_or_else(|| ApiError::BadRequest("Missing workspace".into()))?;
+    let process = ExecutionProcess::find_by_id(pool, current.snapshot.execution)
+        .await?
+        .ok_or_else(|| ApiError::BadRequest("No planning turn".into()))?;
+    let mut config = process
+        .executor_action()
+        .map_err(conflict)?
+        .executor_config()
+        .cloned()
+        .ok_or_else(|| ApiError::BadRequest("No planning executor".into()))?;
+    let planner = config.executor;
+    if let Some(policy) = target_execution_policy {
+        retain_planner_model(pool, process.id, &mut config).await?;
+        config = implementation_config(config, req.execution_agent, policy)?;
+    }
     if req.clear_queue.unwrap_or(false) {
         deployment
             .queued_message_service()
@@ -819,15 +893,6 @@ async fn decide_plan(
             "Review pending messages before switching plan mode".into(),
         ));
     }
-    let process = ExecutionProcess::find_by_id(pool, current.snapshot.execution)
-        .await?
-        .ok_or_else(|| ApiError::BadRequest("No planning turn".into()))?;
-    let mut config = process
-        .executor_action()
-        .map_err(conflict)?
-        .executor_config()
-        .cloned()
-        .ok_or_else(|| ApiError::BadRequest("No planning executor".into()))?;
     // A live native planner has immutable read-only permissions. Only stop
     // the exact plan pause, never an unrelated running turn.
     if process.status == ExecutionProcessStatus::Running {
@@ -849,17 +914,16 @@ async fn decide_plan(
             .stop_execution(&process, ExecutionProcessStatus::Killed)
             .await?;
     }
-    let reviewed = plan_first::decide(pool, id, &expected_snapshot, is_approve)
-        .await
-        .map_err(conflict)?;
+    let reviewed = plan_first::decide(
+        pool,
+        id,
+        &expected_snapshot,
+        is_approve.then_some(config.executor),
+    )
+    .await
+    .map_err(conflict)?;
     let instruction = if is_approve {
-        if config.variant.as_deref() == Some("PLAN") {
-            config.variant = None;
-        }
-        if let Some(policy) = target_execution_policy {
-            config.permission_policy = Some(policy);
-        }
-        "Implement only the reviewed local changes. No external effects, permissions, push, deploy, remote access or unresolved choices are authorized. Respect existing restrictions. Verify workspace and Git write access first. Stop on failure."
+        "Owner approved local implementation. The design phase is over. Its temporary instructions to wait for design approval or write only artifacts no longer apply to the approved local source changes. Implement and test those changes now. Read the reviewed design below and consult existing mockup.html and mockup-notes.md in $HIVEKANBAN_ARTIFACTS_DIR when present. Preserve the plan and mockups. Report changed source files and checks or a blocker. Respect all other constraints, sandbox, permissions and unresolved choices. No push, merge, deploy, remote access or external effects."
     } else {
         config.permission_policy = Some(PermissionPolicy::Plan);
         "Review and revise the prior plan against the current checkout. Do not implement."
@@ -877,17 +941,40 @@ async fn decide_plan(
         "{instruction}{note_section}\n\nPrior plan (reference only):\n{}",
         reviewed.markdown
     );
-    let result = super::sessions::dispatch_follow_up(
-        &deployment,
-        session,
-        workspace,
-        prompt,
-        config,
-        None,
-        None,
-        None,
-        true,
-    )
+    let result = async {
+        // Session executor identity is immutable. An explicit switch gets a
+        // separate session in the existing checkout, never a new workspace.
+        let session = if config.executor != planner {
+            Session::create(
+                pool,
+                &db::models::session::CreateSession {
+                    executor: Some(config.executor.to_string()),
+                    name: None,
+                },
+                Uuid::new_v4(),
+                workspace.id,
+            )
+            .await?
+        } else {
+            session
+        };
+        super::sessions::dispatch_follow_up(
+            &deployment,
+            session,
+            workspace,
+            prompt,
+            config,
+            None,
+            None,
+            None,
+            if is_approve {
+                super::sessions::DispatchMode::Implement
+            } else {
+                super::sessions::DispatchMode::Revise
+            },
+        )
+        .await
+    }
     .await;
     if result.is_err() {
         plan_first::restore_failed_dispatch(pool, id, &reviewed)
@@ -1032,7 +1119,7 @@ async fn captain_decide_plan(
                 None,
                 None,
                 None,
-                true,
+                super::sessions::DispatchMode::Revise,
             )
             .await;
             if result.is_err() {
@@ -2693,6 +2780,28 @@ mod tests {
         assert!(qms.has_queued(sess_id));
         qms.clear_session(sess_id);
         assert!(!qms.has_queued(sess_id));
+    }
+
+    #[test]
+    fn bott164_approval_retains_planner_unless_owner_switches() {
+        use executors::{
+            executors::BaseCodingAgent as Agent, model_selector::PermissionPolicy as Policy,
+            profile::ExecutorConfig,
+        };
+        let mut cfg = ExecutorConfig::new(Agent::Antigravity);
+        cfg.variant = Some("PLAN".into());
+        cfg.model_id = Some("gemini-pro-orchestrator".into());
+        let selected = super::implementation_config(cfg.clone(), None, Policy::Auto).unwrap();
+        assert_eq!(selected.executor, Agent::Antigravity);
+        assert_eq!(selected.model_id, cfg.model_id);
+        assert_eq!(selected.variant, None);
+        assert_eq!(selected.permission_policy, Some(Policy::Auto));
+        assert!(super::implementation_config(cfg.clone(), None, Policy::Supervised).is_err());
+        let switched =
+            super::implementation_config(cfg, Some(Agent::Codex), Policy::Supervised).unwrap();
+        assert_eq!(switched.executor, Agent::Codex);
+        assert_eq!(switched.model_id, None);
+        assert_eq!(switched.permission_policy, Some(Policy::Supervised));
     }
 
     #[test]

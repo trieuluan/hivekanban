@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 pub const MAX_CAPTAIN_PLAN_ROUNDS: u32 = 2;
 pub const CAPTAIN_REVIEW_WATCHDOG_SECS: i64 = 120;
 
-pub const INSTRUCTION: &str = "\n\nPlan-First: repository files are strictly read-only (do NOT modify, create or delete tracked/worktree source files, commit or implement). You MAY write UI mockups or preview assets (such as mockup.html) inside $HIVEKANBAN_ARTIFACTS_DIR when needed. Return the complete proposed plan in the final assistant message between <!-- hivekanban:plan --> and <!-- /hivekanban:plan --> (or call ExitPlanMode). The host saves plan.md. If blocked, explain without these markers.";
+pub const INSTRUCTION: &str = "\n\nPlan-First: repository files are strictly read-only (do NOT modify, create or delete tracked/worktree source files, commit or implement). You MAY write UI mockups or preview assets (such as mockup.html) inside $HIVEKANBAN_ARTIFACTS_DIR when needed. Return the complete proposed plan in the final assistant message between <!-- hivekanban:plan --> and <!-- /hivekanban:plan --> (or call ExitPlanMode with the full design). Include the implementation scope, source files and verification. Keep temporary planning restrictions outside the plan. If the tool only returns a preview, include the complete framed plan in the final response. The host saves plan.md. If blocked, explain without these markers.";
 
 pub fn markdown(text: &str) -> Option<&str> {
     let (before_close, _) = text.rsplit_once("<!-- /hivekanban:plan -->")?;
@@ -22,7 +22,7 @@ pub fn markdown(text: &str) -> Option<&str> {
         return None;
     }
     let trimmed = body.trim();
-    (!trimmed.is_empty()).then_some(trimmed)
+    complete_plan(trimmed).then_some(trimmed)
 }
 
 type WatcherProbe = Arc<dyn Fn(Uuid) -> bool + Send + Sync>;
@@ -70,6 +70,11 @@ async fn has_active_captain_for_project(pool: &SqlitePool, project_id: Uuid) -> 
     }
     false
 }
+pub fn complete_plan(body: &str) -> bool {
+    let text = body.trim();
+    !text.is_empty() && !text.ends_with('…') && !executors::logs::is_plan_resume_snippet(text)
+}
+
 pub fn digest(body: &str) -> String {
     format!("{:x}", Sha256::digest(body.trim().as_bytes()))
 }
@@ -165,6 +170,7 @@ pub async fn publish(
         .await
         .context("No plan directory")?;
     let body = body.trim();
+    ensure!(complete_plan(body), "Incomplete plan preview");
     ensure!(
         !body.is_empty() && body.len() <= 1024 * 1024,
         "Invalid plan size"
@@ -265,6 +271,8 @@ pub async fn publish(
 
 #[derive(Serialize)]
 pub struct Review {
+    pub planner: Option<executors::executors::BaseCodingAgent>,
+    pub planner_model: Option<String>,
     pub snapshot: Snapshot,
     pub markdown: String,
     pub session: Uuid,
@@ -386,6 +394,8 @@ pub(crate) async fn review_with_root(
                 }
             };
             return Ok(Review {
+                planner: None,
+                planner_model: None,
                 raw,
                 prior: wf,
                 decision: None,
@@ -415,6 +425,8 @@ pub(crate) async fn review_with_root(
         let (workspace, execution, session, workspace_name, workspace_branch) =
             linked.context("Plan workspace or session is no longer active")?;
         return Ok(Review {
+            planner: None,
+            planner_model: None,
             raw,
             prior: wf,
             decision: None,
@@ -475,7 +487,7 @@ pub(crate) async fn review_with_root(
         _ => None,
     };
     let markdown = markdown
-        .filter(|text| !text.trim().is_empty() && digest(text) == snapshot.revision)
+        .filter(|text| complete_plan(text) && digest(text) == snapshot.revision)
         .unwrap_or_else(|| {
             // Do not pass modified artifact content to the next executor.
             snapshot.revision.clear();
@@ -487,6 +499,8 @@ pub(crate) async fn review_with_root(
         inspect_checkout(pool, &snapshot).await?
     };
     Ok(Review {
+        planner: None,
+        planner_model: None,
         raw,
         prior: wf.clone(),
         decision: None,
@@ -640,12 +654,34 @@ pub async fn validate_checkout(pool: &SqlitePool, snap: &Snapshot) -> Result<()>
     Ok(())
 }
 
+/// Prevent automatic retries or a new Crew session from silently switching
+/// providers after the owner has chosen an implementation executor.
+pub async fn check_implementation_agent(
+    pool: &SqlitePool,
+    workspace: Uuid,
+    agent: executors::executors::BaseCodingAgent,
+) -> Result<()> {
+    let pinned:Option<String>=sqlx::query_scalar("SELECT json_extract(i.extension_metadata,'$.plan_workflow.implementation_executor')
+        FROM issue_workspaces l JOIN issues i ON i.id=l.issue_id
+        WHERE l.workspace_id=? AND i.completed_at IS NULL
+        AND json_extract(i.extension_metadata,'$.plan_workflow.status')='approved'
+        AND json_extract(i.extension_metadata,'$.plan_workflow.implementation_executor') IS NOT NULL LIMIT 1").bind(workspace).fetch_optional(pool).await?;
+    if let Some(expected) = pinned {
+        ensure!(
+            json!(agent) == expected,
+            "Owner selected {expected} for this implementation. Do not change executor automatically."
+        );
+    }
+    Ok(())
+}
+
 pub async fn decide(
     pool: &SqlitePool,
     issue: Uuid,
     expected: &Snapshot,
-    approve: bool,
+    implementation: Option<executors::executors::BaseCodingAgent>,
 ) -> Result<Review> {
+    let approve = implementation.is_some();
     let mut r = review(pool, issue).await?;
     ensure!(
         matches!(r.status.as_str(), "awaiting_approval" | "captain_review")
@@ -669,7 +705,7 @@ pub async fn decide(
     }
     let mut patch = if approve {
         json!({
-            "status":"approved",
+            "status":"approved","implementation_executor":implementation,
             "approved_at":chrono::Utc::now().to_rfc3339(),
             "captain_review_started_at":null
         })
@@ -1119,6 +1155,44 @@ mod tests {
             Some("# steps")
         );
         assert_ne!(digest("A"), digest("B"));
+    }
+
+    #[tokio::test]
+    async fn bott164_ignores_clipped_tool_previews_and_protects_owner_selection() -> Result<()> {
+        use executors::executors::BaseCodingAgent as Agent;
+        let (pool, id) = super::super::remediation::tests::fixture().await;
+        let tmp = tempfile::tempdir()?;
+        sqlx::query("UPDATE issues SET extension_metadata=?")
+            .bind(json!({"plan_workflow":{"enabled":true,"status":"planning"}}).to_string())
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO execution_processes(id,session_id,run_reason,status) VALUES(?1,?1,'codingagent','completed')").bind(id).execute(&pool).await?;
+        let clipped = format!("# Design\n{}…", "x".repeat(503));
+        assert!(
+            publish(&pool, id, id, &clipped, Some(tmp.path()))
+                .await
+                .is_err()
+        );
+        assert!(remediation::boundary(&pool, id).await?.planning);
+        publish(
+            &pool,
+            id,
+            id,
+            "# Design\n## Steps\nImplement chart labels",
+            Some(tmp.path()),
+        )
+        .await?;
+        let current = review_with_root(&pool, id, Some(tmp.path())).await?;
+        assert_eq!(current.status, "awaiting_approval");
+        assert!(current.markdown.contains("chart labels"));
+        sqlx::query("UPDATE issues SET extension_metadata=json_set(extension_metadata,'$.plan_workflow.status','approved','$.plan_workflow.implementation_executor','ANTIGRAVITY')").execute(&pool).await?;
+        check_implementation_agent(&pool, id, Agent::Antigravity).await?;
+        assert!(
+            check_implementation_agent(&pool, id, Agent::Codex)
+                .await
+                .is_err()
+        );
+        Ok(())
     }
 
     #[tokio::test]

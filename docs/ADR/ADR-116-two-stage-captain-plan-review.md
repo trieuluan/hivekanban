@@ -27,7 +27,7 @@ Under Plan-First V1 (`ADR-115`), every proposed `plan.md` went straight to `awai
 2. **Conversational Replan & Session Context Preservation:**
    - The main Crew chat composer stays unlocked on the **bound** plan workspace during `captain_review` and `awaiting_approval` (remaining write-locked only on secondary workspaces).
    - `POST /api/sessions/{id}/follow-up`, queue submission, and queue steering route bound-workspace messages through `prepare_plan_follow_up`, stopping parked `ExitPlanMode`, enforcing `PermissionPolicy::Plan`, and reopening `planning` without burning `captain_rounds` for Owner UI chat or Captain Owner-chat turns (`is_owner_chat_turn`), while distinguishing unattended MCP calls via `x-hivekanban-mcp-workspace` / `x-hivekanban-mcp-caller`.
-   - `follow_up` preserves `CodingAgentTurn::find_latest_session_info` (`--resume` / `thread_fork`) even when `decide_plan` / `captain_decide_plan` start a fresh OS process, and `QueuedMessageService::requeue_front` prevents dropped messages on failed spawn/steer.
+   - `follow_up` preserves `CodingAgentTurn::find_latest_session_info` (`--resume` / `thread_fork`) for chat and plan revisions, even when they start a fresh OS process, and `QueuedMessageService::requeue_front` prevents dropped messages on failed spawn/steer.
    - Denying an in-session `ExitPlanMode` / `codex.plan` approval via `POST /api/approvals/{id}/respond` invokes `reset_for_denied_exit_plan` so the revised turn publishes a fresh snapshot.
 
 3. **Read-Only Exploration & Mockup Authoring:**
@@ -36,6 +36,14 @@ Under Plan-First V1 (`ADR-115`), every proposed `plan.md` went straight to `awai
 4. **Security & Authority Invariant (`ADR-115` Preserved):**
    - Captain **cannot** approve code execution (`approved`) or resolve plan gates via `resolve_review(accept_read_only)` or raw `PATCH /v1/issues/{id}`.
    - Only explicit Owner actions on `POST /api/issues/{id}/plan-review` (`x-hivekanban-owner-action: plan-review`) can transition a verified `captain_review` or `awaiting_approval` snapshot to `approved`.
+
+## Design approval and implementation (2026-12-18)
+
+Owner approval from Captain or Crew selects the planner by default and retains its model when available. The Owner can explicitly select another executor. Store that choice with the approved revision and reject conflicting dispatches while the approval applies. Antigravity requires Auto mode. Reject incompatible supervised requests without changing the permission policy.
+
+Start implementation in a fresh agent conversation in the existing worktree. Pass the complete approved plan and references to design artifacts so planning-only instructions do not carry over. Changing executor creates a separate UI session. Reject incomplete tool previews before publishing a snapshot. Approval covers local implementation only. Merge, push and deployment still require separate authorization.
+
+Show implementation as unverified when there is no evidence of source changes. A finished agent turn and a completed design checklist alone cannot establish delivery.
 
 ## Consequences
 

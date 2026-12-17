@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { sessionsApi } from '@/shared/lib/api';
 import { useHostId } from '@/shared/providers/HostIdProvider';
@@ -52,6 +52,29 @@ export function useWorkspaceSessions(
     undefined
   );
   const prevWorkspaceIdRef = useRef(workspaceId);
+  const client = useQueryClient();
+  useEffect(() => {
+    if (!enabled || !workspaceId) return;
+    const onImplementation = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ workspace: string; session: string }>
+      ).detail;
+      if (detail.workspace !== workspaceId || !detail.session) return;
+      requestNotificationSession(workspaceId, detail.session);
+      void client.invalidateQueries({
+        queryKey: workspaceSessionKeys.byWorkspace(workspaceId, hostId),
+      });
+    };
+    window.addEventListener(
+      'hivekanban:implementation-session',
+      onImplementation
+    );
+    return () =>
+      window.removeEventListener(
+        'hivekanban:implementation-session',
+        onImplementation
+      );
+  }, [client, workspaceId, hostId, enabled]);
 
   const { data: sessions = [], isLoading } = useQuery<Session[]>({
     queryKey: workspaceSessionKeys.byWorkspace(workspaceId, hostId),

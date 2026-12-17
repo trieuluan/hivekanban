@@ -2262,6 +2262,8 @@ export interface PlanCheckoutInspection {
 }
 
 export interface PlanReviewResponse {
+  planner?: BaseCodingAgent | null;
+  planner_model?: string | null;
   snapshot: PlanSnapshot;
   markdown: string;
   session: string;
@@ -2281,6 +2283,7 @@ export interface PlanReviewResponse {
 export type PlanDecisionAction = 'approve' | 'replan' | 'disable';
 
 export interface PlanDecisionPayload {
+  execution_agent?: BaseCodingAgent | null;
   snapshot?: PlanSnapshot | null;
   action: PlanDecisionAction;
   note?: string;
@@ -2297,7 +2300,9 @@ export const kanbanApi = {
     ),
   decidePlan: async (id: string, decision: PlanDecisionPayload) => {
     const trimmedNote = decision.note?.trim();
-    return handleApiResponse<ExecutionProcess | { disabled: boolean }>(
+    const result = await handleApiResponse<
+      ExecutionProcess | { disabled: boolean }
+    >(
       await makeRequest('/api/issues/' + id + '/plan-review', {
         method: 'POST',
         headers: { 'x-hivekanban-owner-action': 'plan-review' },
@@ -2309,12 +2314,31 @@ export const kanbanApi = {
           action: decision.action,
           ...(trimmedNote ? { note: trimmedNote } : {}),
           ...(decision.clear_queue ? { clear_queue: true } : {}),
+          ...(decision.action === 'approve' && decision.execution_agent
+            ? { execution_agent: decision.execution_agent }
+            : {}),
           ...(decision.action === 'approve' && decision.execution_policy
             ? { execution_policy: decision.execution_policy }
             : {}),
         }),
       })
     );
+    if (
+      decision.action === 'approve' &&
+      decision.snapshot &&
+      result &&
+      'session_id' in result
+    ) {
+      window.dispatchEvent(
+        new CustomEvent('hivekanban:implementation-session', {
+          detail: {
+            workspace: decision.snapshot.workspace,
+            session: result.session_id,
+          },
+        })
+      );
+    }
+    return result;
   },
   getProjectWorkspaceLineage: async (
     projectId: string

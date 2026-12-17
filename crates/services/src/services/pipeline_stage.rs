@@ -240,7 +240,7 @@ async fn run_plan_artifact_mirror_watcher(
                 ..
             } = entry.entry_type
                 && !executors::logs::is_enter_plan_tool_name(&tool_name)
-                && !plan.trim().is_empty()
+                && super::plan_first::complete_plan(&plan)
             {
                 let dir = match &cached_dir {
                     Some(dir) => dir.as_deref(),
@@ -489,6 +489,59 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         panic!("workspace {workspace_id} never reached stage {expected:?}");
+    }
+
+    #[tokio::test]
+    async fn bott164_clipped_exit_cannot_overwrite_the_complete_design() {
+        use executors::logs::{ToolStatus, utils::ConversationPatch};
+        let (pool, id) = super::super::remediation::tests::fixture().await;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(id.to_string()).join(id.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        sqlx::query("UPDATE issues SET extension_metadata=?")
+            .bind(
+                serde_json::json!({"plan_workflow":{"enabled":true,"status":"planning"}})
+                    .to_string(),
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO execution_processes(id,session_id,run_reason,status) VALUES(?1,?1,'codingagent','completed')").bind(id).execute(&pool).await.unwrap();
+        let design = "# Chart labels\n## Implementation\nBuild the approved UI";
+        std::fs::write(dir.join("plan.md"), design).unwrap();
+        let store = Arc::new(MsgStore::new());
+        let entry = NormalizedEntry {
+            timestamp: None,
+            entry_type: NormalizedEntryType::ToolUse {
+                tool_name: "exit_plan_mode".into(),
+                action_type: ActionType::PlanPresentation {
+                    plan: format!("{}…", "x".repeat(512)),
+                },
+                status: ToolStatus::Success,
+            },
+            content: "Plan".into(),
+            metadata: None,
+        };
+        store.push(LogMsg::JsonPatch(ConversationPatch::add_normalized_entry(
+            0, entry,
+        )));
+        store.push(LogMsg::Finished);
+        run_plan_artifact_mirror_watcher(
+            store,
+            id,
+            DBService { pool: pool.clone() },
+            Some(temp.path().to_path_buf()),
+            id,
+        )
+        .await;
+        let review = super::super::plan_first::review_with_root(&pool, id, Some(temp.path()))
+            .await
+            .unwrap();
+        assert_eq!(review.markdown.trim(), design);
+        assert_eq!(
+            review.snapshot.revision,
+            super::super::plan_first::digest(design)
+        );
     }
 
     #[tokio::test]

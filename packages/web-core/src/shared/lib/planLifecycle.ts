@@ -1,5 +1,5 @@
 import type { PatchTypeWithKey } from '@/shared/hooks/useConversationHistory/types';
-import { extractTodoSnapshots } from '@/features/workspace-chat/model/hooks/useTodos';
+import { extractTodoSnapshots } from '@/shared/lib/todoSnapshots';
 import {
   isHivekanbanArtifactCommand,
   isHivekanbanArtifactFilePath,
@@ -12,6 +12,7 @@ export type PlanLifecycleStage =
   | 'captain_review'
   | 'awaiting_approval'
   | 'running'
+  | 'unverified'
   | 'completed'
   | 'stopped';
 
@@ -223,5 +224,15 @@ export function resolvePlanLifecycleStage(opts: {
     return 'stopped';
   }
 
+  if (opts.planWorkflowStatus === 'approved') {
+    if (latestStatus === 'failed' || latestStatus === 'killed')
+      return 'stopped';
+    if (
+      latestStatus !== 'completed' ||
+      (opts.diffFilesChanged === 0 &&
+        !opts.executionSummary?.hasSourceFileEditAfterPlan)
+    )
+      return 'unverified';
+  }
   return 'completed';
 }

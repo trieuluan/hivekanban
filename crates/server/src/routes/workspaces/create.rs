@@ -291,6 +291,18 @@ pub async fn create_and_start_workspace(
         {
             return Err(ApiError::BadRequest("Plan awaiting Owner approval".into()));
         }
+        if issue
+            .extension_metadata
+            .pointer("/plan_workflow/implementation_executor")
+            .is_some_and(|e| e.is_string())
+            && issue
+                .extension_metadata
+                .pointer("/plan_workflow/status")
+                .and_then(|s| s.as_str())
+                == Some("approved")
+        {
+            return Err(ApiError::Conflict("An owner-selected executor is bound to this approved plan. Continue in the reviewed workspace.".into()));
+        }
         if issue.extension_metadata.pointer("/plan_workflow/status").and_then(|v|v.as_str())==Some("planning") && sqlx::query_scalar::<_,bool>(
             "SELECT EXISTS(SELECT 1 FROM issue_workspaces l JOIN workspaces w ON w.id=l.workspace_id WHERE l.issue_id=? AND w.archived=0 AND w.worktree_deleted=0)")
             .bind(issue.id).fetch_one(pool).await? {

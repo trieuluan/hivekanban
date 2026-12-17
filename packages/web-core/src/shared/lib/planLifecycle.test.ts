@@ -239,7 +239,7 @@ describe('planLifecycle', () => {
     ).toBe('stopped');
   });
 
-  it('keeps unapproved Plan-First cards in awaiting_approval despite mockup artifacts, screenshot commands, and exit_plan_mode', () => {
+  it('BOTT-164 requires implementation evidence even after approval and five design todos', () => {
     const entries: PatchTypeWithKey[] = [
       makeToolEntry('edit-plan', 'write_to_file', {
         action: 'file_edit',
@@ -298,7 +298,7 @@ describe('planLifecycle', () => {
         diffFilesChanged: 0,
         executionSummary: summary,
       })
-    ).toBe('completed');
+    ).toBe('unverified');
   });
 
   it('keeps unapproved ExitPlanMode + Bash writing $HIVEKANBAN_ARTIFACTS_DIR/plan.md in awaiting_approval', () => {

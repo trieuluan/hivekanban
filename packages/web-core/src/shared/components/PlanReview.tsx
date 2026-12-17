@@ -1,3 +1,4 @@
+import { usePlanAgent } from '@/shared/components/PlanAgent';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -219,7 +220,12 @@ export function PlanReview({
   const isCaptainReview = review?.status === 'captain_review';
   const isOwnerDecisionStage =
     isCaptainReview || review?.status === 'awaiting_approval';
-  const canApprove = isOwnerDecisionStage && hasRevision && checkoutReady;
+  const { agent, selector, unsupported } = usePlanAgent(
+    review,
+    executionPolicy
+  );
+  const canApprove =
+    !unsupported && isOwnerDecisionStage && hasRevision && checkoutReady;
   const resolvedWorkspaceId =
     review?.snapshot.workspace || workspaceId || undefined;
   const shortWs = resolvedWorkspaceId ? resolvedWorkspaceId.slice(0, 8) : null;
@@ -268,7 +274,9 @@ export function PlanReview({
         snapshot: review.snapshot.workspace ? review.snapshot : undefined,
         action,
         note: action === 'disable' ? undefined : note,
-        ...(action === 'approve' ? { execution_policy: executionPolicy } : {}),
+        ...(action === 'approve'
+          ? { execution_policy: executionPolicy, execution_agent: agent }
+          : {}),
         ...(clearQueue && (review.queued_count ?? 0) > 0 && action !== 'disable'
           ? { clear_queue: true }
           : {}),
@@ -723,6 +731,7 @@ export function PlanReview({
                   {/* Owner decision / revision note */}
                   {isOwnerDecisionStage && (
                     <div className="space-y-2 pt-1">
+                      {selector(vi)}
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs">
                         <span className="font-semibold text-high">
                           {vi

@@ -1642,6 +1642,14 @@ pub trait ContainerService {
         };
         let id = Uuid::new_v4();
         if *run_reason == ExecutionProcessRunReason::CodingAgent {
+            if let Some(config) = action.executor_config() {
+                super::plan_first::check_implementation_agent(
+                    &self.db().pool,
+                    session.workspace_id,
+                    config.executor,
+                )
+                .await?;
+            }
             super::remediation::check_launch(&self.db().pool, session.workspace_id)
                 .await
                 .map_err(|err| {
