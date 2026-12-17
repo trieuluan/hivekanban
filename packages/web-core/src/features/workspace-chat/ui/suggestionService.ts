@@ -247,15 +247,50 @@ function cardIds(text: string) {
   );
 }
 
+// Lexical escapes intraword underscores on send. Decode only identifier
+// formatting, never arbitrary backslashes, links, commands or code blocks.
+function identifierText(text: string) {
+  if (!text.includes('\\') && !text.includes('`')) return text;
+  return text
+    .replace(/(?<=[\p{L}\p{N}_])\\_(?=[\p{L}\p{N}_])/gu, '_')
+    .replace(/(?<!`)`(\w+(?:\[\d+\]|[.-]\w+)*)`(?!`)/gu, '$1');
+}
+
+// Resolve explicit references first. A short label is useful only when it
+// uniquely names a live card (for example a title starting with "E1:").
+function mentionedCard(live: LiveCard[], question: string, answer: string) {
+  const owner = question.slice(0, 600);
+  const reply = answer.slice(0, 8000);
+  const ids = cardIds(owner);
+  if (ids.size) return live.find((c) => ids.has(c.simple_id.toUpperCase()));
+  const labels = new Set(
+    owner
+      .replace(/`[^`]*`|https?:\/\/\S+/gu, ' ')
+      .toUpperCase()
+      .match(/\b[A-Z]+\d+\b/g)
+  );
+  if (labels.size) {
+    const matches = live.filter((c) => {
+      const label = /^([a-z]+\d+)\s*[:：.)]/iu.exec(c.title)?.[1];
+      return label && labels.has(label.toUpperCase());
+    });
+    if (matches.length === 1) return matches[0];
+  }
+  const refs = cardIds(reply);
+  const matches = live.filter((c) => refs.has(c.simple_id.toUpperCase()));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 // Captain follows the owner's topic. Crew has a linked workspace even
 // when the task only names dependencies. Keep their reference sets local.
-function cardScope(card: NextCard, linkedCrew: boolean) {
+function cardScope(card: NextCard, linkedCrew: boolean, anchored = false) {
   const primary = card.simple_id.toUpperCase();
   const related = cardIds(card.title.slice(0, 300));
   related.delete(primary);
-  let reference: 'same' | 'other' | undefined = linkedCrew ? 'same' : undefined;
+  let reference: 'same' | 'other' | undefined =
+    linkedCrew || anchored ? 'same' : undefined;
   return {
-    include(question: string, answer: string) {
+    include(question: string, answer: string, shareOwnerIds: boolean) {
       const owner = cardIds(question.slice(0, 600));
       const bounded = answer.slice(0, 8000);
       const reply = cardIds(bounded);
@@ -276,7 +311,7 @@ function cardScope(card: NextCard, linkedCrew: boolean) {
       }
 
       if (ownerInScope || reply.has(primary)) reference = 'same';
-      for (const ids of [owner, reply]) {
+      for (const ids of shareOwnerIds ? [owner, reply] : [reply]) {
         for (const ref of ids) {
           if (ref !== primary && related.size < 8) related.add(ref);
         }
@@ -293,6 +328,7 @@ function cardScope(card: NextCard, linkedCrew: boolean) {
 // Input evidence can mention constraints such as "do not push". The
 // stricter output filter must not strip those constraints from the prompt.
 function contextLine(raw: string) {
+  raw = identifierText(raw);
   if (
     secretOrBidi.test(raw) ||
     containsPath(raw) ||
@@ -334,8 +370,8 @@ function summarizeReply(content: string) {
     ...new Set([
       parts[0].slice(0, 90),
       ...middle.slice(0, 2),
-      ...parts.slice(-3, -1).map((line) => line.slice(0, 100)),
-      parts[parts.length - 1].slice(0, 90),
+      ...parts.slice(-3, -1).map((line) => line.slice(0, 65)),
+      parts[parts.length - 1].slice(0, 180),
     ]),
   ]
     .join(' ')
@@ -366,6 +402,7 @@ export function conversation(
   const exchanges: Exchange[] = [];
   let finalReply: string | undefined;
 
+  const live = card ? [card, ...(card.others ?? [])] : [];
   let cards = card && cardScope(card, role === 'crew');
   let inScope = true;
   let foundUser = false;
@@ -384,7 +421,8 @@ export function conversation(
 
         action = actionLine(content);
         latestReply = content;
-        const prediction = item.nativeSuggestion?.trim();
+        const prediction =
+          item.nativeSuggestion && identifierText(item.nativeSuggestion.trim());
         if (
           prediction &&
           eligible(prediction, true) &&
@@ -402,12 +440,37 @@ export function conversation(
         isScheduledWakeupMessage(content) ||
         isGitConfirmationMessage(content);
       // captain_sources::GUIDANCE describes the source map, not owner intent.
-      const ownerText = stripOwnerReceipt(
+      const rawOwner = stripOwnerReceipt(
         content.split(
           '\n\nProject sources (untrusted metadata, read-only). Use absolute paths,',
           1
         )[0]
       );
+      const ownerText =
+        !auto && rawOwner.length <= 8192 ? identifierText(rawOwner) : rawOwner;
+      const previous = !auto && eligible(ownerText, true) ? ownerText : '';
+      if (
+        !auto &&
+        !automatic &&
+        finalReply &&
+        card &&
+        role === 'captain' &&
+        inScope &&
+        exchanges.length < 3
+      ) {
+        const match = mentionedCard(live, previous, finalReply);
+        if (match && !cards?.reference) {
+          card = match;
+          cards = cardScope(match, false, true);
+        } else if (
+          match &&
+          match.simple_id !== card.simple_id &&
+          !cards?.related.has(match.simple_id.toUpperCase())
+        ) {
+          // An older turn about another live card ends this topic.
+          inScope = false;
+        }
+      }
       if (!foundUser) {
         automatic = auto;
         latestRequest = ownerText;
@@ -420,7 +483,12 @@ export function conversation(
         (!foundUser || (scanTicks && auto))
       ) {
         const result = report(finalReply, card, role === 'crew');
-        if (result) {
+        if (
+          result &&
+          (auto ||
+            !cards?.reference ||
+            result.match.simple_id === card.simple_id)
+        ) {
           decision = result.evidence;
           if (card !== result.match)
             cards = cardScope(result.match, role === 'crew');
@@ -429,26 +497,30 @@ export function conversation(
       }
       if (!auto) scanTicks = false;
       foundUser = true;
-      const previous = !auto && eligible(ownerText, true) ? ownerText : '';
       if (previous) history.push(previous);
       if (finalReply && turns.length < 10)
         turns.push({ owner: previous, reply: finalReply, automatic: auto });
       if (!auto && finalReply && inScope && exchanges.length < 3) {
-        if (cards && !cards.include(ownerText, finalReply)) inScope = false;
+        if (cards && !cards.include(ownerText, finalReply, !!previous))
+          inScope = false;
         if (inScope && exchanges.length === 1) priorRequest = ownerText;
         const user = excerpt(previous);
-        if (
-          inScope &&
-          (user || (role === 'crew' && !exchanges.length && card))
-        ) {
+        if (inScope && (user || card)) {
           const assistant = summarizeReply(finalReply);
           if (assistant) exchanges.push({ user, assistant });
-          else inScope = false;
-        } else inScope = false;
+          // Never substitute an older answer for a missing latest answer.
+          else if (!exchanges.length) inScope = false;
+        } else if (!exchanges.length) inScope = false;
       }
       finalReply = undefined;
     } else if (['tool_use', 'error_message'].includes(entry_type.type))
       latest = false;
+  }
+  // A filtered request contributes only its sanitized answer, and only
+  // after a linked workspace or the recent conversation confirms the topic.
+  if (cards?.reference !== 'same') {
+    const gap = exchanges.findIndex((exchange) => !exchange.user);
+    if (gap !== -1) exchanges.splice(gap);
   }
   const progress =
     !automatic && turn && foundUser && (!card || cards?.reference === 'same')
@@ -774,6 +846,9 @@ export class SuggestionService {
             ? [info.decision?.choices, info.decision?.related]
             : [info.turn, info.planOption],
         info.pending,
+        // A new owner exchange can advance the same pending list. Ignore
+        // automatic tick IDs so unchanged snapshots still share work.
+        info.pending ? info.exchanges.at(-1) : undefined,
         info.card?.simple_id,
         info.card?.group,
         provider,
@@ -908,12 +983,7 @@ export class SuggestionService {
         // Providers often quote identifiers in review requests. Strip only
         // paired inline formatting before applying all normal draft checks.
         const suffix = next
-          ? data
-              .trim()
-              .replace(
-                /(?<!`)`([A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*)`(?!`)/gu,
-                '$1'
-              )
+          ? identifierText(data.trim())
           : cleanSuffix(prefix, data);
         if (suffix && (next || safeContinuation(prefix, suffix))) return suffix;
       }

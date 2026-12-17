@@ -97,3 +97,16 @@ checks still enforce privacy, scope and approval constraints.
 
 The editor exposes a transient `data-chat-suggestion-status` for diagnostics.
 Its values describe the request state or skip reason and contain no chat text.
+
+## Follow-up context across sends (2026-12-17)
+
+The suggestion service decodes escaped underscores inside identifiers and
+simple inline code spans before checking draft eligibility. The editor and
+stored transcript retain the original Markdown. Captain resolves explicit
+card references and unique labels from live titles across up to three recent
+exchanges. Crew uses the linked issue. A filtered owner message can contribute
+a sanitized assistant answer only when the topic is established.
+
+The pending-choice cache includes the latest human exchange. Repeated
+automatic updates can reuse a prediction while a new reply can advance the
+same unresolved decision. No additional model call is needed to resolve scope.

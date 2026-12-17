@@ -1096,3 +1096,123 @@ it('keeps a review request with quoted fields but still rejects commands and pat
     expect(await suggestNext(input)).toBe('');
   }
 });
+
+const e1 = {
+  ...card,
+  simple_id: 'BOTT-145',
+  title: 'E1: Lưu information_start và closed_at',
+};
+const e2 = { ...card, simple_id: 'BOTT-146', title: 'E2: Dọn M1' };
+const e3 = { ...card, simple_id: 'BOTT-147', title: 'E3: Phí thiếu' };
+const ask145 = String.raw`Cho xem diff E1 c7fe9b6 và kiểm tra information\_start, closed\_at, chưa merge.`;
+const answer145 = [
+  'Diff E1 c7fe9b6 thay đổi dữ liệu đầu vào.',
+  '- Reader đếm cụm.',
+  'Chưa merge. Muốn siết thêm không? Tôi có thể yêu cầu Crew bọc `candles[0].time` an toàn và test candles rỗng trước khi duyệt.',
+].join('\n');
+it.each(['captain', 'crew'] as const)(
+  'continues %s through a Markdown round trip and a short follow-up',
+  async (role) => {
+    const live = role === 'crew' ? e1 : { ...e2, others: [e3, e1] };
+    const input = (...extra: string[]) =>
+      conversation(
+        messages(tick, waiting145, ask145, answer145, ...extra),
+        live,
+        '',
+        role
+      );
+    const second =
+      'Nhờ Crew kiểm tra `candles[0].time` và test candles rỗng trước khi duyệt.';
+    const fetch = modelReply('Gửi kết quả kiểm tra thay đổi snapshot nhé.');
+    fetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ data: second }),
+    });
+    const run = (...more: string[]) =>
+      suggestNext(
+        input(...more),
+        role,
+        new SuggestionService(prefs, '145-flow-' + role)
+      );
+    const draft = await run();
+    expect(draft).toBe(second.replaceAll('`', ''));
+    expect(await run()).toBe(draft);
+    const payload = contextOf(fetch);
+    expect(payload.attention.id).toBe('BOTT-145');
+    expect(payload.exchanges.at(-1).user).toBe(ask145.replaceAll('\\_', '_'));
+    expect(payload.exchanges.at(-1).assistant).toContain('test candles rỗng');
+    expect(nextContext(input(), input().turn)).toBe('');
+    const next = [
+      draft,
+      'Đã bổ sung test. Còn cần kiểm tra ghi đè snapshot cũ.',
+    ];
+    expect(await run(...next)).toContain('snapshot');
+    expect(input(...next).reference).toBe('same');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  }
+);
+it.each(['captain', 'crew'] as const)(
+  'retains safe %s context around a filtered turn and stops at a topic change',
+  async (role) => {
+    const input = conversation(
+      messages(
+        'BOTT-146 xem lại',
+        'BOTT-146: unrelated',
+        ask145,
+        answer145,
+        'password: private',
+        'Đã kiểm tra dữ liệu.',
+        'Rà kỹ tiếp nhé',
+        'Còn rủi ro với snapshot.'
+      ),
+      role === 'crew' ? e1 : { ...e1, others: [e2] },
+      '',
+      role
+    );
+    const fetch = modelReply('Rà lại snapshot và báo kết quả nhé.');
+    expect(await suggestNext(input, role)).toContain('snapshot');
+    const payload = contextOf(fetch);
+    expect(payload.exchanges).toHaveLength(3);
+    expect(payload.exchanges[1].user).toBe('');
+    expect(JSON.stringify(payload)).not.toMatch(/password|private|unrelated/);
+  }
+);
+it('does not infer an ambiguous alias or decode arbitrary paths and commands', () => {
+  const input = conversation(messages(ask145, answer145), {
+    ...e1,
+    others: [{ ...e2, title: 'E1: Other' }],
+  });
+  expect(input.reference).toBeUndefined();
+  for (const text of [
+    'C:\\Users\\test\\file',
+    'password: abc',
+    '`git status`',
+    'Xem /tmp/private.txt',
+  ]) {
+    expect(history(text, 'Ok').history).toEqual([]);
+  }
+});
+it('keeps the nearest manual topic across reordering, cuts older labels and hides filtered IDs', () => {
+  const input = conversation(
+    messages(
+      'Xem E2',
+      'unrelated',
+      ask145,
+      answer145,
+      'Xem tiếp',
+      'Đang chờ kiểm tra'
+    ),
+    { ...e3, others: [e1, e2] }
+  );
+  expect(input.card?.simple_id).toBe('BOTT-145');
+  expect(input.exchanges).toHaveLength(2);
+  const redacted = conversation(
+    messages(
+      'BOTT-145 password: PRIVATE-123',
+      'BOTT-145 cần đối chiếu kết quả.'
+    ),
+    e1
+  );
+  expect(redacted.related).not.toContain('PRIVATE-123');
+  expect(redacted.history).toEqual([]);
+});
