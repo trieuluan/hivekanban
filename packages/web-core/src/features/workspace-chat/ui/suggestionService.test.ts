@@ -1026,3 +1026,73 @@ it('reuses the same decision after board reordering and accepts prose scoped to 
   );
   expect(plain.decision?.choices).toContain('đối chiếu');
 });
+it.each(['timeout', 'busy', 'unavailable'])(
+  'shares %s for only the short backoff across Captain remounts',
+  async (message) => {
+    vi.useFakeTimers();
+    try {
+      const fetch = modelReply(overlap);
+      fetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ success: false, message, data: null }),
+      });
+      const input = conversation(messages(tick, report142), review142);
+      const status = vi.fn();
+      const run = () =>
+        new SuggestionService(prefs, 'transient-' + message).suggest(
+          '',
+          input,
+          'captain',
+          'demo',
+          true,
+          new AbortController().signal,
+          status
+        );
+      expect(await run()).toBe('');
+      expect(status).toHaveBeenCalledWith(message);
+      vi.advanceTimersByTime(14999);
+      expect(await run()).toBe('');
+      expect(fetch).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1);
+      expect(await run()).toBe(overlap);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+);
+it('rejects an unsupported choice after a card label and accepts a prerequisite', async () => {
+  const input = conversation(messages(tick, waiting145), {
+    ...card,
+    simple_id: 'BOTT-145',
+  });
+  const fetch = modelReply(
+    'Rà lại diff BOTT-145 và BOTT-146 trước khi duyệt nhé.'
+  );
+  fetch.mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({ data: 'E1/E2: gửi diff cuối. E3: chọn B.' }),
+  });
+  expect(await suggestNext(input)).toContain('Rà lại diff');
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+it('keeps a review request with quoted fields but still rejects commands and paths', async () => {
+  const input = conversation(messages(tick, waiting145), {
+    ...card,
+    simple_id: 'BOTT-145',
+  });
+  const fetch = modelReply(
+    'Trước khi duyệt, gửi diff c7fe9b6 kèm kiểm tra đường ghi của runner và test lưu `information_start`/`closed_at`.'
+  );
+  expect(await suggestNext(input)).toContain('information_start/closed_at');
+  expect(fetch).toHaveBeenCalledTimes(1);
+  for (const text of [
+    '`deploy` ngay',
+    'Xem `/Users/louis/test.txt`',
+    'Gửi `password` đi',
+    'Gửi `git status` nhé',
+  ]) {
+    modelReply(text);
+    expect(await suggestNext(input)).toBe('');
+  }
+});

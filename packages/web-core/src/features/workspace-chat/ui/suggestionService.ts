@@ -569,6 +569,7 @@ export function nextContext(
 type Prediction = {
   result: Promise<string>;
   retried?: boolean;
+  failure?: string;
   expires: number;
 };
 const predictions = new Map<string, Prediction>();
@@ -636,12 +637,13 @@ export class SuggestionService {
           )
       )
         return false;
-      if (
-        !/^(?:(?:tôi|mình|i|we)\s+)?(?:chọn|chốt|đồng ý|choose|select|go with|let's go with|proceed with)\s/iu.test(
-          text
-        )
-      )
-        return true;
+      const selection =
+        /^(?:(?:tôi|mình|i|we)\s+)?(?:chọn|chốt|đồng ý|choose|select|go with|let's go with|proceed with)\s/iu;
+      // A card prefix must not bypass the plan check ("E3: choose B").
+      const clauses = text.split(clauseBoundary);
+      if (clauses.slice(1).some((part) => selection.test(part.trim())))
+        return false;
+      if (!selection.test(text)) return true;
       return (
         !!info.planOption &&
         /^(?:chọn|choose)\s+([A-Z](?:\+[A-Z]){0,5})(?=[.,;!?\s]|$)/iu
@@ -714,7 +716,9 @@ export class SuggestionService {
       intent: next
         ? info.planOption
           ? 'Plan complete. Use current_recommendation only. Coordinate the next step with scoped read-only limits.'
-          : 'Draft the owner response. Prefer concise related next steps. Resolve earlier choices against updates. Avoid repeating either speaker.'
+          : info.decision
+            ? 'Request a specific check before approval. Do not pick an option, grant permissions or repeat the report.'
+            : 'Draft the owner response. Prefer concise related next steps. Resolve earlier choices against updates. Avoid repeating either speaker.'
         : undefined,
       open_choices: next
         ? undefined
@@ -779,18 +783,25 @@ export class SuggestionService {
       ]);
       const pool = this.sessionId ? predictions : this.sessionlessPredictions;
       let prediction = pool.get(key);
+      // Share transient failures across remounts only during backoff.
+      // A later focus or turn may try again, without a background retry loop.
+      const failed = (reason: string) => {
+        if (!prediction) return;
+        prediction.failure = reason;
+        prediction.expires = Date.now() + 15000;
+      };
       if (!prediction || prediction.expires <= Date.now()) {
         if (throttled) return skip('throttled');
         prediction = {
           expires: Date.now() + 600000,
-          result: this.request(prefix, context, cli),
+          result: this.request(prefix, context, cli, undefined, failed),
         };
         if (pool.size >= 32) pool.delete(pool.keys().next().value!);
         pool.set(key, prediction);
       }
       const value = await prediction.result;
       if (signal.aborted) return '';
-      if (!value) return skip('empty-or-unavailable');
+      if (!value) return skip(prediction.failure ?? 'empty');
       if (suitable(value)) return value;
       status?.('rejected');
       // A shared second attempt is for rejected drafts only. Never replay
@@ -822,11 +833,17 @@ export class SuggestionService {
         prediction.retried = true;
         // Replace rejected drafts, retaining only a valid result or a
         // no-suggestion marker so another tick cannot start a retry loop.
-        prediction.result = this.request('', compact, false).then(
-          (candidate) => (suitable(candidate) ? candidate : '')
-        );
+        prediction.result = this.request(
+          '',
+          compact,
+          false,
+          undefined,
+          failed
+        ).then((candidate) => (suitable(candidate) ? candidate : ''));
       }
       const replacement = await prediction.result;
+      if (!signal.aborted && prediction.failure)
+        return skip(prediction.failure);
       return !signal.aborted && suitable(replacement) ? replacement : '';
     }
     const id = JSON.stringify([info.turn, vi, context, prefix]);
@@ -847,7 +864,8 @@ export class SuggestionService {
     prefix: string,
     context: string,
     cli: boolean,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    failed?: (reason: string) => void
   ) {
     const {
       suggestion_provider: provider,
@@ -856,7 +874,7 @@ export class SuggestionService {
     } = this.prefs;
     const next = !prefix;
     if (cli) this.lastCli = Date.now();
-    const timeout = AbortSignal.timeout(cli ? 11000 : 7000);
+    const timeout = AbortSignal.timeout(cli ? 11000 : next ? 20000 : 7000);
     try {
       const response = await fetch('/api/chat-suggestions', {
         method: 'POST',
@@ -872,17 +890,38 @@ export class SuggestionService {
         }),
       });
       if (!response.ok) throw new Error('unavailable');
-      const { data } = await response.json();
+      const { data, success, message } = await response.json();
+      if (success === false) {
+        failed?.(
+          ['timeout', 'busy', 'configuration'].includes(message)
+            ? message
+            : 'unavailable'
+        );
+        if (!next) this.retryAfter = Date.now() + 4000;
+        return '';
+      }
       if (!data) {
         // A provider can intentionally decline a next message. Its empty
         // result is cached per decision and must not suppress a different card.
         if (!next) this.retryAfter = Date.now() + 4000;
       } else if (typeof data === 'string' && data.length <= 4096) {
-        const suffix = next ? data.trim() : cleanSuffix(prefix, data);
+        // Providers often quote identifiers in review requests. Strip only
+        // paired inline formatting before applying all normal draft checks.
+        const suffix = next
+          ? data
+              .trim()
+              .replace(
+                /(?<!`)`([A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*)`(?!`)/gu,
+                '$1'
+              )
+          : cleanSuffix(prefix, data);
         if (suffix && (next || safeContinuation(prefix, suffix))) return suffix;
       }
     } catch {
-      if (!signal?.aborted) this.retryAfter = Date.now() + 15000;
+      if (!signal?.aborted) {
+        failed?.(timeout.aborted ? 'timeout' : 'unavailable');
+        this.retryAfter = Date.now() + 15000;
+      }
     }
     return '';
   }

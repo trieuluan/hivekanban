@@ -255,7 +255,7 @@ impl SuggestionService {
 
     async fn complete(&self, d: &Draft) -> Option<String> {
         let (task, budget) = if d.next {
-            ("Predict the next message the owner would type, as an editable draft. Speak as the owner, never the agent. Respond to pending choices without echoing questions or reports. Reconcile earlier proposals with later updates. Skip completed, declined, superseded or unrelated work. Closing one card need not end the goal. Captain coordinates cards, Crew stays on its linked task. Use owner style for phrasing only. Be concise, combine related steps when useful and retain restrictions. Never assume consent. Return empty for repetition or no useful next step.".to_owned(), 256)
+            ("Predict the next message the owner would type, as an editable draft. Speak as the owner, never the agent. Respond to pending choices without echoing questions or reports. Reconcile earlier proposals with later updates. Skip completed, declined, superseded or unrelated work. Closing one card need not end the goal. Captain coordinates cards, Crew stays on its linked task. Use owner style for phrasing only. Be concise, combine related steps when useful and retain restrictions. Never assume consent. If approval is pending, prefer asking for a concrete pre-approval check or evidence. Return empty for repetition or no useful next step.".to_owned(), 256)
         } else {
             (
                 "Autocomplete the owner's unfinished message in their voice. The prefix may be just the end of a longer draft. Return only the missing suffix, preserving spaces. Prefer a short natural continuation. Include related details only when the draft calls for them. Respect pending choices and scope.".to_owned(),
@@ -287,6 +287,11 @@ impl SuggestionService {
             )
             .await?
         };
+        // A successful abstention is cacheable. Transport errors and invalid
+        // completions must not silence an open decision for the full cache TTL.
+        if raw.trim().is_empty() {
+            return Some(String::new());
+        }
         sanitize_completion(&raw, d.next)
     }
 }
@@ -349,30 +354,30 @@ async fn suggest(
     State(deployment): State<DeploymentImpl>,
     Json(d): Json<Draft>,
 ) -> Json<ApiResponse<String>> {
-    let empty = || Json(ApiResponse::success(String::new()));
     let service = {
         let config = deployment.config().read().await;
         SuggestionService::resolve(&config, &d)
     };
     let Some(service) = service else {
-        return empty();
+        return Json(ApiResponse::error("configuration"));
     };
     let Ok(_permit) = SLOTS.try_acquire() else {
-        return empty();
+        return Json(ApiResponse::error("busy"));
     };
     let seconds = if service.base.is_empty() {
         10
     } else if d.next {
-        6
+        18
     } else {
         3
     };
-    let text = tokio::time::timeout(Duration::from_secs(seconds), service.complete(&d))
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    Json(ApiResponse::success(text))
+    Json(
+        match tokio::time::timeout(Duration::from_secs(seconds), service.complete(&d)).await {
+            Ok(Some(text)) => ApiResponse::success(text),
+            Ok(None) => ApiResponse::error("unavailable"),
+            Err(_) => ApiResponse::error("timeout"),
+        },
+    )
 }
 
 async fn test_provider(
