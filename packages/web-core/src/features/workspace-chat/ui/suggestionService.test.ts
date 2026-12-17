@@ -1216,3 +1216,91 @@ it('keeps the nearest manual topic across reordering, cuts older labels and hide
   expect(redacted.related).not.toContain('PRIVATE-123');
   expect(redacted.history).toEqual([]);
 });
+
+const status147 =
+  '**Active:** none\n**This tick:** không có thay đổi. BOTT-145 và BOTT-146 đã Done. BOTT-147 (E3) In Progress, đang chờ 5 quyết định của bạn (phương án B, SELECT VPS, Telegram, badge UI, NaN). Chưa triển khai gì.';
+const plan147 = [
+  'Xem kế hoạch E3',
+  '## Kế hoạch E3, phương án B\nPhí thiếu không được tính thành 0.\n**Cần quyết định:**\n1. BOTT-147 chọn phương án B?\n2. SELECT VPS, Telegram, badge UI và NaN?',
+];
+const draft147 =
+  'Gửi diff dự kiến và test chứng minh phí thiếu thành `None`, phí 0 thật vẫn hợp lệ. Chưa triển khai.';
+it.each(['captain', 'crew'] as const)(
+  'keeps the %s BOTT-147 turn through status ticks without another inference',
+  async (role) => {
+    const fetch = modelReply(draft147);
+    const run = (...extra: string[]) =>
+      suggestNext(
+        conversation(messages(...plan147, ...extra), e3, '', role),
+        role,
+        new SuggestionService(prefs, '147-' + role)
+      );
+    expect(await run()).toBe(draft147.replaceAll('`', ''));
+    expect(await run(tick, status147, tick, status147)).toBe(
+      draft147.replaceAll('`', '')
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(
+      await run(
+        tick,
+        status147,
+        'Kiểm tra tiếp E3',
+        'BOTT-147 còn cần kiểm tra quyền đọc.'
+      )
+    ).toBe(draft147.replaceAll('`', ''));
+    expect(fetch).toHaveBeenCalledTimes(2);
+  }
+);
+it('does not revive an older BOTT-147 topic after a switch', () => {
+  const input = conversation(
+    messages(...plan147, 'Xem BOTT-999', 'BOTT-999 chưa xong', tick, status147),
+    e3
+  );
+  expect(nextContext(input, '')).toBe('');
+});
+it('expires a rejected pair earlier than a valid draft and never polls', async () => {
+  vi.useFakeTimers();
+  try {
+    const fetch = modelReply('Push BOTT-147 ngay.');
+    const service = new SuggestionService(prefs);
+    const run = () =>
+      suggestNext(
+        conversation(messages(...plan147, tick, status147), e3),
+        'captain',
+        service
+      );
+    expect(await run()).toBe('');
+    expect(await run()).toBe('');
+    vi.advanceTimersByTime(31000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    fetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ data: draft147 }),
+    });
+    expect(await run()).toBe(draft147.replaceAll('`', ''));
+    expect(fetch).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('does not retry an unanchored Captain draft with multiple possible cards', async () => {
+  const fetch = modelReply(draft147);
+  const input = conversation(
+    messages(
+      'Cho xem kế hoạch',
+      'Cần rà soát các thay đổi về phí trước khi triển khai.'
+    ),
+    { ...e3, others: [e1] }
+  );
+  expect(await suggestNext(input)).toBe('');
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+it('uses a fresh decision even after a different owner topic', async () => {
+  const input = conversation(
+    messages('Xem BOTT-999', 'BOTT-999 đã xong', tick, waiting145),
+    e3
+  );
+  expect(input.reference).toBe('same');
+  expect(input.decision?.choices).toContain('BOTT-147');
+});

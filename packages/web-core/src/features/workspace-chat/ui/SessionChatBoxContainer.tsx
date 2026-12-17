@@ -374,7 +374,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
   ) : undefined;
 
   // Get entries early to extract pending approval for scratch key
-  const { entries } = useEntries();
+  const { entries, beginSend } = useEntries();
   const tokenUsageInfo = useTokenUsage();
 
   // Extract user messages for turn navigation
@@ -911,7 +911,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     : (linkedIssue?.project_id ?? '');
   const { data: attentionRuns } = usePlanRuns(
     suggestionProject,
-    !!config?.next_prompt && (isCaptain ? !captainAttention : !!linkedIssueId)
+    isCaptain ? !captainAttention : !!config?.next_prompt && !!linkedIssueId
   );
   const nextCard = useMemo(() => {
     if (isCaptain && captainAttention) return priorityCard(captainAttention);
@@ -1147,7 +1147,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
 
       const learn =
         !standalone && !isSlashCommand ? captureFollowUp(message) : undefined;
-      const success = await send(prompt);
+      const success = await send(prompt, standalone ? undefined : message);
       if (standalone) return success;
       if (success) {
         learn?.();
@@ -1271,11 +1271,20 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     if (await tryHandleUniversalLearn(text)) {
       return;
     }
+    const settle = sessionId
+      ? beginSend({
+          session: sessionId,
+          text,
+          prompt: text,
+          liveProcess: headedLiveProcess.id,
+        })
+      : undefined;
     setIsSendingLiveInput(true);
     setLiveSendError(null);
     try {
       const learn = captureFollowUp(text);
       await executionProcessesApi.sendInput(headedLiveProcess.id, text);
+      settle?.(headedLiveProcess.id);
       learn?.();
       resetSentDraft();
       if (scratchData) {
@@ -1283,11 +1292,14 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       }
       requestAnimationFrame(() => onScrollToBottom('auto'));
     } catch (err) {
+      settle?.();
       setLiveSendError(err instanceof Error ? err.message : String(err));
       setIsSendingLiveInput(false);
     }
   }, [
     localMessage,
+    beginSend,
+    sessionId,
     isSendingLiveInput,
     headedLiveProcess,
     captureFollowUp,

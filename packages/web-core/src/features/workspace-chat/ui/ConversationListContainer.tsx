@@ -25,6 +25,7 @@ import { useScrollCommandExecutor } from '../model/useScrollCommandExecutor';
 
 import DisplayConversationEntry from './DisplayConversationEntry';
 import { ApprovalFormProvider } from '@/shared/hooks/ApprovalForm';
+import { OutgoingMessage } from './OutgoingMessage';
 import { useEntriesActions } from '../model/contexts/EntriesContext';
 import {
   useResetProcess,
@@ -242,7 +243,9 @@ export const ConversationList = forwardRef<
   const repos = reposProp;
   const resetAction = useResetProcess(attempt.id, attempt.session?.id);
   const conversationScopeKey = `${attempt.id}:${sessionScopeId ?? attempt.session?.id ?? 'new'}`;
-  const [filteredEntries, setFilteredEntries] = useState<DisplayEntry[]>([]);
+  const [conversationRows, setConversationRows] = useState<ConversationRow[]>(
+    []
+  );
   const [dataVersion, setDataVersion] = useState(0);
   const [prependLayoutTick, setPrependLayoutTick] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -347,7 +350,9 @@ export const ConversationList = forwardRef<
     setRunningActivityBase(null);
     setObservedActivityAt(null);
     setBackgroundWaitMessage(null);
-    setFilteredEntries([]);
+    prevRowsRef.current = [];
+    prevEntriesRef.current = [];
+    setConversationRows([]);
     setDataVersion(0);
     lastSettledTailStartIndexRef.current = null;
     reset();
@@ -499,7 +504,7 @@ export const ConversationList = forwardRef<
     prevEntriesRef.current = derivedTimeline.displayEntries;
     prevRowsRef.current = derivedTimeline.rows;
 
-    setFilteredEntries(derivedTimeline.displayEntries);
+    setConversationRows(derivedTimeline.rows);
     setDataVersion((current) => current + 1);
     setEntries(derivedEntries.entries);
 
@@ -563,10 +568,6 @@ export const ConversationList = forwardRef<
 
   const prevEntriesRef = useRef<DisplayEntry[]>([]);
   const prevRowsRef = useRef<ConversationRow[]>([]);
-  const conversationRows = useMemo(
-    () => prevRowsRef.current,
-    [filteredEntries]
-  );
 
   const hasActiveStreamingTurn = useMemo(
     () =>
@@ -1000,12 +1001,7 @@ export const ConversationList = forwardRef<
     };
 
     correctScroll();
-  }, [
-    conversationRows,
-    firstUnvirtualizedRowIndex,
-    conversationVirtualizer,
-    scrollToAbsoluteIndex,
-  ]);
+  }, [conversationRows, conversationVirtualizer]);
 
   useImperativeHandle(
     ref,
@@ -1258,6 +1254,10 @@ export const ConversationList = forwardRef<
               imperatively in scrollToAbsoluteIndex and cleared on scrollToBottom. */}
           <div ref={planRevealSpacerRef} style={{ height: 0 }} />
 
+          <OutgoingMessage
+            sessionId={attempt.session?.id}
+            scroll={scrollToBottomAndClearSpacer}
+          />
           {(hasEntries || hasRunningProcess) && (
             <div
               className="flex h-10 items-center gap-1.5 px-double text-[13px] text-low"

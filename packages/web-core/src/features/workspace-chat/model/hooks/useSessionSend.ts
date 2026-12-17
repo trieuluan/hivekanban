@@ -1,3 +1,4 @@
+import { useEntries } from '../contexts/EntriesContext';
 import { useCallback, useState } from 'react';
 import type { ExecutorConfig } from 'shared/types';
 import { sessionsApi } from '@/shared/lib/api';
@@ -18,7 +19,7 @@ interface UseSessionSendOptions {
 
 interface UseSessionSendResult {
   /** Send a message. Returns true on success, false on failure. */
-  send: (message: string) => Promise<boolean>;
+  send: (message: string, display?: string) => Promise<boolean>;
   /** Whether a send operation is in progress */
   isSending: boolean;
   /** Error message if send failed */
@@ -48,8 +49,9 @@ export function useSessionSend({
   const [isSendingFollowUp, setIsSendingFollowUp] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const { beginSend } = useEntries();
   const send = useCallback(
-    async (message: string): Promise<boolean> => {
+    async (message: string, display?: string): Promise<boolean> => {
       const trimmed = message.trim();
       if (!trimmed) return false;
       if (!executorConfig) {
@@ -83,17 +85,26 @@ export function useSessionSend({
       } else {
         // Existing session flow
         if (!sessionId) return false;
+        const settle = display?.trim()
+          ? beginSend({
+              session: sessionId,
+              text: display.trim(),
+              prompt: trimmed,
+            })
+          : undefined;
         setIsSendingFollowUp(true);
         try {
-          await sessionsApi.followUp(sessionId, {
+          const process = await sessionsApi.followUp(sessionId, {
             prompt: trimmed,
             executor_config: executorConfig,
             retry_process_id: null,
             force_when_dirty: null,
             perform_git_reset: null,
           });
+          settle?.(process.id);
           return true;
         } catch (e: unknown) {
+          settle?.();
           const err = e as { message?: string };
           setError(`Failed to send: ${err.message ?? 'Unknown error'}`);
           return false;
@@ -103,6 +114,7 @@ export function useSessionSend({
       }
     },
     [
+      beginSend,
       sessionId,
       workspaceId,
       isNewSessionMode,

@@ -41,3 +41,17 @@ to each editor. Show pending text separately after 180 ms.
 
 No database changes are required. Short chat excerpts can reach the selected
 provider and incur usage charges. Native-only users may see no suggestion.
+
+## Follow-up continuity and optimistic display
+
+A status tick for the same live card can reuse the latest human turn and
+its prediction. A scoped reply can omit the card ID. Continue checking
+explicit IDs, owner permissions and duplicate replies. Cache rejected
+drafts for 30 seconds and usable drafts for ten minutes. Expiry alone
+does not schedule inference.
+
+Show direct follow-ups in the current session outside the virtualized
+history while awaiting the owner echo. Reconcile with the new owner row
+or acknowledged execution process and discard on send failure or session
+reset. Only confirmed history feeds predictions. Queued items retain
+their own UI.

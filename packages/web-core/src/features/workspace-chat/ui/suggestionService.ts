@@ -387,6 +387,10 @@ export function conversation(
   let native = '';
   let decision: NonNullable<ReturnType<typeof report>>['evidence'] | undefined;
   let scanTicks = true;
+  let statusOnly = true;
+  let tickCards: Set<string> | undefined;
+  let ownerTurn = '';
+  let replyKey = '';
   let latestReply = '';
   let latestRequest = '';
   let reply = '',
@@ -415,6 +419,8 @@ export function conversation(
     if (item.type !== 'NORMALIZED_ENTRY') continue;
     const { entry_type, content } = item.content;
     if (entry_type.type === 'assistant_message') {
+      if (finalReply === undefined)
+        replyKey = item.executionProcessId + ':' + item.patchKey;
       finalReply ??= content;
       if (latest) {
         reply = extractAssistantExcerpt(content);
@@ -449,9 +455,26 @@ export function conversation(
       const ownerText =
         !auto && rawOwner.length <= 8192 ? identifierText(rawOwner) : rawOwner;
       const previous = !auto && eligible(ownerText, true) ? ownerText : '';
+      // Only ordinary status ticks may bridge back to the nearest human
+      // exchange. Never cross an unanswered request or a confirmation.
+      if (auto && scanTicks && !decision) {
+        if (!isAutoTickMessage(content) || !finalReply) statusOnly = false;
+        else if (!tickCards?.size)
+          tickCards = cardIds(finalReply.slice(0, 8000));
+      }
+      const resume =
+        automatic &&
+        statusOnly &&
+        scanTicks &&
+        !auto &&
+        !!turn &&
+        !!finalReply &&
+        !!card &&
+        !decision;
+      if (!auto && scanTicks && finalReply) ownerTurn = replyKey;
       if (
         !auto &&
-        !automatic &&
+        (!automatic || (statusOnly && !decision)) &&
         finalReply &&
         card &&
         role === 'captain' &&
@@ -471,6 +494,23 @@ export function conversation(
           inScope = false;
         }
       }
+      const resumed =
+        resume &&
+        card &&
+        finalReply &&
+        inScope &&
+        (!tickCards?.size || tickCards.has(card.simple_id.toUpperCase())) &&
+        cards?.reference === 'same';
+      if (resumed && finalReply) {
+        // Reuse the human turn's cache identity, never its native draft.
+        automatic = false;
+        turn = replyKey;
+        latestRequest = ownerText;
+        latestReply = finalReply;
+        reply = extractAssistantExcerpt(finalReply);
+        action = actionLine(finalReply);
+        native = '';
+      }
       if (!foundUser) {
         automatic = auto;
         latestRequest = ownerText;
@@ -480,7 +520,7 @@ export function conversation(
         card &&
         !decision &&
         turns.length < 10 &&
-        (!foundUser || (scanTicks && auto))
+        (!foundUser || (scanTicks && auto) || resumed)
       ) {
         const result = report(finalReply, card, role === 'crew');
         if (
@@ -565,17 +605,18 @@ export function conversation(
   return {
     progress,
     pending,
+    ownerTurn,
     agentReplies: turns.map((t) => t.reply),
     stage,
     planOption,
     reviewId,
     decision,
     automatic,
-    reference: automatic
-      ? decision
+    reference:
+      (automatic && decision) ||
+      (card && (decision || pending) && cards?.reference !== 'other')
         ? ('same' as const)
-        : undefined
-      : cards?.reference,
+        : cards?.reference,
     related: automatic
       ? (decision?.related ?? [])
       : Array.from(cards?.related ?? []),
@@ -723,37 +764,43 @@ export class SuggestionService {
           ?.toUpperCase() === info.planOption
       );
     };
-    const relevant = (text: string) => {
-      if (!next) return true;
+    // Evaluate scope independently of wording. A missing anchor cannot be
+    // fixed by re-sampling the same ambiguous context.
+    const pendingIds =
+      next && info.pending ? cardIds(JSON.stringify(info.pending)) : undefined;
+    const scopeOf = (text: string) => {
+      if (!next) return 'linked';
       if (
         info.pending?.excluded.some((key) =>
           new RegExp('\\b' + key + '\\b', 'iu').test(text)
         )
       )
-        return false;
-      if (!info.card) {
-        if (!info.pending) return true;
-        const known = cardIds(JSON.stringify(info.pending));
-        return [...cardIds(text)].every((id) => known.has(id));
-      }
-      const primary = info.card.simple_id.toUpperCase();
+        return 'excluded';
+      if (!info.card && !pendingIds) return 'linked';
+      const primary = info.card?.simple_id.toUpperCase();
       const ids = cardIds(text);
-      const pendingIds = info.pending && cardIds(JSON.stringify(info.pending));
       for (const id of ids) {
         if (
           id !== primary &&
-          !info.related.includes(id) &&
+          !(primary && info.related.includes(id)) &&
           !pendingIds?.has(id)
         )
-          return false;
+          return 'different';
       }
-      return ids.has(primary) || role === 'crew' || info.reference === 'same';
+      if (
+        !primary ||
+        ids.has(primary) ||
+        role === 'crew' ||
+        info.reference === 'same'
+      )
+        return 'linked';
+      return 'ambiguous';
     };
-    const suitable = (value: string) =>
+    const suitable = (value: string, scope = scopeOf(value)) =>
       !!value &&
       draftSafe(value, info.reviewId, info.decision?.choices) &&
       fresh(value) &&
-      relevant(value) &&
+      scope === 'linked' &&
       !(
         (info.decision || info.pending) &&
         /cần quyết định gì|có những lựa chọn nào|what (?:decision|are (?:my|the) options)/iu.test(
@@ -849,6 +896,8 @@ export class SuggestionService {
         // A new owner exchange can advance the same pending list. Ignore
         // automatic tick IDs so unchanged snapshots still share work.
         info.pending ? info.exchanges.at(-1) : undefined,
+        info.ownerTurn,
+        info.reference,
         info.card?.simple_id,
         info.card?.group,
         provider,
@@ -877,12 +926,17 @@ export class SuggestionService {
       const value = await prediction.result;
       if (signal.aborted) return '';
       if (!value) return skip(prediction.failure ?? 'empty');
-      if (suitable(value)) return value;
+      const scope = scopeOf(value);
+      if (suitable(value, scope)) return value;
       status?.('rejected');
+      // Negative cache entries damp remounts but must not suppress the
+      // next focus for the full lifetime of a usable draft.
+      prediction.expires = Math.min(prediction.expires, Date.now() + 30000);
       // A shared second attempt is for rejected drafts only. Never replay
       // the rejected text, an inline prefix, or a failed network request.
       if (
         (!info.card && !info.pending) ||
+        scope === 'ambiguous' ||
         !eligible(value, true) ||
         cli ||
         (typeof document !== 'undefined' && document.hidden)
@@ -914,7 +968,14 @@ export class SuggestionService {
           false,
           undefined,
           failed
-        ).then((candidate) => (suitable(candidate) ? candidate : ''));
+        ).then((candidate) => {
+          if (!suitable(candidate)) {
+            prediction.failure ??= 'rejected';
+            return '';
+          }
+          prediction.expires = Date.now() + 600000;
+          return candidate;
+        });
       }
       const replacement = await prediction.result;
       if (!signal.aborted && prediction.failure)
