@@ -55,3 +55,17 @@ history while awaiting the owner echo. Reconcile with the new owner row
 or acknowledged execution process and discard on send failure or session
 reset. Only confirmed history feeds predictions. Queued items retain
 their own UI.
+
+## Card activity and handoffs
+
+Before offering a next message, match the Captain turn or linked Crew issue
+against the existing plan snapshot, workspace stream and available board
+statuses. A successful dispatch can precede a board update. Suppress drafts
+during that gap, while work is active or scheduled, and for closed cards.
+Keep explicit approvals and other cards with pending decisions reachable.
+A card ID in inline code can suppress a draft but cannot establish permission.
+
+Keep this index in the editor. Only the selected card's execution or plan
+revision affects the prediction cache key. Clearing eligibility detaches
+the editor from pending results and clears the visible draft. Typed
+completion remains independent. No additional polling is required.

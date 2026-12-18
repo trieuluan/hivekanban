@@ -28,6 +28,7 @@ export function requiresReviewAttention(state?: PlanRunContinuation) {
 }
 
 export interface AttentionCard {
+  reason?: string;
   plan_revision?: string;
   plan_workspace?: string;
   id: string;
@@ -59,9 +60,13 @@ export const SelectedWorkspaceProject = createContext<{
   workspaceId: string;
   projectId: string;
 } | null>(null);
-export const CaptainAttentionContext = createContext<ReturnType<
-  typeof attentionGroups
-> | null>(null);
+export const CaptainAttentionContext = createContext<
+  | (ReturnType<typeof attentionGroups> & {
+      runs?: Record<string, PlanRun>;
+      projectId: string;
+    })
+  | null
+>(null);
 
 // Mount once in the Captain panel. The normal query interval also covers
 // disconnected sockets, external writers and time-based transitions.

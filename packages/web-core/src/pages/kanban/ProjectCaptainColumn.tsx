@@ -322,6 +322,10 @@ export function ProjectCaptainColumn({
     [reviews, activeWorkspaces]
   );
 
+  const captainAttention = useMemo(
+    () => ({ ...groups, runs: reviews, projectId }),
+    [groups, reviews, projectId]
+  );
   const captainWorkspace = activeWorkspaces.find(
     (ws) => ws.id === status?.workspace_id
   );
@@ -878,7 +882,7 @@ export function ProjectCaptainColumn({
 
       <div className="flex min-h-0 flex-1 flex-col">
         {status?.workspace_id ? (
-          <CaptainAttentionContext.Provider value={groups}>
+          <CaptainAttentionContext.Provider value={captainAttention}>
             <WorkspaceSessionPanel
               workspaceId={status.workspace_id}
               fallbackRepoIds={projectRepoIds}

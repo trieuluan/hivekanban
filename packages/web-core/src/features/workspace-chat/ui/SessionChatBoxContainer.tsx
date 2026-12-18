@@ -5,6 +5,8 @@ import {
   usePlanRuns,
   attentionGroups,
 } from '@/shared/hooks/usePlanRuns';
+import { ProjectContext } from '@/shared/hooks/useProjectContext';
+import { suggestionActivity } from './suggestionActivity';
 import { priorityCard, conversation } from './suggestionService';
 import { recordFollowUp } from './ownerFollowUps';
 import { PlanReview } from '@/shared/components/PlanReview';
@@ -914,22 +916,57 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     suggestionProject,
     isCaptain ? !captainAttention : !!config?.next_prompt && !!linkedIssueId
   );
-  const nextCard = useMemo(() => {
-    if (isCaptain && captainAttention) return priorityCard(captainAttention);
-    if ((!isCaptain && !linkedIssueId) || !attentionRuns) return undefined;
-    const pending = new Set(
-      allWorkspaces.filter((w) => w.hasPendingApproval).map((w) => w.id)
-    );
-    return priorityCard(
-      attentionGroups(attentionRuns, pending),
+  const project = useContext(ProjectContext);
+  const runs =
+    isCaptain && captainAttention ? captainAttention.runs : attentionRuns;
+  const board =
+    project?.projectId ===
+    (isCaptain
+      ? (captainAttention?.projectId ?? suggestionProject)
+      : suggestionProject)
+      ? project
+      : undefined;
+  const activity = useMemo(() => {
+    if (!config?.next_prompt) return;
+    return suggestionActivity(
+      runs,
+      allWorkspaces,
+      board?.issues ?? (linkedIssue ? [linkedIssue] : []),
+      board?.statuses ?? [],
       isCaptain ? undefined : (linkedIssueId ?? undefined)
+    );
+  }, [
+    config?.next_prompt,
+    runs,
+    allWorkspaces,
+    board?.issues,
+    board?.statuses,
+    linkedIssue,
+    isCaptain,
+    linkedIssueId,
+  ]);
+  const nextCard = useMemo(() => {
+    if (!isCaptain && !linkedIssueId) return;
+    const groups =
+      (isCaptain && captainAttention) ||
+      attentionGroups(
+        runs,
+        new Set(
+          allWorkspaces.filter((w) => w.hasPendingApproval).map((w) => w.id)
+        )
+      );
+    return priorityCard(
+      groups,
+      isCaptain ? undefined : (linkedIssueId ?? undefined),
+      activity?.excluded
     );
   }, [
     isCaptain,
     captainAttention,
     linkedIssueId,
-    attentionRuns,
+    runs,
     allWorkspaces,
+    activity,
   ]);
 
   const predictionScope =
@@ -2336,6 +2373,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
                   role={isCaptain ? 'captain' : 'crew'}
                   scope={predictionScope}
                   card={nextCard}
+                  activity={activity}
                   sentTurn={sentTurn}
                   preferences={config}
                   vi={isVi}
@@ -2363,6 +2401,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     },
     [
       config,
+      activity,
       nextCard,
       predictionScope,
       sentTurn,

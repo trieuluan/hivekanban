@@ -1,3 +1,4 @@
+import type { SuggestionActivity } from './suggestionActivity';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { $isMentionPillNode } from '@vibe/ui/components/mention-pill-node';
 import { useTypeaheadOpen } from '@vibe/ui/components/TypeaheadOpenContext';
@@ -95,6 +96,7 @@ export function $readSuggestionDraft() {
 
 type Props = {
   card?: NextCard;
+  activity?: SuggestionActivity;
   sessionId?: string;
   scope?: string;
 
@@ -110,6 +112,7 @@ type Props = {
 
 export function ChatSuggestionPlugin({
   card,
+  activity,
   sessionId,
   scope = '',
 
@@ -135,8 +138,9 @@ export function ChatSuggestionPlugin({
     [preferences, sessionId]
   );
   const info = useMemo(
-    () => (next ? conversation(entries, card, scope, role) : undefined),
-    [entries, card, scope, role, next]
+    () =>
+      next ? conversation(entries, card, scope, role, activity) : undefined,
+    [entries, card, scope, role, next, activity]
   );
   const context = info && nextContext(info, sentTurn);
   const skipped = info && !context ? nextSkipReason(info, sentTurn) : undefined;
@@ -159,6 +163,7 @@ export function ChatSuggestionPlugin({
   const currentInfo = useRef(info);
   currentInfo.current = info;
   useEffect(() => {
+    if (!key) saved.current = null;
     if (isOpen) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let request: AbortController | undefined;

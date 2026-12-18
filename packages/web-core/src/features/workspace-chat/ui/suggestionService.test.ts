@@ -1,3 +1,4 @@
+import { suggestionActivity } from './suggestionActivity';
 import { recordFollowUp } from './ownerFollowUps';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PatchTypeWithKey } from '@/shared/hooks/useConversationHistory/types';
@@ -1303,4 +1304,183 @@ it('uses a fresh decision even after a different owner topic', async () => {
   );
   expect(input.reference).toBe('same');
   expect(input.decision?.choices).toContain('BOTT-147');
+});
+
+const qa = {
+  id: '164',
+  simple_id: 'BOTT-164',
+  title: 'Chart labels',
+  group: null,
+  workspaces: ['crew'],
+};
+const qaRows = { 164: { attention: qa } };
+const runningQA = [{ id: 'crew', isRunning: true }];
+const qaTurn = messages(
+  'Chưa merge/deploy. Gửi video QA full app, test popover bằng cảm ứng thật, PNG các trạng thái nhãn giá; khôi phục đủ yêu cầu gốc trong description. Thành công thì báo lại.',
+  '**Active:** BOTT-164 — CODEX chạy QA bổ sung (In Progress).\nBáo lại khi Crew xong và tôi xác minh.'
+);
+
+it.each(['captain', 'crew'] as const)(
+  'BOTT-164 skips native and provider predictions but preserves typing for %s',
+  async (role) => {
+    const activity = suggestionActivity(
+      qaRows,
+      runningQA,
+      [],
+      [],
+      role === 'crew' ? '164' : undefined
+    );
+    const input = conversation(
+      role === 'crew'
+        ? messages('Check this', 'Work continues in this workspace')
+        : qaTurn,
+      undefined,
+      '',
+      role,
+      activity
+    );
+    const fetch = modelReply(' thêm video');
+    const service = new SuggestionService(prefs);
+    expect(nextContext(input, '')).toBe('');
+    expect(await suggestNext(input, role, service)).toBe('');
+    expect(
+      await suggestNext({ ...input, native: 'Gửi lại video QA' }, role, service)
+    ).toBe('');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(
+      await service.suggest(
+        'Kiểm tra',
+        input,
+        role,
+        'demo',
+        true,
+        new AbortController().signal
+      )
+    ).toBe(' thêm video');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  }
+);
+it('expires stale reviews, permits real approvals and never blocks a different decision', () => {
+  const review = { ...qa, group: 'review' as const };
+  const other = {
+    ...qa,
+    id: '165',
+    simple_id: 'BOTT-165',
+    group: 'decision' as const,
+    workspaces: ['other'],
+  };
+  const rows = { 164: { attention: review }, 165: { attention: other } };
+  const busy = suggestionActivity(rows, runningQA, [], []);
+  const groups = { decision: [other], review: [review], suggestion: [] };
+  const card = priorityCard(groups, undefined, busy.excluded);
+  expect(card?.others).toBeUndefined();
+  expect(card?.simple_id).toBe('BOTT-165');
+  expect(conversation(qaTurn, card, '', 'captain', busy).blocked).toBe(
+    'running'
+  );
+  const both = messages(
+    'Kiểm tra tình hình',
+    'BOTT-164 …\nBOTT-165: Chọn A hay B?'
+  );
+  expect(
+    nextContext(conversation(both, card, '', 'captain', busy), '')
+  ).not.toBe('');
+  const pending = suggestionActivity(
+    rows,
+    [{ ...runningQA[0], hasPendingApproval: true }],
+    [],
+    [],
+    '164'
+  );
+  expect(pending.linked).toBe('actionable');
+  expect(
+    conversation(qaTurn, review, '', 'crew', pending).blocked
+  ).toBeUndefined();
+  expect(
+    nextContext(
+      conversation(
+        qaTurn,
+        review,
+        '',
+        'captain',
+        suggestionActivity(rows, [], [], [])
+      ),
+      ''
+    )
+  ).not.toBe('');
+});
+it('keeps a completed card quiet and does not suppress unrelated chat', () => {
+  const activity = suggestionActivity(
+    qaRows,
+    [],
+    [{ ...qa, completed_at: null, status_id: 'done' }],
+    [{ id: 'done', is_terminal: true }]
+  );
+  expect(conversation(qaTurn, undefined, '', 'captain', activity).blocked).toBe(
+    'closed'
+  );
+  expect(
+    conversation(
+      messages('New topic', 'A different answer'),
+      undefined,
+      '',
+      'captain',
+      activity
+    ).blocked
+  ).toBeUndefined();
+});
+it('recognizes a successful structured handoff before board sync, for that turn only', () => {
+  const entries = messages('Kiểm tra giúp mình', 'Đã giao.');
+  entries.splice(1, 0, {
+    type: 'NORMALIZED_ENTRY',
+    executionProcessId: '1',
+    patchKey: 'tool',
+    content: {
+      timestamp: null,
+      content: '',
+      entry_type: {
+        type: 'tool_use',
+        tool_name: 'mcp__hivekanban__run_session_prompt',
+        status: { status: 'success' },
+        action_type: { action: 'other', description: '' },
+      },
+    },
+  });
+  expect(conversation(entries).blocked).toBe('delegated');
+  expect(
+    conversation([...entries, ...messages('New topic', 'A new reply')]).blocked
+  ).toBeUndefined();
+});
+
+it('uses a Markdown card ID only to silence busy work, never to link a recommendation', () => {
+  const activity = suggestionActivity(qaRows, runningQA, [], []);
+  const input = conversation(
+    messages('Kiểm tra giúp mình', '`BOTT-164` …'),
+    undefined,
+    '',
+    'captain',
+    activity
+  );
+  expect(input.blocked).toBe('running');
+  expect(input.related).toEqual([]);
+  expect(
+    conversation(
+      messages('Kiểm tra giúp mình', 'https://example.org/BOTT-164'),
+      undefined,
+      '',
+      'captain',
+      activity
+    ).blocked
+  ).toBeUndefined();
+});
+it('suppresses a scheduled wakeup but permits an explicit plan approval', () => {
+  const scheduled = [{ id: 'crew', pendingWakeupAt: '2030-01-01' }];
+  expect(suggestionActivity(qaRows, scheduled, [], [], '164').linked).toBe(
+    'running'
+  );
+  const plan = { ...qa, group: 'decision' as const, reason: 'plan' };
+  expect(
+    suggestionActivity({ 164: { attention: plan } }, scheduled, [], [], '164')
+      .linked
+  ).toBe('actionable');
 });

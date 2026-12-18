@@ -1,3 +1,4 @@
+import { isInactive, type SuggestionActivity } from './suggestionActivity';
 import {
   listStart,
   reportLines,
@@ -127,11 +128,13 @@ export type NextCard = LiveCard & { others?: LiveCard[] };
 
 export function priorityCard(
   groups: Record<'decision' | 'review' | 'suggestion', AttentionCard[]>,
-  issueId?: string
+  issueId?: string,
+  excluded?: ReadonlySet<string>
 ): NextCard | undefined {
   const cards: LiveCard[] = [];
   for (const group of ['decision', 'review', 'suggestion'] as const) {
     for (const { id, simple_id, title } of groups[group]) {
+      if (excluded?.has(id)) continue;
       if (issueId) {
         if (id === issueId) return { group, simple_id, title };
         continue;
@@ -236,6 +239,12 @@ function report(markdown: string, card: NextCard, linked: boolean) {
 }
 
 type Exchange = { user: string; assistant: string };
+
+// A code-formatted card ID may suppress a stale suggestion, but must never
+// authorize a recommendation, link a topic or grant an approval.
+function activityIds(text: string) {
+  return cardIds(text.replace(/`([A-Z][\w-]*-\d+)`/gi, ' $1 '));
+}
 
 function cardIds(text: string) {
   const prose = text.replace(
@@ -382,8 +391,10 @@ export function conversation(
   entries: PatchTypeWithKey[],
   card?: NextCard,
   scope = '',
-  role: 'captain' | 'crew' = 'captain'
+  role: 'captain' | 'crew' = 'captain',
+  activity?: SuggestionActivity
 ) {
+  let delegated = false;
   let native = '';
   let decision: NonNullable<ReturnType<typeof report>>['evidence'] | undefined;
   let scanTicks = true;
@@ -418,6 +429,19 @@ export function conversation(
     const item = entries[i];
     if (item.type !== 'NORMALIZED_ENTRY') continue;
     const { entry_type, content } = item.content;
+    // Only successful dispatches in the current turn count. Never infer
+    // a handoff from prose or send tool arguments to the provider.
+    if (
+      !foundUser &&
+      role === 'captain' &&
+      entry_type.type === 'tool_use' &&
+      entry_type.status.status === 'success' &&
+      ['run_session_prompt', 'start_workspace'].includes(
+        entry_type.tool_name.split(/__|:/).at(-1) ?? ''
+      )
+    ) {
+      delegated = true;
+    }
     if (entry_type.type === 'assistant_message') {
       if (finalReply === undefined)
         replyKey = item.executionProcessId + ':' + item.patchKey;
@@ -602,7 +626,35 @@ export function conversation(
   if (automatic || !turn || (progress === 'finished' && !pending && !decision))
     native = '';
   const habit = preferredFollowUp(scope, stage);
+  const targets = new Set<string>();
+  if (activity && role === 'captain') {
+    // Prefer the reply over the request: a dispatch may change the target.
+    for (const text of [latestReply, latestRequest]) {
+      const bounded = text.slice(0, 12000);
+      for (const id of cardIds(bounded)) {
+        if (activity.states.has(id)) targets.add(id);
+      }
+      if (!targets.size && bounded.includes('`')) {
+        for (const id of activityIds(bounded)) {
+          if (isInactive(activity.states.get(id))) targets.add(id);
+        }
+      }
+      if (targets.size) break;
+    }
+  }
+  const states =
+    role === 'crew'
+      ? [activity?.linked]
+      : [...targets].map((id) => activity?.states.get(id));
+  const actionable = states.includes('actionable');
+  const inactive = states.find(isInactive);
+  const blocked = actionable ? undefined : delegated ? 'delegated' : inactive;
+  const revision =
+    card && activity?.revisions.get(card.simple_id.toUpperCase());
   return {
+    blocked,
+    revision,
+    activity,
     progress,
     pending,
     ownerTurn,
@@ -639,6 +691,7 @@ export function nextSkipReason(
   info: ReturnType<typeof conversation>,
   sentTurn: string
 ) {
+  if (info.blocked) return info.blocked;
   if (!info.turn) return 'unfinished';
   if (info.turn === sentTurn) return 'sent';
   if (info.reference === 'other') return 'different-card';
@@ -665,6 +718,7 @@ export function nextContext(
   if (nextSkipReason(info, sentTurn)) return '';
   return JSON.stringify([
     info.card,
+    info.revision,
     info.decision,
     info.pending,
     info.planOption,
@@ -770,6 +824,12 @@ export class SuggestionService {
       next && info.pending ? cardIds(JSON.stringify(info.pending)) : undefined;
     const scopeOf = (text: string) => {
       if (!next) return 'linked';
+      const ids = cardIds(text);
+      if (info.activity) {
+        for (const id of text.includes('`') ? activityIds(text) : ids) {
+          if (isInactive(info.activity.states.get(id))) return 'inactive';
+        }
+      }
       if (
         info.pending?.excluded.some((key) =>
           new RegExp('\\b' + key + '\\b', 'iu').test(text)
@@ -778,7 +838,6 @@ export class SuggestionService {
         return 'excluded';
       if (!info.card && !pendingIds) return 'linked';
       const primary = info.card?.simple_id.toUpperCase();
-      const ids = cardIds(text);
       for (const id of ids) {
         if (
           id !== primary &&
@@ -900,6 +959,7 @@ export class SuggestionService {
         info.reference,
         info.card?.simple_id,
         info.card?.group,
+        info.revision,
         provider,
         model,
         base_url,
@@ -937,6 +997,7 @@ export class SuggestionService {
       if (
         (!info.card && !info.pending) ||
         scope === 'ambiguous' ||
+        scope === 'inactive' ||
         !eligible(value, true) ||
         cli ||
         (typeof document !== 'undefined' && document.hidden)
