@@ -4035,6 +4035,16 @@ impl ContainerService for LocalContainerService {
             )
             .map_err(|error| anyhow!(error))?;
             if captain
+                && cli == "antigravity"
+                && servers
+                    .iter()
+                    .any(|s| s.name == services::services::captain::MCP_SERVER_NAME)
+            {
+                return Err(ContainerError::Other(anyhow!(
+                    "AGY Captain requires the reserved hivekanban MCP name. Rename the conflicting plugin."
+                )));
+            }
+            if captain
                 && !matches!(cli, "claude_code" | "codex")
                 && !servers
                     .iter()
@@ -4047,6 +4057,7 @@ impl ContainerService for LocalContainerService {
                             "cannot start the captain: backend port unknown ({e})"
                         ))
                     })?;
+                env.agy_captain_mcp = cli == "antigravity";
                 servers.push(executors::mcp_registry::InjectedMcpServer {
                     name: services::services::captain::MCP_SERVER_NAME.to_string(),
                     transport: "http".to_string(),

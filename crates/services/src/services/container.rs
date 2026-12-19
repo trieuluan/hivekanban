@@ -1697,6 +1697,10 @@ pub trait ContainerService {
                 &executors::profile::ExecutorConfigs::get_cached(),
             )
             .map_err(|e| ContainerError::Other(anyhow!(e)))?;
+            if workspace.kind == Some(WorkspaceKind::Orchestrator) {
+                executors::permissions::validate_captain(cfg)
+                    .map_err(|e| ContainerError::Other(anyhow!(e)))?;
+            }
         }
         let executor_action = &stored_action;
         let mut launch = launch.cloned();

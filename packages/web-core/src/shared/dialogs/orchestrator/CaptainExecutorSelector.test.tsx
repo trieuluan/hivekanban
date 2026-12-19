@@ -74,10 +74,7 @@ const SAMPLE_EXECUTORS: CaptainExecutorInfo[] = [
   makeExecutor(BaseCodingAgent.COPILOT, { installed: false }),
   makeExecutor(BaseCodingAgent.DROID, { installed: false }),
   makeExecutor(BaseCodingAgent.MIMO_CODE, { installed: false }),
-  makeExecutor(BaseCodingAgent.ANTIGRAVITY, {
-    supports_captain: false,
-    unavailable_reason: 'Antigravity is an IDE integration.',
-  }),
+  makeExecutor(BaseCodingAgent.ANTIGRAVITY, { installed: true }),
 ];
 
 let root: Root | null = null;
@@ -122,7 +119,7 @@ describe('CaptainExecutorSelector', () => {
     const radios = container.querySelectorAll('[role="radio"]');
     expect(radios.length).toBe(11);
     expect(container.textContent).toContain('11 / 11 executor');
-    expect(container.textContent).toContain('11 executor · 8 hỗ trợ captain');
+    expect(container.textContent).toContain('11 executor · 9 hỗ trợ captain');
   });
 
   it('filters by search query (name and enum) and resets cleanly', () => {
@@ -161,14 +158,11 @@ describe('CaptainExecutorSelector', () => {
 
     // Click "installed"
     act(() => filterBtns[1].click());
-    expect(container.querySelectorAll('[role="radio"]').length).toBe(2);
+    expect(container.querySelectorAll('[role="radio"]').length).toBe(3);
 
     // Click "unsupported"
     act(() => filterBtns[3].click());
-    expect(container.querySelectorAll('[role="radio"]').length).toBe(3);
-    expect(container.textContent).toContain(
-      'Antigravity is an IDE integration.'
-    );
+    expect(container.querySelectorAll('[role="radio"]').length).toBe(2);
   });
 
   it('allows selecting supported executors and blocks unsupported ones', () => {
@@ -178,6 +172,8 @@ describe('CaptainExecutorSelector', () => {
       container.querySelectorAll('[role="radio"]')
     ) as HTMLButtonElement[];
 
+    act(() => radios[10].click());
+    expect(onSelect).toHaveBeenCalledWith(BaseCodingAgent.ANTIGRAVITY);
     // Index 1 is Codex (supported)
     act(() => radios[1].click());
     expect(onSelect).toHaveBeenCalledWith(BaseCodingAgent.CODEX);

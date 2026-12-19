@@ -77,6 +77,26 @@ pub fn crew_tools(env: &crate::env::ExecutionEnv) -> Vec<(&'static str, &'static
     .collect()
 }
 
+/// Captain v1 requires MCP on every turn. AGY Plan omits it and Supervised
+/// cannot request interactive approval. Crew Plan remains independent.
+pub fn validate_captain(cfg: &ExecutorConfig) -> Result<(), &'static str> {
+    if cfg.executor == Agent::Antigravity
+        && (cfg
+            .permission_policy
+            .as_ref()
+            .is_some_and(|p| *p != Mode::Auto)
+            || cfg
+                .variant
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case("plan")))
+    {
+        return Err(
+            "AGY Captain supports Auto only. Select Auto or another Captain for Plan or Supervised.",
+        );
+    }
+    Ok(())
+}
+
 pub fn resolve(
     cfg: &mut ExecutorConfig,
     previous: Option<&ExecutorConfig>,
@@ -139,6 +159,22 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agy_captain_only_accepts_auto() {
+        let mut cfg = ExecutorConfig::new(Agent::Antigravity);
+        assert!(validate_captain(&cfg).is_ok());
+        for mode in [Mode::Plan, Mode::Supervised] {
+            cfg.permission_policy = Some(mode);
+            assert!(validate_captain(&cfg).is_err());
+        }
+        cfg.permission_policy = Some(Mode::Auto);
+        assert!(validate_captain(&cfg).is_ok());
+        cfg.variant = Some("plan".into());
+        assert!(validate_captain(&cfg).is_err());
+        cfg.executor = Agent::Codex;
+        assert!(validate_captain(&cfg).is_ok());
+    }
+
     #[test]
     fn crew_tools_check_binding_and_plan() {
         let mut env = crate::env::ExecutionEnv::new(Default::default(), false, String::new());

@@ -90,6 +90,8 @@ pub struct ExecutionEnv {
     pub commit_reminder_prompt: String,
     /// Explicit planning mode only. The Captain role itself does not change permissions.
     pub captain_read_only: bool,
+    /// Set only by the launcher when it binds the local Captain endpoint.
+    pub agy_captain_mcp: bool,
     // Internal flags only. Never sourced from profile variables.
     pub planning_crew: bool,
     /// Opt in to the executor’s own next-prompt event for interactive owner requests.
@@ -134,6 +136,7 @@ impl ExecutionEnv {
             commit_reminder,
             commit_reminder_prompt,
             captain_read_only: false,
+            agy_captain_mcp: false,
 
             planning_crew: false,
             native_prompt_suggestions: false,

@@ -35,4 +35,4 @@ The headed Claude captain is unchanged: it keeps its own `/loop`.
 - The captain can be Claude Code (headed) or Codex. Each tick on Codex is a visible run in the captain's workspace, with its own transcript.
 - The loop lives in memory: a backend restart stops it, and spawning again restarts it. Persisting it is a later step if it matters.
 - Codex through 9router is not prompt-cached like a direct ChatGPT login; each tick re-sends the growing context (ADR-028 notes the same for coder runs).
-- Other agents (OpenCode, Gemini CLI) can follow the same path: wire the manual and the MCP endpoint in their executor, and allow them in `is_captain_executor`. Antigravity is an IDE, not a CLI HiveDeck can run; its models are usable through 9router.
+- Other agents (OpenCode, Gemini CLI) can follow the same path: wire the manual and the MCP endpoint in their executor, and allow them in `is_captain_executor`. AGY CLI now supports a headless Auto Captain under ADR-126.

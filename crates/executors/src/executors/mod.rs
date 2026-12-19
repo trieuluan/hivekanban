@@ -255,7 +255,8 @@ impl BaseCodingAgent {
     pub fn supports_captain(&self) -> bool {
         matches!(
             self,
-            Self::ClaudeCode
+            Self::Antigravity
+                | Self::ClaudeCode
                 | Self::ClaudeCodeHeaded
                 | Self::Codex
                 | Self::Opencode
@@ -273,7 +274,7 @@ impl BaseCodingAgent {
     pub fn captain_capabilities(&self) -> CaptainCapabilities {
         let compat = crate::plugins::executor_compatibility_for(*self);
         let supports_captain = self.supports_captain();
-        let runs_in_background = !self.is_headed() && !matches!(self, Self::Antigravity);
+        let runs_in_background = !self.is_headed();
         let wakes_on_board_change = supports_captain && runs_in_background;
         let unavailable_reason = match self {
             Self::Amp => Some(
@@ -282,10 +283,6 @@ impl BaseCodingAgent {
             ),
             Self::CursorAgent => Some(
                 "Cursor Agent CLI is a standalone coding agent and does not support captain mode."
-                    .to_string(),
-            ),
-            Self::Antigravity => Some(
-                "Google Antigravity is an IDE integration and cannot run as a CLI captain."
                     .to_string(),
             ),
             #[cfg(feature = "qa-mode")]

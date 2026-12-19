@@ -1563,6 +1563,7 @@ mod captain_executor_tests {
             BaseCodingAgent::QwenCode,
             BaseCodingAgent::Copilot,
             BaseCodingAgent::Droid,
+            BaseCodingAgent::Antigravity,
         ] {
             assert_eq!(
                 resolve_captain_executor(Some(agent)).unwrap(),
@@ -1574,11 +1575,7 @@ mod captain_executor_tests {
 
     #[test]
     fn resolve_captain_executor_rejects_unsupported_executors() {
-        for agent in [
-            BaseCodingAgent::Amp,
-            BaseCodingAgent::CursorAgent,
-            BaseCodingAgent::Antigravity,
-        ] {
+        for agent in [BaseCodingAgent::Amp, BaseCodingAgent::CursorAgent] {
             let err = resolve_captain_executor(Some(agent)).unwrap_err();
             assert!(
                 matches!(err, ApiError::BadRequest(_)),
@@ -1660,8 +1657,9 @@ mod captain_executor_tests {
             .iter()
             .find(|e| e.executor == BaseCodingAgent::Antigravity)
             .unwrap();
-        assert_eq!(antigravity.status, CaptainExecutorStatus::Unsupported);
-        assert!(!antigravity.capabilities.runs_in_background);
+        assert_ne!(antigravity.status, CaptainExecutorStatus::Unsupported);
+        assert!(antigravity.capabilities.runs_in_background);
+        assert!(antigravity.capabilities.wakes_on_board_change);
 
         let gemini = list
             .iter()

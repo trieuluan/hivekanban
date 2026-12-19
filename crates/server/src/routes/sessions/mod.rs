@@ -204,6 +204,13 @@ pub(super) async fn prepare_plan_follow_up(
     headers: Option<&axum::http::HeaderMap>,
 ) -> Result<(), ApiError> {
     let pool = &deployment.db().pool;
+    if let Err(reason) = executors::permissions::validate_captain(executor_config)
+        && Workspace::find_by_id(pool, session.workspace_id)
+            .await?
+            .is_some_and(|w| w.kind == Some(db::models::workspace::WorkspaceKind::Orchestrator))
+    {
+        return Err(ApiError::BadRequest(reason.into()));
+    }
     prepare_plan_follow_up_with_stopper(
         pool,
         session,
@@ -476,6 +483,10 @@ pub(crate) async fn dispatch_follow_up(
 ) -> Result<ResponseJson<ApiResponse<FollowUpResponse>>, ApiError> {
     let pool = &deployment.db().pool;
 
+    if workspace.kind == Some(db::models::workspace::WorkspaceKind::Orchestrator) {
+        executors::permissions::validate_captain(&executor_config)
+            .map_err(|reason| ApiError::BadRequest(reason.into()))?;
+    }
     crate::captain_loop::record_prompt_turn_source(session.id, &prompt);
 
     tracing::info!("{:?}", workspace);

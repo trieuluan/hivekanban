@@ -342,8 +342,8 @@ pub fn executor_compatibility_for(agent: BaseCodingAgent) -> ExecutorCompatibili
         BaseCodingAgent::Antigravity => ExecutorCompatibility {
             executor: agent,
             cli,
-            mcp: InjectionSupport::Unsupported,
-            mcp_mechanism: "Antigravity CLI uses native ~/.gemini/antigravity MCP config".into(),
+            mcp: InjectionSupport::Supported,
+            mcp_mechanism: "AGY Auto uses workspace .agents/mcp_config.json".into(),
             skills: InjectionSupport::Supported,
             skills_mechanism: "--add-dir".into(),
         },
@@ -4231,9 +4231,7 @@ mod tests {
                         "{agent} maps to unknown cli {cli}"
                     );
                     assert_eq!(entry.cli.as_deref(), Some(cli));
-                    if agent != BaseCodingAgent::Antigravity {
-                        assert_eq!(entry.mcp, InjectionSupport::Supported);
-                    }
+                    assert_eq!(entry.mcp, InjectionSupport::Supported);
                     assert!(!entry.mcp_mechanism.is_empty());
                     assert!(!entry.skills_mechanism.is_empty());
                 }

@@ -73,8 +73,28 @@ impl Antigravity {
         if let Some(effort) = &self.effort {
             builder = builder.extend_params(["--effort", effort.as_str()]);
         }
-        for dir in &env.skill_dirs {
+        let mut seen = std::collections::HashSet::new();
+        for dir in env.skill_dirs.iter().chain(&env.additional_dirs) {
+            if !seen.insert(dir) {
+                continue;
+            }
             builder = builder.extend_params(["--add-dir", &dir.to_string_lossy()]);
+        }
+        if env.agy_captain_mcp {
+            if planning
+                || env.captain_read_only
+                || self.runtime_policy == Some(PermissionPolicy::Supervised)
+            {
+                return Err(CommandBuildError::InvalidShellParams(
+                    "AGY Captain supports Auto only".into(),
+                ));
+            }
+            // Headless Auto cannot answer MCP approval prompts. Grant only the
+            // injected Captain server for this process, never the global profile.
+            builder = builder.extend_params([
+                "--settings",
+                r#"{"permissions":{"allow":["mcp(hivekanban/*)"]}}"#,
+            ]);
         }
         apply_overrides(builder, &self.cmd)
     }
@@ -109,6 +129,18 @@ impl Antigravity {
             return Err(ExecutorError::Io(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "Conflicting AGY plan override",
+            )));
+        }
+        if env.agy_captain_mcp
+            && args
+                .iter()
+                .filter(|arg| arg.starts_with("--settings"))
+                .count()
+                != 1
+        {
+            return Err(ExecutorError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Conflicting AGY Captain settings",
             )));
         }
         if !planning && !env.mcp_servers.is_empty() {
@@ -980,6 +1012,53 @@ fn inject_agy_workspace_mcp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captain_uses_sandbox_and_project_dirs_on_start_and_resume() {
+        let agent: Antigravity = serde_json::from_str("{}").unwrap();
+        let mut env = ExecutionEnv::new(Default::default(), false, String::new());
+        env.skill_dirs.push("skills".into());
+        env.additional_dirs = vec!["repo one".into(), "skills".into(), "repo two".into()];
+        assert!(
+            !agent
+                .build_command_builder(&env)
+                .unwrap()
+                .build_initial()
+                .unwrap()
+                .args()
+                .iter()
+                .any(|a| a == "--settings")
+        );
+        env.agy_captain_mcp = true;
+        let builder = agent.build_command_builder(&env).unwrap();
+        for cmd in [
+            builder.build_initial().unwrap(),
+            builder
+                .build_follow_up(&["--conversation".into(), "existing".into()])
+                .unwrap(),
+        ] {
+            let args = cmd.args();
+            assert!(args.windows(2).any(|a| a
+                == [
+                    "--settings",
+                    r#"{"permissions":{"allow":["mcp(hivekanban/*)"]}}"#
+                ]));
+            assert!(args.iter().any(|a| a == "--sandbox"));
+            assert!(
+                !args
+                    .iter()
+                    .any(|a| a.starts_with("--dangerously-skip-permissions"))
+            );
+            assert!(args.windows(2).any(|a| a == ["--mode", "auto"]));
+            assert_eq!(
+                args.windows(2)
+                    .filter(|a| a[0] == "--add-dir")
+                    .map(|a| a[1].as_str())
+                    .collect::<Vec<_>>(),
+                ["skills", "repo one", "repo two"]
+            );
+        }
+    }
 
     #[test]
     fn normalizes_agy_init_text_tool_and_result_events() {
