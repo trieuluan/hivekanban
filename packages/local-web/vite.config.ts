@@ -112,6 +112,13 @@ export default defineConfig({
   resolve: {
     alias: [
       {
+        find: '@hiveworld/host-v1',
+        replacement: path.resolve(
+          __dirname,
+          '../web-core/src/shared/hiveworld/host-v1.ts'
+        ),
+      },
+      {
         find: '@web',
         replacement: path.resolve(__dirname, 'src'),
       },
@@ -152,7 +159,7 @@ export default defineConfig({
     ],
   },
   optimizeDeps: {
-    exclude: ['wa-sqlite'],
+    exclude: ['wa-sqlite', '@hiveworld/orbit'],
   },
   build: { sourcemap: false },
 });

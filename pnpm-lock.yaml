@@ -305,6 +305,9 @@ importers:
       '@hello-pangea/dnd':
         specifier: ^18.0.1
         version: 18.0.1(@types/react@18.3.23)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      '@hiveworld/orbit':
+        specifier: file:../../vendor/hiveworld-orbit-1.0.0.tgz
+        version: file:vendor/hiveworld-orbit-1.0.0.tgz(@phosphor-icons/react@2.1.10(react-dom@18.3.1(react@18.3.1))(react@18.3.1))(@tanstack/react-query@5.85.5(react@18.3.1))(@tanstack/react-router@1.161.1(react-dom@18.3.1(react@18.3.1))(react@18.3.1))(lucide-react@0.539.0(react@18.3.1))(react-compiler-runtime@1.0.0(react@18.3.1))(react@18.3.1)
       '@lexical/code':
         specifier: ^0.36.2
         version: 0.36.2
@@ -1643,6 +1646,17 @@ packages:
     peerDependencies:
       react: ^18.0.0 || ^19.0.0
       react-dom: ^18.0.0 || ^19.0.0
+
+  '@hiveworld/orbit@file:vendor/hiveworld-orbit-1.0.0.tgz':
+    resolution: {integrity: sha512-yYvsz1ro6D0MfCA4jGmXw+s3FJlYO2o0t4/cLrByNnvsHTC6oYfh4gDgffbV+SSEKx8ZICFgVe88a7fOKBzXBQ==, tarball: file:vendor/hiveworld-orbit-1.0.0.tgz}
+    version: 1.0.0
+    peerDependencies:
+      '@phosphor-icons/react': ^2.1.10
+      '@tanstack/react-query': ^5.85.5
+      '@tanstack/react-router': ^1.161.1
+      lucide-react: ^0.539.0
+      react: ^18.3.1
+      react-compiler-runtime: ^1.0.0
 
   '@humanwhocodes/config-array@0.13.0':
     resolution: {integrity: sha512-DZLEEqFWQFiyK6h5YIeynKx7JlvCYWL0cImfSRXZ9l4Sg2efkFGTuFf6vzXjK1cq6IYkU+Eg/JizXw+TD2vRNw==}
@@ -6957,6 +6971,15 @@ snapshots:
       redux: 5.0.1
     transitivePeerDependencies:
       - '@types/react'
+
+  '@hiveworld/orbit@file:vendor/hiveworld-orbit-1.0.0.tgz(@phosphor-icons/react@2.1.10(react-dom@18.3.1(react@18.3.1))(react@18.3.1))(@tanstack/react-query@5.85.5(react@18.3.1))(@tanstack/react-router@1.161.1(react-dom@18.3.1(react@18.3.1))(react@18.3.1))(lucide-react@0.539.0(react@18.3.1))(react-compiler-runtime@1.0.0(react@18.3.1))(react@18.3.1)':
+    dependencies:
+      '@phosphor-icons/react': 2.1.10(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      '@tanstack/react-query': 5.85.5(react@18.3.1)
+      '@tanstack/react-router': 1.161.1(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      lucide-react: 0.539.0(react@18.3.1)
+      react: 18.3.1
+      react-compiler-runtime: 1.0.0(react@18.3.1)
 
   '@humanwhocodes/config-array@0.13.0':
     dependencies:

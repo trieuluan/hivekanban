@@ -1,3 +1,4 @@
+import { makeLocalApiRequest } from '@/shared/lib/localApiTransport';
 import { useQuery } from '@tanstack/react-query';
 
 export type ArtifactSummary = {
@@ -11,8 +12,8 @@ export const artifactKey = ['artifacts'];
 export function useArtifacts() {
   return useQuery({
     queryKey: artifactKey,
-    queryFn: async (): Promise<Record<string, ArtifactSummary[]>> => {
-      const response = await fetch('/api/artifacts');
+    queryFn: async ({ signal }): Promise<Record<string, ArtifactSummary[]>> => {
+      const response = await makeLocalApiRequest('/api/artifacts', { signal });
       if (!response.ok) throw new Error('Could not load artifacts');
       const body = await response.json();
       if (!body.success)

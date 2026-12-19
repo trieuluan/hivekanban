@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { lazy, Suspense } from 'react';
 import { Operations } from '@/pages/operations/Operations';
-const Orbit = lazy(() => import('@/pages/kanban/OrbitPage'));
+const Orbit = lazy(() => import('@web/hiveworld'));
 export const Route = createFileRoute('/_app/operations/$screen')({
   validateSearch: (
     raw: Record<string, unknown>

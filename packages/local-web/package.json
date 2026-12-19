@@ -17,6 +17,7 @@
     "format:check": "prettier --check \"src/**/*.{ts,tsx,js,jsx,json,css,md}\""
   },
   "dependencies": {
+    "@hiveworld/orbit": "file:../../vendor/hiveworld-orbit-1.0.0.tgz",
     "@codemirror/lang-json": "^6.0.2",
     "@codemirror/language": "^6.11.2",
     "@codemirror/lint": "^6.8.5",
