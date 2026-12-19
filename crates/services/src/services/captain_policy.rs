@@ -1,5 +1,6 @@
 //! Owner settings shared by Captain instructions and the session API.
 use anyhow::{Result, ensure};
+use executors::profile::{ExecutorConfigs, ExecutorProfileId};
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 use std::{fs, io::ErrorKind, path::PathBuf};
@@ -12,6 +13,8 @@ pub struct Policy {
     pub rules: super::captain_routing::Rules,
     #[serde(default)]
     pub remediation: super::remediation::Settings,
+    pub launch: Option<ExecutorProfileId>,
+    pub escalation: Option<ExecutorProfileId>,
     pub enabled: bool,
     pub design: Option<String>,
     pub implementation: Option<String>,
@@ -30,6 +33,8 @@ impl Default for Policy {
         Self {
             rules: Default::default(),
             remediation: Default::default(),
+            launch: None,
+            escalation: None,
             enabled: true,
             design: Some("ANTIGRAVITY".into()),
             implementation: Some("CODEX".into()),
@@ -99,6 +104,24 @@ impl Policy {
     }
     pub fn save(&self) -> Result<()> {
         self.validate()?;
+        let profiles = ExecutorConfigs::get_cached();
+        if let Some(profile) = &self.launch {
+            ensure!(
+                profile.executor.supports_captain(),
+                "Unsupported Captain executor"
+            );
+            let mut config = executors::profile::ExecutorConfig::from(profile.clone());
+            executors::permissions::resolve(&mut config, None, false, &profiles)
+                .map_err(anyhow::Error::msg)?;
+            executors::permissions::validate_captain(&config).map_err(anyhow::Error::msg)?;
+        }
+        for profile in self.launch.iter().chain(self.escalation.iter()) {
+            ensure!(
+                profile.executor.to_string() != "QA_MOCK"
+                    && profiles.get_coding_agent(profile).is_some(),
+                "Missing profile {profile}"
+            );
+        }
         let available = super::captain_routing::profiles();
         for (phase, v) in &self.rules.variants {
             let name = self.phase_agent(phase).unwrap_or_default();

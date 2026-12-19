@@ -1,8 +1,15 @@
 import { CaptainInboxContext } from '@/shared/providers/CaptainInboxContext';
-import { useContext, useState, useEffect, useMemo, useRef } from 'react';
+import { useContext, useState, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BaseCodingAgent } from 'shared/types';
+import { CaptainProfileFields } from './CaptainProfileFields';
+import {
+  captainProfile,
+  captainVariants,
+  getLaunchPolicy,
+  launchPolicyKey,
+} from './captainProfile';
+import { BaseCodingAgent, type ExecutorProfileId } from 'shared/types';
 import { RobotIcon } from '@phosphor-icons/react';
 import {
   Dialog,
@@ -35,6 +42,7 @@ export interface SpawnOrchestratorDialogProps {
   /** ADR-032: manage this project's captain instead of the global one. */
   projectId?: string;
   projectName?: string;
+  preview?: ExecutorProfileId;
 }
 
 const CAPTAIN_AGENT_STORAGE = 'hivekanban.captainAgent';
@@ -60,7 +68,7 @@ export const orchestratorStatusKey = (projectId?: string | null) =>
 export const orchestratorExecutorsKey = ['orchestrator', 'executors'] as const;
 
 const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
-  ({ projectId, projectName }) => {
+  ({ projectId, projectName, preview }) => {
     const modal = useModal();
     const Inbox = useContext(CaptainInboxContext);
     const appNavigation = useAppNavigation();
@@ -69,19 +77,21 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
 
     const defaultName = projectName ?? 'Orchestrator';
     const [name, setName] = useState(defaultName);
-    const [agent, setAgent] = useState<BaseCodingAgent>(loadCaptainAgent);
-    // Set once the owner picks an agent in this dialog; until then the
-    // project's existing captain decides the default (below).
-    const agentChosen = useRef(false);
-    const chooseAgent = (id: BaseCodingAgent) => {
-      agentChosen.current = true;
-      setAgent(id);
-      try {
-        localStorage.setItem(CAPTAIN_AGENT_STORAGE, id);
-      } catch {
-        // not persisted; fine
-      }
-    };
+    const [choice, setChoice] = useState<ExecutorProfileId>();
+    const { t: tc } = useTranslation('settings', {
+      keyPrefix: 'settings.captain',
+    });
+    const {
+      data: policy,
+      isFetching: loadingPolicy,
+      isError: policyError,
+      refetch: retryPolicy,
+    } = useQuery({
+      queryKey: launchPolicyKey,
+      queryFn: getLaunchPolicy,
+      enabled: modal.visible,
+      retry: false,
+    });
     const [enabled, setEnabled] = useState<Record<string, boolean>>(() =>
       loadDirectiveState()
     );
@@ -92,6 +102,7 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
         setConfirmRemove(false);
         setResumeFallback(false);
         setName(defaultName);
+        setChoice(undefined);
         setEnabled(loadDirectiveState());
       }
     }, [modal.visible, defaultName]);
@@ -99,10 +110,10 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
     // The orchestrator is a singleton; detect a live one so we can offer to open
     // it instead of spawning. The backend enforces the singleton regardless.
     // A Codex captain is idle between ticks but still on, so ask the backend.
-    const { data: status } = useQuery({
+    const { data: liveStatus, isLoading: checkingStatus } = useQuery({
       queryKey: orchestratorStatusKey(projectId),
       queryFn: () => workspacesApi.orchestratorStatus(projectId),
-      enabled: modal.visible,
+      enabled: modal.visible && !preview,
       refetchInterval: modal.visible ? 5000 : false,
     });
     const {
@@ -116,32 +127,31 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
       enabled: modal.visible,
     });
 
-    // Restarting a captain defaults to the agent it ran on, not to whatever
-    // this browser last picked for some other captain. If the saved executor is
-    // unsupported, fall back to the first installed captain-capable executor.
-    useEffect(() => {
-      if (!modal.visible) {
-        agentChosen.current = false;
-        return;
-      }
-      const previous = status?.executor;
-      if (!agentChosen.current && previous) {
-        setAgent(previous);
-        return;
-      }
-      if (!agentChosen.current && executors.length > 0) {
-        const currentInfo = executors.find((e) => e.executor === agent);
-        if (!currentInfo || !currentInfo.supports_captain) {
-          const fallback =
-            executors.find((e) => e.supports_captain && e.installed) ??
-            executors.find((e) => e.supports_captain);
-          if (fallback) {
-            setAgent(fallback.executor);
-          }
-        }
-      }
-    }, [modal.visible, status?.executor, executors, agent]);
-
+    const status = preview ? undefined : liveStatus;
+    const saved = preview ?? policy?.current.launch;
+    const preferred =
+      (status?.active ? status.executor : undefined) ??
+      saved?.executor ??
+      status?.executor ??
+      loadCaptainAgent();
+    const fallback =
+      executors.find((e) => e.supports_captain && e.installed) ??
+      executors.find((e) => e.supports_captain);
+    const initial = executors.some(
+      (e) => e.executor === preferred && e.supports_captain
+    )
+      ? preferred
+      : (fallback?.executor ?? preferred);
+    const profile = choice ?? captainProfile(saved, initial);
+    const agent = profile.executor;
+    const variants = captainVariants(agent, policy?.profiles[agent]);
+    const missing =
+      !!profile.variant &&
+      profile.variant !== 'DEFAULT' &&
+      !variants.includes(profile.variant);
+    const chooseAgent = (id: BaseCodingAgent) => {
+      if (id !== agent) setChoice(captainProfile(saved, id));
+    };
     // The status endpoint knows this scope's captain (project or global).
     const runningOrchestrator =
       status?.active && status.workspace_id
@@ -165,7 +175,7 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
     const toggleDirective = (id: string, checked: boolean) => {
       setEnabled((prev) => {
         const next = { ...prev, [id]: checked };
-        saveDirectiveState(next);
+        if (!preview) saveDirectiveState(next);
         return next;
       });
     };
@@ -176,6 +186,7 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
           prompt: composeOrchestratorPrompt(enabledIds),
           name: name.trim() || defaultName,
           executor: agent,
+          variant: profile.variant ?? 'DEFAULT',
           new_session: newSession,
           ...(projectId ? { project_id: projectId } : {}),
         });
@@ -227,6 +238,13 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
       closeMutation.isPending ||
       removeMutation.isPending;
 
+    const cannotLaunch =
+      busy ||
+      loadingPolicy ||
+      policyError ||
+      checkingStatus ||
+      missing ||
+      !executors.some((e) => e.executor === agent && e.supports_captain);
     const handleOpenChange = (open: boolean) => {
       if (!open) modal.hide();
     };
@@ -251,7 +269,7 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
                 : t('spawnOrchestrator.title')}
             </DialogTitle>
             <DialogDescription>
-              {t('spawnOrchestrator.description')}
+              {preview ? tc('previewHint') : t('spawnOrchestrator.description')}
             </DialogDescription>
           </DialogHeader>
 
@@ -359,6 +377,26 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
                   onRetry={() => refetchExecutors()}
                   labelId="captain-executor-selector-label"
                 />
+                <fieldset disabled={busy || loadingPolicy}>
+                  <CaptainProfileFields
+                    value={profile}
+                    variants={variants}
+                    onChange={setChoice}
+                  />
+                  <p className="text-xs text-low">{tc('once')}</p>
+                  {policyError && (
+                    <p role="alert">
+                      {tc('error')}{' '}
+                      <button
+                        type="button"
+                        className="text-brand"
+                        onClick={() => void retryPolicy()}
+                      >
+                        {tc('retry')}
+                      </button>
+                    </p>
+                  )}
+                </fieldset>
                 {agent === BaseCodingAgent.CODEX && (
                   <p className="text-xs text-low">
                     {t('spawnOrchestrator.codexModelNote')}
@@ -412,18 +450,18 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
             >
               {t('common:buttons.cancel')}
             </Button>
-            {runningOrchestrator ? (
+            {preview ? null : runningOrchestrator ? (
               <>
                 <Button
                   variant="destructive"
                   onClick={() => closeMutation.mutate()}
-                  disabled={busy}
+                  disabled={cannotLaunch}
                 >
                   {closeMutation.isPending
                     ? t('spawnOrchestrator.closing')
                     : t('spawnOrchestrator.close')}
                 </Button>
-                <Button onClick={openRunning} disabled={busy}>
+                <Button onClick={openRunning} disabled={cannotLaunch}>
                   {spawnMutation.isPending
                     ? t('spawnOrchestrator.spawning')
                     : t('spawnOrchestrator.openRunning')}
@@ -435,14 +473,14 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
                   <Button
                     variant="outline"
                     onClick={() => spawnMutation.mutate(true)}
-                    disabled={busy}
+                    disabled={cannotLaunch}
                   >
                     {t('spawnOrchestrator.newSession')}
                   </Button>
                 )}
                 <Button
                   onClick={() => spawnMutation.mutate(false)}
-                  disabled={busy}
+                  disabled={cannotLaunch}
                 >
                   {spawnMutation.isPending
                     ? t('spawnOrchestrator.spawning')

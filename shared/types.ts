@@ -837,6 +837,10 @@ name?: string,
  */
 executor?: BaseCodingAgent, 
 /**
+ * Profile for this launch. DEFAULT explicitly selects the base profile.
+ */
+variant?: string, 
+/**
  * ADR-032: spawn this project's captain instead of the global one.
  */
 project_id?: string, new_session: boolean, };

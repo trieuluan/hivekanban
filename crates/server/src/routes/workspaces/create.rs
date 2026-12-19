@@ -832,6 +832,34 @@ fn is_captain_executor(executor: &BaseCodingAgent) -> bool {
     executor.supports_captain()
 }
 
+fn captain_config(
+    requested: Option<BaseCodingAgent>,
+    variant: Option<String>,
+    saved: Option<ExecutorProfileId>,
+) -> Result<ExecutorConfig, ApiError> {
+    let executor =
+        resolve_captain_executor(requested.or_else(|| saved.as_ref().map(|p| p.executor)))?;
+    let mut config = orchestrator_executor_config(executor);
+    config.variant = variant.or_else(|| {
+        saved
+            .filter(|p| p.executor == executor)
+            .and_then(|p| p.variant)
+    });
+    executors::permissions::validate_captain(&config)
+        .map_err(|e| ApiError::BadRequest(e.into()))?;
+    if config.variant.is_some()
+        && ExecutorConfigs::get_cached()
+            .get_coding_agent(&config.profile_id())
+            .is_none()
+    {
+        return Err(ApiError::BadRequest(format!(
+            "Missing Captain profile {}",
+            config.profile_id()
+        )));
+    }
+    Ok(config)
+}
+
 /// Resolve and validate the requested captain executor at the API boundary.
 fn resolve_captain_executor(
     executor: Option<BaseCodingAgent>,
@@ -917,7 +945,7 @@ async fn start_captain_loop(
     let generation = Uuid::new_v4();
     let project = Workspace::captain_project_id(pool, workspace_id).await?;
     if let Some(project) = project {
-        let executor = serde_json::to_string(&executor_config.executor)
+        let executor = serde_json::to_string(&executor_config.profile_id())
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
         sqlx::query(
             "INSERT INTO captain_loop_intent(workspace,project,generation,executor,body)
@@ -956,10 +984,18 @@ pub async fn restore_captains(deployment: &DeploymentImpl) -> Result<(), sqlx::E
          JOIN workspaces w ON w.id=l.workspace AND w.kind='orchestrator' AND w.archived=0 AND w.captain_project_id=l.project")
          .fetch_all(pool).await?;
     for (workspace, project, prior, raw, body) in intents {
-        let Ok(executor) = serde_json::from_str::<BaseCodingAgent>(&raw) else {
+        // Legacy watchers stored just the executor name.
+        let Ok(profile) = serde_json::from_str::<ExecutorProfileId>(&raw)
+            .or_else(|_| serde_json::from_str(&raw).map(ExecutorProfileId::new))
+        else {
             continue;
         };
-        if executor.is_headed() || !is_captain_executor(&executor) {
+        let executor = profile.executor;
+        let Ok(config) = captain_config(Some(executor), profile.variant, None) else {
+            tracing::warn!(%workspace, "Captain profile unavailable, skipping automatic resume");
+            continue;
+        };
+        if executor.is_headed() {
             continue;
         }
         let Ok(scope) = project_scope_line(pool, project).await else {
@@ -987,7 +1023,7 @@ pub async fn restore_captains(deployment: &DeploymentImpl) -> Result<(), sqlx::E
                     executor,
                     interval: crate::captain_loop::HEARTBEAT,
                 },
-                orchestrator_executor_config(executor),
+                config,
                 body,
                 generation,
             );
@@ -1108,10 +1144,12 @@ pub async fn spawn_orchestrator(
         .name
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| "Orchestrator".to_string());
-    // Resolve and validate the captain's agent: Claude Code Headed by default;
-    // unsupported executors are rejected at the API boundary.
-    let executor = resolve_captain_executor(payload.executor)?;
-    let executor_config = orchestrator_executor_config(executor);
+    let executor_config = captain_config(
+        payload.executor,
+        payload.variant,
+        services::services::captain_policy::Policy::current().launch,
+    )?;
+    let executor = executor_config.executor;
     // Headed agents run the `/loop` themselves; for the others the backend
     // loops, so the agent only ever sees the per-tick body.
     let backend_loop = !executor.is_headed();
@@ -1593,6 +1631,29 @@ mod captain_executor_tests {
         let valid: SpawnOrchestratorRequest =
             serde_json::from_str(r#"{"prompt":"tick","executor":"GEMINI"}"#).unwrap();
         assert_eq!(valid.executor, Some(BaseCodingAgent::Gemini));
+    }
+
+    #[test]
+    fn captain_profile_is_scoped_to_the_selected_executor() {
+        let saved =
+            ExecutorProfileId::with_variant(BaseCodingAgent::Codex, "REMOVED_PROFILE".into());
+        assert!(super::captain_config(None, None, Some(saved.clone())).is_err());
+        let base =
+            super::captain_config(None, Some("DEFAULT".into()), Some(saved.clone())).unwrap();
+        assert_eq!(base.executor, BaseCodingAgent::Codex);
+        assert_eq!(base.variant.as_deref(), Some("DEFAULT"));
+        assert!(
+            super::captain_config(
+                Some(BaseCodingAgent::Antigravity),
+                Some("PLAN".into()),
+                None
+            )
+            .is_err()
+        );
+        let other =
+            super::captain_config(Some(BaseCodingAgent::ClaudeCode), None, Some(saved)).unwrap();
+        assert_eq!(other.variant, None);
+        assert!(other.agent_id.is_some());
     }
 
     #[test]

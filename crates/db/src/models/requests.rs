@@ -94,6 +94,10 @@ pub struct SpawnOrchestratorRequest {
     #[serde(default)]
     #[ts(optional)]
     pub executor: Option<executors::executors::BaseCodingAgent>,
+    /// Profile for this launch. DEFAULT explicitly selects the base profile.
+    #[serde(default)]
+    #[ts(optional)]
+    pub variant: Option<String>,
     /// ADR-032: spawn this project's captain instead of the global one.
     #[serde(default)]
     #[ts(optional)]

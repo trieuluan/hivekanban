@@ -90,7 +90,8 @@ export function isHostSpecificSettingsSection(
 export function renderSettingsSection(
   type: SettingsSectionType,
   initialState?: SettingsSectionInitialState[SettingsSectionType],
-  onClose?: () => void
+  onClose?: () => void,
+  onEditProfile?: (profile: SettingsSectionInitialState['agents']) => void
 ) {
   switch (type) {
     case 'general':
@@ -100,6 +101,7 @@ export function renderSettingsSection(
     case 'captain':
       return (
         <CaptainSettingsSection
+          onEditProfile={onEditProfile}
           initialState={initialState as SettingsSectionInitialState['captain']}
         />
       );
@@ -114,7 +116,11 @@ export function renderSettingsSection(
         />
       );
     case 'agents':
-      return <AgentsSettingsSection />;
+      return (
+        <AgentsSettingsSection
+          initialState={initialState as SettingsSectionInitialState['agents']}
+        />
+      );
     case 'plugins':
       return <PluginsSettingsSection />;
     case 'desktopExtensions':

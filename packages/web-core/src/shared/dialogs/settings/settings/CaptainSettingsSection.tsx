@@ -7,9 +7,20 @@ import {
 import { CaptainPromptWarning } from './CaptainPromptWarning';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { isEqual } from 'lodash';
-import type { BaseCodingAgent } from 'shared/types';
+import { CaptainProfileFields } from '../../orchestrator/CaptainProfileFields';
+import {
+  launchPolicyKey,
+  captainVariants,
+} from '../../orchestrator/captainProfile';
+import {
+  SpawnOrchestratorDialog,
+  orchestratorExecutorsKey,
+} from '../../orchestrator/SpawnOrchestratorDialog';
+import { workspacesApi } from '@/shared/lib/api';
+import { PlayIcon } from '@phosphor-icons/react';
+import { BaseCodingAgent, type ExecutorProfileId } from 'shared/types';
 import { getAgentName } from '@/shared/components/AgentIcon';
 import { useSettingsDirty } from './SettingsDirtyContext';
 
@@ -31,6 +42,8 @@ type Rules = {
 >;
 type Policy = Record<(typeof roles)[number], BaseCodingAgent | null> &
   Record<Toggle, boolean> & {
+    launch: ExecutorProfileId | null;
+    escalation: ExecutorProfileId | null;
     rules: Rules;
     threshold: number;
     limit: number;
@@ -52,14 +65,16 @@ async function request<T>(options: RequestInit): Promise<T> {
 }
 const card =
   'rounded-xl border border-border bg-secondary px-4 divide-y divide-border';
-const row = 'flex items-center justify-between gap-3 py-3';
+const row = 'flex items-center justify-between gap-3 py-2';
 const field =
   'rounded-md border border-border bg-primary px-2 py-1.5 text-normal';
 const heading = 'text-xs font-semibold uppercase tracking-wide text-brand';
 
 export function CaptainSettingsSection({
   initialState,
+  onEditProfile,
 }: {
+  onEditProfile?: (profile: { executor: string; variant: string }) => void;
   initialState?: { tab?: CaptainSettingsTab };
 } = {}) {
   const { t, i18n } = useTranslation('settings', {
@@ -67,6 +82,14 @@ export function CaptainSettingsSection({
   });
   const { setDirty } = useSettingsDirty();
   const client = useQueryClient();
+  const {
+    data: executors = [],
+    isError: agentsError,
+    refetch: retryAgents,
+  } = useQuery({
+    queryKey: orchestratorExecutorsKey,
+    queryFn: () => workspacesApi.orchestratorExecutors(),
+  });
   const [settings, setSettings] = useState<Settings>();
   const [form, setForm] = useState<Policy>();
   const [error, setError] = useState(false);
@@ -206,10 +229,18 @@ export function CaptainSettingsSection({
     </label>
   );
   const variants = settings.profiles;
+  const launch = form.launch ?? {
+    executor: BaseCodingAgent.CLAUDE_CODE,
+    variant: 'DEFAULT',
+  };
+  const escalation = form.escalation ?? {
+    executor: settings.system_default,
+    variant: 'DEFAULT',
+  };
   const single = !form.enabled || !form.handoff;
   return (
     <form
-      className="mx-auto max-w-3xl space-y-4 text-sm text-normal"
+      className="mx-auto max-w-3xl space-y-3 text-sm text-normal"
       onInvalidCapture={(e) => {
         const panel = (e.target as HTMLElement).closest<HTMLElement>(
           '[data-panel]'
@@ -231,6 +262,7 @@ export function CaptainSettingsSection({
           setForm(current);
           setSettings({ ...settings, current });
           setSaved(true);
+          void client.invalidateQueries({ queryKey: launchPolicyKey });
           void client.invalidateQueries({ queryKey: ['session-context'] });
           void client.invalidateQueries({ queryKey: ['project-token-usage'] });
           void client.invalidateQueries({ queryKey: ['plan-runs'] });
@@ -243,9 +275,56 @@ export function CaptainSettingsSection({
     >
       <header>
         <h2 className="text-xl font-semibold text-high">Captain</h2>
-        <p className="mt-1 text-low">{t('intro')}</p>
+        <p className="mt-1 text-xs text-low">{t('intro')}</p>
       </header>
-      <fieldset disabled={saving} className="min-w-0 space-y-4">
+      <fieldset disabled={saving} className="min-w-0 space-y-3">
+        <section className={card}>
+          <div>
+            <div className={row}>
+              <div>
+                <h3 className="font-semibold text-high">{t('launch')}</h3>
+                <p className="text-xs text-low">{t('launchHint')}</p>
+              </div>
+              <button
+                type="button"
+                className="flex shrink-0 items-center gap-1 rounded-md border border-border bg-panel px-3 py-1.5 hover:text-high"
+                onClick={() =>
+                  void SpawnOrchestratorDialog.show({ preview: launch })
+                }
+              >
+                <PlayIcon />
+                {t('preview')}
+              </button>
+            </div>
+          </div>
+          {agentsError && (
+            <button type="button" onClick={() => void retryAgents()}>
+              {t('retry')}
+            </button>
+          )}
+          <CaptainProfileFields
+            value={launch}
+            agents={executors
+              .filter((e) => e.supports_captain)
+              .map((e) => e.executor)}
+            variants={captainVariants(
+              launch.executor,
+              variants[launch.executor]
+            )}
+            fallback={!form.launch ? t('legacy') : undefined}
+            onChange={(profile) => change({ launch: profile })}
+            onEdit={
+              !dirty && onEditProfile
+                ? () =>
+                    onEditProfile({
+                      executor: launch.executor,
+                      variant: launch.variant ?? 'DEFAULT',
+                    })
+                : undefined
+            }
+          />
+          {dirty && <p className="py-1 text-xs text-low">{t('saveFirst')}</p>}
+        </section>
         <section className={card}>{toggle('enabled')}</section>
         <nav
           aria-label="Captain"
@@ -274,12 +353,12 @@ export function CaptainSettingsSection({
           disabled={!form.enabled}
           className="min-w-0 space-y-3 disabled:opacity-60"
         >
-          <h3 className={heading}>{t('phases')}</h3>
+          <h3 className="font-semibold text-high">{t('phases')}</h3>
           <section className={card}>
             <div className="hidden grid-cols-3 gap-2 py-2 text-xs text-low sm:grid">
               <span>{t('phase')}</span>
-              <span>Executor</span>
-              <span>Variant</span>
+              <span>Agent</span>
+              <span>Profile</span>
             </div>
             {roles.map((role, i) => {
               const agent = form[role];
@@ -292,7 +371,7 @@ export function CaptainSettingsSection({
               return (
                 <div
                   key={role}
-                  className="grid grid-cols-2 items-center gap-2 py-3 sm:grid-cols-3"
+                  className="grid grid-cols-2 items-center gap-2 py-1.5 sm:grid-cols-3"
                 >
                   <span className="col-span-2 flex items-center gap-2 font-medium sm:col-span-1">
                     <span className="rounded bg-brand/10 p-1 font-mono text-xs text-brand">
@@ -350,7 +429,7 @@ export function CaptainSettingsSection({
             })}
             <p className="py-2 text-xs text-low">{t('autoHint')}</p>
           </section>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3">
             {(['economy', 'escalate'] as const).map((key) => {
               const fast = key === 'economy';
               const count = fast ? 'max_files' : 'followups';
@@ -360,6 +439,19 @@ export function CaptainSettingsSection({
                   key={key}
                 >
                   {ruleToggle(key)}
+                  {!fast && (
+                    <fieldset
+                      disabled={!rules.escalate}
+                      className="min-w-0 disabled:opacity-60"
+                    >
+                      <CaptainProfileFields
+                        value={escalation}
+                        agents={settings.targets}
+                        variants={variants[escalation.executor] ?? []}
+                        onChange={(profile) => change({ escalation: profile })}
+                      />
+                    </fieldset>
+                  )}
                   <label className="flex items-center gap-2 text-xs">
                     {t(count)}
                     <select
@@ -382,7 +474,7 @@ export function CaptainSettingsSection({
                     {fast
                       ? t('economyHint')
                       : t('escalateHint', {
-                          agent: getAgentName(settings.system_default),
+                          agent: getAgentName(escalation.executor),
                         })}
                   </p>
                   {rules[key] &&
@@ -554,7 +646,23 @@ export function CaptainSettingsSection({
             {t('budgetFix')}
           </button>
         )}
-        <footer className={row}>
+        <footer
+          className={
+            row + ' sticky bottom-0 z-10 border-t border-border bg-panel'
+          }
+        >
+          {dirty && (
+            <button
+              type="button"
+              className="text-normal"
+              onClick={() => {
+                setDrafts({});
+                change(settings.current);
+              }}
+            >
+              {t('undo')}
+            </button>
+          )}
           <button
             type="button"
             className="text-low hover:text-normal"
@@ -565,6 +673,11 @@ export function CaptainSettingsSection({
           >
             {t('reset')}
           </button>
+          {error && (
+            <span role="alert" className="text-xs text-error">
+              {t('error')}
+            </span>
+          )}
           {saved && (
             <span role="status" className="text-success">
               {t('saved')}
@@ -578,11 +691,6 @@ export function CaptainSettingsSection({
             {t('save')}
           </button>
         </footer>
-        {error && (
-          <p role="alert" className="text-error">
-            {t('error')}
-          </p>
-        )}
       </fieldset>
     </form>
   );

@@ -175,7 +175,12 @@ impl Policy {
                 "fast" => return route(Agent::ClaudeCode, Some("FAST".into()), "tier"),
                 "design" => return route(Agent::Antigravity, None, "tier"),
                 "design-plan" => return route(Agent::Antigravity, Some("PLAN".into()), "tier"),
-                "strong" => return route(default, None, "tier"),
+                "strong" => {
+                    return match &self.escalation {
+                        Some(profile) => route(profile.executor, profile.variant.clone(), "tier"),
+                        None => route(default, None, "tier"),
+                    };
+                }
                 _ => {}
             }
         }
@@ -240,12 +245,23 @@ pub fn escalation(
     if !failed {
         return None;
     }
+    let target = &policy["escalation"];
+    let default = if target.is_null() {
+        default
+    } else {
+        serde_json::from_value::<Agent>(target["executor"].clone()).ok()?
+    };
+    let variant = target["variant"].as_str().unwrap_or("DEFAULT");
+    let available = variant == "DEFAULT"
+        || profiles
+            .get(&default.to_string())
+            .is_some_and(|names| names.iter().any(|name| name == variant));
     let can_switch = status["phase_targets"].is_object()
         && status["targets"]
             .as_array()
             .is_some_and(|targets| targets.iter().any(|t| t == &default.to_string()));
-    let technical = (last.executor == default || can_switch)
-        .then(|| serde_json::json!({"executor":default,"variant":"DEFAULT"}));
+    let technical = (available && (last.executor == default || can_switch))
+        .then(|| serde_json::json!({"executor":default,"variant":variant}));
     let layout = (design
         && profiles
             .get("ANTIGRAVITY")
@@ -270,7 +286,9 @@ mod tests {
     #[test]
     fn old_settings_and_all_targets() {
         let mut old = serde_json::to_value(Policy::default()).unwrap();
-        old.as_object_mut().unwrap().remove("rules");
+        for key in ["rules", "launch", "escalation"] {
+            old.as_object_mut().unwrap().remove(key);
+        }
         let mut p: Policy = serde_json::from_value(old).unwrap();
         assert_eq!(p, Policy::default());
         for agent in super::super::context_handoff::targets() {
@@ -287,6 +305,28 @@ mod tests {
                 agent
             );
         }
+    }
+    #[test]
+    fn strong_tier_uses_the_configured_escalation_profile() {
+        let p = Policy {
+            escalation: Some(executors::profile::ExecutorProfileId::with_variant(
+                Agent::Antigravity,
+                "PLAN".into(),
+            )),
+            ..Policy::default()
+        };
+        let route = p
+            .dispatch(
+                Dispatch {
+                    description: "Tier: strong".into(),
+                    ..input()
+                },
+                Agent::Codex,
+                &available(),
+            )
+            .unwrap();
+        assert_eq!(route.executor, Agent::Antigravity);
+        assert_eq!(route.variant.as_deref(), Some("PLAN"));
     }
     #[test]
     fn economy_requires_known_safe_inputs() {
@@ -377,6 +417,16 @@ mod tests {
         let suggest =
             |s: &serde_json::Value| escalation(s, &fast, true, Agent::Codex, &available());
         assert_eq!(suggest(&s).unwrap()["technical"]["executor"], "CODEX");
+        s["captain_policy"]["escalation"] = json!({"executor":"ANTIGRAVITY","variant":"PLAN"});
+        s["targets"] = json!(["ANTIGRAVITY"]);
+        assert_eq!(
+            suggest(&s).unwrap()["technical"],
+            s["captain_policy"]["escalation"]
+        );
+        s["captain_policy"]["escalation"]["variant"] = json!("MISSING");
+        assert!(suggest(&s).unwrap()["technical"].is_null());
+        s["captain_policy"]["escalation"] = serde_json::Value::Null;
+        s["targets"] = json!(["CODEX"]);
         s["phase_targets"] = serde_json::Value::Null;
         assert!(suggest(&s).unwrap()["technical"].is_null());
         s["remediation"]["held"] = json!(true);

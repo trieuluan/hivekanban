@@ -497,7 +497,12 @@ pub(crate) async fn dispatch_follow_up(
         .await?;
 
     let profiles = executors::profile::ExecutorConfigs::get_cached();
-    if profiles.normalize_config_variant(&mut executor_config)
+    // Keep an explicit Captain DEFAULT until permission resolution. Clearing it
+    // here makes the container inherit the last turn's variant and model.
+    let explicit_base = workspace.kind == Some(db::models::workspace::WorkspaceKind::Orchestrator)
+        && executor_config.variant.as_deref() == Some("DEFAULT");
+    if !explicit_base
+        && profiles.normalize_config_variant(&mut executor_config)
         && executor_config.permission_policy.is_none()
     {
         executor_config.permission_policy = Some(executors::model_selector::PermissionPolicy::Plan);

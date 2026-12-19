@@ -195,7 +195,10 @@ function SettingsDialogContent({
     }
   }, [isDirty, onClose, t]);
 
+  const [agentProfile, setAgentProfile] =
+    useState<SettingsSectionInitialState['agents']>();
   const handleSectionSelect = (sectionId: SettingsSectionType) => {
+    setAgentProfile(undefined);
     setActiveSection(sectionId);
     setMobileShowContent(true);
   };
@@ -319,7 +322,15 @@ function SettingsDialogContent({
                       <SettingsSection
                         type={activeSection}
                         onClose={handleCloseWithConfirmation}
-                        initialState={initialState}
+                        initialState={
+                          activeSection === 'agents' && agentProfile
+                            ? agentProfile
+                            : initialState
+                        }
+                        onEditProfile={(profile) => {
+                          setAgentProfile(profile);
+                          setActiveSection('agents');
+                        }}
                       />
                     </SettingsMachineUserSystemProvider>
                   ) : !hostsResolved ? (

@@ -53,7 +53,9 @@ function canonicalCliAgent(agent: BaseCodingAgent): BaseCodingAgent {
   return agent;
 }
 
-export function AgentsSettingsSection() {
+export function AgentsSettingsSection({
+  initialState,
+}: { initialState?: { executor?: string; variant?: string } } = {}) {
   const { t } = useTranslation(['settings', 'common']);
   const queryClient = useQueryClient();
   const { setDirty: setContextDirty } = useSettingsDirty();
@@ -76,10 +78,12 @@ export function AgentsSettingsSection() {
 
   // Form-based editor state
   const [selectedExecutorType, setSelectedExecutorType] =
-    useState<BaseCodingAgent | null>(null);
+    useState<BaseCodingAgent | null>(
+      (initialState?.executor as BaseCodingAgent) ?? null
+    );
   const [selectedConfiguration, setSelectedConfiguration] = useState<
     string | null
-  >(null);
+  >(initialState?.executor ? (initialState.variant ?? 'DEFAULT') : null);
   const [localParsedProfiles, setLocalParsedProfiles] =
     useState<ExecutorConfigs | null>(null);
   const [isDirty, setIsDirty] = useState(false);
@@ -464,6 +468,15 @@ export function AgentsSettingsSection() {
       {localParsedProfiles?.executors ? (
         /* Two-column layout: agents and variants on top, config form below */
         <div className="space-y-4">
+          {config?.executor_profile && (
+            <p className="text-sm text-low">
+              {t('settings.captain.manual')} ·{' '}
+              <span className="text-normal">
+                {getAgentName(config.executor_profile.executor)} /{' '}
+                {config.executor_profile.variant ?? 'DEFAULT'}
+              </span>
+            </p>
+          )}
           {/* Two-column selector - Finder-like style, stacked on mobile */}
           <TwoColumnPicker>
             {/* Agents column */}
@@ -559,7 +572,8 @@ export function AgentsSettingsSection() {
                   const isDefault =
                     config?.executor_profile?.executor ===
                       selectedExecutorType &&
-                    config?.executor_profile?.variant === configName;
+                    (config?.executor_profile?.variant ?? 'DEFAULT') ===
+                      configName;
                   const configCount = getExecutorVariantKeys(
                     localParsedProfiles.executors[selectedExecutorType]
                   ).length;

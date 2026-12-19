@@ -11,6 +11,17 @@
       "cancel": "Keep Editing"
     },
     "captain": {
+      "launch": "Launch Captain",
+      "launchHint": "Override the agent and profile for individual sessions.",
+      "agentModel": "Agent default",
+      "preview": "Preview",
+      "previewHint": "Preview launch settings. Changes here will not be saved.",
+      "once": "This selection applies only to this session.",
+      "editProfile": "Edit profile in Agent",
+      "legacy": "Previous agent or Claude Code",
+      "undo": "Undo",
+      "manual": "Manual workspaces",
+      "saveFirst": "Save changes before switching to Agent.",
       "routing": "Routing",
       "cards": "Card rules",
       "contextTab": "Context",
@@ -211,17 +222,6 @@
           "label": "Show advanced features",
           "helper": "Child boards, pipelines, routines, spec intake and the global captain. Off keeps HiveKanban to projects, their captain, the board and Merge."
         }
-      },
-      "taskExecution": {
-        "title": "Default Coding Agent",
-        "description": "Choose the default coding agent for tasks.",
-        "executor": {
-          "label": "Default Agent Configuration",
-          "placeholder": "Select profile",
-          "helper": "Choose the default agent configuration to use when creating a workspace."
-        },
-        "variant": "DEFAULT",
-        "defaultLabel": "Default"
       },
       "editor": {
         "title": "Editor",
@@ -628,7 +628,7 @@
         "deleteTitle": "Cannot delete the last configuration",
         "deleteButton": "Delete {{name}}",
         "deleteText": "Delete",
-        "makeDefault": "Make Default",
+        "makeDefault": "Set as default for manual workspaces",
         "isDefault": "Default",
         "jsonLabel": "Agent Configuration (JSON)",
         "jsonPlaceholder": "Loading profiles...",

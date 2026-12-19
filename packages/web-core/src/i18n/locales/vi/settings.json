@@ -11,6 +11,17 @@
       "cancel": "Tiếp tục sửa"
     },
     "captain": {
+      "launch": "Khởi động Captain",
+      "launchHint": "Có thể đổi agent và profile riêng cho từng phiên.",
+      "agentModel": "Theo mặc định của agent",
+      "preview": "Xem trước",
+      "previewHint": "Xem trước cấu hình khởi động. Các thay đổi tại đây sẽ không được lưu.",
+      "once": "Lựa chọn này chỉ áp dụng cho phiên hiện tại.",
+      "editProfile": "Chỉnh profile trong Agent",
+      "legacy": "Agent trước đó hoặc Claude Code",
+      "undo": "Hoàn tác",
+      "manual": "Workspace thủ công",
+      "saveFirst": "Lưu thay đổi trước khi chuyển sang Agent.",
       "routing": "Điều phối",
       "cards": "Quy tắc thẻ",
       "contextTab": "Ngữ cảnh",
@@ -211,17 +222,6 @@
           "label": "Hiện tính năng nâng cao",
           "helper": "Board con, pipeline, tác vụ định kỳ, spec intake và thuyền trưởng chung. Tắt thì HiveKanban chỉ còn project, thuyền trưởng của project, board và nút Merge."
         }
-      },
-      "taskExecution": {
-        "title": "Coding agent mặc định",
-        "description": "Chọn coding agent mặc định cho task.",
-        "executor": {
-          "label": "Cấu hình agent mặc định",
-          "placeholder": "Chọn profile",
-          "helper": "Chọn cấu hình agent mặc định khi tạo workspace."
-        },
-        "variant": "DEFAULT",
-        "defaultLabel": "Mặc định"
       },
       "editor": {
         "title": "Trình soạn thảo",
@@ -628,7 +628,7 @@
         "deleteTitle": "Không thể xoá cấu hình cuối cùng",
         "deleteButton": "Xoá {{name}}",
         "deleteText": "Xoá",
-        "makeDefault": "Đặt làm mặc định",
+        "makeDefault": "Đặt mặc định cho workspace thủ công",
         "isDefault": "Mặc định",
         "jsonLabel": "Cấu hình agent (JSON)",
         "jsonPlaceholder": "Đang tải profile...",
