@@ -8974,6 +8974,7 @@ dependencies = [
  "local-deployment",
  "mcp",
  "mime_guess",
+ "nix 0.29.0",
  "os_info",
  "preview-proxy",
  "rand 0.8.5",

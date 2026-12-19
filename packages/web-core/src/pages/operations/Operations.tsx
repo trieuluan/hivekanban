@@ -44,6 +44,8 @@ import {
   ResourceSummary,
   type Inventory,
 } from './CrewResources';
+import { McpResources } from './McpResources';
+import { useTranslation } from 'react-i18next';
 import { Models } from './Models';
 import { IssueActivity } from './IssueActivity';
 import { MemoryHealth, Playbooks } from './Knowledge';
@@ -108,6 +110,7 @@ export function Operations({
   id?: string;
   run?: string;
 }) {
+  const { t } = useTranslation('common');
   const client = useQueryClient();
   const go = useOperationsNavigation();
   const refresh = () => {
@@ -187,7 +190,20 @@ export function Operations({
         {screen === 'mission' ? (
           <Mission />
         ) : screen === 'resources' ? (
-          <Resources />
+          <div className="space-y-4">
+            <Tabs
+              items={[t('mcp.storage'), t('mcp.title')]}
+              value={run?.startsWith('mcp') ? 1 : 0}
+              onChange={(tab) =>
+                go('resources', undefined, tab ? 'mcp' : undefined)
+              }
+            />
+            {run?.startsWith('mcp') ? (
+              <McpResources projectId={id} workspace={run.split(':')[1]} />
+            ) : (
+              <Resources />
+            )}
+          </div>
         ) : screen === 'models' ? (
           <Models />
         ) : screen === 'memory' ? (

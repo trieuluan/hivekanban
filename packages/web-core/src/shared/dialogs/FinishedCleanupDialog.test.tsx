@@ -5,9 +5,14 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
 import { FinishedCleanupDialog } from './FinishedCleanupDialog';
 
-const { cleanup, confirm } = vi.hoisted(() => ({
+const { cleanup, confirm, request } = vi.hoisted(() => ({
   cleanup: vi.fn(),
   confirm: vi.fn(),
+  request: vi.fn(),
+}));
+vi.mock('@/shared/hooks/useOperations', () => ({
+  useOperationsNavigation: () => vi.fn(),
+  request,
 }));
 vi.mock('@/shared/lib/api', () => ({
   workspacesApi: { cleanupFinished: cleanup },
@@ -92,6 +97,107 @@ it('requires confirmation, preserves review on cancel and counts only verified d
     expect(el.textContent).toContain('cleanup.groups.changed');
     expect(el.textContent).toContain('1 MiB');
     expect(el.textContent).not.toContain('cleanup.next');
+  } finally {
+    act(() => root.unmount());
+    client.clear();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('only submits reviewed MCP tickets and refreshes the preview without deleting workspaces', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const client = new QueryClient();
+  const el = document.createElement('div');
+  const root = createRoot(el);
+  const row = {
+    workspace_id: 'ws',
+    issue_key: 'TEST-1',
+    reason: 'codemap',
+    status: 'Done',
+    branch: 'test',
+    holders: [
+      [12, 'CodeMap MCP'],
+      [13, 'CodeMap MCP'],
+      [14, 'CodeMap MCP'],
+      [15, 'CodeMap MCP'],
+    ],
+    managed_servers: 0,
+    size_kib: null,
+  };
+  cleanup
+    .mockReset()
+    .mockResolvedValueOnce({ details: [row] })
+    .mockResolvedValue({ details: [{ ...row, reason: 'ready', holders: [] }] });
+  confirm
+    .mockReset()
+    .mockResolvedValueOnce('canceled')
+    .mockResolvedValueOnce('confirmed');
+  const group = {
+    workspace: 'ws',
+    state: 'idle',
+    launcher: 12,
+    child: 13,
+    ticket: 'allowed',
+    issue: 'TEST-1',
+  };
+  request
+    .mockResolvedValueOnce({
+      supported: true,
+      groups: [
+        group,
+        {
+          ...group,
+          launcher: 14,
+          child: 15,
+          state: 'active',
+          ticket: 'protected',
+        },
+        { ...group, workspace: 'elsewhere', ticket: 'outside' },
+      ],
+    })
+    .mockResolvedValueOnce({ stopped: 1, skipped: 0 })
+    .mockResolvedValue({ supported: true, groups: [] });
+  const settle = async () => {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 5));
+    });
+  };
+  const click = async () => {
+    const b = [...el.querySelectorAll('button')].find(
+      (x) => x.textContent === 'mcp.bulk'
+    );
+    expect(b).toBeDefined();
+    await act(async () => {
+      b!.click();
+    });
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <FinishedCleanupDialog projectId="test" />
+        </QueryClientProvider>
+      )
+    );
+    await settle();
+    await settle();
+    await click();
+    expect(request).toHaveBeenCalledTimes(1);
+    await click();
+    await settle();
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ variant: 'destructive', title: 'mcp.confirm' })
+    );
+    expect(request).toHaveBeenCalledWith(
+      'resources/mcp/stop',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ tickets: ['allowed'] }),
+      })
+    );
+    expect(cleanup).toHaveBeenCalledTimes(2);
+    expect(cleanup.mock.calls.every(([args]) => args.dry_run)).toBe(true);
+    expect(el.textContent).toContain('cleanup.next');
   } finally {
     act(() => root.unmount());
     client.clear();

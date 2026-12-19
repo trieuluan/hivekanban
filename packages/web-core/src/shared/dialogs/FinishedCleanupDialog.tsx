@@ -21,8 +21,12 @@ import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import type { CleanupWorkspaceDetail } from 'shared/types';
 import { defineModal } from '@/shared/lib/modals';
 import { workspacesApi } from '@/shared/lib/api';
+import { useMcpProcesses } from '@/shared/hooks/useMcpProcesses';
+import { useOperationsNavigation } from '@/shared/hooks/useOperations';
+import { McpStop, McpDetails, McpStatus } from '@/shared/components/McpGroups';
 
 type Props = {
+  fromResources?: boolean;
   projectId: string | null;
   ids?: string[];
   projectName?: string;
@@ -36,12 +40,13 @@ function size(kib: number) {
       : kib + ' KiB';
 }
 
-const Cleanup = create<Props>(({ projectId, ids, projectName, statusName }) => {
+const Cleanup = create<Props>((props) => {
+  const { projectId, ids, projectName, statusName, fromResources } = props;
   const { t } = useTranslation('common');
   const modal = useModal();
   const [result, setResult] = useState<CleanupWorkspaceDetail[] | null>(null);
   const [step, setStep] = useState<'review' | 'confirm' | 'cleaning'>('review');
-  const busy = step === 'cleaning';
+  const go = useOperationsNavigation();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const scroll = useRef(0);
   const scope = projectId ? projectName || projectId : t('cleanup.allProjects');
@@ -68,12 +73,39 @@ const Cleanup = create<Props>(({ projectId, ids, projectName, statusName }) => {
     (r) => r.reason === (result ? 'deleted' : 'ready')
   );
   const kept = rows.filter((r) => r.reason !== (result ? 'deleted' : 'ready'));
+  const hasMcp = kept.some(
+    (r) =>
+      r.reason === 'codemap' ||
+      r.holders.some(([, name]) => name === 'CodeMap MCP')
+  );
+  const manager = useMcpProcesses(hasMcp, async () => {
+    setResult(null);
+    await preview.refetch();
+  });
+  const busy = step === 'cleaning' || manager.step === 'stop';
+  const candidates = manager.groups.filter(
+    (g) =>
+      !g.supervised &&
+      kept.some(
+        (r) =>
+          r.workspace_id === g.workspace &&
+          r.holders.some(([pid]) => pid === g.launcher || pid === g.child)
+      )
+  );
+  const resources = (workspace?: string) => {
+    close();
+    go(
+      'resources',
+      projectId ?? undefined,
+      workspace ? 'mcp:' + workspace : 'mcp'
+    );
+  };
   const total =
     completed.length && completed.every((r) => r.size_kib != null)
       ? size(completed.reduce((sum, r) => sum + (r.size_kib ?? 0), 0))
       : null;
   const close = () => {
-    if (step === 'review') {
+    if (step === 'review' && manager.step === 'ready') {
       modal.resolve();
       modal.remove();
     }
@@ -131,7 +163,7 @@ const Cleanup = create<Props>(({ projectId, ids, projectName, statusName }) => {
     }
   };
   // Keep the query and disclosure state, but only mount one keyboard dialog.
-  if (step === 'confirm') return null;
+  if (step === 'confirm' || manager.step === 'confirm') return null;
   const waiting = preview.isFetching || busy;
   const showRows = !error && !waiting && rows.length > 0;
   const canClean = showRows && !result && completed.length > 0;
@@ -155,67 +187,92 @@ const Cleanup = create<Props>(({ projectId, ids, projectName, statusName }) => {
         key={key}
         className="overflow-hidden rounded-lg border border-border bg-secondary"
       >
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => toggle(key, open)}
-          className="flex w-full items-center gap-2 px-3 py-2 text-[13px] font-semibold text-high hover:bg-primary/50"
-        >
-          {safe ? (
-            <CheckCircleIcon
-              weight="duotone"
-              className="size-[18px] text-success"
+        <div className="flex items-center pr-2">
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => toggle(key, open)}
+            className="flex flex-1 items-center gap-2 px-3 py-2 text-[13px] font-semibold text-high hover:bg-primary/50"
+          >
+            {safe ? (
+              <CheckCircleIcon
+                weight="duotone"
+                className="size-[18px] text-success"
+              />
+            ) : (
+              <ShieldCheckIcon
+                weight="duotone"
+                className="size-[18px] text-brand"
+              />
+            )}
+            {t('cleanup.groups.' + key)}
+            <span className="rounded-full border border-border bg-primary px-1.5 text-xs text-normal tabular-nums">
+              {items.length}
+            </span>
+            <CaretRightIcon
+              className={'ml-auto size-3 text-low ' + (open ? 'rotate-90' : '')}
             />
-          ) : (
-            <ShieldCheckIcon
-              weight="duotone"
-              className="size-[18px] text-brand"
-            />
-          )}
-          {t('cleanup.groups.' + key)}
-          <span className="rounded-full border border-border bg-primary px-1.5 text-xs text-normal tabular-nums">
-            {items.length}
-          </span>
-          <CaretRightIcon
-            className={'ml-auto size-3 text-low ' + (open ? 'rotate-90' : '')}
-          />
-        </button>
+          </button>
+          {!safe && <McpStop manager={manager} groups={candidates} bulk />}
+        </div>
         {open &&
           items.map((row) => {
+            const pairs = candidates.filter(
+              (g) => g.workspace === row.workspace_id
+            );
+            const otherHolders = row.holders.filter(
+              ([pid]) =>
+                !pairs.some((g) => g.launcher === pid || g.child === pid)
+            );
             const expandedRow = expanded[row.workspace_id] ?? false;
             return (
               <div key={row.workspace_id} className="border-t border-border/70">
-                <button
-                  type="button"
-                  aria-expanded={expandedRow}
-                  onClick={() => toggle(row.workspace_id, expandedRow)}
-                  className="grid w-full grid-cols-[14px_auto_minmax(0,1fr)_auto] items-center gap-2 px-3 py-2 text-left text-xs hover:bg-primary/60"
-                >
-                  <CaretRightIcon
-                    className={
-                      'size-3 text-low ' + (expandedRow ? 'rotate-90' : '')
-                    }
-                  />
-                  <span className="font-mono font-semibold text-high">
-                    {row.issue_key}
-                  </span>
-                  <span
-                    className="flex min-w-0 items-center gap-1.5 text-normal"
-                    title={row.branch}
+                <div className="flex items-center pr-2">
+                  <button
+                    type="button"
+                    aria-expanded={expandedRow}
+                    onClick={() => toggle(row.workspace_id, expandedRow)}
+                    className="grid min-w-0 flex-1 grid-cols-[14px_auto_minmax(0,1fr)_auto] items-center gap-2 px-3 py-2 text-left text-xs hover:bg-primary/60"
                   >
-                    <GitBranchIcon className="size-3.5 shrink-0 text-low" />
-                    <span className="truncate font-mono">{row.branch}</span>
-                  </span>
-                  {safe ? (
-                    <span className="font-mono text-normal">
-                      {row.size_kib == null ? row.status : size(row.size_kib)}
+                    <CaretRightIcon
+                      className={
+                        'size-3 text-low ' + (expandedRow ? 'rotate-90' : '')
+                      }
+                    />
+                    <span className="font-mono font-semibold text-high">
+                      {row.issue_key}
                     </span>
-                  ) : (
-                    <span className="col-start-2 col-end-5 justify-self-start rounded border border-brand/25 bg-brand/10 px-1.5 py-0.5 text-2xs text-brand sm:col-auto">
-                      {t('cleanup.groups.' + row.reason)}
+                    <span
+                      className="flex min-w-0 items-center gap-1.5 text-normal"
+                      title={row.branch}
+                    >
+                      <GitBranchIcon className="size-3.5 shrink-0 text-low" />
+                      <span className="truncate font-mono">{row.branch}</span>
                     </span>
-                  )}
-                </button>
+                    {safe ? (
+                      <span className="font-mono text-normal">
+                        {row.size_kib == null ? row.status : size(row.size_kib)}
+                      </span>
+                    ) : pairs.length && row.reason === 'codemap' ? (
+                      <span className="col-start-2 col-end-5 sm:col-auto">
+                        <McpStatus
+                          state={
+                            pairs.some((g) => g.state === 'unknown')
+                              ? 'unknown'
+                              : pairs.some((g) => g.state === 'active')
+                                ? 'active'
+                                : 'idle'
+                          }
+                        />
+                      </span>
+                    ) : (
+                      <span className="col-start-2 col-end-5 justify-self-start rounded border border-brand/25 bg-brand/10 px-1.5 py-0.5 text-2xs text-brand sm:col-auto">
+                        {t('cleanup.groups.' + row.reason)}
+                      </span>
+                    )}
+                  </button>
+                  <McpStop groups={pairs} manager={manager} />
+                </div>
                 {expandedRow && (
                   <div className="border-t border-dashed border-border py-2 pl-9 pr-3 text-xs leading-5 text-low break-words">
                     <div>
@@ -226,18 +283,36 @@ const Cleanup = create<Props>(({ projectId, ids, projectName, statusName }) => {
                         {t('cleanup.managed', { count: row.managed_servers })}
                       </div>
                     )}
-                    {row.reason === 'codemap' && (
+                    {row.reason === 'codemap' && !pairs.length && (
                       <div>{t('cleanup.legacy')}</div>
                     )}
                     {row.reason === 'external' && (
                       <div>{t('cleanup.external')}</div>
                     )}
-                    {row.holders.length > 0 && (
+                    {pairs.length > 0 && (
+                      <>
+                        <strong>
+                          CodeMap MCP ·{' '}
+                          {t('mcp.pairs', { count: pairs.length })}
+                        </strong>
+                        <McpDetails groups={pairs} />
+                        {!fromResources && (
+                          <button
+                            type="button"
+                            className="mt-1 text-brand"
+                            onClick={() => resources(row.workspace_id)}
+                          >
+                            {t('mcp.inspect')} →
+                          </button>
+                        )}
+                      </>
+                    )}
+                    {otherHolders.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1">
                         {t('cleanup.processes', {
-                          count: row.holders.length,
+                          count: otherHolders.length,
                         })}
-                        {row.holders.map(([pid, name]) => (
+                        {otherHolders.map(([pid, name]) => (
                           <code
                             key={pid}
                             className="rounded border border-border bg-primary px-1 text-normal"
@@ -314,6 +389,16 @@ const Cleanup = create<Props>(({ projectId, ids, projectName, statusName }) => {
           </p>
         )}
       </div>
+      {hasMcp && manager.query.isError && (
+        <p role="alert" className="px-4 py-2 text-xs text-error">
+          {t('mcp.error')}
+        </p>
+      )}
+      {manager.message && (
+        <p role="status" className="px-4 py-2 text-xs text-high">
+          {manager.message}
+        </p>
+      )}
       {showRows && (
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 border-y border-border bg-secondary px-4 py-2.5 text-[13px] text-normal">
           {total && (
@@ -323,13 +408,23 @@ const Cleanup = create<Props>(({ projectId, ids, projectName, statusName }) => {
               <strong className="text-high">{total}</strong>
             </>
           )}
-          <span
-            className={
-              total ? 'hidden sm:ml-auto sm:inline text-low' : 'text-low'
-            }
-          >
-            {t('cleanup.pinned')}
-          </span>
+          {hasMcp && !fromResources ? (
+            <button
+              type="button"
+              className="ml-auto text-brand"
+              onClick={() => resources()}
+            >
+              {t('mcp.resources')} →
+            </button>
+          ) : (
+            <span
+              className={
+                total ? 'hidden sm:ml-auto sm:inline text-low' : 'text-low'
+              }
+            >
+              {t('cleanup.pinned')}
+            </span>
+          )}
         </div>
       )}
       <div className="flex flex-wrap items-center justify-end gap-2 px-3 py-3 sm:px-4">
@@ -346,6 +441,7 @@ const Cleanup = create<Props>(({ projectId, ids, projectName, statusName }) => {
               setFailed(false);
               setResult(null);
               scroll.current = 0;
+              if (hasMcp) void manager.query.refetch();
               void preview.refetch();
             }}
           >

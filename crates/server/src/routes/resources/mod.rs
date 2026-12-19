@@ -1,5 +1,6 @@
 //! Inventory and cache-only reclamation. Workspace deletion remains a separate API.
 mod disk;
+mod mcp;
 mod prune;
 use crate::{DeploymentImpl, error::ApiError};
 use axum::{
@@ -29,6 +30,8 @@ fn ok(v: Value) -> Response {
 pub fn router() -> Router<DeploymentImpl> {
     Router::new()
         .route("/operations/resources", get(inventory))
+        .route("/operations/resources/mcp", get(mcp::inventory))
+        .route("/operations/resources/mcp/stop", post(mcp::stop))
         .route("/operations/resources/estimate", get(estimate))
         .route("/operations/resources/settings", post(save))
         .route("/operations/resources/{id}/preview", get(preview))
