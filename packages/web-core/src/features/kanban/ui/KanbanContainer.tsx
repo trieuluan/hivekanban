@@ -935,7 +935,12 @@ export function KanbanContainer({
       if (count === 0 || isCleaningFinished) return;
       setIsCleaningFinished(true);
       try {
-        await FinishedCleanupDialog.show({ projectId, ids: targetIds });
+        await FinishedCleanupDialog.show({
+          projectId,
+          projectName,
+          statusName: statusFilter?.name,
+          ids: targetIds,
+        });
         refreshWorkspaceCaches();
         queryClient.invalidateQueries({
           queryKey: ['workspaces', 'cleanup-finished-preview'],
@@ -950,6 +955,7 @@ export function KanbanContainer({
       finishedCleanableWorkspaceIds,
       isCleaningFinished,
       projectId,
+      projectName,
       refreshWorkspaceCaches,
     ]
   );

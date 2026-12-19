@@ -91,7 +91,10 @@ export function WorkspacesDashboard() {
     if (isCleaningFinished) return;
     setIsCleaningFinished(true);
     try {
-      await FinishedCleanupDialog.show({ projectId: projectId ?? null });
+      await FinishedCleanupDialog.show({
+        projectId: projectId ?? null,
+        projectName: projectId ? projectMap.get(projectId) : undefined,
+      });
       await invalidateWorkspaces();
     } finally {
       setIsCleaningFinished(false);

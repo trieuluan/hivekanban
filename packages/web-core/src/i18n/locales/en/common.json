@@ -1,9 +1,8 @@
 {
   "cleanup": {
-    "remaining": "{{kept}} retained · {{holders}} unverified processes",
+    "remaining": "Kept {{count}} workspaces",
     "title": "Clean up finished workspaces",
     "deleted": "Deleted {{count}} workspaces",
-    "summary": "{{ready}} ready · {{kept}} retained · {{holders}} unverified processes",
     "loading": "Checking processes and disk usage…",
     "cleaning": "Rechecking and cleaning up…",
     "error": "Could not confirm the result. Check again before continuing.",
@@ -13,8 +12,8 @@
     "processes": "{{count}} processes",
     "managed": "Will stop {{count}} HiveDeck-managed dev servers",
     "unknown": "Unknown application",
-    "warning": "Managed dev servers will stop. Eligible worktrees and Git branches will be deleted. Pinned workspaces stay intact.",
-    "space": "Estimated savings of {{size}}.",
+    "warning": "This cannot be undone. Pinned workspaces and those in use by tasks or other apps will be kept.",
+    "space": "Estimated savings",
     "refresh": "Check again",
     "close": "Close",
     "action": "Delete {{count}} workspaces",
@@ -28,8 +27,26 @@
       "external": "Folder in use",
       "unknown": "Could not verify usage",
       "failed": "Deletion failed",
-      "changed": "State changed or dependent workspace"
-    }
+      "changed": "State changed or dependent workspace",
+      "kept": "Kept"
+    },
+    "remaining_one": "Kept one workspace",
+    "allProjects": "All projects",
+    "statuses": "Done and Cancelled",
+    "cancel": "Cancel",
+    "next": "Continue ({{count}})",
+    "confirmTitle": "Delete {{count}} workspaces?",
+    "confirmTitle_one": "Delete one workspace?",
+    "stop": "HiveDeck will stop {{count}} managed dev servers.",
+    "stop_one": "HiveDeck will stop one managed dev server.",
+    "confirmMessage": "This will delete the worktrees and Git branches of {{count}} workspaces in {{scope}}.",
+    "confirmMessage_one": "This will delete the worktree and Git branch of one workspace in {{scope}}.",
+    "recovered": "Estimated space reclaimed",
+    "pinned": "Pinned workspaces are always kept",
+    "action_one": "Delete one workspace",
+    "deleted_one": "Deleted one workspace",
+    "managed_one": "Will stop one HiveDeck-managed dev server",
+    "processes_one": "One process"
   },
   "continuation": {
     "watcher_off": "Review pending. Project Captain watcher is off.",

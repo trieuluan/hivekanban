@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import NiceModal, { useModal } from '@ebay/nice-modal-react';
+import { useRef, useState } from 'react';
+import { create, useModal } from '@ebay/nice-modal-react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
@@ -7,31 +7,44 @@ import {
   CaretRightIcon,
   CheckCircleIcon,
   ShieldCheckIcon,
-  TrashIcon,
+  ArrowRightIcon,
+  BroomIcon,
+  GitBranchIcon,
+  HardDriveIcon,
 } from '@phosphor-icons/react';
 import {
   Dialog,
   DialogTitle,
   DialogDescription,
 } from '@vibe/ui/components/KeyboardDialog';
+import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import type { CleanupWorkspaceDetail } from 'shared/types';
 import { defineModal } from '@/shared/lib/modals';
 import { workspacesApi } from '@/shared/lib/api';
 
-type Props = { projectId: string | null; ids?: string[] };
+type Props = {
+  projectId: string | null;
+  ids?: string[];
+  projectName?: string;
+  statusName?: string;
+};
 function size(kib: number) {
   return kib >= 1048576
-    ? (kib / 1048576).toFixed(1) + ' GiB'
+    ? (kib / 1048576).toFixed(1).replace(/\.0$/, '') + ' GiB'
     : kib >= 1024
-      ? (kib / 1024).toFixed(1) + ' MiB'
+      ? (kib / 1024).toFixed(1).replace(/\.0$/, '') + ' MiB'
       : kib + ' KiB';
 }
 
-const Cleanup = NiceModal.create<Props>(({ projectId, ids }) => {
+const Cleanup = create<Props>(({ projectId, ids, projectName, statusName }) => {
   const { t } = useTranslation('common');
   const modal = useModal();
   const [result, setResult] = useState<CleanupWorkspaceDetail[] | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [step, setStep] = useState<'review' | 'confirm' | 'cleaning'>('review');
+  const busy = step === 'cleaning';
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const scroll = useRef(0);
+  const scope = projectId ? projectName || projectId : t('cleanup.allProjects');
   const [failed, setFailed] = useState(false);
   const preview = useQuery({
     queryKey: ['finished-cleanup-dialog', projectId, ids],
@@ -46,49 +59,202 @@ const Cleanup = NiceModal.create<Props>(({ projectId, ids }) => {
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
   const error = failed || preview.isError;
   const rows = result ?? preview.data?.details ?? [];
-  const ready = rows.filter((r) => r.reason === 'ready');
-  const deleted = rows.filter((r) => r.reason === 'deleted').length;
-  const kept = rows.length - ready.length - deleted;
-  const total = ready.reduce((sum, r) => sum + (r.size_kib ?? 0), 0);
-  const reasons = Array.from(new Set(rows.map((r) => r.reason))).sort(
-    (a, b) => Number(b === 'ready') - Number(a === 'ready')
+
+  const completed = rows.filter(
+    (r) => r.reason === (result ? 'deleted' : 'ready')
   );
+  const kept = rows.filter((r) => r.reason !== (result ? 'deleted' : 'ready'));
+  const total =
+    completed.length && completed.every((r) => r.size_kib != null)
+      ? size(completed.reduce((sum, r) => sum + (r.size_kib ?? 0), 0))
+      : null;
   const close = () => {
-    if (!busy) {
+    if (step === 'review') {
       modal.resolve();
       modal.remove();
     }
   };
   const clean = async () => {
-    if (!ready.length || busy || preview.isFetching || error) return;
-    setBusy(true);
+    if (
+      !completed.length ||
+      step !== 'review' ||
+      preview.isFetching ||
+      error ||
+      result
+    )
+      return;
+    const servers = completed.reduce((sum, r) => sum + r.managed_servers, 0);
+    setStep('confirm');
     try {
+      const answer = await ConfirmDialog.show({
+        variant: 'destructive',
+        title: t('cleanup.confirmTitle', { count: completed.length }),
+        message: [
+          servers ? t('cleanup.stop', { count: servers }) : '',
+          t('cleanup.confirmMessage', { count: completed.length, scope }),
+        ]
+          .filter(Boolean)
+          .join(' '),
+        note: t('cleanup.warning'),
+        cancelText: t('cleanup.cancel'),
+        confirmText: t('cleanup.action', { count: completed.length }),
+      });
+      if (answer !== 'confirmed') return;
+      setStep('cleaning');
       const response = await workspacesApi.cleanupFinished({
         project_id: projectId,
-        workspace_ids: ready.map((r) => r.workspace_id),
+        workspace_ids: completed.map((r) => r.workspace_id),
         dry_run: false,
         details: true,
       });
       const updated = new Map(response.details.map((r) => [r.workspace_id, r]));
       setResult(
-        rows.map((r) =>
-          r.reason === 'ready'
-            ? (updated.get(r.workspace_id) ?? { ...r, reason: 'changed' })
-            : r
-        )
+        rows.map((r) => {
+          if (r.reason !== 'ready') return r;
+          const next = updated.get(r.workspace_id);
+          return next
+            ? {
+                ...next,
+                size_kib: next.reason === 'deleted' ? r.size_kib : null,
+              }
+            : { ...r, reason: 'changed' };
+        })
       );
     } catch {
       setFailed(true);
     } finally {
-      setBusy(false);
+      setStep('review');
     }
   };
+  // Keep the query and disclosure state, but only mount one keyboard dialog.
+  if (step === 'confirm') return null;
   const waiting = preview.isFetching || busy;
+  const showRows = !error && !waiting && rows.length > 0;
+  const canClean = showRows && !result && completed.length > 0;
   const button =
-    'inline-flex min-h-9 items-center justify-center gap-2 rounded-md px-2 sm:px-3 text-sm font-medium disabled:opacity-50 focus-visible:outline-brand';
+    'inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg px-2 sm:px-3 text-[13px] font-medium disabled:opacity-50 focus-visible:outline-brand';
+  const secondary =
+    button +
+    ' border border-border bg-secondary/70 text-normal hover:bg-secondary hover:text-high';
+  const primary = button + ' bg-brand text-black hover:bg-brand-hover';
+  const toggle = (key: string, open: boolean) =>
+    setExpanded((prev) => ({ ...prev, [key]: !open }));
+  function group(
+    key: 'ready' | 'deleted' | 'kept',
+    items: CleanupWorkspaceDetail[]
+  ) {
+    if (!items.length) return null;
+    const open = expanded[key] ?? key !== 'deleted';
+    const safe = key !== 'kept';
+    return (
+      <section
+        key={key}
+        className="overflow-hidden rounded-lg border border-border bg-secondary"
+      >
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => toggle(key, open)}
+          className="flex w-full items-center gap-2 px-3 py-2 text-[13px] font-semibold text-high hover:bg-primary/50"
+        >
+          {safe ? (
+            <CheckCircleIcon
+              weight="duotone"
+              className="size-[18px] text-success"
+            />
+          ) : (
+            <ShieldCheckIcon
+              weight="duotone"
+              className="size-[18px] text-brand"
+            />
+          )}
+          {t('cleanup.groups.' + key)}
+          <span className="rounded-full border border-border bg-primary px-1.5 text-xs text-normal tabular-nums">
+            {items.length}
+          </span>
+          <CaretRightIcon
+            className={'ml-auto size-3 text-low ' + (open ? 'rotate-90' : '')}
+          />
+        </button>
+        {open &&
+          items.map((row) => {
+            const expandedRow = expanded[row.workspace_id] ?? false;
+            return (
+              <div key={row.workspace_id} className="border-t border-border/70">
+                <button
+                  type="button"
+                  aria-expanded={expandedRow}
+                  onClick={() => toggle(row.workspace_id, expandedRow)}
+                  className="grid w-full grid-cols-[14px_auto_minmax(0,1fr)_auto] items-center gap-2 px-3 py-2 text-left text-xs hover:bg-primary/60"
+                >
+                  <CaretRightIcon
+                    className={
+                      'size-3 text-low ' + (expandedRow ? 'rotate-90' : '')
+                    }
+                  />
+                  <span className="font-mono font-semibold text-high">
+                    {row.issue_key}
+                  </span>
+                  <span
+                    className="flex min-w-0 items-center gap-1.5 text-normal"
+                    title={row.branch}
+                  >
+                    <GitBranchIcon className="size-3.5 shrink-0 text-low" />
+                    <span className="truncate font-mono">{row.branch}</span>
+                  </span>
+                  {safe ? (
+                    <span className="font-mono text-normal">
+                      {row.size_kib == null ? row.status : size(row.size_kib)}
+                    </span>
+                  ) : (
+                    <span className="col-start-2 col-end-5 justify-self-start rounded border border-brand/25 bg-brand/10 px-1.5 py-0.5 text-2xs text-brand sm:col-auto">
+                      {t('cleanup.groups.' + row.reason)}
+                    </span>
+                  )}
+                </button>
+                {expandedRow && (
+                  <div className="border-t border-dashed border-border py-2 pl-9 pr-3 text-xs leading-5 text-low break-words">
+                    <div>
+                      {row.status} · {row.branch}
+                    </div>
+                    {row.reason === 'ready' && row.managed_servers > 0 && (
+                      <div>
+                        {t('cleanup.managed', { count: row.managed_servers })}
+                      </div>
+                    )}
+                    {row.reason === 'codemap' && (
+                      <div>{t('cleanup.legacy')}</div>
+                    )}
+                    {row.reason === 'external' && (
+                      <div>{t('cleanup.external')}</div>
+                    )}
+                    {row.holders.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {t('cleanup.processes', {
+                          count: row.holders.length,
+                        })}
+                        {row.holders.map(([pid, name]) => (
+                          <code
+                            key={pid}
+                            className="rounded border border-border bg-primary px-1 text-normal"
+                          >
+                            {name || t('cleanup.unknown')} (PID {pid})
+                          </code>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+      </section>
+    );
+  }
   return (
     <Dialog
       open={modal.visible}
@@ -99,172 +265,112 @@ const Cleanup = NiceModal.create<Props>(({ projectId, ids }) => {
       style={{
         padding: 0,
         gap: 0,
-        maxWidth: 672,
-        maxHeight: 'min(85dvh, 760px)',
+        maxWidth: 600,
+        maxHeight: 'min(90dvh,760px)',
       }}
       className="overflow-hidden"
     >
-      <div className="px-5 pt-5 pb-4 border-b border-border">
-        <DialogTitle className="pr-8 text-lg font-semibold text-high">
+      <div className="border-b border-border px-4 py-3.5 pr-10">
+        <DialogTitle className="flex items-center gap-2 text-lg font-semibold text-high">
+          {result ? (
+            <CheckCircleIcon
+              weight="duotone"
+              className="size-[22px] text-success"
+            />
+          ) : (
+            <BroomIcon className="size-[22px] text-brand" />
+          )}
           {result
-            ? t('cleanup.deleted', { count: deleted })
+            ? t('cleanup.deleted', { count: completed.length })
             : t('cleanup.title')}
         </DialogTitle>
-        <DialogDescription
-          className="mt-1 text-sm leading-5 text-normal"
-          aria-live="polite"
-        >
-          {error
-            ? t('cleanup.error')
-            : waiting
-              ? t(busy ? 'cleanup.cleaning' : 'cleanup.loading')
-              : !rows.length
-                ? t('cleanup.empty')
-                : t(result ? 'cleanup.remaining' : 'cleanup.summary', {
-                    kept,
-                    ready: ready.length,
-                    holders: rows.reduce((n, r) => n + r.holders.length, 0),
-                  })}
+        <DialogDescription className="mt-1 truncate text-xs text-low">
+          <span className="font-mono text-normal">{scope}</span> ·{' '}
+          {statusName || t('cleanup.statuses')}
         </DialogDescription>
       </div>
       <div
-        className="min-h-0 overflow-y-auto overscroll-contain px-5"
+        className="min-h-0 space-y-2.5 overflow-y-auto overscroll-contain px-4 py-3"
         aria-busy={waiting}
+        ref={(node) => {
+          if (node) node.scrollTop = scroll.current;
+        }}
+        onScroll={(e) => {
+          scroll.current = e.currentTarget.scrollTop;
+        }}
       >
-        {!error &&
-          !preview.isFetching &&
-          reasons.map((reason) => {
-            const items = rows.filter((r) => r.reason === reason);
-            const safe = reason === 'ready' || reason === 'deleted';
-            const Icon = safe ? CheckCircleIcon : ShieldCheckIcon;
-            return (
-              <section
-                key={reason}
-                className="py-4 border-b border-border last:border-0"
-              >
-                <h3 className="flex items-center gap-2 font-medium text-high text-sm">
-                  <Icon
-                    className={
-                      safe ? 'text-success size-4' : 'text-brand size-4'
-                    }
-                  />
-                  {t('cleanup.groups.' + reason)}{' '}
-                  <span className="text-muted tabular-nums">
-                    {items.length}
-                  </span>
-                </h3>
-                {reason === 'codemap' && (
-                  <p className="text-sm text-normal mt-1 leading-5">
-                    {t('cleanup.legacy')}
-                  </p>
-                )}
-                {reason === 'external' && (
-                  <p className="text-sm text-normal mt-1 leading-5">
-                    {t('cleanup.external')}
-                  </p>
-                )}
-                <div className="mt-2 divide-y divide-border rounded-lg border border-border bg-surface/40">
-                  {items.map((row) => (
-                    <details key={row.workspace_id} className="group">
-                      <summary className="flex items-center gap-2 px-3 py-2.5 list-none cursor-pointer hover:bg-secondary focus-visible:outline-brand [&::-webkit-details-marker]:hidden">
-                        <CaretRightIcon className="size-3 shrink-0 text-muted group-open:rotate-90" />
-                        <span className="font-mono text-xs font-semibold text-high shrink-0">
-                          {row.issue_key}
-                        </span>
-                        <span
-                          className="truncate text-sm text-normal"
-                          title={row.branch}
-                        >
-                          {row.branch}
-                        </span>
-                        <span className="ml-auto shrink-0 text-xs text-normal tabular-nums">
-                          {row.holders.length
-                            ? t('cleanup.processes', {
-                                count: row.holders.length,
-                              })
-                            : row.size_kib != null && reason === 'ready'
-                              ? size(row.size_kib)
-                              : row.status}
-                        </span>
-                      </summary>
-                      <div className="px-4 pb-3 text-xs text-normal leading-5 break-all">
-                        <div>
-                          {row.status} · {row.branch}
-                        </div>
-                        {row.managed_servers > 0 && reason === 'ready' && (
-                          <div>
-                            {t('cleanup.managed', {
-                              count: row.managed_servers,
-                            })}
-                          </div>
-                        )}
-                        {Array.from(
-                          new Set(row.holders.map(([, name]) => name))
-                        ).map((name) => (
-                          <div key={name} className="mt-1">
-                            <strong>{name || t('cleanup.unknown')}</strong>
-                            <div className="font-mono break-words">
-                              PID{' '}
-                              {row.holders
-                                .filter(([, n]) => n === name)
-                                .map(([pid]) => pid)
-                                .join(', ')}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </details>
-                  ))}
-                </div>
-              </section>
-            );
-          })}
-      </div>
-      <div className="border-t border-border px-5 py-4">
-        {!result && !error && !preview.isFetching && ready.length > 0 && (
-          <p className="mb-3 text-sm text-normal leading-5">
-            {t('cleanup.warning')}{' '}
-            {total > 0 &&
-              ready.every((r) => r.size_kib != null) &&
-              t('cleanup.space', { size: size(total) })}
+        {showRows ? (
+          <>
+            {group(result ? 'deleted' : 'ready', completed)}
+            {group('kept', kept)}
+          </>
+        ) : (
+          <p role="status" className="py-3 text-center text-sm text-normal">
+            {error
+              ? t('cleanup.error')
+              : waiting
+                ? t(busy ? 'cleanup.cleaning' : 'cleanup.loading')
+                : t('cleanup.empty')}
           </p>
         )}
-        <div className="flex flex-wrap gap-1 sm:gap-2 items-center">
+      </div>
+      {showRows && (
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 border-y border-border bg-secondary px-4 py-2.5 text-[13px] text-normal">
+          {total && (
+            <>
+              <HardDriveIcon className="size-4" />
+              {t(result ? 'cleanup.recovered' : 'cleanup.space')}
+              <strong className="text-high">{total}</strong>
+            </>
+          )}
+          <span
+            className={
+              total ? 'hidden sm:ml-auto sm:inline text-low' : 'text-low'
+            }
+          >
+            {t('cleanup.pinned')}
+          </span>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center justify-end gap-2 px-3 py-3 sm:px-4">
+        {result && !error ? (
+          <span className="mr-auto text-xs text-normal">
+            {t('cleanup.remaining', { count: kept.length })}
+          </span>
+        ) : (
           <button
             type="button"
+            className={secondary + ' mr-auto'}
             disabled={waiting}
-            className={button + ' text-brand hover:bg-secondary mr-auto'}
             onClick={() => {
               setFailed(false);
               setResult(null);
+              scroll.current = 0;
               void preview.refetch();
             }}
           >
-            <ArrowClockwiseIcon className="size-4 hidden sm:block" />
+            <ArrowClockwiseIcon className="size-4" />
             {t('cleanup.refresh')}
           </button>
+        )}
+        <button
+          type="button"
+          className={result ? primary : secondary}
+          disabled={busy}
+          onClick={close}
+        >
+          {t(canClean ? 'cleanup.cancel' : 'cleanup.close')}
+        </button>
+        {canClean && (
           <button
             type="button"
-            className={
-              button + ' border border-border hover:bg-secondary text-normal'
-            }
-            disabled={busy}
-            onClick={close}
+            className={primary}
+            onClick={() => void clean()}
           >
-            {t('cleanup.close')}
+            {t('cleanup.next', { count: completed.length })}
+            <ArrowRightIcon className="size-4" />
           </button>
-          {!error && !result && ready.length > 0 && (
-            <button
-              type="button"
-              className={button + ' bg-rose-700 hover:bg-rose-800 text-white'}
-              disabled={waiting}
-              onClick={() => void clean()}
-            >
-              <TrashIcon className="size-4" />
-              {t('cleanup.action', { count: ready.length })}
-            </button>
-          )}
-        </div>
+        )}
       </div>
     </Dialog>
   );

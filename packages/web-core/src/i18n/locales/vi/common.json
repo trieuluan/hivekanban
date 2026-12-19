@@ -1,9 +1,8 @@
 {
   "cleanup": {
-    "remaining": "{{kept}} giữ lại · {{holders}} tiến trình chưa xác minh",
+    "remaining": "Giữ lại {{count}} workspace",
     "title": "Dọn workspace đã hoàn tất",
     "deleted": "Đã xoá {{count}} workspace",
-    "summary": "{{ready}} có thể dọn · {{kept}} giữ lại · {{holders}} tiến trình chưa xác minh",
     "loading": "Đang kiểm tra tiến trình và dung lượng…",
     "cleaning": "Đang kiểm tra lại và dọn workspace…",
     "error": "Chưa xác nhận được kết quả. Kiểm tra lại trước khi tiếp tục.",
@@ -13,8 +12,8 @@
     "processes": "{{count}} tiến trình",
     "managed": "Sẽ dừng {{count}} dev server do HiveDeck quản lý",
     "unknown": "Chưa rõ ứng dụng",
-    "warning": "HiveDeck sẽ dừng dev server do mình quản lý và xoá cả worktree lẫn nhánh Git của các mục có thể dọn. Luôn giữ workspace ghim.",
-    "space": "Ước tính thu hồi {{size}}.",
+    "warning": "Không thể hoàn tác. Workspace đã ghim, đang chạy tác vụ hoặc có ứng dụng khác sử dụng sẽ được giữ lại.",
+    "space": "Ước tính thu hồi",
     "refresh": "Kiểm tra lại",
     "close": "Đóng",
     "action": "Xoá {{count}} workspace",
@@ -25,11 +24,21 @@
       "codemap": "CodeMap MCP còn mở",
       "active": "Tác vụ đang chạy",
       "docker": "Docker đang dùng hoặc chưa kết nối",
-      "external": "Ứng dụng đang dùng thư mục",
+      "external": "Tiến trình ngoài",
       "unknown": "Chưa xác minh được quyền sử dụng",
       "failed": "Không thể xoá",
-      "changed": "Trạng thái đã đổi hoặc có workspace con"
-    }
+      "changed": "Trạng thái đã đổi hoặc có workspace con",
+      "kept": "Giữ lại"
+    },
+    "allProjects": "Tất cả dự án",
+    "statuses": "Done và Cancelled",
+    "cancel": "Huỷ",
+    "next": "Tiếp tục ({{count}})",
+    "confirmTitle": "Xoá {{count}} workspace?",
+    "stop": "HiveDeck sẽ dừng {{count}} dev server do ứng dụng quản lý.",
+    "confirmMessage": "Thao tác này sẽ xoá worktree và nhánh Git của {{count}} workspace trong {{scope}}.",
+    "recovered": "Dung lượng ước tính đã thu hồi",
+    "pinned": "Luôn giữ workspace ghim"
   },
   "continuation": {
     "watcher_off": "Đang chờ xem kết quả. Vòng Captain của dự án chưa bật.",
