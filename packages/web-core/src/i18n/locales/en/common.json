@@ -221,6 +221,7 @@
       "filterAll": "All",
       "filterProject": "Project: {{name}}",
       "filterProjectNone": "Project",
+      "cleaningFinished": "Cleaning up workspaces…",
       "cleanupFinished": "Clean up finished ({{count}})"
     },
     "outliner": {
@@ -410,7 +411,7 @@
   "kanban": {
     "cleanupFinishedMenuItem": "Clean up finished workspaces ({{count}})",
     "cleanupFinishedConfirmTitle": "Clean up {{count}} finished workspace(s)?",
-    "cleanupFinishedConfirmMessage": "This deletes {{count}} non-pinned workspace(s) linked to Done or Cancelled cards, including their worktrees and git branches. Pinned workspaces are kept.",
+    "cleanupFinishedConfirmMessage": "Clean up {{count}} Done or Cancelled workspaces, including worktrees and Git branches. HiveDeck will stop its managed dev servers and keep pinned workspaces, active tasks and workspaces in external use.",
     "cleanupFinishedConfirmButton": "Clean up",
     "cleanupFinishedPartialTitle": "Cleanup completed with skipped workspaces",
     "cleanupFinishedPartialMessage": "Deleted {{deleted}} workspace(s). Skipped {{skipped}} workspace(s) in use or pending verification.",

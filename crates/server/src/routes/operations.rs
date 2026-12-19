@@ -153,7 +153,7 @@ async fn inspect(State(d): State<DeploymentImpl>, Path(id): Path<Uuid>) -> Respo
             "protected"
         } else if !project_config::is_finished_status(&row.status_name, row.status_is_terminal) {
             "open"
-        } else if super::workspaces::core::cleanup_available(pool, &row.workspace).await? {
+        } else if super::workspaces::core::cleanup_available(&d, &row.workspace).await? {
             "eligible"
         } else {
             "busy"

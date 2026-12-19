@@ -10,6 +10,13 @@ pub async fn kill_process_group(child: &mut AsyncGroupChild) -> std::io::Result<
         // group leader has exited, unlike getpgid() which would fail.
         use command_group::{Signal, UnixChildExt};
 
+        use nix::{errno::Errno, sys::signal::killpg, unistd::Pid};
+
+        let group = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .filter(|id| *id > 1)
+            .map(Pid::from_raw);
         for sig in [Signal::SIGINT, Signal::SIGTERM, Signal::SIGKILL] {
             tracing::info!("Sending {:?} to process group", sig);
             if let Err(e) = child.signal(sig) {
@@ -20,7 +27,17 @@ pub async fn kill_process_group(child: &mut AsyncGroupChild) -> std::io::Result<
                 tracing::warn!("Failed to send signal {:?} to process group: {}", sig, e);
             }
             if sig != Signal::SIGKILL {
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                // Reap the leader before probing. A zombie can keep the group
+                // visible on macOS. Continue escalation for surviving children.
+                for _ in 0..20 {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    if let Some(group) = group
+                        && matches!(child.try_wait(), Ok(Some(_)))
+                        && killpg(group, None) == Err(Errno::ESRCH)
+                    {
+                        return Ok(());
+                    }
+                }
             }
         }
     }
@@ -94,4 +111,24 @@ pub async fn terminate_process_group_by_pid(pid: u32) -> std::io::Result<()> {
             )))
         }
     }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn stop_reaps_managed_group_without_touching_another_group() {
+    use command_group::AsyncCommandGroup;
+    let mut external = tokio::process::Command::new("sleep")
+        .arg("20")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut managed = tokio::process::Command::new("sleep")
+        .arg("20")
+        .kill_on_drop(true)
+        .group_spawn()
+        .unwrap();
+    kill_process_group(&mut managed).await.unwrap();
+    assert!(managed.try_wait().unwrap().is_some());
+    assert!(external.try_wait().unwrap().is_none());
+    external.kill().await.unwrap();
 }

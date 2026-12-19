@@ -164,7 +164,12 @@ pub async fn process_ids(_: &Path) -> io::Result<Vec<u32>> {
     Err(retained("process scan unavailable"))
 }
 
-pub async fn check_with_mounts(path: &Path, snapshot: &Mounts) -> io::Result<()> {
+/// Preview only. Never use a PID returned by lsof as a signal target.
+pub async fn check_except_managed_groups(
+    path: &Path,
+    snapshot: &Mounts,
+    groups: &[u32],
+) -> io::Result<()> {
     if !path.try_exists()? {
         return Ok(());
     }
@@ -174,8 +179,24 @@ pub async fn check_with_mounts(path: &Path, snapshot: &Mounts) -> io::Result<()>
     let root = path.canonicalize()?;
     snapshot.check(&root)?;
     #[cfg(unix)]
-    processes(&root).await?;
+    for pid in process_ids(&root).await? {
+        use nix::unistd::{Pid, getpgid};
+        let group = getpgid(Some(Pid::from_raw(pid as i32)))
+            .map_err(|_| retained("process scan incomplete"))?
+            .as_raw() as u32;
+        if !groups.contains(&group) {
+            return Err(retained(&format!(
+                "external or unverified process PID {pid}"
+            )));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = groups;
     Ok(())
+}
+
+pub async fn check_with_mounts(path: &Path, snapshot: &Mounts) -> io::Result<()> {
+    check_except_managed_groups(path, snapshot, &[]).await
 }
 
 pub async fn check(path: &Path) -> io::Result<()> {
@@ -225,6 +246,32 @@ mod tests {
         assert!(!local_endpoint("ssh://example"));
         assert!(!local_endpoint("tcp://localhost"));
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn managed_group_exemption_is_preview_only_and_does_not_cover_mounts() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let path = root.join("open");
+        let file = std::fs::File::create(&path).unwrap();
+        let groups = [nix::unistd::getpgrp().as_raw() as u32];
+        let empty = Mounts::default();
+        check_except_managed_groups(&root, &empty, &groups)
+            .await
+            .unwrap();
+        assert!(check_with_mounts(&root, &empty).await.is_err());
+        let mounted = Mounts(vec![("fixture".into(), root.clone())]);
+        assert!(
+            check_except_managed_groups(&root, &mounted, &groups)
+                .await
+                .is_err()
+        );
+        drop(file);
+        check_with_mounts(&root, &empty).await.unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn worktree_guard_retains_open_files() {

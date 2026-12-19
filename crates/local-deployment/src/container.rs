@@ -4777,6 +4777,15 @@ impl ContainerService for LocalContainerService {
         Ok(())
     }
 
+    async fn managed_dev_server_group(&self, id: Uuid) -> Option<u32> {
+        let child = self.get_child_from_store(&id).await?;
+        let mut child = child.write().await;
+        if child.try_wait().ok()?.is_some() {
+            return None;
+        }
+        child.id()
+    }
+
     async fn stop_execution(
         &self,
         execution_process: &ExecutionProcess,

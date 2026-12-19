@@ -221,6 +221,7 @@
       "filterAll": "Tất cả",
       "filterProject": "Project: {{name}}",
       "filterProjectNone": "Project",
+      "cleaningFinished": "Đang dọn workspace…",
       "cleanupFinished": "Dọn workspace đã xong ({{count}})"
     },
     "outliner": {
@@ -415,7 +416,7 @@
   "kanban": {
     "cleanupFinishedMenuItem": "Dọn workspace đã xong ({{count}})",
     "cleanupFinishedConfirmTitle": "Dọn {{count}} workspace đã hoàn tất?",
-    "cleanupFinishedConfirmMessage": "Thao tác này xoá {{count}} workspace không ghim thuộc card Done hoặc Cancelled, bao gồm worktree và nhánh git. Workspace đang ghim được giữ lại.",
+    "cleanupFinishedConfirmMessage": "Dọn {{count}} workspace của card Done hoặc Cancelled, bao gồm worktree và nhánh Git. HiveDeck sẽ dừng dev server do mình quản lý. Workspace ghim, đang chạy tác vụ hoặc có tiến trình bên ngoài sẽ được giữ lại.",
     "cleanupFinishedConfirmButton": "Dọn sạch",
     "cleanupFinishedPartialTitle": "Đã dọn xong (có workspace bị bỏ qua)",
     "cleanupFinishedPartialMessage": "Đã xoá {{deleted}} workspace. Bỏ qua {{skipped}} workspace đang chạy, đang được sử dụng hoặc chưa thể kiểm tra.",

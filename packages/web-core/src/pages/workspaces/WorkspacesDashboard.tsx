@@ -112,6 +112,7 @@ export function WorkspacesDashboard() {
     try {
       const res = await workspacesApi.cleanupFinished({
         project_id: projectId ?? null,
+        workspace_ids: cleanupPreview?.eligible_ids ?? [],
         dry_run: false,
       });
       await invalidateWorkspaces();
@@ -120,12 +121,15 @@ export function WorkspacesDashboard() {
           title: t('kanban.cleanupFinishedPartialTitle', {
             defaultValue: 'Cleanup completed with skipped workspaces',
           }),
-          message: t('kanban.cleanupFinishedPartialMessage', {
-            deleted: res.deleted_count,
-            skipped: res.skipped_running_count + res.skipped_usage_count,
-            defaultValue:
-              'Deleted {{deleted}} workspace(s). Skipped {{skipped}} workspace(s) with running processes.',
-          }),
+          message:
+            t('kanban.cleanupFinishedPartialMessage', {
+              deleted: res.deleted_count,
+              skipped: res.skipped_running_count + res.skipped_usage_count,
+              defaultValue:
+                'Deleted {{deleted}} workspace(s). Skipped {{skipped}} workspace(s) with running processes.',
+            }) +
+            '\n' +
+            res.retained.slice(0, 6).join('\n'),
           confirmText: t('ok'),
           showCancelButton: false,
           variant: 'info',
@@ -300,9 +304,10 @@ export function WorkspacesDashboard() {
             </div>
           </div>
 
-          {(previewError || !!cleanupPreview?.skipped_usage_count) && (
+          {(previewError || !!cleanupPreview?.retained.length) && (
             <button
               className="text-xs text-brand hover:underline"
+              title={cleanupPreview?.retained.join('\n')}
               onClick={() => goToOperations('resources')}
             >
               {previewError
@@ -311,7 +316,7 @@ export function WorkspacesDashboard() {
                     ? 'Docker chưa kết nối'
                     : 'Cần kiểm tra tài nguyên') +
                   ' · Giữ ' +
-                  cleanupPreview?.skipped_usage_count +
+                  cleanupPreview?.retained.length +
                   ' · Xem chi tiết →'}
             </button>
           )}
@@ -323,10 +328,12 @@ export function WorkspacesDashboard() {
           >
             <TrashIcon className="size-3.5" />
             <span>
-              {t('workspaces.dashboard.cleanupFinished', {
-                count: cleanableFinishedCount,
-                defaultValue: 'Clean up finished ({{count}})',
-              })}
+              {isCleaningFinished
+                ? t('workspaces.dashboard.cleaningFinished')
+                : t('workspaces.dashboard.cleanupFinished', {
+                    count: cleanableFinishedCount,
+                    defaultValue: 'Clean up finished ({{count}})',
+                  })}
             </span>
           </button>
         </div>

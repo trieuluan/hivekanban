@@ -240,68 +240,73 @@ impl WorkspaceManager {
         context: WorkspaceDeletionContext,
         delete_branches: bool,
     ) {
-        tokio::spawn(async move {
-            let WorkspaceDeletionContext {
-                workspace_id,
-                branch_name,
-                workspace_dir,
-                repositories,
-                repo_paths,
-                session_ids,
-            } = context;
+        tokio::spawn(Self::complete_workspace_deletion(context, delete_branches));
+    }
 
-            for session_id in session_ids {
-                if let Err(e) = Self::remove_session_process_logs(session_id).await {
-                    warn!(
-                        "Failed to remove filesystem process logs for session {}: {}",
-                        session_id, e
-                    );
-                }
-            }
+    pub async fn complete_workspace_deletion(
+        context: WorkspaceDeletionContext,
+        delete_branches: bool,
+    ) {
+        let WorkspaceDeletionContext {
+            workspace_id,
+            branch_name,
+            workspace_dir,
+            repositories,
+            repo_paths,
+            session_ids,
+        } = context;
 
-            if let Some(workspace_dir) = workspace_dir {
-                info!(
-                    "Starting background cleanup for workspace {} at {}",
-                    workspace_id,
-                    workspace_dir.display()
+        for session_id in session_ids {
+            if let Err(e) = Self::remove_session_process_logs(session_id).await {
+                warn!(
+                    "Failed to remove filesystem process logs for session {}: {}",
+                    session_id, e
                 );
+            }
+        }
 
-                if let Err(e) = Self::cleanup_workspace(&workspace_dir, &repositories).await {
-                    error!(
-                        "Background workspace cleanup failed for {} at {}: {}",
-                        workspace_id,
-                        workspace_dir.display(),
-                        e
-                    );
-                    return;
-                } else {
-                    info!(
-                        "Background cleanup completed for workspace {}",
-                        workspace_id
-                    );
+        if let Some(workspace_dir) = workspace_dir {
+            info!(
+                "Starting background cleanup for workspace {} at {}",
+                workspace_id,
+                workspace_dir.display()
+            );
+
+            if let Err(e) = Self::cleanup_workspace(&workspace_dir, &repositories).await {
+                error!(
+                    "Background workspace cleanup failed for {} at {}: {}",
+                    workspace_id,
+                    workspace_dir.display(),
+                    e
+                );
+                return;
+            } else {
+                info!(
+                    "Background cleanup completed for workspace {}",
+                    workspace_id
+                );
+            }
+        }
+
+        if delete_branches && !db::models::repo::is_direct_branch(&branch_name) {
+            let git_service = GitService::new();
+            for repo_path in repo_paths {
+                if !repo_path.join(".git").exists() {
+                    continue;
+                }
+                match git_service.delete_branch(&repo_path, &branch_name) {
+                    Ok(()) => {
+                        info!("Deleted branch '{}' from repo {:?}", branch_name, repo_path);
+                    }
+                    Err(e) => {
+                        warn!(
+                            "Failed to delete branch '{}' from repo {:?}: {}",
+                            branch_name, repo_path, e
+                        );
+                    }
                 }
             }
-
-            if delete_branches && !db::models::repo::is_direct_branch(&branch_name) {
-                let git_service = GitService::new();
-                for repo_path in repo_paths {
-                    if !repo_path.join(".git").exists() {
-                        continue;
-                    }
-                    match git_service.delete_branch(&repo_path, &branch_name) {
-                        Ok(()) => {
-                            info!("Deleted branch '{}' from repo {:?}", branch_name, repo_path);
-                        }
-                        Err(e) => {
-                            warn!(
-                                "Failed to delete branch '{}' from repo {:?}: {}",
-                                branch_name, repo_path, e
-                            );
-                        }
-                    }
-                }
-            }
-        });
+        }
     }
 
     async fn remove_session_process_logs(session_id: Uuid) -> Result<(), std::io::Error> {

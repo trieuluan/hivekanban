@@ -721,9 +721,9 @@ pushed: boolean,
  */
 push_error: string | null, };
 
-export type CleanupFinishedWorkspacesRequest = { project_id: string | null, dry_run: boolean, };
+export type CleanupFinishedWorkspacesRequest = { project_id: string | null, dry_run: boolean, workspace_ids?: Array<string>, };
 
-export type CleanupFinishedWorkspacesResponse = { deleted_count: number, skipped_running_count: number, skipped_usage_count: number, docker_unavailable: boolean, };
+export type CleanupFinishedWorkspacesResponse = { deleted_count: number, skipped_running_count: number, skipped_usage_count: number, docker_unavailable: boolean, retained: Array<string>, eligible_ids: Array<string>, };
 
 export type CommitWorkspaceRequest = { repo_id: string, };
 

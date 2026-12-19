@@ -35,6 +35,9 @@ pub struct CleanupFinishedWorkspacesRequest {
     pub project_id: Option<Uuid>,
     #[serde(default)]
     pub dry_run: bool,
+    #[serde(default)]
+    #[ts(optional)]
+    pub workspace_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -43,6 +46,8 @@ pub struct CleanupFinishedWorkspacesResponse {
     pub skipped_running_count: usize,
     pub skipped_usage_count: usize,
     pub docker_unavailable: bool,
+    pub retained: Vec<String>,
+    pub eligible_ids: Vec<Uuid>,
 }
 
 pub async fn get_workspaces(
@@ -151,6 +156,15 @@ pub(crate) async fn delete_workspace_and_cleanup(
     workspace: Workspace,
     delete_branches: bool,
 ) -> Result<(), ApiError> {
+    delete_checked(deployment, workspace, delete_branches, None).await
+}
+
+async fn delete_checked(
+    deployment: &DeploymentImpl,
+    workspace: Workspace,
+    delete_branches: bool,
+    finished: Option<&CleanupFinishedWorkspacesRequest>,
+) -> Result<(), ApiError> {
     let pool = &deployment.db().pool;
     let workspace_manager = deployment.workspace_manager();
     let workspace_id = workspace.id;
@@ -168,6 +182,14 @@ pub(crate) async fn delete_workspace_and_cleanup(
     let dev_servers =
         ExecutionProcess::find_running_dev_servers_by_workspace(pool, workspace_id).await?;
 
+    if let Some(request) = finished
+        && (!dev_servers.is_empty()
+            || !still_finished(pool, &workspace, request.project_id).await?)
+    {
+        return Err(ApiError::Conflict(
+            "Workspace changed or has dependent children".into(),
+        ));
+    }
     for dev_server in dev_servers {
         tracing::info!(
             "Stopping dev server {} before deleting workspace {}",
@@ -195,97 +217,217 @@ pub(crate) async fn delete_workspace_and_cleanup(
         .await;
 
     let managed_workspace = workspace_manager.load_managed_workspace(workspace).await?;
-    let deletion_context = managed_workspace.prepare_deletion_context().await?;
+    let mut deletion_context = managed_workspace.prepare_deletion_context().await?;
+    // Keep the record retryable if a new holder appears during cleanup.
+    if finished.is_some()
+        && let Some(dir) = deletion_context.workspace_dir.take()
+    {
+        WorkspaceManager::cleanup_workspace(&dir, &deletion_context.repositories)
+            .await
+            .map_err(|e| ApiError::Conflict(e.to_string()))?;
+    }
     let rows_affected = managed_workspace.delete_record().await?;
 
     if rows_affected == 0 {
         return Err(ApiError::Database(SqlxError::RowNotFound));
     }
 
-    WorkspaceManager::spawn_workspace_deletion_cleanup(deletion_context, delete_branches);
+    if finished.is_some() {
+        WorkspaceManager::complete_workspace_deletion(deletion_context, delete_branches).await;
+    } else {
+        WorkspaceManager::spawn_workspace_deletion_cleanup(deletion_context, delete_branches);
+    }
     Ok(())
 }
 
-pub(crate) async fn cleanup_available(
+async fn still_finished(
     pool: &sqlx::SqlitePool,
     workspace: &Workspace,
+    project_id: Option<Uuid>,
 ) -> Result<bool, ApiError> {
+    let Some(current) = Workspace::find_by_id(pool, workspace.id).await? else {
+        return Ok(false);
+    };
+    if current.pinned
+        || current.branch != workspace.branch
+        || current.container_ref != workspace.container_ref
+        || current.kind.is_some_and(|k| k.is_no_worktree())
+    {
+        return Ok(false);
+    }
+    let Some((_, project)) =
+        IssueWorkspace::find_issue_and_project_by_workspace(pool, workspace.id).await?
+    else {
+        return Ok(false);
+    };
+    if project_id.is_some_and(|p| p != project) {
+        return Ok(false);
+    }
+    let status = IssueWorkspace::find_linked_issue_status_by_workspace(pool, workspace.id).await?;
     Ok(
-        !ExecutionProcess::has_running_non_dev_server_processes_for_workspace(pool, workspace.id)
-            .await?
-            && check_cleanup_usage(workspace).await.is_ok(),
+        status.is_some_and(|(name, terminal)| project_config::is_finished_status(&name, terminal))
+            && super::lineage::find_active_child_workspaces(pool, workspace.id)
+                .await?
+                .is_empty(),
     )
+}
+
+async fn finished_preflight(
+    deployment: &DeploymentImpl,
+    workspace: &Workspace,
+    mounts: Option<&utils::worktree_guard::Mounts>,
+) -> Result<Vec<ExecutionProcess>, ApiError> {
+    let pool = &deployment.db().pool;
+    let servers =
+        ExecutionProcess::find_running_dev_servers_by_workspace(pool, workspace.id).await?;
+    let mut groups = Vec::new();
+    for server in &servers {
+        let group = deployment
+            .container()
+            .managed_dev_server_group(server.id)
+            .await
+            .ok_or_else(|| ApiError::Conflict("Cannot verify dev server ownership".into()))?;
+        groups.push(group);
+    }
+    if let Some(path) = workspace.container_ref.as_deref().map(std::path::Path::new)
+        && path.try_exists().unwrap_or(true)
+    {
+        let snapshot =
+            mounts.ok_or_else(|| ApiError::Conflict("Docker metadata unavailable".into()))?;
+        utils::worktree_guard::check_except_managed_groups(path, snapshot, &groups)
+            .await
+            .map_err(|e| ApiError::Conflict(e.to_string()))?;
+    }
+    Ok(servers)
+}
+
+pub(crate) async fn cleanup_available(
+    deployment: &DeploymentImpl,
+    workspace: &Workspace,
+) -> Result<bool, ApiError> {
+    let pool = &deployment.db().pool;
+    if ExecutionProcess::has_running_non_dev_server_processes_for_workspace(pool, workspace.id)
+        .await?
+        || !still_finished(pool, workspace, None).await?
+    {
+        return Ok(false);
+    }
+    let mounts = utils::worktree_guard::inspect_mounts().await.ok();
+    Ok(finished_preflight(deployment, workspace, mounts.as_ref())
+        .await
+        .is_ok())
+}
+
+async fn cleanup_candidate(
+    deployment: &DeploymentImpl,
+    workspace: &Workspace,
+    request: &CleanupFinishedWorkspacesRequest,
+    mounts: Option<&utils::worktree_guard::Mounts>,
+) -> Result<(), ApiError> {
+    let pool = &deployment.db().pool;
+    let servers = finished_preflight(deployment, workspace, mounts).await?;
+    if !still_finished(pool, workspace, request.project_id).await? {
+        return Err(ApiError::Conflict(
+            "Workspace changed or has dependent children".into(),
+        ));
+    }
+    if request.dry_run {
+        return Ok(());
+    }
+    for server in servers {
+        if deployment
+            .container()
+            .managed_dev_server_group(server.id)
+            .await
+            .is_none()
+            || ExecutionProcess::has_running_non_dev_server_processes_for_workspace(
+                pool,
+                workspace.id,
+            )
+            .await?
+        {
+            return Err(ApiError::Conflict(
+                "Execution changed during cleanup".into(),
+            ));
+        }
+        deployment
+            .container()
+            .stop_execution(&server, ExecutionProcessStatus::Killed)
+            .await
+            .map_err(|_| ApiError::Conflict("Failed to stop managed dev server".into()))?;
+    }
+    // The final check has no exceptions, including newly opened files or mounts.
+    delete_checked(deployment, workspace.clone(), true, Some(request)).await
 }
 
 pub async fn cleanup_finished_workspaces(
     State(deployment): State<DeploymentImpl>,
     Json(request): Json<CleanupFinishedWorkspacesRequest>,
 ) -> Result<ResponseJson<ApiResponse<CleanupFinishedWorkspacesResponse>>, ApiError> {
+    if request.dry_run {
+        return run_finished_cleanup(deployment, request).await;
+    }
+    // A confirmed batch survives navigation. Never start a competing batch
+    // from another view while the first one is stopping managed servers.
+    static CLEANUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let guard = CLEANUP
+        .try_lock()
+        .map_err(|_| ApiError::Conflict("Cleanup already running".into()))?;
+    tokio::spawn(async move {
+        let _guard = guard;
+        run_finished_cleanup(deployment, request).await
+    })
+    .await
+    .map_err(|_| ApiError::Conflict("Cleanup interrupted".into()))?
+}
+
+async fn run_finished_cleanup(
+    deployment: DeploymentImpl,
+    request: CleanupFinishedWorkspacesRequest,
+) -> Result<ResponseJson<ApiResponse<CleanupFinishedWorkspacesResponse>>, ApiError> {
     let pool = &deployment.db().pool;
     let candidates =
         IssueWorkspace::list_non_pinned_linked_with_status(pool, request.project_id).await?;
-
-    let mut deleted_count = 0usize;
-    let mut skipped_running_count = 0usize;
-    let mut skipped_usage_count = 0usize;
+    let targets = request.workspace_ids.as_ref().map(|ids| {
+        ids.iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>()
+    });
+    let mut skipped_running_count = 0;
+    let mut retained = Vec::new();
+    let mut eligible_ids = Vec::new();
     let mounts = utils::worktree_guard::inspect_mounts().await.ok();
 
     for row in candidates {
-        if row.workspace.kind.is_some_and(|k| k.is_no_worktree()) {
-            continue;
-        }
-        if !project_config::is_finished_status(&row.status_name, row.status_is_terminal) {
-            continue;
-        }
-
-        if ExecutionProcess::has_running_non_dev_server_processes_for_workspace(
-            pool,
-            row.workspace.id,
-        )
-        .await?
+        let w = &row.workspace;
+        if targets.as_ref().is_some_and(|ids| !ids.contains(&w.id))
+            || w.kind.is_some_and(|k| k.is_no_worktree())
+            || !project_config::is_finished_status(&row.status_name, row.status_is_terminal)
         {
+            continue;
+        }
+        if ExecutionProcess::has_running_non_dev_server_processes_for_workspace(pool, w.id).await? {
             skipped_running_count += 1;
+            retained.push(format!("{} — active agent or script", w.branch));
             continue;
         }
-        if request.dry_run {
-            if let Some(root) = row
-                .workspace
-                .container_ref
-                .as_deref()
-                .map(std::path::Path::new)
-                && root.try_exists().unwrap_or(true)
-            {
-                let Some(snapshot) = mounts.as_ref() else {
-                    skipped_usage_count += 1;
-                    continue;
-                };
-                if utils::worktree_guard::check_with_mounts(root, snapshot)
-                    .await
-                    .is_err()
-                {
-                    skipped_usage_count += 1;
-                    continue;
-                }
-            }
-            deleted_count += 1;
-            continue;
-        }
-
-        match delete_workspace_and_cleanup(&deployment, row.workspace, true).await {
-            Ok(()) => deleted_count += 1,
-            Err(ApiError::Conflict(_)) => skipped_usage_count += 1,
-            Err(err) => {
-                tracing::warn!("Failed to clean up finished workspace: {}", err);
+        match cleanup_candidate(&deployment, w, &request, mounts.as_ref()).await {
+            Ok(()) => eligible_ids.push(w.id),
+            Err(ApiError::Conflict(reason)) => retained.push(format!("{} — {}", w.branch, reason)),
+            Err(error) => {
+                tracing::warn!(%error, workspace=%w.id, "Cleanup failed");
+                retained.push(format!("{} — cleanup failed", w.branch));
             }
         }
     }
-
     Ok(ResponseJson(ApiResponse::success(
         CleanupFinishedWorkspacesResponse {
-            deleted_count,
+            deleted_count: eligible_ids.len(),
+            eligible_ids,
             skipped_running_count,
-            skipped_usage_count,
+            skipped_usage_count: retained.len() - skipped_running_count,
             docker_unavailable: mounts.is_none(),
+            retained,
         },
     )))
 }

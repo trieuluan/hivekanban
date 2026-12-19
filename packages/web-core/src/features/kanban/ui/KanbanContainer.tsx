@@ -939,7 +939,7 @@ export function KanbanContainer({
           defaultValue: 'Clean up {{count}} finished workspace(s)?',
         }),
         message: statusFilter
-          ? `Thao tác này sẽ xóa ${count} workspace (không ghim) thuộc các card ở cột ${scopeLabel}, bao gồm worktree và git branch. Các workspace đã ghim vẫn được giữ lại.`
+          ? `Thao tác này sẽ xóa ${count} workspace (không ghim) thuộc các card ở cột ${scopeLabel}, bao gồm worktree và git branch. HiveDeck sẽ dừng dev server do mình quản lý. Giữ lại workspace đã ghim, đang chạy tác vụ hoặc có tiến trình bên ngoài.`
           : t('kanban.cleanupFinishedConfirmMessage', {
               count,
               defaultValue:
@@ -955,59 +955,29 @@ export function KanbanContainer({
 
       setIsCleaningFinished(true);
       try {
-        if (statusFilter) {
-          const runningIds = new Set(
-            activeWorkspaces.filter((w) => w.isRunning).map((w) => w.id)
-          );
-          let deleted = 0;
-          let skipped = 0;
-          for (const id of targetIds) {
-            if (runningIds.has(id)) {
-              skipped += 1;
-              continue;
-            }
-            await workspacesApi.delete(id, true);
-            deleted += 1;
-          }
-          refreshWorkspaceCaches();
-          if (skipped > 0) {
-            await ConfirmDialog.show({
-              title: t('kanban.cleanupFinishedPartialTitle', {
-                defaultValue: 'Cleanup completed with skipped workspaces',
-              }),
-              message: t('kanban.cleanupFinishedPartialMessage', {
-                deleted,
-                skipped,
-                defaultValue:
-                  'Deleted {{deleted}} workspace(s). Skipped {{skipped}} workspace(s) with running processes.',
-              }),
-              confirmText: t('common:ok'),
-              showCancelButton: false,
-              variant: 'info',
-            });
-          }
-        } else {
-          const res = await workspacesApi.cleanupFinished({
-            project_id: projectId,
-            dry_run: false,
-          });
-          refreshWorkspaceCaches();
-          if (res.skipped_running_count + res.skipped_usage_count > 0) {
-            await ConfirmDialog.show({
-              title: t('kanban.cleanupFinishedPartialTitle', {
-                defaultValue: 'Cleanup completed with skipped workspaces',
-              }),
-              message: t('kanban.cleanupFinishedPartialMessage', {
+        const res = await workspacesApi.cleanupFinished({
+          project_id: projectId,
+          workspace_ids: targetIds,
+          dry_run: false,
+        });
+        refreshWorkspaceCaches();
+        queryClient.invalidateQueries({
+          queryKey: ['workspaces', 'cleanup-finished-preview'],
+        });
+        if (res.retained.length) {
+          await ConfirmDialog.show({
+            title: t('kanban.cleanupFinishedPartialTitle'),
+            message:
+              t('kanban.cleanupFinishedPartialMessage', {
                 deleted: res.deleted_count,
-                skipped: res.skipped_running_count + res.skipped_usage_count,
-                defaultValue:
-                  'Deleted {{deleted}} workspace(s). Skipped {{skipped}} workspace(s) with running processes.',
-              }),
-              confirmText: t('common:ok'),
-              showCancelButton: false,
-              variant: 'info',
-            });
-          }
+                skipped: res.retained.length,
+              }) +
+              '\n' +
+              res.retained.slice(0, 6).join('\n'),
+            confirmText: t('common:ok'),
+            showCancelButton: false,
+            variant: 'info',
+          });
         }
       } catch (error) {
         await ConfirmDialog.show({
@@ -1022,7 +992,7 @@ export function KanbanContainer({
       }
     },
     [
-      activeWorkspaces,
+      queryClient,
       cleanableIdsForStatus,
       finishedCleanableWorkspaceIds,
       isCleaningFinished,

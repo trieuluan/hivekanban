@@ -899,6 +899,11 @@ pub trait ContainerService {
         executor_action: &ExecutorAction,
     ) -> Result<(), ContainerError>;
 
+    /// Only a live child handle can establish ownership for cleanup.
+    async fn managed_dev_server_group(&self, _id: Uuid) -> Option<u32> {
+        None
+    }
+
     async fn stop_execution(
         &self,
         execution_process: &ExecutionProcess,
