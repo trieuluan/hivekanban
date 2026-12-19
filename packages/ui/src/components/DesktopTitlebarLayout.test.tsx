@@ -1,3 +1,4 @@
+import type { ProjectTasksData } from './outliner/types';
 import { createRef } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -40,7 +41,9 @@ describe('DesktopSidebarHeader', () => {
 
     const backBtn = screen.getByRole('button', { name: 'Back' });
     const forwardBtn = screen.getByRole('button', { name: 'Forward' });
-    expect((backBtn.parentElement as HTMLElement).className).toContain('ml-auto');
+    expect((backBtn.parentElement as HTMLElement).className).toContain(
+      'ml-auto'
+    );
     expect((forwardBtn as HTMLButtonElement).disabled).toBe(true);
 
     fireEvent.click(backBtn);
@@ -194,7 +197,9 @@ describe('AuxiliaryPaneHeader', () => {
     const noCodeBtn = screen.getByRole('button', {
       name: 'Hoàn thành thẻ',
     });
-    expect(noCodeBtn.getAttribute('title')).toBe('Duyệt nghiệm thu không cần diff');
+    expect(noCodeBtn.getAttribute('title')).toBe(
+      'Duyệt nghiệm thu không cần diff'
+    );
     fireEvent.click(noCodeBtn);
     expect(onApproveNoCode).toHaveBeenCalledTimes(1);
 
@@ -329,7 +334,9 @@ describe('AuxiliaryPaneHeader', () => {
     );
 
     expect(
-      screen.getByTestId('aux-tab-folder-explorer').getAttribute('data-active-tab')
+      screen
+        .getByTestId('aux-tab-folder-explorer')
+        .getAttribute('data-active-tab')
     ).toBe('true');
     expect(
       screen
@@ -341,16 +348,40 @@ describe('AuxiliaryPaneHeader', () => {
 
 describe('SidebarProjectCards accordion transitions', () => {
   it('toggles rotate-90 chevron and aria-hidden grid accordion smoothly on expand/collapse', () => {
-    const tasksByProject = new Map([
+    const createdAt = '2026-01-01T00:00:00Z';
+    const tasksByProject = new Map<string, ProjectTasksData>([
       [
         'proj-1',
         {
-          statuses: [{ id: 'st-1', name: 'Todo', is_terminal: false }],
+          statuses: [
+            {
+              id: 'st-1',
+              project_id: 'proj-1',
+              name: 'Todo',
+              is_terminal: false,
+              color: '#888888',
+              sort_order: 0,
+              hidden: false,
+              created_at: createdAt,
+            },
+          ],
           issues: [
             {
               id: 'iss-1',
               simple_id: 'HD-1',
               title: 'Smooth UI animations',
+              project_id: 'proj-1',
+              issue_number: 1,
+              description: null,
+              priority: null,
+              start_date: null,
+              target_date: null,
+              completed_at: null,
+              sort_order: 0,
+              parent_issue_sort_order: null,
+              extension_metadata: {},
+              created_at: createdAt,
+              updated_at: createdAt,
               status_id: 'st-1',
               parent_issue_id: null,
             },
@@ -366,15 +397,15 @@ describe('SidebarProjectCards accordion transitions', () => {
             id: 'proj-1',
             name: 'HiveKanban',
             sortOrder: 0,
-            color: null,
+            color: '#ff884a',
             parentId: null,
-          } as any,
+          },
         ]}
         activeProjectId={null}
         workspaces={[]}
         membership={new Map()}
         activeWorkspaceId={null}
-        tasksByProject={tasksByProject as any}
+        tasksByProject={tasksByProject}
         onSelectWorkspace={vi.fn()}
       />
     );
@@ -433,7 +464,9 @@ describe('PreviewBrowser and ElectronBrowserView virtual desktop 1280px mode', (
     expect(scaler.style.transform).toBe('scale(0.5)');
 
     const cursorLabel = screen.getByText('Click @e1');
-    const cursorContainer = cursorLabel.closest('.pointer-events-none') as HTMLElement;
+    const cursorContainer = cursorLabel.closest(
+      '.pointer-events-none'
+    ) as HTMLElement;
     expect(cursorContainer.style.left).toBe('300px');
     expect(cursorContainer.style.top).toBe('200px');
     expect(scaler.contains(cursorContainer)).toBe(false);

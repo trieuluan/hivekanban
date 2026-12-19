@@ -210,7 +210,7 @@ settings:
 
 patchedDependencies:
   '@pierre/diffs@1.1.4':
-    hash: 3b027916da397786106600ebb33b5c5e47cb57d2f03840500a882a8d96dacb8d
+    hash: 366d78010e9444cff73e1312cca1440276e781356c1800eb2f3c3890c449282a
     path: patches/@pierre__diffs@1.1.4.patch
 
 importers:
@@ -331,7 +331,7 @@ importers:
         version: 2.1.10(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@pierre/diffs':
         specifier: 1.1.4
-        version: 1.1.4(patch_hash=3b027916da397786106600ebb33b5c5e47cb57d2f03840500a882a8d96dacb8d)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+        version: 1.1.4(patch_hash=366d78010e9444cff73e1312cca1440276e781356c1800eb2f3c3890c449282a)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@radix-ui/react-accordion':
         specifier: ^1.2.1
         version: 1.2.12(@types/react-dom@18.3.7(@types/react@18.3.23))(@types/react@18.3.23)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -617,7 +617,7 @@ importers:
         version: 2.1.10(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@pierre/diffs':
         specifier: 1.1.4
-        version: 1.1.4(patch_hash=3b027916da397786106600ebb33b5c5e47cb57d2f03840500a882a8d96dacb8d)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+        version: 1.1.4(patch_hash=366d78010e9444cff73e1312cca1440276e781356c1800eb2f3c3890c449282a)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@radix-ui/react-accordion':
         specifier: ^1.2.1
         version: 1.2.12(@types/react-dom@18.3.7(@types/react@18.3.23))(@types/react@18.3.23)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -798,7 +798,7 @@ importers:
         version: 2.1.10(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@pierre/diffs':
         specifier: 1.1.4
-        version: 1.1.4(patch_hash=3b027916da397786106600ebb33b5c5e47cb57d2f03840500a882a8d96dacb8d)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+        version: 1.1.4(patch_hash=366d78010e9444cff73e1312cca1440276e781356c1800eb2f3c3890c449282a)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@radix-ui/react-accordion':
         specifier: ^1.2.1
         version: 1.2.12(@types/react-dom@18.3.7(@types/react@18.3.23))(@types/react@18.3.23)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -7264,7 +7264,7 @@ snapshots:
       react: 18.3.1
       react-dom: 18.3.1(react@18.3.1)
 
-  '@pierre/diffs@1.1.4(patch_hash=3b027916da397786106600ebb33b5c5e47cb57d2f03840500a882a8d96dacb8d)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)':
+  '@pierre/diffs@1.1.4(patch_hash=366d78010e9444cff73e1312cca1440276e781356c1800eb2f3c3890c449282a)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)':
     dependencies:
       '@pierre/theme': 0.0.22
       '@shikijs/transformers': 3.21.0

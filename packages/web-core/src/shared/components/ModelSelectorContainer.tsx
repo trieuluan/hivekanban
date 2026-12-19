@@ -38,7 +38,8 @@ import {
   isModelAvailable,
   resolveDefaultReasoningId,
 } from '@/shared/lib/modelSelector';
-import { profilesApi } from '@/shared/lib/api';
+import { useQuery } from '@tanstack/react-query';
+import { sessionsApi, profilesApi } from '@/shared/lib/api';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
 import { useHiveRouterRouting } from '@/shared/lib/hiveRouterRouting';
 import { getResolvedTheme, useTheme } from '@/shared/hooks/useTheme';
@@ -365,10 +366,18 @@ export function ModelSelectorContainer({
   onIssuePlanFirstChange,
   externalDiscovery,
 }: ModelSelectorContainerProps) {
-  const { t } = useTranslation('common');
+  const { t, i18n } = useTranslation('common');
   const { theme } = useTheme();
   const resolvedTheme = getResolvedTheme(theme);
   const [isOpen, setIsOpen] = useState(false);
+  const vi = i18n.language.startsWith('vi');
+  const { data: effective, isError: policyError } = useQuery({
+    queryKey: ['permissions', sessionId],
+    enabled: !!sessionId,
+    queryFn: () => sessionsApi.getPermissions(sessionId!),
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedProviderId, setExpandedProviderId] = useState('');
   const { profiles, setProfiles, reloadSystem } = useUserSystem();
@@ -904,6 +913,32 @@ export function ModelSelectorContainer({
           </span>
           <span className="sr-only">{t('modelSelector.permissions')}</span>
         </div>
+        {policyError && (
+          <small role="status">
+            {vi
+              ? 'Không đọc được quyền phiên'
+              : 'Session permissions unavailable'}
+          </small>
+        )}
+        {effective && (
+          <div className="text-xs text-low break-words">
+            {vi ? 'Lượt gần nhất' : 'Last execution'} · {effective.executor} /{' '}
+            {effective.variant ?? 'DEFAULT'} · {effective.mode ?? 'profile'}{' '}
+            {effective.stage}
+            <br />
+            {effective.sandbox} · MCP {effective.mcp} · Auto-commit{' '}
+            {effective.commit ? 'ON' : 'OFF'}
+            {effective.hold ? (
+              <div role="status">
+                {vi ? 'Chờ chủ dự án duyệt' : 'Owner approval pending'}
+              </div>
+            ) : (
+              effective.planning && (
+                <div>{vi ? 'Giới hạn theo Plan' : 'Plan enforced'}</div>
+              )
+            )}
+          </div>
+        )}
         <div className="grid grid-cols-3 gap-1.5">
           {[
             PermissionPolicy.AUTO,

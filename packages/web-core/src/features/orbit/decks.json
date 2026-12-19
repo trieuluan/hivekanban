@@ -1,0 +1,166 @@
+{
+  "rooms": [
+    {
+      "id": "command",
+      "name": "Đài Chỉ Huy",
+      "accent": "#c4acff",
+      "parentRoom": "command",
+      "u": 0,
+      "v": 0
+    },
+    {
+      "id": "planning",
+      "name": "Phòng Kế Hoạch",
+      "accent": "#60a5fa",
+      "parentRoom": "planning",
+      "u": 0,
+      "v": 1
+    },
+    {
+      "id": "research",
+      "name": "Phòng Nghiên Cứu",
+      "accent": "#34d399",
+      "parentRoom": "research",
+      "u": 1,
+      "v": 0
+    },
+    {
+      "id": "design",
+      "name": "Xưởng Thiết Kế",
+      "accent": "#38bdf8",
+      "parentRoom": "design",
+      "u": 0,
+      "v": 2
+    },
+    {
+      "id": "engineering",
+      "name": "Khoang Kỹ Thuật",
+      "accent": "#f97316",
+      "parentRoom": "engineering",
+      "u": 1,
+      "v": 1
+    },
+    {
+      "id": "review",
+      "name": "Cổng Duyệt",
+      "accent": "#ffb454",
+      "parentRoom": "review",
+      "u": 2,
+      "v": 0
+    },
+    {
+      "id": "lounge",
+      "name": "Phòng Nghỉ",
+      "accent": "#fbbf24",
+      "parentRoom": "lounge",
+      "u": 1,
+      "v": 2
+    },
+    {
+      "id": "qa",
+      "name": "Phòng Kiểm Thử",
+      "accent": "#22d3ee",
+      "parentRoom": "qa",
+      "u": 2,
+      "v": 1
+    },
+    {
+      "id": "archive",
+      "name": "Kho Lưu Trữ",
+      "accent": "#94a3b8",
+      "parentRoom": "archive",
+      "u": 1,
+      "v": 3
+    },
+    {
+      "id": "launch",
+      "name": "Bãi Phóng",
+      "accent": "#6ff2c2",
+      "parentRoom": "launch",
+      "u": 2,
+      "v": 2
+    },
+    {
+      "id": "incident",
+      "name": "Trạm Sự Cố",
+      "accent": "#fb7185",
+      "parentRoom": "incident",
+      "u": 3,
+      "v": 1
+    },
+    {
+      "id": "wing-design",
+      "name": "Cánh UI-B",
+      "accent": "#38bdf8",
+      "parentRoom": "design",
+      "u": -1,
+      "v": 2
+    },
+    {
+      "id": "wing-research",
+      "name": "Cụm GPU-B",
+      "accent": "#34d399",
+      "parentRoom": "research",
+      "u": 1,
+      "v": -1
+    },
+    {
+      "id": "wing-review",
+      "name": "Cánh Đối Soát",
+      "accent": "#ffb454",
+      "parentRoom": "review",
+      "u": 3,
+      "v": 0
+    },
+    {
+      "id": "wing-lounge",
+      "name": "Khoang Sạc-B",
+      "accent": "#fbbf24",
+      "parentRoom": "lounge",
+      "u": 0,
+      "v": 3
+    },
+    {
+      "id": "wing-archive",
+      "name": "Hầm Dữ Liệu-B",
+      "accent": "#94a3b8",
+      "parentRoom": "archive",
+      "u": 2,
+      "v": 3
+    },
+    {
+      "id": "wing-launch",
+      "name": "Bãi Phóng-B",
+      "accent": "#6ff2c2",
+      "parentRoom": "launch",
+      "u": 3,
+      "v": 2
+    }
+  ],
+  "edges": [
+    ["command", "planning"],
+    ["command", "research"],
+    ["planning", "design"],
+    ["planning", "engineering"],
+    ["research", "engineering"],
+    ["research", "review"],
+    ["design", "lounge"],
+    ["engineering", "lounge"],
+    ["engineering", "qa"],
+    ["review", "qa"],
+    ["lounge", "archive"],
+    ["lounge", "launch"],
+    ["qa", "launch"],
+    ["qa", "incident"],
+    ["design", "wing-design"],
+    ["research", "wing-research"],
+    ["review", "wing-review"],
+    ["wing-review", "incident"],
+    ["design", "wing-lounge"],
+    ["wing-lounge", "archive"],
+    ["archive", "wing-archive"],
+    ["launch", "wing-archive"],
+    ["launch", "wing-launch"],
+    ["incident", "wing-launch"]
+  ]
+}

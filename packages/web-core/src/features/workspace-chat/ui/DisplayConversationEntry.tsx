@@ -1,3 +1,16 @@
+import {
+  Bot as RadioBot,
+  Crown as RadioCrown,
+  FileText as RadioFile,
+  ChevronDown as RadioChevron,
+  Activity as RadioPulse,
+  Terminal as RadioTerminal,
+} from 'lucide-react';
+import {
+  RadioPlanWorkspace,
+  CrewTranscript,
+  crewMessage,
+} from './crewTranscript';
 import { stripOwnerReceipt } from '../model/ownerReceipt';
 import {
   useContext,
@@ -500,6 +513,7 @@ function renderToolUseEntry(
 }
 
 function DisplayConversationEntry(props: Props) {
+  const crew = useContext(CrewTranscript);
   const { t } = useTranslation('common');
   const { capabilities } = useUserSystem();
   const {
@@ -593,7 +607,9 @@ function DisplayConversationEntry(props: Props) {
       );
     }
 
-    case 'assistant_message':
+    case 'assistant_message': {
+      const message = crew ? crewMessage(entry.content) : entry.content;
+      if (crew && !message.trim()) return null;
       // Claude Code reports provider failures as plain answer text.
       if (isAgentErrorText(entry.content)) {
         return (
@@ -603,15 +619,35 @@ function DisplayConversationEntry(props: Props) {
           />
         );
       }
-      return (
+      const answer = (
         <AssistantMessageEntry
-          content={entry.content}
+          content={message}
           timestamp={entry.timestamp}
           workspaceId={workspaceWithSession?.id}
           sessionId={sessionId}
         />
       );
-
+      if (!crew) return answer;
+      const Icon = crew === 'Captain' ? RadioCrown : RadioBot;
+      const stamp = Date.parse(entry.timestamp ?? '');
+      return (
+        <div className="hd-answer">
+          <div className="hd-author">
+            <Icon size={15} />
+            {crew}
+            {Number.isFinite(stamp) && (
+              <time
+                dateTime={entry.timestamp ?? undefined}
+                title={new Date(stamp).toLocaleString('vi-VN')}
+              >
+                {radioClock.format(stamp)}
+              </time>
+            )}
+          </div>
+          {answer}
+        </div>
+      );
+    }
     case 'system_message': {
       const delivery = imageDelivery(entry);
       if (delivery || unavailableImage(entry))
@@ -627,6 +663,20 @@ function DisplayConversationEntry(props: Props) {
                 /^Unrecognized JSON message: ([a-z0-9_.:/-]{1,80})$/i
               )?.[1] ?? 'unknown'}
             </code>
+          </details>
+        );
+      if (crew)
+        return (
+          <details className="lf-log">
+            <summary>
+              <RadioTerminal size={13} />
+              Nhật ký hệ thống
+              <RadioChevron size={13} />
+            </summary>
+            <SystemMessageEntry
+              content={entry.content}
+              expansionKey={expansionKey}
+            />
           </details>
         );
       return (
@@ -656,6 +706,16 @@ function DisplayConversationEntry(props: Props) {
       );
 
     case 'error_message':
+      if (crew && entry.content.trim() === 'Approval timed out for tool Plan')
+        return (
+          <details className="lf-log">
+            <summary>Nhật ký công cụ · Lượt duyệt Plan đã hết hạn</summary>
+            <ErrorMessageEntry
+              content={entry.content}
+              expansionKey={expansionKey}
+            />
+          </details>
+        );
       return (
         <ErrorMessageEntry
           content={entry.content}
@@ -1016,6 +1076,9 @@ function PlanEntry({
     `plan:${expansionKey}`,
     false
   );
+  const crew = useContext(CrewTranscript);
+  const radioPlan = useContext(RadioPlanWorkspace);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const planKey = `artifact:${workspaceId ?? ''}:plan.md`;
   const approvedPlanKeys = useUniversalPlanStore((s) =>
     workspaceId ? s.approvedPlanKeysByWorkspace[workspaceId] : undefined
@@ -1248,7 +1311,39 @@ function PlanEntry({
       );
     }
 
-    return (
+    if (radioPlan && radioPlan === workspaceId) {
+      return (
+        <details
+          className="lf-log hd-plan-summary"
+          onToggle={(e) => setPreviewOpen(e.currentTarget.open)}
+        >
+          <summary>
+            <RadioFile size={18} />
+            <span>
+              <strong>{title}</strong>
+              <small>
+                {sectionCount ? sectionCount + ' mục · ' : ''}
+                {plan.split('\n').length} dòng · Bản trong chat
+              </small>
+            </span>
+            <RadioChevron size={15} />
+          </summary>
+          {previewOpen && (
+            <AppChatMarkdown
+              content={plan}
+              workspaceId={workspaceId}
+              sessionId={sessionId}
+              className={undefined}
+              maxWidth={undefined}
+            />
+          )}
+          <button type="button" onClick={handleOpenInWorkbench}>
+            Xem trên Workbench →
+          </button>
+        </details>
+      );
+    }
+    const card = (
       <div
         className={cn(
           'my-2 rounded-md border bg-secondary/40 px-3 py-2.5 text-xs',
@@ -1337,6 +1432,17 @@ function PlanEntry({
           </div>
         )}
       </div>
+    );
+    return crew && !pendingApproval ? (
+      <details className="lf-log">
+        <summary>
+          Plan · {sectionCount ? sectionCount + ' mục · ' : ''}
+          {plan.split('\n').length} dòng
+        </summary>
+        {card}
+      </details>
+    ) : (
+      card
     );
   }
 
@@ -1473,6 +1579,7 @@ function UserMessageEntry({
   resetAction: UseResetProcessResult;
   isSteeredMidTurn?: boolean;
 }) {
+  const radioRole = useContext(CrewTranscript);
   const content = stripOwnerReceipt(rawContent);
   const [expanded, toggle] = usePersistedExpanded(`user:${expansionKey}`, true);
   const { startEdit, isEntryGreyed, isInEditMode } = useMessageEditContext();
@@ -1493,6 +1600,11 @@ function UserMessageEntry({
     const cfg = executorConfigFromAction(proc?.executor_action ?? null);
     return cfg?.permission_policy === PermissionPolicy.PLAN;
   }, [executionProcessId, executionProcessesCtx]);
+
+  const planTransition = useMemo(
+    () => parsePlanTransitionMessage(content),
+    [content]
+  );
 
   const isGreyed = isEntryGreyed(expansionKey);
 
@@ -1570,6 +1682,23 @@ function UserMessageEntry({
           minute: '2-digit',
         })
       : null;
+    if (radioRole) {
+      return (
+        <div className="hd-turn">
+          <button
+            type="button"
+            aria-expanded={tickExpanded}
+            onClick={() => toggleTick()}
+          >
+            <RadioPulse size={14} />
+            {isStartupTick(content) ? 'Khởi động Captain' : 'Lượt tự động'}
+            {time && <time>{time}</time>}
+            <RadioChevron size={12} />
+          </button>
+          {tickExpanded && <div>{autoTickBody(content)}</div>}
+        </div>
+      );
+    }
     const label = isStartupTick(content)
       ? time
         ? t('chatAutoTick.startupAt', { time })
@@ -1585,11 +1714,6 @@ function UserMessageEntry({
       />
     );
   }
-
-  const planTransition = useMemo(
-    () => parsePlanTransitionMessage(content),
-    [content]
-  );
 
   if (planTransition) {
     return (
@@ -2872,6 +2996,12 @@ function AggregatedDiffGroupEntry({
     />
   );
 }
+
+const radioClock = new Intl.DateTimeFormat('vi-VN', {
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
 
 const DisplayConversationEntrySpaced = (props: Props) => {
   const { isEntryGreyed } = useMessageEditContext();

@@ -25,6 +25,16 @@ pub fn check_dangerous_hang_command(raw_command: &str) -> Option<String> {
         };
         let args = &tokens[cmd_idx + 1..];
         match cmd_name.as_str() {
+            "git"
+                if std::env::var("HIVEKANBAN_AUTO_COMMIT").as_deref() != Ok("1")
+                    && args
+                        .iter()
+                        .any(|arg| matches!(arg.as_str(), "commit" | "commit-tree")) =>
+            {
+                return Some(
+                    "Automatic commits are disabled. Leave the changes for owner review.".into(),
+                );
+            }
             "find" if is_unbounded_find(args) => return Some(ROOT_SCAN_DENIAL_MESSAGE.to_string()),
             "grep" if is_unbounded_grep(args) => return Some(ROOT_SCAN_DENIAL_MESSAGE.to_string()),
             "rg" if is_unbounded_rg(args) => return Some(ROOT_SCAN_DENIAL_MESSAGE.to_string()),
@@ -348,6 +358,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn protects_git_writes_without_blocking_inspection() {
+        assert!(check_dangerous_hang_command("git status && git log -1").is_none());
+        if std::env::var("HIVEKANBAN_AUTO_COMMIT").as_deref() != Ok("1") {
+            assert!(check_dangerous_hang_command("git -C repo commit -m test").is_some());
+        }
+    }
+
+    #[test]
     fn blocks_unbounded_find_root() {
         let cmd = "git log -3 --stat | head -40; find / -iname '*mockup*' -not -path '*/node_modules/*' -not -path '/System/*' 2>/dev/null | head; ls /tmp | head -30";
         assert!(check_dangerous_hang_command(cmd).is_some());
@@ -426,7 +444,7 @@ impl CrewPolicy {
     }
     pub fn denial(&self, command: &str) -> Option<String> {
         let shell = unwrap_shell_command(command);
-        for segment in split_shell_segments(&shell) {
+        for segment in split_shell_segments(shell) {
             let tokens = tokenize_segment(&segment);
             if self.force_push
                 && let Some((idx, bin)) = find_command_token(&tokens)

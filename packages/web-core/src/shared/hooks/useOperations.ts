@@ -5,6 +5,7 @@ import { makeLocalApiRequest } from '@/shared/lib/localApiTransport';
 import type { PlanRun } from '@/shared/hooks/usePlanRuns';
 
 export type Screen =
+  | 'orbit'
   | 'mission'
   | 'resources'
   | 'models'

@@ -673,7 +673,7 @@ async fn plan_review(
     Path(id): Path<Uuid>,
 ) -> Result<ResponseJson<ApiResponse<services::services::plan_first::Review>>, ApiError> {
     let pool = &deployment.db().pool;
-    let _ = services::services::plan_first::promote_expired_captain_reviews(pool, None).await;
+    let _ = services::services::plan_first::mark_delayed_captain_reviews(pool, None).await;
     let mut review = services::services::plan_first::review(pool, id)
         .await
         .map_err(|e| ApiError::Conflict(e.to_string()))?;
@@ -731,6 +731,46 @@ fn resolve_post_approval_execution_policy(
     Ok(policy)
 }
 
+// Owner approval is the only transition allowed to replace the implicit
+// read-only planner profile. AUTO controls elicitation, not filesystem access.
+fn check_implementation_profile(
+    config: &mut ExecutorConfig,
+    profiles: &executors::profile::ExecutorConfigs,
+) -> Result<(), ApiError> {
+    use executors::executors::{CodingAgent, codex::SandboxMode};
+    if config.executor != BaseCodingAgent::Codex {
+        return Ok(());
+    }
+    let blocked = || {
+        ApiError::Conflict(
+        "Codex implementation requires a writable profile. Configure CAPTAIN_DEV with sandbox workspace-write and plan disabled, or select a writable implementation agent. The plan has not been approved.".into()
+    )
+    };
+    let Some(CodingAgent::Codex(current)) = profiles.get_coding_agent(&config.profile_id()) else {
+        return Err(blocked());
+    };
+    if !current.plan && current.sandbox != Some(SandboxMode::ReadOnly) {
+        return Ok(());
+    }
+    if config
+        .variant
+        .as_deref()
+        .is_some_and(|v| !v.eq_ignore_ascii_case("DEFAULT"))
+    {
+        return Err(blocked());
+    }
+    let mut target = config.profile_id();
+    target.variant = Some("CAPTAIN_DEV".into());
+    let Some(CodingAgent::Codex(dev)) = profiles.get_coding_agent(&target) else {
+        return Err(blocked());
+    };
+    if dev.plan || dev.sandbox != Some(SandboxMode::WorkspaceWrite) {
+        return Err(blocked());
+    }
+    config.variant = target.variant;
+    Ok(())
+}
+
 fn implementation_config(
     mut config: ExecutorConfig,
     selected: Option<BaseCodingAgent>,
@@ -763,6 +803,7 @@ fn implementation_config(
         config.variant = None;
     }
     config.permission_policy = Some(policy);
+    check_implementation_profile(&mut config, &ExecutorConfigs::get_cached())?;
     Ok(config)
 }
 
@@ -856,6 +897,19 @@ async fn decide_plan(
         .ok_or_else(|| ApiError::BadRequest("Missing plan snapshot".into()))?;
     let is_approve = action == PlanDecisionAction::Approve;
     let current = plan_first::review(pool, id).await.map_err(conflict)?;
+    if is_approve {
+        if current.status != "awaiting_approval"
+            || matches!(
+                current.captain_note_kind.as_deref(),
+                Some("watchdog_fallback" | "max_rounds_reached")
+            )
+        {
+            return Err(ApiError::Conflict("Captain endorsement required".into()));
+        }
+        plan_first::design_evidence(pool, id, &current)
+            .await
+            .map_err(conflict)?;
+    }
     if !matches!(
         current.status.as_str(),
         "captain_review" | "awaiting_approval"
@@ -923,7 +977,7 @@ async fn decide_plan(
     .await
     .map_err(conflict)?;
     let instruction = if is_approve {
-        "Owner approved local implementation. The design phase is over. Its temporary instructions to wait for design approval or write only artifacts no longer apply to the approved local source changes. Implement and test those changes now. Read the reviewed design below and consult existing mockup.html and mockup-notes.md in $HIVEKANBAN_ARTIFACTS_DIR when present. Preserve the plan and mockups. Report changed source files and checks or a blocker. Respect all other constraints, sandbox, permissions and unresolved choices. No push, merge, deploy, remote access or external effects."
+        "Owner approved local implementation. The design phase is over. Its temporary instructions to wait for design approval or write only artifacts no longer apply to the approved local source changes. Implement and test only the approved deliverables. For an offline artifact-only task, keep all changes in the artifact directory and do not edit or run project code. Read the reviewed design below and consult existing mockup.html and mockup-notes.md in $HIVEKANBAN_ARTIFACTS_DIR when present. Preserve the plan and mockups. Report changed source files and checks or a blocker. Respect all other constraints, sandbox, permissions and unresolved choices. No push, merge, deploy, remote access or external effects."
     } else {
         config.permission_policy = Some(PermissionPolicy::Plan);
         "Review and revise the prior plan against the current checkout. Do not implement."
@@ -2780,6 +2834,49 @@ mod tests {
         assert!(qms.has_queued(sess_id));
         qms.clear_session(sess_id);
         assert!(!qms.has_queued(sess_id));
+    }
+
+    #[test]
+    fn bott172_approved_codex_requires_a_bounded_implementation_profile() {
+        use executors::{
+            executors::BaseCodingAgent,
+            model_selector::PermissionPolicy,
+            profile::{ExecutorConfig, ExecutorConfigs},
+        };
+        for (sandbox, plan, allowed) in [
+            ("workspace-write", false, true),
+            ("workspace-write", true, false),
+            ("read-only", false, false),
+            ("danger-full-access", false, false),
+        ] {
+            let mut profiles: ExecutorConfigs =
+                serde_json::from_value(serde_json::json!({"executors":{"CODEX":{
+                    "DEFAULT":{"CODEX":{"sandbox":"read-only"}},
+                    "CAPTAIN_QA":{"CODEX":{"sandbox":"read-only"}},
+                    "CAPTAIN_DEV":{"CODEX":{"sandbox":sandbox,"plan":plan}}
+                }}}))
+                .unwrap();
+            let mut cfg = ExecutorConfig::new(BaseCodingAgent::Codex);
+            cfg.model_id = Some("planner-model".into());
+            cfg.permission_policy = Some(PermissionPolicy::Auto);
+            assert_eq!(
+                super::check_implementation_profile(&mut cfg, &profiles).is_ok(),
+                allowed
+            );
+            assert_eq!(cfg.variant.as_deref(), allowed.then_some("CAPTAIN_DEV"));
+            assert_eq!(cfg.model_id.as_deref(), Some("planner-model"));
+            assert_eq!(cfg.permission_policy, Some(PermissionPolicy::Auto));
+            cfg.variant = Some("CAPTAIN_QA".into());
+            assert!(super::check_implementation_profile(&mut cfg, &profiles).is_err());
+            profiles
+                .executors
+                .get_mut(&BaseCodingAgent::Codex)
+                .unwrap()
+                .configurations
+                .remove("CAPTAIN_DEV");
+            cfg.variant = None;
+            assert!(super::check_implementation_profile(&mut cfg, &profiles).is_err());
+        }
     }
 
     #[test]

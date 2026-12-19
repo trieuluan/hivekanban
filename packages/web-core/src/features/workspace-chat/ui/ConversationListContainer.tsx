@@ -1,6 +1,8 @@
+import { CrewTranscript } from './crewTranscript';
 import { parseBackgroundWait } from '@vibe/ui/lib/backgroundWait';
 import {
   forwardRef,
+  useContext,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -119,16 +121,18 @@ function WorkGroupRow({
     : '';
   return (
     <ChatWorkGroup
+      className="hd-work"
       focus={focus}
       label={label}
       expanded={expanded}
       onToggle={() => toggle()}
     >
-      {group.entries.map((inner) => (
-        <div key={inner.patchKey}>
-          {renderRowContent(inner, attempt, resetAction, repos)}
-        </div>
-      ))}
+      {expanded &&
+        group.entries.map((inner) => (
+          <div key={inner.patchKey}>
+            {renderRowContent(inner, attempt, resetAction, repos)}
+          </div>
+        ))}
     </ChatWorkGroup>
   );
 }
@@ -923,6 +927,7 @@ export const ConversationList = forwardRef<
         : getActiveTurnFocus(conversationRows.map((row) => row.entry)),
     [conversationRows, isCaptain]
   );
+  const radio = !!useContext(CrewTranscript);
   const showSetupPlaceholder =
     !isCaptain && !hasSetupScript && !hasSetupScriptRun && hasEntries;
   const showCleanupPlaceholder =
@@ -1147,10 +1152,14 @@ export const ConversationList = forwardRef<
           <div className="pt-2">
             {showSetupPlaceholder && (
               <div className="my-base px-double">
-                <ChatScriptPlaceholder
-                  type="setup"
-                  onConfigure={canConfigure ? handleConfigureSetup : undefined}
-                />
+                <RadioScript radio={radio} configurable={canConfigure}>
+                  <ChatScriptPlaceholder
+                    type="setup"
+                    onConfigure={
+                      canConfigure ? handleConfigureSetup : undefined
+                    }
+                  />
+                </RadioScript>
               </div>
             )}
           </div>
@@ -1335,12 +1344,14 @@ export const ConversationList = forwardRef<
           <div className="pb-2">
             {showCleanupPlaceholder && (
               <div className="my-base px-double">
-                <ChatScriptPlaceholder
-                  type="cleanup"
-                  onConfigure={
-                    canConfigure ? handleConfigureCleanup : undefined
-                  }
-                />
+                <RadioScript radio={radio} configurable={canConfigure}>
+                  <ChatScriptPlaceholder
+                    type="cleanup"
+                    onConfigure={
+                      canConfigure ? handleConfigureCleanup : undefined
+                    }
+                  />
+                </RadioScript>
               </div>
             )}
           </div>
@@ -1351,3 +1362,22 @@ export const ConversationList = forwardRef<
 });
 
 export default ConversationList;
+
+function RadioScript({
+  radio,
+  configurable,
+  children,
+}: {
+  radio: boolean;
+  configurable: boolean;
+  children: React.ReactNode;
+}) {
+  if (!radio) return <>{children}</>;
+  if (!configurable) return null;
+  return (
+    <details className="lf-log">
+      <summary>Cấu hình script</summary>
+      {children}
+    </details>
+  );
+}

@@ -38,46 +38,18 @@
       }
     }
   },
-  "repos": {
-    "selector": {
-      "placeholder": "Chọn repo",
-      "empty": "Chưa có repo nào"
-    }
-  },
   "preview": {
-    "noServer": {
-      "title": "Chưa có dev server nào chạy",
-      "setupTitle": "Bạn cần cấu hình script dev server để dùng tính năng xem trước",
-      "setupPrompt": "Để xem trước trực tiếp và bấm-để-sửa, hãy thêm script dev server cho project này.",
-      "editDevScript": "Sửa script dev server",
-      "learnMore": "Tìm hiểu thêm về cách test ứng dụng"
-    },
     "logs": {
       "label": "Log",
       "viewFull": "Xem toàn bộ log"
     },
     "toolbar": {
       "refresh": "Tải lại bản xem trước",
-      "copyUrl": "Sao chép URL",
       "openInTab": "Mở trong tab mới",
       "stopDevServer": "Dừng dev server",
-      "resetUrl": "Về URL tự phát hiện",
-      "clearUrlOverride": "Bỏ URL tự nhập",
-      "desktopView": "Giao diện desktop",
-      "mobileView": "Giao diện mobile (390x844)",
-      "responsiveView": "Giao diện responsive (kéo giãn được)",
-      "startDevServer": "Chạy dev server",
-      "submitUrl": "Mở URL",
-      "toggleDevTools": "Bật/tắt DevTools"
-    },
-    "loading": {
-      "startingServer": "Đang khởi động dev server...",
-      "waitingForServer": "Đang chờ server...",
-      "loadingPreview": "Đang tải bản xem trước...",
-      "manualUrlHint": "Chưa phát hiện URL. Bạn có thể tự nhập URL ở thanh công cụ phía trên."
+      "startDevServer": "Chạy dev server"
     },
     "browser": {
-      "title": "Xem trước dev server",
       "devServerFallback": "Dev server"
     }
   },
@@ -86,25 +58,7 @@
     "filesChanged_other": "{{count}} file thay đổi"
   },
   "processes": {
-    "noLogsAvailable": "Chưa có log",
-    "selectAttempt": "Chọn một lượt chạy để xem các tiến trình.",
-    "errorLoadingUpdates": "Không tải được cập nhật trực tiếp của tiến trình.",
-    "reconnecting": "Đang kết nối lại...",
-    "loading": "Đang tải tiến trình...",
-    "noProcesses": "Lượt chạy này không có tiến trình nào.",
-    "processId": "ID tiến trình: {{id}}",
-    "deleted": "Đã xoá",
-    "deletedTooltip": "Bị xoá khi khôi phục: dòng thời gian đã quay về một checkpoint và các lượt chạy sau đó đã bị xoá",
-    "agent": "Agent:",
-    "exit": "Thoát: {{code}}",
-    "started": "Bắt đầu: {{date}}",
-    "completed": "Hoàn tất: {{date}}",
-    "detailsTitle": "Chi tiết tiến trình",
-    "backToList": "Quay lại danh sách",
-    "loadingDetails": "Đang tải chi tiết tiến trình...",
-    "errorLoadingDetails": "Không tải được chi tiết tiến trình. Vui lòng thử lại.",
-    "copyLogs": "Sao chép log",
-    "logsCopied": "Đã sao chép!"
+    "noLogsAvailable": "Chưa có log"
   },
   "todoPopup": {
     "title": "Tiến độ Task",
@@ -259,11 +213,6 @@
     "waitingBackgroundTasks_one": "Đang chờ {{count}} tác vụ nền…",
     "waitingBackgroundTasks_other": "Đang chờ {{count}} tác vụ nền…"
   },
-  "attempt": {
-    "actions": {
-      "startDevServer": "Chạy dev server"
-    }
-  },
   "git": {
     "labels": {
       "taskBranch": "Branch của task"
@@ -350,22 +299,6 @@
       "states": {
         "creating": "Đang tạo..."
       }
-    }
-  },
-  "repoBranchSelector": {
-    "label": "Base branch"
-  },
-  "viewProcessesDialog": {
-    "title": "Tiến trình thực thi"
-  },
-  "editBranchName": {
-    "dialog": {
-      "title": "Sửa tên branch",
-      "description": "Nhập tên mới cho branch. Không đổi tên được nếu đang có PR mở.",
-      "branchNameLabel": "Tên branch",
-      "placeholder": "vd. feature/my-branch",
-      "renaming": "Đang đổi tên...",
-      "action": "Đổi tên branch"
     }
   },
   "startReviewDialog": {

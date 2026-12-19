@@ -335,6 +335,10 @@ fn parse_executor_and_model(
     (executor_label, model)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve the existing mapping from usage query columns"
+)]
 fn normalize_exec(
     execution_id: Uuid,
     started_at: DateTime<Utc>,

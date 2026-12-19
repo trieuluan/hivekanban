@@ -827,7 +827,10 @@ mod tests {
                             .join(" ")
                             .contains("mcp_servers.probe")
                     );
-                    assert_eq!(compat.skills, crate::plugins::InjectionSupport::Unsupported);
+                    assert_eq!(
+                        compat.skills,
+                        crate::plugins::InjectionSupport::PromptCatalog
+                    );
                 }
                 BaseCodingAgent::Opencode => {
                     assert_eq!(compat.cli.as_deref(), Some("opencode"));

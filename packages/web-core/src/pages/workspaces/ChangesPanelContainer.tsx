@@ -765,20 +765,21 @@ export const ChangesPanelContainer = memo(function ChangesPanelContainer({
 
     if (!(scrollRoot instanceof HTMLElement)) return;
 
-    topBandCandidatesRef.current.clear();
+    const candidates = topBandCandidatesRef.current;
+    candidates.clear();
 
     const intersectionObs = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
           if (!(entry.target instanceof HTMLElement)) continue;
           if (!entry.target.isConnected) {
-            topBandCandidatesRef.current.delete(entry.target);
+            candidates.delete(entry.target);
             continue;
           }
           if (entry.isIntersecting) {
-            topBandCandidatesRef.current.add(entry.target);
+            candidates.add(entry.target);
           } else {
-            topBandCandidatesRef.current.delete(entry.target);
+            candidates.delete(entry.target);
           }
         }
 
@@ -786,9 +787,9 @@ export const ChangesPanelContainer = memo(function ChangesPanelContainer({
         let minDist = Infinity;
         const rootTop = scrollRoot.getBoundingClientRect().top;
 
-        for (const el of topBandCandidatesRef.current) {
+        for (const el of candidates) {
           if (!el.isConnected) {
-            topBandCandidatesRef.current.delete(el);
+            candidates.delete(el);
             continue;
           }
           const dist = Math.abs(el.getBoundingClientRect().top - rootTop);
@@ -832,7 +833,7 @@ export const ChangesPanelContainer = memo(function ChangesPanelContainer({
     mutationObs.observe(scrollRoot, { childList: true, subtree: true });
 
     return () => {
-      topBandCandidatesRef.current.clear();
+      candidates.clear();
       intersectionObs.disconnect();
       mutationObs.disconnect();
     };
@@ -898,6 +899,9 @@ export const ChangesPanelContainer = memo(function ChangesPanelContainer({
       registerScrollToFile(null);
     };
   }, [registerScrollToFile, handleScrollToFile]);
+
+  // Wait for the first file batch before starting the syntax workers.
+  if (!hasItems) return null;
 
   return (
     <WorkerPoolContextProvider

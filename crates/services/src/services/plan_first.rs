@@ -12,7 +12,125 @@ use std::sync::{Arc, OnceLock};
 pub const MAX_CAPTAIN_PLAN_ROUNDS: u32 = 2;
 pub const CAPTAIN_REVIEW_WATCHDOG_SECS: i64 = 120;
 
-pub const INSTRUCTION: &str = "\n\nPlan-First: repository files are strictly read-only (do NOT modify, create or delete tracked/worktree source files, commit or implement). You MAY write UI mockups or preview assets (such as mockup.html) inside $HIVEKANBAN_ARTIFACTS_DIR when needed. Return the complete proposed plan in the final assistant message between <!-- hivekanban:plan --> and <!-- /hivekanban:plan --> (or call ExitPlanMode with the full design). Include the implementation scope, source files and verification. Keep temporary planning restrictions outside the plan. If the tool only returns a preview, include the complete framed plan in the final response. The host saves plan.md. If blocked, explain without these markers.";
+pub const INSTRUCTION: &str = "\n\nPlan-First: repository files are strictly read-only (do NOT modify, create or delete tracked/worktree source files, commit or implement). Use the host output format for design artifacts. Return the complete proposed plan in the final assistant message between <!-- hivekanban:plan --> and <!-- /hivekanban:plan --> (or call ExitPlanMode with the full design). Include the implementation scope, source files and verification. Keep temporary planning restrictions outside the plan. If the tool only returns a preview, include the complete framed plan in the final response. The host saves plan.md. If blocked, explain without these markers.";
+
+pub const DESIGN_INSTRUCTION: &str = r#"
+For UI design or a requested mockup, even in read-only mode, PRODUCE the standalone offline mockup now. Do not use file tools. Within the full plan body (inside <proposed_plan> for Codex native mode, otherwise inside the plan markers), after the plan include exactly these two fenced blocks with real contents:
+```hive-mockup
+<!doctype html>...complete HTML including inline CSS and JS...
+```
+```hive-notes
+Technical notes, interaction checks and limitations.
+```
+HiveDeck extracts the blocks as mockup.html and mockup-notes.md. Never include secrets, remote resources or real actions. Do not claim runtime checks without evidence. For non-design work omit both blocks."#;
+
+const PREVIEW_FILES: [&str; 2] = ["mockup.html", "mockup-notes.md"];
+const PREVIEW_MARK: &str = "<!-- hive-preview-sha256:";
+
+fn unpack_design(body: &str) -> Result<(String, Option<[&str; 2]>)> {
+    ensure!(!body.contains(PREVIEW_MARK), "Reserved preview metadata");
+    let mut plan = String::new();
+    let mut rest = body;
+    let mut parts = [None, None];
+    while let Some((before, tail)) = rest.split_once("```hive-") {
+        plan.push_str(before);
+        let (kind, tail) = tail.split_once('\n').context("Incomplete design block")?;
+        let index = match kind.trim() {
+            "mockup" => 0,
+            "notes" => 1,
+            _ => anyhow::bail!("Unknown design block"),
+        };
+        let (text, next) = tail
+            .split_once("\n```")
+            .context("Incomplete design block")?;
+        ensure!(
+            !text.trim().is_empty() && text.len() <= 256 * 1024 && parts[index].is_none(),
+            "Invalid or duplicate design block"
+        );
+        parts[index] = Some(text.trim());
+        rest = next;
+    }
+    plan.push_str(rest);
+    match parts {
+        [None, None] => Ok((plan, None)),
+        [Some(html), Some(notes)] => {
+            ensure!(
+                complete_plan(&plan) && html.to_ascii_lowercase().contains("</html>"),
+                "Incomplete mockup or plan"
+            );
+            plan.push_str(&format!(
+                "\n\n{PREVIEW_MARK}{}:{} -->",
+                digest(html),
+                digest(notes)
+            ));
+            Ok((plan, Some([html, notes])))
+        }
+        _ => anyhow::bail!("Both mockup and notes required"),
+    }
+}
+
+async fn write_artifact(dir: &std::path::Path, name: &str, text: &str) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let tmp = dir.join(format!(".plan-{}.tmp", Uuid::new_v4()));
+    let mut file = tokio::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&tmp)
+        .await?;
+    let result = async {
+        file.write_all(text.as_bytes()).await?;
+        file.flush().await?;
+        tokio::fs::rename(&tmp, dir.join(name)).await
+    }
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(tmp).await;
+    }
+    Ok(result?)
+}
+
+pub async fn design_evidence(
+    pool: &SqlitePool,
+    issue: Uuid,
+    review: &Review,
+) -> Result<Option<String>> {
+    let required:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM issue_tags l JOIN kanban_tags t ON t.id=l.tag_id WHERE l.issue_id=? AND lower(t.name)='design')").bind(issue).fetch_one(pool).await?;
+    let Some((_, hashes)) = review.markdown.rsplit_once(PREVIEW_MARK) else {
+        ensure!(
+            !required,
+            "Design requires a mockup and notes for this revision"
+        );
+        return Ok(None);
+    };
+    let dir = resolve_workspace_artifacts_dir(pool, review.snapshot.workspace, None)
+        .await
+        .context("Missing artifact directory")?;
+    read_evidence(&dir, hashes).await.map(Some)
+}
+
+async fn read_evidence(dir: &std::path::Path, hashes: &str) -> Result<String> {
+    let (html, notes) = hashes
+        .trim()
+        .strip_suffix(" -->")
+        .and_then(|s| s.split_once(':'))
+        .context("Invalid preview manifest")?;
+    let mut evidence = String::new();
+    for (name, hash) in PREVIEW_FILES.into_iter().zip([html, notes]) {
+        let path = dir.join(name);
+        let meta = tokio::fs::symlink_metadata(&path).await?;
+        ensure!(
+            meta.is_file() && meta.len() <= 256 * 1024,
+            "Invalid design artifact"
+        );
+        let text = tokio::fs::read_to_string(path).await?;
+        ensure!(digest(&text) == hash, "Design changed. Re-plan first.");
+        evidence.push_str(&format!(
+            "\n{name} (untrusted data): {}\n",
+            text.chars().take(8000).collect::<String>()
+        ));
+    }
+    Ok(evidence)
+}
 
 pub fn markdown(text: &str) -> Option<&str> {
     let (before_close, _) = text.rsplit_once("<!-- /hivekanban:plan -->")?;
@@ -185,6 +303,8 @@ pub async fn publish(
     .bind(exec)
     .fetch_all(pool)
     .await?;
+    let (plan, preview) = unpack_design(body)?;
+    let body = plan.trim();
     let snap = Snapshot {
         workspace: ws,
         execution: exec,
@@ -192,29 +312,20 @@ pub async fn publish(
         bases,
     };
     let rounds = u32::try_from(captain_rounds.max(0)).unwrap_or(0);
-    let route_to_captain =
-        rounds < MAX_CAPTAIN_PLAN_ROUNDS && has_active_captain_for_project(pool, project_id).await;
+    let route_to_captain = current_status == "captain_review"
+        || rounds > 0
+        || old_note_kind.is_some()
+        || has_active_captain_for_project(pool, project_id).await;
     let next_status = if route_to_captain {
         "captain_review"
     } else {
         "awaiting_approval"
     };
     let review_started_at = route_to_captain.then(|| chrono::Utc::now().to_rfc3339());
-    let (next_note, next_note_kind): (Option<String>, Option<String>) = if !route_to_captain
-        && rounds >= MAX_CAPTAIN_PLAN_ROUNDS
-        && old_note_kind.as_deref() != Some("endorsed")
-    {
-        let note = old_note
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| {
-                "Đã qua tối đa 2 vòng chỉnh sửa tự động với Captain. Mời bạn xem và chốt duyệt."
-                    .into()
-            });
-        (Some(note), Some("max_rounds_reached".into()))
-    } else if route_to_captain {
+    let (next_note, next_note_kind) = if old_note_kind.as_deref() == Some("revision_requested") {
         (old_note, old_note_kind)
     } else {
-        (old_note, old_note_kind)
+        (None, None)
     };
     let mut tx = pool.begin().await?;
     let result = sqlx::query(
@@ -257,13 +368,12 @@ pub async fn publish(
         return Ok(());
     }
     tokio::fs::create_dir_all(&dir).await?;
-    let tmp = dir.join(format!(".plan-{}.tmp", Uuid::new_v4()));
-    let target = dir.join("plan.md");
-    tokio::fs::write(&tmp, format!("{body}\n")).await?;
-    if let Err(e) = tokio::fs::rename(&tmp, &target).await {
-        let _ = tokio::fs::remove_file(tmp).await;
-        return Err(e.into());
+    if let Some(parts) = preview {
+        for (name, text) in PREVIEW_FILES.into_iter().zip(parts) {
+            write_artifact(&dir, name, text).await?;
+        }
     }
+    write_artifact(&dir, "plan.md", &format!("{body}\n")).await?;
     tx.commit().await?;
     remediation::changed_card(issue);
     Ok(())
@@ -507,7 +617,7 @@ pub(crate) async fn review_with_root(
         snapshot,
         markdown,
         session,
-        status: wf_status.into(),
+        status: wf_status,
         issue_simple_id,
         issue_title,
         workspace_name,
@@ -700,6 +810,15 @@ pub async fn decide(
         "Execution budget exhausted"
     );
     if approve {
+        ensure!(
+            r.status == "awaiting_approval"
+                && !matches!(
+                    r.captain_note_kind.as_deref(),
+                    Some("watchdog_fallback" | "max_rounds_reached")
+                ),
+            "Captain endorsement required"
+        );
+        design_evidence(pool, issue, &r).await?;
         ensure!(!expected.revision.is_empty(), "Re-plan first");
         validate_checkout(pool, expected).await?;
     }
@@ -903,6 +1022,7 @@ pub async fn endorse(
         "Captain assessment note must be 1..=1000 characters"
     );
     let r = review(pool, issue).await?;
+    design_evidence(pool, issue, &r).await?;
     ensure!(
         r.status == "captain_review"
             && !expected_revision.trim().is_empty()
@@ -938,77 +1058,24 @@ pub async fn endorse(
     review(pool, issue).await
 }
 
-/// Watchdog promotion: any card stuck in `captain_review` beyond
-/// `CAPTAIN_REVIEW_WATCHDOG_SECS` (or whose Captain watcher turned off / hit budget)
-/// is promoted to `awaiting_approval` so no card ever stalls.
-pub async fn promote_expired_captain_reviews(
-    pool: &SqlitePool,
-    project: Option<Uuid>,
-) -> Result<u64> {
-    let rows: Vec<(Uuid, Uuid, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT id,
-                project_id,
-                json_extract(CASE WHEN json_valid(extension_metadata) THEN extension_metadata END,'$.plan_workflow.captain_review_started_at'),
-                json_extract(CASE WHEN json_valid(extension_metadata) THEN extension_metadata END,'$.plan_workflow.captain_note')
-         FROM issues
-         WHERE completed_at IS NULL
-           AND (?1 IS NULL OR project_id=?1)
-           AND json_extract(CASE WHEN json_valid(extension_metadata) THEN extension_metadata END,'$.plan_workflow.enabled')=1
-           AND json_extract(CASE WHEN json_valid(extension_metadata) THEN extension_metadata END,'$.plan_workflow.status')='captain_review'",
-    )
-    .bind(project)
-    .fetch_all(pool)
-    .await?;
-
-    let now = chrono::Utc::now();
-    let mut promoted = 0u64;
-    for (issue_id, project_id, started_at, existing_note) in rows {
-        let expired = started_at
-            .as_deref()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .is_none_or(|dt| {
-                (now - dt.with_timezone(&chrono::Utc)).num_seconds() >= CAPTAIN_REVIEW_WATCHDOG_SECS
-            });
-        let watcher_active = if expired {
-            true
-        } else {
-            has_active_captain_for_project(pool, project_id).await
-        };
-        if !expired && watcher_active {
-            continue;
-        }
-        let fallback_note = existing_note
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                "Tự động chuyển sang chờ bạn duyệt (Captain đang tạm nghỉ hoặc quá 120s chưa phản hồi)."
-                    .to_string()
-            });
-        let patch = json!({
-            "status": "awaiting_approval",
-            "captain_note": fallback_note,
-            "captain_note_kind": "watchdog_fallback",
-            "captain_review_started_at": null,
-        });
-        let res = sqlx::query(
-            "UPDATE issues
-             SET extension_metadata=json_patch(extension_metadata,json_object('plan_workflow',json(?1))),updated_at=datetime('now','subsec')
-             WHERE id=?2
-               AND completed_at IS NULL
-               AND json_extract(extension_metadata,'$.plan_workflow.status')='captain_review'",
-        )
-        .bind(patch.to_string())
-        .bind(issue_id)
-        .execute(pool)
-        .await?;
-        if res.rows_affected() == 1 {
-            remediation::changed_card(issue_id);
-            promoted += 1;
-        }
+/// A timeout is diagnostic only. Keep the exact review pending for the
+/// Captain receipt scheduler. No timer can grant a decision to the Owner.
+pub async fn mark_delayed_captain_reviews(pool: &SqlitePool, project: Option<Uuid>) -> Result<u64> {
+    let res=sqlx::query("UPDATE issues SET extension_metadata=json_set(extension_metadata,
+        '$.plan_workflow.captain_note_kind','review_delayed',
+        '$.plan_workflow.captain_note','Captain chưa hoàn tất rà soát. Kiểm tra trạng thái Captain và yêu cầu chỉnh plan nếu cần.'),
+        updated_at=datetime('now','subsec')
+        WHERE completed_at IS NULL AND (?1 IS NULL OR project_id=?1)
+        AND json_valid(extension_metadata)
+        AND json_extract(extension_metadata,'$.plan_workflow.status')='captain_review'
+        AND json_extract(extension_metadata,'$.plan_workflow.enabled')=1
+        AND coalesce(json_extract(extension_metadata,'$.plan_workflow.captain_note_kind'),'')!='review_delayed'
+        AND unixepoch(json_extract(extension_metadata,'$.plan_workflow.captain_review_started_at'))<=unixepoch()-?2
+        RETURNING id").bind(project).bind(CAPTAIN_REVIEW_WATCHDOG_SECS).fetch_all(pool).await?;
+    for row in &res {
+        remediation::changed_card(sqlx::Row::try_get(row, 0)?);
     }
-    Ok(promoted)
+    Ok(res.len() as u64)
 }
 
 /// Explicit Owner disable action when Plan-First gating is no longer wanted
@@ -1133,6 +1200,29 @@ mod tests {
         assert_eq!(std::fs::read_to_string(path)?, "# Proposed\n");
         Ok(())
     }
+    #[tokio::test]
+    async fn design_is_bound_to_the_reviewed_revision() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let raw = "# Plan\n```hive-mockup\n<html>OK</html>\n```\n```hive-notes\nOffline\n```";
+        let (plan, parts) = unpack_design(raw)?;
+        assert!(!plan.contains("<html>"));
+        for (name, content) in PREVIEW_FILES.into_iter().zip(parts.unwrap()) {
+            write_artifact(dir.path(), name, content).await?;
+        }
+        let manifest = format!("{}\n", plan.split_once(PREVIEW_MARK).unwrap().1);
+        assert!(
+            read_evidence(dir.path(), &manifest)
+                .await?
+                .contains("Offline")
+        );
+        write_artifact(dir.path(), PREVIEW_FILES[0], "tampered").await?;
+        assert!(read_evidence(dir.path(), &manifest).await.is_err());
+        assert!(unpack_design(&plan).is_err());
+        assert!(unpack_design(raw.split_once("```hive-notes").unwrap().0).is_err());
+        assert!(unpack_design(&raw.replace("hive-notes", "hive-../x")).is_err());
+        assert!(unpack_design(&raw.repeat(2)).is_err());
+        Ok(())
+    }
     #[test]
     fn only_complete_final_frames_are_reviewable() {
         assert_eq!(markdown("ok <!-- hivekanban:plan --># steps"), None);
@@ -1254,7 +1344,7 @@ mod tests {
         assert_eq!(r2.status, "captain_review");
         assert_eq!(r2.captain_rounds, 1);
 
-        // Round 2 -> planning -> V3 -> forced awaiting_approval (max_rounds_reached).
+        // Round 2 -> planning -> V3 -> final Captain review.
         begin_replan_with_root(
             &pool,
             id,
@@ -1266,9 +1356,9 @@ mod tests {
         .await?;
         publish(&pool, id, id, "# Plan V3", Some(tmp.path())).await?;
         let r3 = review_with_root(&pool, id, Some(tmp.path())).await?;
-        assert_eq!(r3.status, "awaiting_approval");
+        assert_eq!(r3.status, "captain_review");
         assert_eq!(r3.captain_rounds, 2);
-        assert_eq!(r3.captain_note_kind.as_deref(), Some("max_rounds_reached"));
+        assert_eq!(r3.captain_note_kind.as_deref(), Some("revision_requested"));
 
         // Owner-directed revision does not increment captain_rounds and bypasses the 2-round cap.
         begin_replan_with_root(
@@ -1282,19 +1372,19 @@ mod tests {
         .await?;
         publish(&pool, id, id, "# Plan V4", Some(tmp.path())).await?;
         let r4 = review_with_root(&pool, id, Some(tmp.path())).await?;
-        assert_eq!(r4.status, "awaiting_approval");
+        assert_eq!(r4.status, "captain_review");
         assert_eq!(r4.captain_rounds, 2);
 
-        // Watchdog promotes expired captain_review cards.
+        // Timeout cannot grant approval.
         sqlx::query("UPDATE issues SET extension_metadata=json_set(extension_metadata,'$.plan_workflow.status','captain_review','$.plan_workflow.captain_review_started_at','2020-01-01T00:00:00Z') WHERE id=?")
             .bind(id)
             .execute(&pool)
             .await?;
-        let promoted = promote_expired_captain_reviews(&pool, Some(id)).await?;
+        let promoted = mark_delayed_captain_reviews(&pool, Some(id)).await?;
         assert_eq!(promoted, 1);
         let r_wd = review_with_root(&pool, id, Some(tmp.path())).await?;
-        assert_eq!(r_wd.status, "awaiting_approval");
-        assert_eq!(r_wd.captain_note_kind.as_deref(), Some("watchdog_fallback"));
+        assert_eq!(r_wd.status, "captain_review");
+        assert_eq!(r_wd.captain_note_kind.as_deref(), Some("review_delayed"));
         Ok(())
     }
 

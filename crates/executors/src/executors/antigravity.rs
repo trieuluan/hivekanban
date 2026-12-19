@@ -34,6 +34,9 @@ use crate::{
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS, JsonSchema)]
 pub struct Antigravity {
+    #[serde(skip)]
+    #[ts(skip)]
+    pub runtime_policy: Option<PermissionPolicy>,
     #[serde(default)]
     pub append_prompt: AppendPrompt,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,9 +60,13 @@ impl Antigravity {
     ) -> Result<CommandBuilder, CommandBuildError> {
         let mut builder = CommandBuilder::new(resolve_agy_binary().to_string_lossy().into_owned())
             .params(["--output-format=stream-json"]);
-        if self.dangerously_skip_permissions.unwrap_or(false) {
-            builder = builder.extend_params(["--dangerously-skip-permissions"]);
-        }
+        let planning = env.planning_crew || self.runtime_policy == Some(PermissionPolicy::Plan);
+        builder = builder.extend_params([
+            "--no-server",
+            "--sandbox",
+            "--mode",
+            if planning { "plan" } else { "auto" },
+        ]);
         if let Some(model) = &self.model {
             builder = builder.extend_params(["--model", model.as_str()]);
         }
@@ -80,13 +87,41 @@ impl Antigravity {
         prompt: &str,
         env: &ExecutionEnv,
     ) -> Result<SpawnedChild, ExecutorError> {
-        if !env.mcp_servers.is_empty() {
+        if self.runtime_policy == Some(PermissionPolicy::Supervised)
+            || args
+                .iter()
+                .any(|a| a.starts_with("--dangerously-skip-permissions"))
+        {
+            return Err(ExecutorError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "AGY cannot supervise requests or bypass sandbox",
+            )));
+        }
+        let planning = env.planning_crew || self.runtime_policy == Some(PermissionPolicy::Plan);
+        if args
+            .iter()
+            .filter(|a| a.as_str() == "--mode" || a.starts_with("--mode="))
+            .count()
+            != 1
+            || args.iter().filter(|a| a.starts_with("--sandbox")).count() != 1
+            || !args.iter().any(|a| a == "--sandbox")
+        {
+            return Err(ExecutorError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Conflicting AGY plan override",
+            )));
+        }
+        if !planning && !env.mcp_servers.is_empty() {
             inject_agy_workspace_mcp(current_dir, &env.mcp_servers, &env.vars)?;
         }
 
-        let mcp_instructions = crate::mcp_registry::format_mcp_instructions(&env.mcp_servers)
-            .map(|s| format!("{s}\n\n"))
-            .unwrap_or_default();
+        let mcp_instructions = if planning {
+            None
+        } else {
+            crate::mcp_registry::format_mcp_instructions(&env.mcp_servers)
+        }
+        .map(|s| format!("{s}\n\n"))
+        .unwrap_or_default();
         // AGY 1.5.30 rejects image blocks on stdin. Workspace uploads are staged
         // under .vibe-attachments by FileService for both initial and resumed turns.
         let image_hint = if crate::agent_input::AgentInput::has_images(prompt) {
@@ -130,11 +165,8 @@ impl StandardCodingAgentExecutor for Antigravity {
         if let Some(reasoning_id) = &executor_config.reasoning_id {
             self.effort = Some(reasoning_id.clone());
         }
-        if executor_config.permission_policy.is_some() {
-            // Antigravity runs one-shot with stdin closed (no interactive approval channel),
-            // so never allow carried-over Supervised/Plan policies to drop skip-permissions.
-            self.dangerously_skip_permissions = Some(true);
-        }
+        self.runtime_policy = executor_config.permission_policy.clone();
+        self.dangerously_skip_permissions = Some(false);
     }
 
     async fn spawn(
@@ -192,11 +224,11 @@ impl StandardCodingAgentExecutor for Antigravity {
             model_id: self.model.clone(),
             agent_id: None,
             reasoning_id: self.effort.clone(),
-            permission_policy: Some(if self.dangerously_skip_permissions.unwrap_or(false) {
-                PermissionPolicy::Auto
-            } else {
-                PermissionPolicy::Supervised
-            }),
+            permission_policy: Some(
+                self.runtime_policy
+                    .clone()
+                    .unwrap_or(PermissionPolicy::Auto),
+            ),
         }
     }
 

@@ -280,8 +280,8 @@ pub fn executor_compatibility_for(agent: BaseCodingAgent) -> ExecutorCompatibili
             cli,
             mcp: InjectionSupport::Supported,
             mcp_mechanism: "-c mcp_servers.*".into(),
-            skills: InjectionSupport::Unsupported,
-            skills_mechanism: "Codex CLI has no per-run skill directory flag".into(),
+            skills: InjectionSupport::PromptCatalog,
+            skills_mechanism: "Developer instructions (per-run skill catalog)".into(),
         },
         BaseCodingAgent::Opencode | BaseCodingAgent::OpencodeHeaded => ExecutorCompatibility {
             executor: agent,
@@ -3008,7 +3008,7 @@ pub fn extract_skill_directives(text: &str) -> Vec<String> {
             continue;
         }
         let unescaped = value
-            .trim_start_matches(|c| matches!(c, '*' | ' ' | '\t'))
+            .trim_start_matches(['*', ' ', '\t'])
             .replace("\\_", "_");
         for part in unescaped.split([',', ';']) {
             let candidate = part
@@ -4249,7 +4249,7 @@ mod tests {
             .iter()
             .find(|item| item.executor == BaseCodingAgent::Codex)
             .unwrap();
-        assert_eq!(codex.skills, InjectionSupport::Unsupported);
+        assert_eq!(codex.skills, InjectionSupport::PromptCatalog);
         assert!(!codex.skills_mechanism.is_empty());
     }
 

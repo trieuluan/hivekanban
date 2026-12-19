@@ -29,7 +29,6 @@ type ElectronWebviewIntrinsicProps = DetailedHTMLProps<
 };
 
 declare module 'react' {
-  // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace JSX {
     interface IntrinsicElements {
       webview: ElectronWebviewIntrinsicProps;
@@ -38,7 +37,6 @@ declare module 'react' {
 }
 
 declare global {
-  // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace JSX {
     interface IntrinsicElements {
       webview: ElectronWebviewIntrinsicProps;

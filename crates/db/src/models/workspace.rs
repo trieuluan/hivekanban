@@ -137,6 +137,13 @@ pub struct CreateWorkspace {
 }
 
 impl Workspace {
+    pub async fn captain_stage(pool: &SqlitePool, id: Uuid) -> Result<Option<String>, sqlx::Error> {
+        sqlx::query_scalar("SELECT stage FROM captain_stages WHERE workspace_id=?")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+    }
+
     /// Fetch all workspaces. Newest first.
     pub async fn fetch_all(pool: &SqlitePool) -> Result<Vec<Self>, WorkspaceError> {
         let workspaces = sqlx::query_as!(

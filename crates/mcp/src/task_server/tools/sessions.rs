@@ -395,6 +395,77 @@ struct GetExecutionResponse {
     queue: SessionQueueSummary,
 }
 
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+struct WorkspaceHandoff {
+    issue_id: Uuid,
+    source_execution_id: Uuid,
+    session_id: Uuid,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BeginFlow {
+    separate_workspaces: bool,
+    title: String,
+    description: String,
+}
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AdvanceFlow {
+    source_execution_id: Uuid,
+}
+
+impl McpServer {
+    async fn flow(&self, req: impl Serialize) -> super::ToolCallResult {
+        let url = self.url("/api/workspaces/captain-flow");
+        match self
+            .send_json::<serde_json::Value>(self.client.post(url).json(&req))
+            .await
+        {
+            Ok(v) => Self::success_compact(&v),
+            Err(e) => Ok(Self::tool_error(e)),
+        }
+    }
+}
+
+#[tool_router(router = workspace_handoff_router, vis = "pub")]
+impl McpServer {
+    #[tool(
+        description = "Only for explicitly requested separate workspaces for offline Design → Dev → QA. Requires separate_workspaces=true. For ordinary cards use one workspace."
+    )]
+    async fn begin_card_flow(
+        &self,
+        Parameters(req): Parameters<BeginFlow>,
+    ) -> super::ToolCallResult {
+        self.flow(req).await
+    }
+    #[tool(
+        description = "Advance a successful begin_card_flow stage using its latest completed source_execution_id. Automatically transfers evidence into the next supervised workspace. Stop after QA."
+    )]
+    async fn advance_card_flow(
+        &self,
+        Parameters(req): Parameters<AdvanceFlow>,
+    ) -> super::ToolCallResult {
+        self.flow(req).await
+    }
+    #[tool(
+        description = "Captain: hand off the latest completed Crew execution to another idle session on the same open issue for supervised review. Transfers the result automatically and returns the receiving execution. Use once instead of run_session_prompt for review/QA."
+    )]
+    async fn handoff_workspace(
+        &self,
+        Parameters(req): Parameters<WorkspaceHandoff>,
+    ) -> super::ToolCallResult {
+        let url = self.url(&format!("/api/sessions/{}/handoff", req.session_id));
+        match self
+            .send_json::<serde_json::Value>(self.client.post(url).json(&req))
+            .await
+        {
+            Ok(v) => Self::success_compact(&v),
+            Err(e) => Ok(Self::tool_error(e)),
+        }
+    }
+}
+
 #[tool_router(router = session_tools_router, vis = "pub")]
 impl McpServer {
     #[tool(description = "Create a new session in a workspace.")]

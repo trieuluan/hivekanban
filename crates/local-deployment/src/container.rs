@@ -1262,6 +1262,7 @@ impl LocalContainerService {
                 tracing::error!(%err,"Context marker lookup failed");
                 true
             });
+        let mut ran_verification = false;
         let mut verified_commit = None;
         let mut repair = None;
         // Keep the execution running (and stoppable) until verification ends.
@@ -1289,6 +1290,7 @@ impl LocalContainerService {
                 _ => false,
             });
             verified_commit = Some(self.try_commit_changes(&ctx).await.unwrap_or(false));
+            ran_verification = true;
             let (passed, fix) = verification::verify(&db.pool, &ctx, &config, is_retry)
                 .await
                 .unwrap_or_else(|err| {
@@ -1325,6 +1327,31 @@ impl LocalContainerService {
             if !maintenance
                 && ctx.execution_process.run_reason == ExecutionProcessRunReason::CodingAgent
             {
+                if ctx.workspace.kind.is_none()
+                    && let Ok(Some((issue, project))) =
+                        IssueWorkspace::find_issue_and_project_by_workspace(
+                            &db.pool,
+                            ctx.workspace.id,
+                        )
+                        .await
+                {
+                    use services::services::events::valley::{Facility, artifacts_changed, visit};
+                    let workspace = ctx.workspace.id;
+                    if ran_verification {
+                        visit(project, issue, workspace, Facility::Qa);
+                    }
+                    let since = ctx.execution_process.started_at.into();
+                    if let Ok(root) = utils::path::artifacts_dir() {
+                        tokio::task::spawn_blocking(move || {
+                            if artifacts_changed(
+                                &root.join(issue.to_string()).join(workspace.to_string()),
+                                since,
+                            ) {
+                                visit(project, issue, workspace, Facility::Archive);
+                            }
+                        });
+                    }
+                }
                 let store = self.msg_stores.read().await.get(&exec_id).cloned();
                 if let Some(store) = store {
                     use services::services::remediation::meter;
@@ -3776,18 +3803,31 @@ impl ContainerService for LocalContainerService {
         let native_prompt_suggestions = config.next_prompt
             && config.suggestion_provider == services::services::config::SuggestionProvider::Claude
             && config.suggestion_model.trim().is_empty();
-        let commit_reminder_enabled = config.commit_reminder_enabled;
+        let commit_reminder_enabled = config.commit_reminder_enabled
+            && auto_commit_enabled()
+            && workspace.kind.is_none()
+            && !captain_plan(executor_action);
         let commit_reminder_prompt = config
             .commit_reminder_prompt
             .clone()
             .unwrap_or_else(|| DEFAULT_COMMIT_REMINDER_PROMPT.to_string());
         drop(config);
+        let stage: Option<String> = Workspace::captain_stage(&self.db.pool, workspace.id).await?;
         let mut env = ExecutionEnv::new(
             repo_context,
-            commit_reminder_enabled,
+            commit_reminder_enabled && stage.is_none(),
             commit_reminder_prompt,
         );
 
+        if let Some(stage) = stage {
+            env.insert("HIVEKANBAN_MANAGED_STAGE", stage);
+        }
+        if !env.commit_reminder {
+            // Refuse accidental Git writes by child tools even without a CLI callback.
+            env.insert("GIT_AUTHOR_NAME", "");
+            env.insert("GIT_COMMITTER_NAME", "");
+            env.insert("GIT_TERMINAL_PROMPT", "0");
+        }
         // Always inject workspace/session context
         env.insert("VK_WORKSPACE_ID", workspace.id.to_string());
         env.insert("VK_WORKSPACE_BRANCH", &workspace.branch);
@@ -3885,6 +3925,12 @@ impl ContainerService for LocalContainerService {
             && let Ok(Some(issue)) = Issue::find_by_id(&self.db.pool, issue_id).await
         {
             delegation_notes = issue.extension_metadata.get("delegation_notes").cloned();
+            // Orbit routing is display-only. Keep it out of the Crew prompt.
+            if let Some(serde_json::Value::Object(notes)) = &mut delegation_notes {
+                for field in ["department", "phase", "specialization"] {
+                    notes.remove(field);
+                }
+            }
             let mut baseline =
                 serde_json::json!({"objective":issue.title,"description":issue.description});
             if let Some(criteria) = issue.extension_metadata.get("read_only_criteria") {
@@ -3900,8 +3946,10 @@ impl ContainerService for LocalContainerService {
         let selected_memories =
             executors::plugins::extract_prompt_mentions(&memory_mention_source).memories;
 
+        // Offline stages need no plugin tokens, preview access or external MCP.
         let registry_cli = executor_action
             .base_executor()
+            .filter(|_| !env.vars.contains_key("HIVEKANBAN_MANAGED_STAGE"))
             .and_then(executors::plugins::plugin_cli_key);
         if let Some(cli) = registry_cli {
             let dir = utils::assets::asset_dir();
@@ -4001,9 +4049,11 @@ impl ContainerService for LocalContainerService {
                     instructions: None,
                 });
             }
-            if !captain && !servers.iter().any(|s| s.name == "hivekanban-preview") {
-                if let Ok(port) = utils::port_file::read_port_file("hivekanban").await {
-                    servers.push(executors::mcp_registry::InjectedMcpServer {
+            if !captain
+                && !servers.iter().any(|s| s.name == "hivekanban-preview")
+                && let Ok(port) = utils::port_file::read_port_file("hivekanban").await
+            {
+                servers.push(executors::mcp_registry::InjectedMcpServer {
                         name: "hivekanban-preview".to_string(),
                         transport: "http".to_string(),
                         command: None,
@@ -4028,11 +4078,12 @@ impl ContainerService for LocalContainerService {
                                 .to_string(),
                         ),
                     });
-                }
             }
-            if !captain && !servers.iter().any(|s| s.name == "hivekanban-memory") {
-                if let Ok(port) = utils::port_file::read_port_file("hivekanban").await {
-                    servers.push(executors::mcp_registry::InjectedMcpServer {
+            if !captain
+                && !servers.iter().any(|s| s.name == "hivekanban-memory")
+                && let Ok(port) = utils::port_file::read_port_file("hivekanban").await
+            {
+                servers.push(executors::mcp_registry::InjectedMcpServer {
                         name: "hivekanban-memory".to_string(),
                         transport: "http".to_string(),
                         command: None,
@@ -4048,14 +4099,13 @@ impl ContainerService for LocalContainerService {
                                 .to_string(),
                         ),
                     });
-                }
             }
             if !captain
                 && !env.planning_crew
                 && !servers.iter().any(|s| s.name == "hivekanban-wakeup")
+                && let Ok(port) = utils::port_file::read_port_file("hivekanban").await
             {
-                if let Ok(port) = utils::port_file::read_port_file("hivekanban").await {
-                    servers.push(executors::mcp_registry::InjectedMcpServer {
+                servers.push(executors::mcp_registry::InjectedMcpServer {
                         name: "hivekanban-wakeup".to_string(),
                         transport: "http".to_string(),
                         command: None,
@@ -4071,7 +4121,6 @@ impl ContainerService for LocalContainerService {
                                 .to_string(),
                         ),
                     });
-                }
             }
             if env.planning_crew {
                 servers.retain(|s| {
@@ -4333,6 +4382,9 @@ impl ContainerService for LocalContainerService {
                         cleaned.push_str(&prompt[..start]);
                         cleaned.push_str(&prompt[after_end..]);
                         *prompt = cleaned;
+                    }
+                    if !prompt.contains(services::services::plan_first::DESIGN_INSTRUCTION) {
+                        prompt.push_str(services::services::plan_first::DESIGN_INSTRUCTION);
                     }
                     if !prompt.contains("<!-- hivekanban:plan -->") {
                         prompt.push_str(services::services::plan_first::INSTRUCTION);
@@ -5314,6 +5366,19 @@ impl ContainerService for LocalContainerService {
             return Ok(false);
         }
 
+        if !auto_commit_enabled()
+            || ctx
+                .execution_process
+                .executor_action()
+                .map_or(true, captain_plan)
+            || ctx.workspace.kind.is_some()
+            || !self.config.read().await.commit_reminder_enabled
+            || Workspace::captain_stage(&self.db.pool, ctx.workspace.id)
+                .await?
+                .is_some()
+        {
+            return Ok(false);
+        }
         let message = self.get_commit_message(ctx).await;
 
         let container_ref = ctx
@@ -5479,8 +5544,13 @@ fn build_captain_on_demand_section() -> String {
         section.push_str("\n\n## Preserving Owner `@[plugin:...]` / `@[skill:...]` Mentions and `Skills:` Directives for Crew\nWhen the owner tags a plugin or skill in chat (e.g. `@[plugin:<name>]` or `@[skill:<name>]`), keep those exact tokens verbatim in the Kanban card's `description` and optionally pass matching `mcp_servers` / `skills` to `start_workspace`. Standalone `Skills: <name>, ...` card directive lines for Crew are also resolved dynamically against currently installed enabled Crew skills.\n");
     }
     section.push_str(&services::services::captain_policy::Policy::current().instructions());
-    section.push_str("\n");
+    section.push('\n');
     section
+}
+
+// Legacy reminder defaults to true, so it cannot be treated as consent.
+fn auto_commit_enabled() -> bool {
+    std::env::var("HIVEKANBAN_AUTO_COMMIT").as_deref() == Ok("1")
 }
 
 fn captain_plan(action: &ExecutorAction) -> bool {

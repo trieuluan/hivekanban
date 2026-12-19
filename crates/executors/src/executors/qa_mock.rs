@@ -226,6 +226,7 @@ fn generate_mock_logs(prompt: &str) -> Vec<String> {
         },
         // 2. Assistant thinking
         ClaudeJson::Assistant {
+            parent_tool_use_id: None,
             message: ClaudeMessage {
                 id: Some("msg-qa-1".to_string()),
                 message_type: Some("message".to_string()),
@@ -241,6 +242,7 @@ fn generate_mock_logs(prompt: &str) -> Vec<String> {
         },
         // 3. Read tool use
         ClaudeJson::Assistant {
+            parent_tool_use_id: None,
             message: ClaudeMessage {
                 id: Some("msg-qa-2".to_string()),
                 message_type: Some("message".to_string()),
@@ -259,6 +261,7 @@ fn generate_mock_logs(prompt: &str) -> Vec<String> {
         },
         // 4. Read tool result
         ClaudeJson::User {
+            parent_tool_use_id: None,
             message: ClaudeMessage {
                 id: Some("msg-qa-3".to_string()),
                 message_type: Some("message".to_string()),
@@ -280,6 +283,7 @@ fn generate_mock_logs(prompt: &str) -> Vec<String> {
         },
         // 5. Write tool use
         ClaudeJson::Assistant {
+            parent_tool_use_id: None,
             message: ClaudeMessage {
                 id: Some("msg-qa-4".to_string()),
                 message_type: Some("message".to_string()),
@@ -299,6 +303,7 @@ fn generate_mock_logs(prompt: &str) -> Vec<String> {
         },
         // 6. Write tool result
         ClaudeJson::User {
+            parent_tool_use_id: None,
             message: ClaudeMessage {
                 id: Some("msg-qa-5".to_string()),
                 message_type: Some("message".to_string()),
@@ -318,6 +323,7 @@ fn generate_mock_logs(prompt: &str) -> Vec<String> {
         },
         // 7. Bash tool use
         ClaudeJson::Assistant {
+            parent_tool_use_id: None,
             message: ClaudeMessage {
                 id: Some("msg-qa-6".to_string()),
                 message_type: Some("message".to_string()),
@@ -326,6 +332,8 @@ fn generate_mock_logs(prompt: &str) -> Vec<String> {
                 content: ClaudeMessageContent::Array(vec![ClaudeContentItem::ToolUse {
                     id: "qa-tool-3".to_string(),
                     tool_data: ClaudeToolData::Bash {
+                        run_in_background: None,
+                        timeout: None,
                         command: "echo 'QA test complete'".to_string(),
                         description: Some("Run QA test command".to_string()),
                     },
@@ -337,6 +345,7 @@ fn generate_mock_logs(prompt: &str) -> Vec<String> {
         },
         // 8. Bash tool result
         ClaudeJson::User {
+            parent_tool_use_id: None,
             message: ClaudeMessage {
                 id: Some("msg-qa-7".to_string()),
                 message_type: Some("message".to_string()),
@@ -356,6 +365,7 @@ fn generate_mock_logs(prompt: &str) -> Vec<String> {
         },
         // 9. Assistant final message
         ClaudeJson::Assistant {
+            parent_tool_use_id: None,
             message: ClaudeMessage {
                 id: Some("msg-qa-8".to_string()),
                 message_type: Some("message".to_string()),

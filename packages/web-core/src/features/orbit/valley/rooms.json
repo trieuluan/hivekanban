@@ -1,0 +1,147 @@
+[
+  {
+    "name": "Tổng Hành Dinh Thuyền Trưởng",
+    "floors": [
+      [8, 1, 8, 5, "carpet"],
+      [7, 6, 10, 8, "steel"],
+      [1, 7, 6, 8, "glass"],
+      [17, 7, 6, 8, "glass"],
+      [9, 14, 6, 5, "tile"]
+    ],
+    "props": [
+      ["throne", 12, 2.5],
+      ["banner", 9.5, 2.5],
+      ["banner", 14.5, 2.5],
+      ["pedestal", 10, 5],
+      ["pedestal", 14, 5],
+      ["holotable", 12, 13],
+      ["console", 8.5, 8.5],
+      ["console", 8.5, 11.5],
+      ["console", 15.5, 8.5],
+      ["console", 15.5, 11.5],
+      ["radardish", 3, 8.5],
+      ["telemetry", 5.5, 9.5],
+      ["comms", 2.5, 11.5],
+      ["tactical", 5, 13.5],
+      ["astrolabe", 21, 8.5],
+      ["helm", 18.5, 10],
+      ["navdesk", 21, 13],
+      ["viewport", 12, 17.5]
+    ],
+    "zones": [
+      ["Ngai Vàng Chỉ Huy", 12, 3.5],
+      ["Bàn Chiến Thuật Thiên Hà", 12, 10],
+      ["Cánh Điều Hành Sứ Mệnh", 4, 11]
+    ],
+    "signature": "Imperial starship bridge in obsidian steel, crimson carpet, and gold trim, anchored by a raised command throne and glowing cyan galaxy holotable flanked by glass mission-control wings."
+  },
+  {
+    "name": "Xưởng Thiết Kế Ánh Sáng",
+    "floors": [
+      [1, 1, 9, 8, "wood"],
+      [10, 1, 7, 5, "park"],
+      [10, 6, 7, 8, "tile"],
+      [17, 4, 6, 10, "glass"],
+      [2, 9, 8, 9, "carpet"],
+      [10, 14, 9, 5, "wood"]
+    ],
+    "props": [
+      ["easel", 3, 2.5],
+      ["easel", 6, 2.5],
+      ["easel", 8.5, 4],
+      ["drafttable", 3.5, 6.5],
+      ["paintcart", 7, 7],
+      ["planter", 12, 3],
+      ["sculpture", 15.5, 3],
+      ["swatchrack", 15.5, 8.5],
+      ["lightbox", 15.5, 12],
+      ["cyclorama", 21, 6.5],
+      ["softbox", 18.5, 6],
+      ["tripod", 19, 10],
+      ["backdrop", 21.5, 12],
+      ["moodboard", 4, 11],
+      ["fabricrack", 8, 12],
+      ["lounge", 5, 15.5],
+      ["colorwall", 12.5, 17],
+      ["plotter", 16.5, 16.5]
+    ],
+    "zones": [
+      ["Khu Vẽ Giá Vẽ", 5.5, 4.5],
+      ["Phim Trường Vô Cực", 20, 9],
+      ["Tường Màu & Ý Tưởng", 13.5, 16.5]
+    ],
+    "signature": "Sunlit gallery atelier blending warm oak, indoor greenery, pastel moodboards, and a seamless white glass-lit photo cyclorama bathed in soft studio daylight."
+  },
+  {
+    "name": "Lò Rèn Máy Chủ Kỹ Thuật",
+    "floors": [
+      [1, 2, 7, 15, "steel"],
+      [8, 1, 8, 6, "tile"],
+      [8, 7, 8, 7, "steel"],
+      [16, 3, 7, 14, "steel"],
+      [8, 14, 8, 5, "carpet"]
+    ],
+    "props": [
+      ["serverrack", 2.5, 4],
+      ["serverrack", 2.5, 7.5],
+      ["serverrack", 2.5, 11],
+      ["serverrack", 2.5, 14.5],
+      ["cablespool", 6, 5.5],
+      ["thermalunit", 6, 10],
+      ["patchpanel", 6, 14.5],
+      ["chiller", 10, 3],
+      ["generator", 14, 3],
+      ["pipevalve", 12, 5.5],
+      ["terminal", 9, 10],
+      ["terminal", 15, 10],
+      ["roboarm", 18.5, 5.5],
+      ["conveyor", 21.5, 7],
+      ["roboarm", 18.5, 10.5],
+      ["welder", 21.5, 13],
+      ["gantry", 18.5, 15.5],
+      ["triplescreen", 10.5, 16.5],
+      ["triplescreen", 14, 16.5]
+    ],
+    "zones": [
+      ["Hành Lang Nóng Máy Chủ", 4.5, 9.5],
+      ["Xưởng Lắp Ráp Robot", 19.5, 10],
+      ["Trạm Lập Trình Đa Màn", 12, 16.5]
+    ],
+    "signature": "Dark industrial server foundry with gunmetal grating, amber hot-aisle status glow, articulated welding robotics, and dense triple-monitor engineering stations."
+  },
+  {
+    "name": "Phòng Thí Nghiệm Kiểm Định",
+    "floors": [
+      [2, 1, 20, 5, "tile"],
+      [9, 6, 6, 8, "tile"],
+      [1, 6, 8, 7, "glass"],
+      [15, 6, 8, 8, "steel"],
+      [5, 14, 14, 5, "tile"]
+    ],
+    "props": [
+      ["trackgate", 4, 3.5],
+      ["pylon", 8, 3.5],
+      ["lidar", 12, 3.5],
+      ["pylon", 16, 3.5],
+      ["trackgate", 20, 3.5],
+      ["scanner", 3, 8],
+      ["airlock", 6.5, 8],
+      ["biopod", 3, 11],
+      ["decon", 6.5, 11],
+      ["devicerack", 17.5, 8],
+      ["devicerack", 21, 8],
+      ["devicerack", 17.5, 11.5],
+      ["devicerack", 21, 11.5],
+      ["microscope", 7, 16.5],
+      ["oscilloscope", 10.5, 16.5],
+      ["bugboard", 14, 16.5],
+      ["sterilizer", 17.5, 16.5]
+    ],
+    "zones": [
+      ["Đường Chạy Thử Nghiệm", 12, 3.5],
+      ["Buồng Cách Ly Quét Lỗi", 5, 9.5],
+      ["Giàn Thiết Bị Di Động", 19, 10]
+    ],
+    "signature": "Clinical high-key white laboratory with mint-cyan diagnostic accents, a full-width autonomous test track, glass quarantine scanning bay, and rows of glowing mobile device racks."
+  }
+]

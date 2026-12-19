@@ -222,9 +222,8 @@ fn prune_bg_tasks_on_task_updated(
 
     let matched: Vec<String> = active_bg_tasks
         .iter()
-        .filter_map(|(tool_use_id, info)| {
-            (info.task_id.as_deref() == Some(task_id)).then(|| tool_use_id.clone())
-        })
+        .filter(|(_, info)| info.task_id.as_deref() == Some(task_id))
+        .map(|(tool_use_id, _)| tool_use_id.clone())
         .collect();
     for tool_use_id in &matched {
         active_bg_tasks.remove(tool_use_id);
@@ -279,7 +278,8 @@ fn remove_bg_task_by_id_or_task_id(
     if let Some(tid) = task_id.filter(|s| !s.is_empty()) {
         let matched: Vec<String> = active_bg_tasks
             .iter()
-            .filter_map(|(id, info)| (info.task_id.as_deref() == Some(tid)).then(|| id.clone()))
+            .filter(|(_, info)| info.task_id.as_deref() == Some(tid))
+            .map(|(id, _)| id.clone())
             .collect();
         if !matched.is_empty() {
             for id in matched {

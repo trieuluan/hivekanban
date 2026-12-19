@@ -308,7 +308,7 @@ impl McpServer {
 
     // Expands @[tag:name] pill mentions and @tagname references in text by replacing them with tag content.
     async fn expand_tags(&self, text: &str) -> String {
-        let tag_pattern = match Regex::new(r"@\[tag:([^\][\r\n]+)\]|@([^\s@\[\]]+)") {
+        let tag_pattern = match Regex::new(TAG_PATTERN) {
             Ok(re) => re,
             Err(_) => return text.to_string(),
         };
@@ -485,8 +485,20 @@ impl McpServer {
     }
 }
 
+const TAG_PATTERN: &str = r"@\[tag:([^\]\[\r\n]+)\]|@([^\s@\[\]]+)";
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tag_mentions_handle_pills_and_bare_names() {
+        let re = super::Regex::new(super::TAG_PATTERN).unwrap();
+        let tags: Vec<_> = re
+            .captures_iter("@[tag:QA team] @review @[tag:bad\nname]")
+            .map(|c| c.get(1).or_else(|| c.get(2)).unwrap().as_str())
+            .collect();
+        assert_eq!(tags, ["QA team", "review"]);
+    }
+
     use std::{collections::BTreeSet, sync::Once};
 
     use rmcp::handler::server::tool::ToolRouter;

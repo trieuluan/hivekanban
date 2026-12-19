@@ -1,4 +1,5 @@
 mod context;
+pub(crate) mod handoff;
 pub mod queue;
 pub mod review;
 
@@ -756,9 +757,52 @@ pub async fn get_session_context_breakdown(
     Ok(ResponseJson(ApiResponse::success(breakdown)))
 }
 
+async fn session_permissions(
+    State(deployment): State<DeploymentImpl>,
+    Extension(session): Extension<Session>,
+) -> Result<ResponseJson<ApiResponse<serde_json::Value>>, ApiError> {
+    use executors::{
+        executors::{CodingAgent, codex::SandboxMode},
+        model_selector::PermissionPolicy,
+        profile::ExecutorConfigs,
+    };
+    let pool = &deployment.db().pool;
+    let Some(cfg) = ExecutionProcess::latest_config(pool, session.id).await? else {
+        return Ok(ResponseJson(ApiResponse::success(serde_json::Value::Null)));
+    };
+    let boundary = services::services::remediation::boundary(pool, session.workspace_id).await?;
+    let stage = Workspace::captain_stage(pool, session.workspace_id).await?;
+    let workspace = Workspace::find_by_id(pool, session.workspace_id)
+        .await?
+        .ok_or(ApiError::Conflict("Missing workspace".into()))?;
+    let plan = cfg.permission_policy == Some(PermissionPolicy::Plan)
+        || cfg.variant.as_deref() == Some("PLAN");
+    let sandbox = match ExecutorConfigs::get_cached().get_coding_agent(&cfg.profile_id()) {
+        Some(CodingAgent::Codex(c)) => match c.sandbox {
+            _ if plan || stage.as_deref().is_some_and(|s| s != "implementation") => "read-only",
+            Some(SandboxMode::ReadOnly) => "read-only",
+            Some(SandboxMode::DangerFullAccess) => "full access",
+            _ => "workspace-write",
+        },
+        Some(CodingAgent::Antigravity(_)) => "AGY sandbox",
+        _ => "CLI / hooks",
+    };
+    let commit = workspace.kind.is_none()
+        && stage.is_none()
+        && !plan
+        && std::env::var("HIVEKANBAN_AUTO_COMMIT").as_deref() == Ok("1")
+        && deployment.config().read().await.commit_reminder_enabled;
+    Ok(ResponseJson(ApiResponse::success(serde_json::json!({
+      "executor":cfg.executor,"variant":cfg.variant,"mode":cfg.permission_policy,"stage":stage,"sandbox":sandbox,"commit":commit,
+      "hold":boundary.held||boundary.scoped,"planning":boundary.planning,
+      "mcp":if plan {"Plan"}else if workspace.kind==Some(db::models::workspace::WorkspaceKind::Orchestrator) {"Captain"}else{"Crew"}
+    }))))
+}
+
 pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
     let session_id_router = Router::new()
         .route("/", get(get_session).put(update_session))
+        .route("/permissions", get(session_permissions))
         .route("/executions", get(get_session_executions))
         .route("/context", post(context::action))
         .route("/remediation", get(context::activity))
@@ -767,6 +811,7 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
         .route("/execution-holds/release", post(context::release))
         .route("/context-breakdown", get(get_session_context_breakdown))
         .route("/follow-up", post(follow_up))
+        .route("/handoff", post(handoff::send))
         .route("/steer", post(queue::steer_session_direct))
         .route("/reset", post(reset_process))
         .route("/setup", post(run_setup_script))

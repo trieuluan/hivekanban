@@ -622,13 +622,10 @@ impl AppServerClient {
             }
             ServerRequest::McpServerElicitationRequest { request_id, params } => {
                 let mcp_tool_key = format!("mcp:{}", params.server_name);
-                let remembered = self.approved_tools.lock().await.contains(&mcp_tool_key);
-                let accepted = if self.auto_approve
-                    || self.plan_mode
-                    || remembered
-                    || self.approvals.is_none()
-                {
-                    true
+                // Elicitation carries a server name, not a trustworthy tool identity.
+                // Never convert a remembered grant into server-wide permission.
+                let accepted = if self.plan_mode || self.approvals.is_none() {
+                    false
                 } else {
                     let call_id = params
                         .turn_id
@@ -685,7 +682,9 @@ impl AppServerClient {
         display_tool_name: &str,
         tool_call_id: &str,
     ) -> Result<ApprovalStatus, ExecutorError> {
-        if self.auto_approve || self.approved_tools.lock().await.contains(tool_name) {
+        if !tool_name.starts_with("mcp:")
+            && (self.auto_approve || self.approved_tools.lock().await.contains(tool_name))
+        {
             return Ok(ApprovalStatus::approved());
         }
         let approval_service = self
@@ -726,6 +725,8 @@ impl AppServerClient {
         if let ApprovalStatus::Approved {
             remember_for_session: Some(true),
         } = &status
+            && tool_name != "bash"
+            && !tool_name.starts_with("mcp:")
         {
             self.approved_tools
                 .lock()
@@ -920,16 +921,7 @@ impl AppServerClient {
         }
 
         match status {
-            ApprovalStatus::Approved {
-                remember_for_session,
-            } => (
-                if remember_for_session.unwrap_or(false) {
-                    CommandExecutionApprovalDecision::AcceptForSession
-                } else {
-                    CommandExecutionApprovalDecision::Accept
-                },
-                None,
-            ),
+            ApprovalStatus::Approved { .. } => (CommandExecutionApprovalDecision::Accept, None),
             ApprovalStatus::Denied { reason } => {
                 let feedback = reason
                     .as_ref()

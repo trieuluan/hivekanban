@@ -155,3 +155,22 @@ index 94b415c314670073f195668de8700ec1d2a87aff..bf97b94859ca9bd869c289b82b233150
  function useVirtualizer() {
  	return useContext(VirtualizerContext);
  }
+diff --git a/dist/worker/WorkerPoolManager.js b/dist/worker/WorkerPoolManager.js
+--- a/dist/worker/WorkerPoolManager.js
++++ b/dist/worker/WorkerPoolManager.js
+@@ -203,1 +203,4 @@
+-						const [highlighter] = await Promise.all([getSharedHighlighter({
++						// The last diff view may have closed while resolving themes.
++						await Promise.resolve();
++						if (this.initialized === false) return resolve();
++						const [highlighter] = await Promise.all([getSharedHighlighter({
+@@ -208,4 +211,5 @@
+-						if (this.initialized === false) {
+-							this.terminateWorkers();
+-							throw new Error("WorkerPoolManager: workers failed to initialize");
+-						}
++						if (this.initialized === false) {
++							// Provider cleanup is cancellation, not an initialization error.
++							this.terminateWorkers();
++							return resolve();
++						}

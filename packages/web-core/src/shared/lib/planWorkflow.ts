@@ -7,6 +7,8 @@ export type PlanWorkflowStatus =
 export type CaptainNoteKind =
   | 'endorsed'
   | 'revision_requested'
+  | 'review_delayed'
+  | 'max_rounds_reached'
   | 'watchdog_fallback';
 
 export interface PlanWorkflowMeta {
@@ -32,6 +34,8 @@ const VALID_STATUSES = new Set<PlanWorkflowStatus>([
 const VALID_CAPTAIN_NOTE_KINDS = new Set<CaptainNoteKind>([
   'endorsed',
   'revision_requested',
+  'review_delayed',
+  'max_rounds_reached',
   'watchdog_fallback',
 ]);
 

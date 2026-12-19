@@ -17,12 +17,12 @@ Under Plan-First V1 (`ADR-115`), every proposed `plan.md` went straight to `awai
 ## Decision
 
 1. **Four-State Lifecycle (`planning` → `captain_review` → `awaiting_approval` → `approved`):**
-   - When an issue publishes `plan.md` from `planning` (either via host marker frame or disk fallback when an execution completes without markers), `plan_first::publish` routes to **`captain_review`** if an active, within-budget project Captain exists (`captain_loop_intent`, running orchestrator turn, or live runtime watcher probe) and `captain_rounds < 2` (`MAX_CAPTAIN_PLAN_ROUNDS = 2`); otherwise it enters **`awaiting_approval`** directly.
+   - Plans enter `captain_review` when the project has an active Captain. Existing review rounds stay gated. Projects without a Captain retain the direct Owner workflow.
    - During **`captain_review`**, desktop notifications (`notifications::board`) and the Owner `Needs You` attention group stay silent; DB trigger `captain_issue_plan_review` queues a `reason='plan'` notice in `captain_reviews` (even on standalone cards and even while Crew's `ExitPlanMode` process is parked running).
    - Captain reviews `plan.md` (and any `mockup.html`) and uses MCP tools on `POST /api/issues/{id}/captain-plan-review`:
      - `request_plan_revision(issue, revision, feedback)`: stops any parked `ExitPlanMode`, increments `captain_rounds` (hard limit `2`), records `captain_note` / `captain_note_kind = 'revision_requested'`, transitions to `planning`, and resumes Crew (`--resume` / `thread_fork`) in read-only Plan Mode.
      - `endorse_plan_for_owner(issue, revision, note)`: promotes `captain_review` to `awaiting_approval` with `captain_note` / `captain_note_kind = 'endorsed'`, notifying the Owner once.
-   - **Watchdog (`CAPTAIN_REVIEW_WATCHDOG_SECS = 120`):** `promote_expired_captain_reviews` runs during attention/plan-run polls, notification board refreshes, and `GET /api/issues/{id}/plan-review`, automatically promoting stalled `captain_review` cards (`> 120s` or inactive/budget-exhausted Captain) to `awaiting_approval` (`watchdog_fallback`).
+   - A 120-second timeout marks the review as delayed. Neither elapsed time nor exhaustion of two automatic revisions counts as endorsement. Revision feedback is still available while the approval action stays disabled.
 
 2. **Conversational Replan & Session Context Preservation:**
    - The main Crew chat composer stays unlocked on the **bound** plan workspace during `captain_review` and `awaiting_approval` (remaining write-locked only on secondary workspaces).
@@ -31,11 +31,11 @@ Under Plan-First V1 (`ADR-115`), every proposed `plan.md` went straight to `awai
    - Denying an in-session `ExitPlanMode` / `codex.plan` approval via `POST /api/approvals/{id}/respond` invokes `reset_for_denied_exit_plan` so the revised turn publishes a fresh snapshot.
 
 3. **Read-Only Exploration & Mockup Authoring:**
-   - Worktree source files remain strictly read-only (`--permission-mode=plan` on Claude; `V2SandboxMode::ReadOnly` and `include_apply_patch_tool: false` on Codex), while `container.rs`, `claude.rs`, and `codex.rs` retain safe read-only/preview MCPs (`codemap`, `hivekanban-preview`, `hivekanban-memory`, `context7`), exploration tools (`Agent`/`Task`, `WebSearch`/`WebFetch`), and write access inside `$HIVEKANBAN_ARTIFACTS_DIR` (for `mockup.html`).
+   - Crew submits paired `hive-mockup` and `hive-notes` fenced blocks inside the plan. The host writes fixed filenames in the linked artifact directory. A manifest binds the design to the plan revision. Design cards require both files at endorsement and approval. Worktree permissions stay read-only.
 
 4. **Security & Authority Invariant (`ADR-115` Preserved):**
    - Captain **cannot** approve code execution (`approved`) or resolve plan gates via `resolve_review(accept_read_only)` or raw `PATCH /v1/issues/{id}`.
-   - Only explicit Owner actions on `POST /api/issues/{id}/plan-review` (`x-hivekanban-owner-action: plan-review`) can transition a verified `captain_review` or `awaiting_approval` snapshot to `approved`.
+   - Only explicit Owner actions on `POST /api/issues/{id}/plan-review` (`x-hivekanban-owner-action: plan-review`) can transition a verified `awaiting_approval` snapshot to `approved`.
 
 ## Design approval and implementation (2026-12-18)
 

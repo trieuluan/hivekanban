@@ -1190,6 +1190,10 @@ impl WorkspaceBrowserSession {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Mirror the CDP mouse event parameters"
+    )]
     pub async fn dispatch_mouse(
         &self,
         event_type: &str,
@@ -1642,14 +1646,14 @@ pub fn rewrite_proxy_url_to_localhost(raw: &str) -> String {
         return raw.to_string();
     };
     let parts: Vec<&str> = host.split('.').collect();
-    if parts.len() >= 2 && parts[1..].join(".") == "localhost" {
-        if let Some(port_token) = parts[0].split("--").next()
-            && let Ok(dev_port) = port_token.parse::<u16>()
-        {
-            let _ = parsed.set_host(Some("localhost"));
-            let _ = parsed.set_port(Some(dev_port));
-            return parsed.to_string();
-        }
+    if parts.len() >= 2
+        && parts[1..].join(".") == "localhost"
+        && let Some(port_token) = parts[0].split("--").next()
+        && let Ok(dev_port) = port_token.parse::<u16>()
+    {
+        let _ = parsed.set_host(Some("localhost"));
+        let _ = parsed.set_port(Some(dev_port));
+        return parsed.to_string();
     }
     raw.to_string()
 }
@@ -1664,13 +1668,13 @@ pub struct BrowserCdpManager {
 impl BrowserCdpManager {
     pub fn new() -> Self {
         let (tx, rx) = watch::channel(EngineStatus::Idle);
-        let mgr = Self {
+
+        Self {
             project_browsers: DashMap::new(),
             workspace_sessions: DashMap::new(),
             engine_status_tx: tx,
             engine_status_rx: rx,
-        };
-        mgr
+        }
     }
 
     pub fn spawn_idle_reaper(self: &Arc<Self>) {
@@ -1785,6 +1789,12 @@ impl BrowserCdpManager {
             WorkspaceBrowserSession::attach(workspace_id, project_key.to_string(), browser).await?;
         *slot = Some(Arc::clone(&sess));
         Ok(sess)
+    }
+}
+
+impl Default for BrowserCdpManager {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

@@ -65,11 +65,13 @@ export interface CreateSuggestionPluginProps {
 }
 
 interface CreateChatBoxContainerProps {
+  requiredIssueId?: string;
   onWorkspaceCreated: (workspaceId: string) => void;
   renderSuggestionPlugin?: (props: CreateSuggestionPluginProps) => ReactNode;
 }
 
 export function CreateChatBoxContainer({
+  requiredIssueId,
   onWorkspaceCreated,
   renderSuggestionPlugin,
 }: CreateChatBoxContainerProps) {
@@ -255,6 +257,7 @@ export function CreateChatBoxContainer({
 
   // Determine if we can submit
   const canSubmit =
+    (!requiredIssueId || linkedIssue?.issueId === requiredIssueId) &&
     hasSelectedRepos &&
     hasSelectedBranchesForAllRepos &&
     message.trim().length > 0 &&
@@ -615,7 +618,7 @@ export function CreateChatBoxContainer({
                   repoSummaryLabel={repoSummaryLabel}
                   repoSummaryTitle={repoSummaryTitle}
                   linkedIssue={
-                    linkedIssue?.simpleId
+                    !requiredIssueId && linkedIssue?.simpleId
                       ? {
                           simpleId: linkedIssue.simpleId,
                           title: linkedIssue.title ?? '',

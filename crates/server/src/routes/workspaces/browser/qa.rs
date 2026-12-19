@@ -501,6 +501,10 @@ pub(super) async fn run(
     let mut resets = subscribe_preview_resets();
     let id = workspace.id;
     let (project, issue) = resolve_project_and_issue(&deployment, id).await;
+    if let (Ok(p), Some(i)) = (uuid::Uuid::parse_str(&project), issue) {
+        use services::services::events::valley::{Facility, visit};
+        visit(p, i, id, Facility::Qa);
+    }
     let desktop = electron_host_bridge().is_connected().await;
     let run = regression::Run::new(id, issue, desktop)?;
     let mode = run.prepare(&mut plan).await?;

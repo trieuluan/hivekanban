@@ -190,7 +190,7 @@ async fn issue_list(
     Ok(Json(ApiResponse::success(files)))
 }
 
-async fn global_list() -> Result<Json<ApiResponse<BTreeMap<Uuid, Vec<Artifact>>>>, Error> {
+async fn global_list() -> Result<Json<ApiResponse<ArtifactsByIssue>>, Error> {
     tokio::task::spawn_blocking(global_list_blocking)
         .await
         .map_err(|e| io_error(std::io::Error::other(e)))?
@@ -235,7 +235,7 @@ async fn summaries() -> Result<Json<ApiResponse<Vec<Summary>>>, Error> {
 fn selection_snapshot(
     root: &Path,
     versions: BTreeMap<Uuid, String>,
-) -> Result<BTreeMap<Uuid, Vec<Artifact>>, Error> {
+) -> Result<ArtifactsByIssue, Error> {
     versions
         .into_iter()
         .map(|(id, version)| {
@@ -250,7 +250,7 @@ fn selection_snapshot(
 
 async fn selection(
     Json(versions): Json<BTreeMap<Uuid, String>>,
-) -> Result<Json<ApiResponse<BTreeMap<Uuid, Vec<Artifact>>>>, Error> {
+) -> Result<Json<ApiResponse<ArtifactsByIssue>>, Error> {
     let root = utils::path::artifacts_dir().map_err(io_error)?;
     let data = tokio::task::spawn_blocking(move || selection_snapshot(&root, versions))
         .await
@@ -372,7 +372,9 @@ async fn preview_image(
         .into_response())
 }
 
-fn global_list_blocking() -> Result<Json<ApiResponse<BTreeMap<Uuid, Vec<Artifact>>>>, Error> {
+type ArtifactsByIssue = BTreeMap<Uuid, Vec<Artifact>>;
+
+fn global_list_blocking() -> Result<Json<ApiResponse<ArtifactsByIssue>>, Error> {
     Ok(Json(ApiResponse::success(scan(|_, files| Some(files))?)))
 }
 

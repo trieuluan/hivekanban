@@ -1,4 +1,10 @@
-import { useContext } from 'react';
+import {
+  RadioApprovalSlot,
+  CrewPlanBanner,
+  CrewTranscript,
+} from './crewTranscript';
+import { useContext, type ReactNode as SlotNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CaptainAttentionContext,
   SelectedWorkspaceProject,
@@ -203,6 +209,9 @@ interface SharedProps {
   getActiveTurnPatchKey?: () => string | null;
   /** Disable the "view code" click handler (for VS Code extension) */
   disableViewCode: boolean;
+  /** Read-mostly operations panels should not request predictions on mount. */
+  handoff?: { marker: string; text: string; sent: () => void };
+  disableSuggestions?: boolean;
   /** Replace diff stats with an "Open Workspace" button in header */
   showOpenWorkspaceButton: boolean;
   /** Workspace uses Direct Folder mode (no git diff/worktree) */
@@ -1019,6 +1028,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       !isWrongPlanWorkspace &&
       linkedPlanWorkflow?.status === 'captain_review'
   );
+  const crewPlan = useContext(CrewPlanBanner);
+  const inRadio = useContext(CrewTranscript);
   const isAwaitingApprovalHere = Boolean(
     !isCaptain &&
       linkedIssueId &&
@@ -1241,6 +1252,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     }
   }, [lastLearnedMemory, isUpdatingLearned, queryClient]);
 
+  const { handoff } = props;
   const sendMessage = useCallback(
     async (message: string, standalone = false) => {
       if (!standalone && (await tryHandleUniversalLearn(message))) {
@@ -1273,6 +1285,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       const success = await send(prompt, standalone ? undefined : message);
       if (standalone) return success;
       if (success) {
+        if (handoff && !isSlashCommand && message.includes(handoff.marker))
+          handoff.sent();
         learn?.();
         void refreshQueueStatus();
         resetSentDraft();
@@ -1301,6 +1315,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       executorConfig?.variant,
       onScrollToBottom,
       send,
+      handoff,
       captureFollowUp,
       refreshQueueStatus,
       reviewMarkdown,
@@ -2352,6 +2367,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
             sessionId={sessionId}
             composerPlugin={
               config &&
+              !props.disableSuggestions &&
               (config.chat_suggestions || config.next_prompt) &&
               sessionId &&
               !isNewSessionMode &&
@@ -2400,6 +2416,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       );
     },
     [
+      props.disableSuggestions,
       config,
       activity,
       nextCard,
@@ -2952,7 +2969,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
             </div>
           </div>
         )}
-        {!isCaptain && linkedIssueId && isCaptainReviewHere && (
+        {(isCaptainReviewHere || isAwaitingApprovalHere) && crewPlan}
+        {!crewPlan && !isCaptain && linkedIssueId && isCaptainReviewHere && (
           <div className="rounded-xl border border-indigo-500/35 bg-indigo-500/10 p-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0 space-y-0.5">
               <div className="font-semibold text-indigo-200">
@@ -2975,7 +2993,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
             </button>
           </div>
         )}
-        {!isCaptain && linkedIssueId && isAwaitingApprovalHere && (
+        {!crewPlan && !isCaptain && linkedIssueId && isAwaitingApprovalHere && (
           <PlanReview
             key={linkedIssueId + (linkedPlanWorkflow?.revision ?? 'legacy')}
             issue={linkedIssueId}
@@ -3110,26 +3128,41 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
           }
           fallbackModel={fallbackModel}
           workspaceMcpControl={
-            !isCaptain && workspaceId ? (
+            (!isCaptain || handoff) && workspaceId ? (
               <div className="flex items-center gap-1.5">
-                <UniversalPlanToggle
-                  workspaceId={workspaceId}
-                  executor={effectiveExecutor}
-                  executorConfig={executorConfig}
-                  onOverrideChange={setExecutorOverrides}
-                  variantOptions={variantOptions}
-                  onVariantChange={setSelectedVariant}
-                  issuePlanFirstActive={isIssuePlanFirstActive}
-                  issuePlanStatus={linkedPlanWorkflow?.status ?? null}
-                  onIssuePlanFirstChange={
-                    linkedIssueId ? handleIssuePlanFirstChange : undefined
-                  }
-                  disabled={isAttemptRunning}
-                />
-                <WorkspaceMcpSelector
-                  workspaceId={workspaceId}
-                  isRunning={isAttemptRunning}
-                />
+                {handoff && !pendingApproval && !isAttemptRunning && (
+                  <button
+                    type="button"
+                    className="quick-chip"
+                    title={handoff.text}
+                    disabled={localMessage.includes(handoff.marker)}
+                    onClick={() => handleInsertMarkdown(handoff.text)}
+                  >
+                    Chèn nhiệm vụ
+                  </button>
+                )}
+                {!isCaptain && (
+                  <>
+                    <UniversalPlanToggle
+                      workspaceId={workspaceId}
+                      executor={effectiveExecutor}
+                      executorConfig={executorConfig}
+                      onOverrideChange={setExecutorOverrides}
+                      variantOptions={variantOptions}
+                      onVariantChange={setSelectedVariant}
+                      issuePlanFirstActive={isIssuePlanFirstActive}
+                      issuePlanStatus={linkedPlanWorkflow?.status ?? null}
+                      onIssuePlanFirstChange={
+                        linkedIssueId ? handleIssuePlanFirstChange : undefined
+                      }
+                      disabled={isAttemptRunning}
+                    />
+                    <WorkspaceMcpSelector
+                      workspaceId={workspaceId}
+                      isRunning={isAttemptRunning}
+                    />
+                  </>
+                )}{' '}
               </div>
             ) : undefined
           }
@@ -3205,6 +3238,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
                 }
               : undefined
           }
+          radioRole={inRadio ?? undefined}
+          renderApproval={inRadio ? renderRadioApproval : undefined}
           pendingApprovalTray={
             pendingApproval &&
             !pendingApproval.isQuestion &&
@@ -3377,4 +3412,26 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       />
     </>
   );
+}
+
+// Keep the native tray and its denial draft mounted when switching tabs.
+// The portal belongs to this session only. No second approvals subscription.
+function RadioApproval({ children }: { children: SlotNode }) {
+  const slot = useContext(RadioApprovalSlot);
+  const local = useRef<HTMLDivElement>(null);
+  const [host] = useState(() => document.createElement('div'));
+  useLayoutEffect(() => {
+    const parent = slot ?? local.current;
+    parent?.appendChild(host);
+    return () => host.remove();
+  }, [slot, host]);
+  return (
+    <>
+      <div ref={local} hidden={!!slot} />
+      {createPortal(children, host)}
+    </>
+  );
+}
+function renderRadioApproval(tray: SlotNode) {
+  return <RadioApproval key="radio-approval">{tray}</RadioApproval>;
 }

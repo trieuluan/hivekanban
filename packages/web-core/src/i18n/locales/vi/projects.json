@@ -17,11 +17,7 @@
     "browseDescription": "Chọn repo Git có sẵn hoặc bất kỳ thư mục thường nào trên máy để làm việc trực tiếp.",
     "pickParentTitle": "Chọn thư mục cha",
     "pickParentDescription": "Thư mục dự án mới sẽ được tạo bên trong vị trí này.",
-    "folderNotFound": "Thư mục không tồn tại: {{path}}",
-    "repoLabel": "Repository",
-    "repoLater": "Chọn sau",
-    "repoHelper": "Gắn repo Git để Thuyền trưởng và card làm việc",
-    "repoNone": "Chưa có repo nào — thêm trong Settings → Repo"
+    "folderNotFound": "Thư mục không tồn tại: {{path}}"
   },
   "deleteProjectDialog": {
     "title": "Xoá project?",

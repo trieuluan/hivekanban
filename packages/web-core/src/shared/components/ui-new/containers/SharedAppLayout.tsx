@@ -1,7 +1,7 @@
 import { useOperationsNavigation } from '@/shared/hooks/useOperations';
 import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Outlet } from '@tanstack/react-router';
+import { Outlet, useLocation } from '@tanstack/react-router';
 import { XIcon } from '@phosphor-icons/react';
 import { SyncErrorProvider } from '@/shared/providers/SyncErrorProvider';
 import { useIsMobile } from '@/shared/hooks/useIsMobile';
@@ -108,6 +108,10 @@ export function SharedAppLayout() {
   const { t } = useTranslation();
   const appNavigation = useAppNavigation();
   const ops = useOperationsNavigation();
+  // Keep the full-screen scene mounted across sidebar and mobile breakpoints.
+  const orbit = useLocation({
+    select: (location) => location.pathname === '/operations/orbit',
+  });
   const currentDestination = useCurrentAppDestination();
   const { issueId: activeIssueId } = useCurrentKanbanRouteState();
   const isMobile = useIsMobile();
@@ -1030,7 +1034,9 @@ export function SharedAppLayout() {
                     }
                   />
                 )}
-                {isDesktopApp ? (
+                {orbit ? (
+                  routeContent
+                ) : isDesktopApp ? (
                   !isMobile ? (
                     <>
                       <div
@@ -1124,7 +1130,7 @@ export function SharedAppLayout() {
             primitives). */}
                 {/* Mounted on mobile only: its Sidebar holds a second tree, and
                   two trees can't each own a drag-and-drop backend. */}
-                {isMobile && (
+                {!orbit && isMobile && (
                   <MobileDrawer
                     open={isDrawerOpen}
                     onClose={() => setIsDrawerOpen(false)}

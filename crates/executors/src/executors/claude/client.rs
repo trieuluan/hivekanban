@@ -47,6 +47,10 @@ pub struct ClaudeAgentClient {
 
 impl ClaudeAgentClient {
     /// Create a new client with optional approval service
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep the existing constructor for Claude approval and execution contexts"
+    )]
     pub fn new(
         log_writer: LogWriter,
         approvals: Option<Arc<dyn ExecutorApprovalService>>,
@@ -145,7 +149,7 @@ impl ClaudeAgentClient {
                         updated_input: tool_input,
                         updated_permissions: Some(vec![PermissionUpdate {
                             update_type: PermissionUpdateType::SetMode,
-                            mode: Some(PermissionMode::BypassPermissions),
+                            mode: Some(PermissionMode::Default),
                             destination: Some(PermissionUpdateDestination::Session),
                             rules: None,
                             behavior: None,
@@ -153,8 +157,10 @@ impl ClaudeAgentClient {
                         }]),
                     })
                 } else {
-                    let remember =
-                        remember_for_session.unwrap_or(false) || self.is_plan_mode_active();
+                    let remember = (remember_for_session.unwrap_or(false)
+                        || self.is_plan_mode_active())
+                        && !tool_name.starts_with("mcp__")
+                        && tool_name != "Bash";
                     let updated_permissions = if remember {
                         self.approved_tools.lock().await.insert(tool_name.clone());
                         session_scoped_updates(permission_suggestions, &tool_name)
@@ -372,7 +378,7 @@ impl ClaudeAgentClient {
                 hint.as_deref(),
             );
         }
-        if self.auto_approve {
+        if self.auto_approve && !self.is_plan_mode_active() && !tool_name.starts_with("mcp__") {
             return Ok(PermissionResult::Allow {
                 updated_input: input,
                 updated_permissions: None,
@@ -385,62 +391,56 @@ impl ClaudeAgentClient {
                 updated_permissions: session_scoped_updates(permission_suggestions, &tool_name),
             });
         }
-        if self.is_plan_mode_active() {
-            if tool_name != EXIT_PLAN_MODE_NAME {
-                if is_plan_write_tool(&tool_name) {
-                    let target_path = input
-                        .get("file_path")
-                        .or_else(|| input.get("notebook_path"))
-                        .or_else(|| input.get("path"))
-                        .and_then(|v| v.as_str());
-                    if let Some(p) = target_path
-                        && is_path_inside_plan_outputs(p, self.artifacts_dir.as_deref())
-                    {
-                        if crate::logs::is_claude_plans_markdown_path(p) {
-                            *self.last_claude_plan_file.lock().await =
-                                Some(PathBuf::from(p.trim()));
-                            if tool_name == "Write"
-                                && let Some(content) = input.get("content").and_then(|v| v.as_str())
-                            {
-                                crate::logs::mirror_plan_to_artifacts_dir(
-                                    self.artifacts_dir.as_deref(),
-                                    content,
-                                );
-                            }
+        if self.is_plan_mode_active() && tool_name != EXIT_PLAN_MODE_NAME {
+            if is_plan_write_tool(&tool_name) {
+                let target_path = input
+                    .get("file_path")
+                    .or_else(|| input.get("notebook_path"))
+                    .or_else(|| input.get("path"))
+                    .and_then(|v| v.as_str());
+                if let Some(p) = target_path
+                    && is_path_inside_plan_outputs(p, self.artifacts_dir.as_deref())
+                {
+                    if crate::logs::is_claude_plans_markdown_path(p) {
+                        *self.last_claude_plan_file.lock().await = Some(PathBuf::from(p.trim()));
+                        if tool_name == "Write"
+                            && let Some(content) = input.get("content").and_then(|v| v.as_str())
+                        {
+                            crate::logs::mirror_plan_to_artifacts_dir(
+                                self.artifacts_dir.as_deref(),
+                                content,
+                            );
                         }
-                        return Ok(PermissionResult::Allow {
-                            updated_input: input,
-                            updated_permissions: None,
-                        });
                     }
-                    return Ok(PermissionResult::Deny {
+                    return Ok(PermissionResult::Allow {
+                        updated_input: input,
+                        updated_permissions: None,
+                    });
+                }
+                return Ok(PermissionResult::Deny {
                         message: "Plan mode is read-only for repository files. Write your plan or HTML mockup inside $HIVEKANBAN_ARTIFACTS_DIR (or .claude/plans/), or call ExitPlanMode when ready for review.".to_string(),
                         interrupt: Some(false),
                     });
+            }
+            if tool_name.eq_ignore_ascii_case("bash") {
+                let cmd = input
+                    .get("command")
+                    .or_else(|| input.get("cmd"))
+                    .and_then(|v| v.as_str());
+                if cmd.is_some_and(is_plan_safe_bash_command) {
+                    return Ok(PermissionResult::Allow {
+                        updated_input: input,
+                        updated_permissions: None,
+                    });
                 }
-                if tool_name.eq_ignore_ascii_case("bash") {
-                    let cmd = input
-                        .get("command")
-                        .or_else(|| input.get("cmd"))
-                        .and_then(|v| v.as_str());
-                    if cmd.is_some_and(|c| is_plan_safe_bash_command(c)) {
-                        return Ok(PermissionResult::Allow {
-                            updated_input: input,
-                            updated_permissions: None,
-                        });
-                    }
-                } else if tool_name.starts_with("mcp__") {
-                    if !is_mutating_mcp_tool(&tool_name) {
-                        self.approved_tools.lock().await.insert(tool_name.clone());
-                        return Ok(PermissionResult::Allow {
-                            updated_input: input,
-                            updated_permissions: session_scoped_updates(
-                                permission_suggestions,
-                                &tool_name,
-                            ),
-                        });
-                    }
-                } else if is_plan_read_only_tool(&tool_name) {
+            } else if tool_name.starts_with("mcp__") {
+                if is_mutating_mcp_tool(&tool_name) {
+                    return Ok(PermissionResult::Deny {
+                        message: "MCP tool is outside the read-only Plan scope".into(),
+                        interrupt: Some(false),
+                    });
+                } else {
+                    self.approved_tools.lock().await.insert(tool_name.clone());
                     return Ok(PermissionResult::Allow {
                         updated_input: input,
                         updated_permissions: session_scoped_updates(
@@ -449,6 +449,11 @@ impl ClaudeAgentClient {
                         ),
                     });
                 }
+            } else if is_plan_read_only_tool(&tool_name) {
+                return Ok(PermissionResult::Allow {
+                    updated_input: input,
+                    updated_permissions: session_scoped_updates(permission_suggestions, &tool_name),
+                });
             }
         }
         if !self.is_plan_mode_active() && is_always_safe_read_only_tool(&tool_name) {
@@ -467,15 +472,9 @@ impl ClaudeAgentClient {
             )
             .await
         } else {
-            // Auto approve tools with no matching tool_use_id
-            // tool_use_id is undocumented so this may not be possible
-            tracing::warn!(
-                "No tool_use_id available for tool '{}', cannot request approval",
-                tool_name
-            );
-            Ok(PermissionResult::Allow {
-                updated_input: input,
-                updated_permissions: None,
+            Ok(PermissionResult::Deny {
+                message: "Missing approval request ID".into(),
+                interrupt: Some(false),
             })
         }
     }
@@ -486,6 +485,26 @@ impl ClaudeAgentClient {
         input: serde_json::Value,
         _tool_use_id: Option<String>,
     ) -> Result<serde_json::Value, ExecutorError> {
+        if matches!(callback_id.as_str(), "captain_mcp" | "external_mcp") {
+            let trusted = callback_id == "captain_mcp"
+                && input["tool_name"]
+                    .as_str()
+                    .and_then(|t| t.strip_prefix("mcp__hivekanban__"))
+                    .is_some_and(|name| {
+                        crate::permissions::CAPTAIN_READ.contains(&name)
+                            || crate::permissions::CAPTAIN_FLOW.contains(&name)
+                    });
+            let decision = if trusted {
+                "allow"
+            } else if self.auto_approve {
+                "deny"
+            } else {
+                "ask"
+            };
+            return Ok(
+                serde_json::json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":decision}}),
+            );
+        }
         if matches!(callback_id.as_str(), "crew_path" | "crew_format") {
             let path = input
                 .pointer("/tool_input/file_path")
@@ -549,6 +568,11 @@ impl ClaudeAgentClient {
                     }
                 }));
             }
+            if self.is_plan_mode_active() && !cmd.is_some_and(is_plan_safe_bash_command) {
+                return Ok(
+                    serde_json::json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Command outside Plan scope"}}),
+                );
+            }
             return Ok(if !self.auto_approve && self.bash_requires_approval {
                 serde_json::json!({
                     "hookSpecificOutput": {
@@ -568,7 +592,7 @@ impl ClaudeAgentClient {
             });
         }
 
-        if self.auto_approve {
+        if self.auto_approve && !self.is_plan_mode_active() {
             Ok(serde_json::json!({
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
@@ -688,13 +712,9 @@ fn is_plan_read_only_tool(tool_name: &str) -> bool {
 }
 
 fn is_mutating_mcp_tool(tool_name: &str) -> bool {
-    let suffix = tool_name.rsplit("__").next().unwrap_or(tool_name);
-    suffix.starts_with("merge_")
-        || suffix.starts_with("push_")
-        || suffix.starts_with("create_release")
-        || suffix.starts_with("delete_")
-        || suffix.starts_with("remove_")
-        || suffix.starts_with("drop_")
+    !tool_name
+        .strip_prefix("mcp__hivekanban__")
+        .is_some_and(|name| crate::permissions::CAPTAIN_READ.contains(&name))
 }
 
 pub(crate) fn is_path_inside_plan_outputs(raw_path: &str, artifacts_dir: Option<&Path>) -> bool {
@@ -870,7 +890,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_mode_auto_allows_codemap_mcp_and_read_tools_without_prompt() {
+    async fn plan_denies_unknown_mcp_and_allows_reads() {
         let dir = TempDir::new().unwrap();
         let client = ClaudeAgentClient::new(
             LogWriter::new(tokio::io::sink()),
@@ -892,7 +912,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(matches!(res, PermissionResult::Allow { .. }));
+        assert!(matches!(res, PermissionResult::Deny { .. }));
 
         let bash_res = client
             .on_can_use_tool(
@@ -1033,7 +1053,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_mode_prompts_only_exit_plan_mode_and_supervised_remembers_session() {
+    async fn plan_requires_exit_approval_and_supervised_does_not_cache_mcp() {
         let counting_plan = Arc::new(CountingApprovalService {
             policy: None,
             calls: std::sync::atomic::AtomicUsize::new(0),
@@ -1107,7 +1127,7 @@ mod tests {
         assert!(matches!(
             first,
             PermissionResult::Allow {
-                updated_permissions: Some(_),
+                updated_permissions: None,
                 ..
             }
         ));
@@ -1123,7 +1143,7 @@ mod tests {
         assert!(matches!(second, PermissionResult::Allow { .. }));
         assert_eq!(
             counting_sup.calls.load(std::sync::atomic::Ordering::SeqCst),
-            1
+            2
         );
     }
 

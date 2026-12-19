@@ -80,6 +80,12 @@ export function useLivePlanRuns(project: string) {
   return usePlanRuns(project, true);
 }
 export interface PlanRun {
+  visits?: {
+    id: string;
+    workspace: string;
+    facility: 'library' | 'qa' | 'archive';
+  }[];
+  deliveries?: { id: string; from: string; to: string }[];
   attention?: AttentionCard;
   continuation?: PlanRunContinuation;
   review_summary?: string | null;

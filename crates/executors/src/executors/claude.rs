@@ -29,10 +29,7 @@ use workspace_utils::{
 };
 
 use self::{
-    client::{
-        AUTO_APPROVE_CALLBACK_ID, BASH_GUARD_CALLBACK_ID, ClaudeAgentClient,
-        STOP_GIT_CHECK_CALLBACK_ID,
-    },
+    client::{BASH_GUARD_CALLBACK_ID, ClaudeAgentClient, STOP_GIT_CHECK_CALLBACK_ID},
     protocol::ProtocolPeer,
     types::{ControlRequestType, ControlResponseType, PermissionMode},
 };
@@ -182,12 +179,10 @@ impl ClaudeCode {
             tracing::warn!("Both plan and approvals are enabled. Plan will take precedence.");
         }
         if plan || approvals {
-            // Enable bypass at startup, otherwise we cannot change to it after exiting plan mode
+            // Start with the selected policy, including before the SDK handshake.
             builder = builder.extend_params(["--permission-prompt-tool=stdio"]);
-            builder = builder.extend_params([format!(
-                "--permission-mode={}",
-                PermissionMode::BypassPermissions
-            )]);
+            builder =
+                builder.extend_params([format!("--permission-mode={}", self.permission_mode())]);
             builder = builder.extend_params([format!("--disallowedTools={HEADLESS_DISALLOWED}")]);
         } else {
             builder = builder.extend_params([format!(
@@ -307,10 +302,8 @@ impl ClaudeCode {
     pub fn permission_mode(&self) -> PermissionMode {
         if self.plan.unwrap_or(false) {
             PermissionMode::Plan
-        } else if self.approvals.unwrap_or(false) {
-            PermissionMode::Default
         } else {
-            PermissionMode::BypassPermissions
+            PermissionMode::Default
         }
     }
 
@@ -341,7 +334,7 @@ impl ClaudeCode {
                     },
                     {
                         "matcher": "^(?!(Bash|ExitPlanMode|AskUserQuestion)$).*",
-                        "hookCallbackIds": [AUTO_APPROVE_CALLBACK_ID],
+                        "hookCallbackIds": ["tool_approval"],
                     }
                 ]),
             );
@@ -895,7 +888,7 @@ pub const CAPTAIN_MCP_CONFIG_ENV: &str = "HIVEKANBAN_CLAUDE_CAPTAIN_MCP_CONFIG";
 /// planning/skill helpers. Mutating file tools and shell execution remain
 /// disabled in explicit Captain planning mode only.
 pub const CAPTAIN_ALLOWED_TOOLS: &str =
-    "mcp__hivekanban,Read,Glob,Grep,NotebookRead,WebFetch,WebSearch,TodoWrite,Skill,ToolSearch";
+    "Read,Glob,Grep,NotebookRead,WebFetch,WebSearch,TodoWrite,Skill,ToolSearch";
 pub const CAPTAIN_DISALLOWED_TOOLS: &str = "Bash,Edit,Write,MultiEdit,NotebookEdit";
 
 fn should_request_prediction(args: &[String], prompt: &str, managed: bool) -> bool {
@@ -934,10 +927,13 @@ fn captain_args(env: &ExecutionEnv) -> Vec<String> {
     }
     if env.vars.contains_key(CAPTAIN_MCP_CONFIG_ENV) || env.captain_read_only {
         let mut allowed = vec![CAPTAIN_ALLOWED_TOOLS.to_string()];
-        for server in &env.mcp_servers {
-            let prefix = format!("mcp__{}", server.name);
-            if !allowed.iter().any(|item| item == &prefix) {
-                allowed.push(prefix);
+        if env.vars.contains_key(CAPTAIN_MCP_CONFIG_ENV) {
+            for tool in crate::permissions::CAPTAIN_READ.iter().chain(
+                crate::permissions::CAPTAIN_FLOW
+                    .iter()
+                    .filter(|_| !env.captain_read_only),
+            ) {
+                allowed.push(format!("mcp__hivekanban__{tool}"));
             }
         }
         args.push(format!("--allowedTools={}", allowed.join(",")));
@@ -1095,7 +1091,10 @@ impl ClaudeCode {
         env: &ExecutionEnv,
     ) -> Result<SpawnedChild, ExecutorError> {
         let (program_path, mut args) = command_parts.into_resolved().await?;
-        let captain = captain_args(env);
+        let mut captain = captain_args(env);
+        if self.approvals.unwrap_or(false) || self.plan.unwrap_or(false) {
+            captain.retain(|arg| !arg.starts_with("--allowedTools="));
+        }
         if env.native_prompt_suggestions
             && !env.planning_crew
             && !env.captain_read_only
@@ -1108,10 +1107,18 @@ impl ClaudeCode {
         {
             args.push("--prompt-suggestions".into());
         }
-        if env.captain_read_only || self.plan.unwrap_or(false) || self.approvals.unwrap_or(false) {
-            args.retain(|a| a != "--dangerously-skip-permissions");
+        args.retain(|a| !a.starts_with("--dangerously-skip-permissions"));
+        if !self.plan.unwrap_or(false) && !self.approvals.unwrap_or(false) {
+            args.push("--permission-prompt-tool=stdio".into());
         }
         args.extend(captain);
+        if env.vars.contains_key("HIVEKANBAN_MANAGED_STAGE") {
+            args.extend([
+                "--tools=Read,Glob,Grep".into(),
+                "--strict-mcp-config".into(),
+                "--disable-slash-commands".into(),
+            ]);
+        }
         // The owner's per-CLI choices for headless runs (skills, MCP, hooks,
         // budget); see ADR-038.
         let mut prefs = crate::extensions::ExtensionPrefs::load().for_cli("CLAUDE_CODE");
@@ -1197,16 +1204,42 @@ impl ClaudeCode {
         let new_stdout = create_stdout_pipe_writer(&mut child)?;
         let permission_mode = self.permission_mode();
         let mut hooks = self.get_hooks(env.commit_reminder);
+        if !self.plan.unwrap_or(false)
+            && !self.approvals.unwrap_or(false)
+            && let Some(pre) = hooks.as_mut().and_then(|h| h["PreToolUse"].as_array_mut())
+        {
+            let id = if env.vars.contains_key(CAPTAIN_MCP_CONFIG_ENV) && !env.captain_read_only {
+                "captain_mcp"
+            } else {
+                "external_mcp"
+            };
+            let allowed = if id == "external_mcp" {
+                crate::permissions::crew_tools(env)
+                    .into_iter()
+                    .map(|(s, t)| format!("mcp__{s}__{t}"))
+                    .collect::<Vec<_>>()
+            } else {
+                vec![]
+            };
+            let matcher = if allowed.is_empty() {
+                "^mcp__".to_string()
+            } else {
+                let names = allowed.join("|");
+                pre.push(serde_json::json!({"matcher":format!("^({names})$"),"hookCallbackIds":[client::AUTO_APPROVE_CALLBACK_ID]}));
+                format!("^(?!({names})$)mcp__")
+            };
+            pre.push(serde_json::json!({"matcher":matcher,"hookCallbackIds":[id]}));
+        }
         if let Some(policy) = self
             .approvals_service
             .as_ref()
             .and_then(|s| s.crew_policy())
             && let Some(hooks) = hooks.as_mut()
         {
-            if policy.sensitive || !policy.protected.is_empty() {
-                if let Some(pre) = hooks["PreToolUse"].as_array_mut() {
-                    pre.insert(0,serde_json::json!({"matcher":"^(Read|Write|Edit|MultiEdit|NotebookEdit)$","hookCallbackIds":["crew_path"]}));
-                }
+            if (policy.sensitive || !policy.protected.is_empty())
+                && let Some(pre) = hooks["PreToolUse"].as_array_mut()
+            {
+                pre.insert(0,serde_json::json!({"matcher":"^(Read|Write|Edit|MultiEdit|NotebookEdit)$","hookCallbackIds":["crew_path"]}));
             }
             if policy.format || policy.lint {
                 hooks["PostToolUse"] = serde_json::json!([{"matcher":"^(Write|Edit|MultiEdit)$","hookCallbackIds":["crew_format"]}]);
@@ -6014,14 +6047,12 @@ mod captain_args_tests {
         let mut env = ExecutionEnv::new(RepoContext::default(), false, String::new());
         env.insert(CAPTAIN_AGENTS_ENV, "{\"a\":1}");
         env.insert(CAPTAIN_MCP_CONFIG_ENV, "{\"m\":1}");
-        assert_eq!(
-            captain_args(&env),
-            vec![
-                "--agents".to_string(),
-                "{\"a\":1}".to_string(),
-                format!("--allowedTools={CAPTAIN_ALLOWED_TOOLS}"),
-            ]
-        );
+        let args = captain_args(&env);
+        assert_eq!(&args[..2], &["--agents", r#"{"a":1}"#]);
+        assert!(args[2].contains("mcp__hivekanban__get_issue"));
+        assert!(args[2].contains("mcp__hivekanban__advance_card_flow"));
+        assert!(!args[2].contains("mcp__codemap"));
+        assert!(!args[2].contains("respond_to_approval"));
     }
 
     #[test]
@@ -6040,14 +6071,12 @@ mod captain_args_tests {
                 env: Default::default(),
                 instructions: None,
             });
-        assert_eq!(
-            captain_args(&env),
-            vec![
-                "--agents".to_string(),
-                "{\"a\":1}".to_string(),
-                format!("--allowedTools={CAPTAIN_ALLOWED_TOOLS},mcp__codemap"),
-            ]
-        );
+        let args = captain_args(&env);
+        assert_eq!(&args[..2], &["--agents", r#"{"a":1}"#]);
+        assert!(args[2].contains("mcp__hivekanban__get_issue"));
+        assert!(args[2].contains("mcp__hivekanban__advance_card_flow"));
+        assert!(!args[2].contains("mcp__codemap"));
+        assert!(!args[2].contains("respond_to_approval"));
     }
 
     #[test]

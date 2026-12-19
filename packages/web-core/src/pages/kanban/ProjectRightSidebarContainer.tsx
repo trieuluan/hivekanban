@@ -1,6 +1,7 @@
 import { TaskOriginLinks } from '@/shared/components/TaskOriginLinks';
 import { indexTaskLinks, workspaceTaskLinks } from '@/shared/lib/taskOrigin';
 import {
+  startTransition,
   useCallback,
   useEffect,
   useMemo,
@@ -58,11 +59,15 @@ import {
 } from '@/shared/stores/useKanbanIssueComposerStore';
 
 export interface WorkspaceSessionPanelProps {
+  selectCachedOnMount?: boolean;
+  sessionOverlay?: React.ReactNode;
   workspaceId: string;
   onClose: () => void;
   /** Hide the Issue / Workspace breadcrumb bar (the captain column has its
    *  own header). */
   hideHeader?: boolean;
+  handoff?: { marker: string; text: string; sent: () => void };
+  disableSuggestions?: boolean;
   /** Fallback repo IDs for workspaces without workspace_repos (e.g. Captain). */
   fallbackRepoIds?: string[];
 }
@@ -162,9 +167,35 @@ function WorkspaceCreatePanel({
   );
 }
 
+// Give Radio a paint between mounting the transcript and initializing
+// the rich-text editor. Keep the editor mounted across subsequent updates.
+function SessionComposer({
+  staged,
+  children,
+}: {
+  staged?: boolean;
+  children: ReactNode;
+}) {
+  const [ready, setReady] = useState(!staged);
+  useEffect(() => {
+    if (ready) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() =>
+        startTransition(() => setReady(true))
+      );
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [ready]);
+  return ready ? children : <div className="h-24" aria-busy="true" />;
+}
+
 export function WorkspaceSessionPanel({
+  sessionOverlay,
+  selectCachedOnMount,
   workspaceId,
   onClose,
+  handoff,
+  disableSuggestions,
   hideHeader = false,
   fallbackRepoIds,
 }: WorkspaceSessionPanelProps) {
@@ -194,7 +225,10 @@ export function WorkspaceSessionPanel({
     isLoading: isSessionsLoading,
     isNewSessionMode,
     startNewSession,
-  } = useWorkspaceSessions(workspaceId, { enabled: !!workspaceId });
+  } = useWorkspaceSessions(workspaceId, {
+    enabled: !!workspaceId,
+    selectCachedOnMount,
+  });
 
   useEffect(() => {
     setIsAtBottom(true);
@@ -425,6 +459,7 @@ export function WorkspaceSessionPanel({
     >
       <EntriesProvider key={`${workspaceId}-${selectedSessionId ?? 'new'}`}>
         <MessageEditProvider>
+          {sessionOverlay}
           <div className="ship-chat relative flex h-full flex-1 flex-col bg-primary">
             <div
               className={`flex items-center justify-between px-base py-half border-b shrink-0${hideHeader ? ' hidden' : ''}`}
@@ -561,7 +596,7 @@ export function WorkspaceSessionPanel({
                       setHasNewMessages(false);
                       handleScrollToBottom('auto');
                     }}
-                    className="absolute bottom-2 right-4 z-10 pointer-events-auto flex min-h-10 max-w-full items-center justify-center gap-half rounded-full border border-brand/40 bg-panel px-base py-half text-base font-medium text-normal shadow-lg transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                    className="hd-scroll-end absolute bottom-2 right-4 z-10 pointer-events-auto flex min-h-10 max-w-full items-center justify-center gap-half rounded-full border border-brand/40 bg-panel px-base py-half text-base font-medium text-normal shadow-lg transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                     aria-label={t('common:ui.scrollToBottom')}
                   >
                     <ArrowDownIcon className="size-icon-base" weight="bold" />
@@ -579,39 +614,43 @@ export function WorkspaceSessionPanel({
             )}
 
             <div className="flex justify-center @container pl-px">
-              <SessionChatBoxContainer
-                {...(isSessionsLoading || isWorkspaceLoading
-                  ? {
-                      mode: 'placeholder' as const,
-                    }
-                  : isNewSessionMode
+              <SessionComposer staged={selectCachedOnMount}>
+                <SessionChatBoxContainer
+                  handoff={handoff}
+                  disableSuggestions={disableSuggestions}
+                  {...(isSessionsLoading || isWorkspaceLoading
                     ? {
-                        mode: 'new-session' as const,
-                        workspaceId,
-                        onSelectSession: selectSession,
+                        mode: 'placeholder' as const,
                       }
-                    : selectedSession
+                    : isNewSessionMode
                       ? {
-                          mode: 'existing-session' as const,
-                          session: selectedSession,
+                          mode: 'new-session' as const,
+                          workspaceId,
                           onSelectSession: selectSession,
-                          onStartNewSession: startNewSession,
                         }
-                      : {
-                          mode: 'placeholder' as const,
-                        })}
-                sessions={sessions}
-                filesChanged={workspaceSummary?.filesChanged ?? 0}
-                linesAdded={workspaceSummary?.linesAdded ?? 0}
-                linesRemoved={workspaceSummary?.linesRemoved ?? 0}
-                fallbackRepoIds={fallbackRepoIds}
-                disableViewCode
-                showOpenWorkspaceButton
-                onScrollToPreviousMessage={handleScrollToPreviousMessage}
-                onScrollToBottom={handleScrollToBottom}
-                onScrollToUserMessage={handleScrollToUserMessage}
-                getActiveTurnPatchKey={handleGetActiveTurnPatchKey}
-              />
+                      : selectedSession
+                        ? {
+                            mode: 'existing-session' as const,
+                            session: selectedSession,
+                            onSelectSession: selectSession,
+                            onStartNewSession: startNewSession,
+                          }
+                        : {
+                            mode: 'placeholder' as const,
+                          })}
+                  sessions={sessions}
+                  filesChanged={workspaceSummary?.filesChanged ?? 0}
+                  linesAdded={workspaceSummary?.linesAdded ?? 0}
+                  linesRemoved={workspaceSummary?.linesRemoved ?? 0}
+                  fallbackRepoIds={fallbackRepoIds}
+                  disableViewCode
+                  showOpenWorkspaceButton
+                  onScrollToPreviousMessage={handleScrollToPreviousMessage}
+                  onScrollToBottom={handleScrollToBottom}
+                  onScrollToUserMessage={handleScrollToUserMessage}
+                  getActiveTurnPatchKey={handleGetActiveTurnPatchKey}
+                />
+              </SessionComposer>
             </div>
           </div>
         </MessageEditProvider>

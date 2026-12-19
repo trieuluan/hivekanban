@@ -252,8 +252,17 @@ async fn plugin_injection_across_clis_hash_stability_and_uninstall() {
     );
     let codex_skill_dirs =
         materialize_run_skills(asset_dir.path(), "run-codex", "codex", &codex_skills).unwrap();
-    assert!(codex_skill_dirs.is_empty());
+    // Codex reads the per-run catalog through developer instructions.
+    assert_eq!(codex_skill_dirs.len(), 1);
+    let skill = codex_skill_dirs[0].join("fixture-skill/SKILL.md");
+    assert!(skill.is_file());
+    assert!(
+        plugins::skills_catalog(&codex_skill_dirs)
+            .expect("Codex skill catalog")
+            .contains("fixture-skill/SKILL.md")
+    );
     let codex_mcp_args = mcp_registry::codex_args(&codex_servers);
+    assert!(!codex_mcp_args.join(" ").contains("run_skills"));
     assert!(!codex_mcp_args.join(" ").contains("secret-fixture-value"));
 
     // 3. OpenCode selection & materialization.

@@ -325,6 +325,18 @@ export const handleApiResponse = async <T, E = T>(
 
 // Sessions API
 export const sessionsApi = {
+  getPermissions: async (id: string) =>
+    handleApiResponse<{
+      executor: string;
+      variant: string | null;
+      mode: string | null;
+      stage: string | null;
+      sandbox: string;
+      commit: boolean;
+      hold: boolean;
+      planning: boolean;
+      mcp: string;
+    } | null>(await makeRequest(`/api/sessions/${id}/permissions`)),
   getByWorkspace: async (workspaceId: string): Promise<Session[]> => {
     const response = await makeRequest(
       `/api/sessions?workspace_id=${workspaceId}`
@@ -1845,6 +1857,22 @@ export const approvalsApi = {
 
 // Scratch API
 export const scratchApi = {
+  // Local scratch reads currently return BadRequest for an absent row.
+  getOptional: async (
+    scratchType: ScratchType,
+    id: string
+  ): Promise<Scratch | null> => {
+    const response = await makeRequest(`/api/scratch/${scratchType}/${id}`);
+    if (response.status === 404) return null;
+    if (response.status === 400) {
+      const error = await response
+        .clone()
+        .json()
+        .catch(() => null);
+      if (error?.message === 'Scratch not found') return null;
+    }
+    return handleApiResponse<Scratch>(response);
+  },
   create: async (
     scratchType: ScratchType,
     id: string,

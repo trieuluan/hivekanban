@@ -1,0 +1,250 @@
+[
+  {
+    "name": "Captain Orion",
+    "provider": "AGY",
+    "homeRoom": "command",
+    "wing": "command",
+    "cardId": "BOTT-164",
+    "stepText": "Điều phối vòng đời BOTT-164 và giám sát 11 phòng ban"
+  },
+  {
+    "name": "Nova UI",
+    "provider": "AGY",
+    "homeRoom": "design",
+    "wing": "design",
+    "cardId": "BOTT-164",
+    "stepText": "Thiết kế cụm nhãn TP/SL chống đè nến TradingView"
+  },
+  {
+    "name": "Koda Forge",
+    "provider": "Codex",
+    "homeRoom": "engineering",
+    "wing": "engineering",
+    "cardId": "BOTT-164",
+    "stepText": "Cài đặt thuật toán giãn cách nhãn lệnh đa khung"
+  },
+  {
+    "name": "Vera QA",
+    "provider": "AGY",
+    "homeRoom": "qa",
+    "wing": "qa",
+    "cardId": "BOTT-164",
+    "stepText": "Chạy bộ kiểm thử responsive 390px và 1280px"
+  },
+  {
+    "name": "Orin Ops",
+    "provider": "Codex",
+    "homeRoom": "review",
+    "wing": "review",
+    "cardId": "BOTT-67",
+    "stepText": "Đối chiếu báo cáo chốt cổng 30/90 ngày MEXC + Exness"
+  },
+  {
+    "name": "Lira Plan",
+    "provider": "AGY",
+    "homeRoom": "planning",
+    "wing": "planning",
+    "cardId": "BOTT-164",
+    "stepText": "Cập nhật mốc bàn giao AGY ⇄ Codex cho BOTT-164"
+  },
+  {
+    "name": "Milo Quant",
+    "provider": "Codex",
+    "homeRoom": "research",
+    "wing": "research",
+    "cardId": "BOTT-26",
+    "stepText": "Huấn luyện LightGBM meta-label filter trên XAUUSD"
+  },
+  {
+    "name": "Taro Code",
+    "provider": "Codex",
+    "homeRoom": "engineering",
+    "wing": "engineering",
+    "cardId": "BOTT-27",
+    "stepText": "Chuẩn bị schema diễn giải quyết định Bot Brain"
+  },
+  {
+    "name": "Sora Alert",
+    "provider": "AGY",
+    "homeRoom": "incident",
+    "wing": "incident",
+    "cardId": "BOTT-170",
+    "stepText": "Trực watchdog giám sát trạng thái đóng lệnh Exness"
+  },
+  {
+    "name": "Vex Launch",
+    "provider": "Codex",
+    "homeRoom": "launch",
+    "wing": "launch",
+    "cardId": "BOTT-171",
+    "stepText": "Kiểm tra bệ phóng deploy & rollback tự động"
+  },
+  {
+    "name": "Kiki Arch",
+    "provider": "AGY",
+    "homeRoom": "archive",
+    "wing": "archive",
+    "cardId": "BOTT-169",
+    "stepText": "Đóng gói snapshot giao dịch & nhật ký phiên trước"
+  },
+  {
+    "name": "Pipa Chill",
+    "provider": "AGY",
+    "homeRoom": "lounge",
+    "wing": "lounge",
+    "cardId": null,
+    "stepText": "Đang nạp pin & pha espresso năng lượng sau ca trực"
+  },
+  {
+    "name": "Zed Sync",
+    "provider": "Codex",
+    "homeRoom": "command",
+    "wing": "command",
+    "cardId": "BOTT-67",
+    "stepText": "Đồng bộ tín hiệu telemetry từ 11 phòng về Đài chỉ huy"
+  },
+  {
+    "name": "Aya Scope",
+    "provider": "AGY",
+    "homeRoom": "planning",
+    "wing": "planning",
+    "cardId": "BOTT-27",
+    "stepText": "Viết tiêu chí nghiệm thu bản tin Telegram hằng ngày"
+  },
+  {
+    "name": "Brio Spec",
+    "provider": "Codex",
+    "homeRoom": "planning",
+    "wing": "planning",
+    "cardId": "BOTT-175",
+    "stepText": "Phân bổ slot GPU & băng thông thử nghiệm"
+  },
+  {
+    "name": "Ciel Pixel",
+    "provider": "AGY",
+    "homeRoom": "design",
+    "wing": "design",
+    "cardId": "BOTT-164",
+    "stepText": "Chuẩn hóa độ tương phản nhãn chế độ tối charcoal"
+  },
+  {
+    "name": "Dune Motion",
+    "provider": "AGY",
+    "homeRoom": "design",
+    "wing": "wing-design",
+    "cardId": "BOTT-173",
+    "stepText": "Tối ưu chuyển động mượt trên màn hình 390px"
+  },
+  {
+    "name": "Echo Chart",
+    "provider": "Codex",
+    "homeRoom": "design",
+    "wing": "wing-design",
+    "cardId": "BOTT-164",
+    "stepText": "Đo tốc độ vẽ 60fps khi có 40 nhãn lệnh mở"
+  },
+  {
+    "name": "Fenn Feature",
+    "provider": "Codex",
+    "homeRoom": "research",
+    "wing": "research",
+    "cardId": "BOTT-26",
+    "stepText": "Chuẩn hóa biến động ATR và độ dốc EMA khung H1"
+  },
+  {
+    "name": "Gala OOS",
+    "provider": "AGY",
+    "homeRoom": "research",
+    "wing": "wing-research",
+    "cardId": "BOTT-26",
+    "stepText": "Chạy walk-forward fold 4/5 trên 6 cặp tiền tệ"
+  },
+  {
+    "name": "Haze LLM",
+    "provider": "AGY",
+    "homeRoom": "research",
+    "wing": "wing-research",
+    "cardId": "BOTT-27",
+    "stepText": "Tinh chỉnh lời giải thích vào/bỏ lệnh tiếng Việt"
+  },
+  {
+    "name": "Ion Rust",
+    "provider": "Codex",
+    "homeRoom": "engineering",
+    "wing": "engineering",
+    "cardId": "BOTT-174",
+    "stepText": "Giảm độ trễ đồng bộ sổ lệnh Exness xuống 18ms"
+  },
+  {
+    "name": "Juno API",
+    "provider": "Codex",
+    "homeRoom": "engineering",
+    "wing": "engineering",
+    "cardId": "BOTT-175",
+    "stepText": "Bổ sung retry WebSocket thông minh khi mất kết nối"
+  },
+  {
+    "name": "Kael Build",
+    "provider": "AGY",
+    "homeRoom": "engineering",
+    "wing": "engineering",
+    "cardId": "BOTT-173",
+    "stepText": "Cắt giảm 35% bộ nhớ render trên mobile Safari"
+  },
+  {
+    "name": "Luna E2E",
+    "provider": "AGY",
+    "homeRoom": "qa",
+    "wing": "qa",
+    "cardId": "BOTT-164",
+    "stepText": "Chụp lưới kiểm thử đối chiếu nhãn TP/SL từng pixel"
+  },
+  {
+    "name": "Mako Stress",
+    "provider": "Codex",
+    "homeRoom": "qa",
+    "wing": "qa",
+    "cardId": "BOTT-174",
+    "stepText": "Mô phỏng 500 tick giá/giây phiên tin Non-Farm"
+  },
+  {
+    "name": "Nyx Audit",
+    "provider": "Codex",
+    "homeRoom": "review",
+    "wing": "wing-review",
+    "cardId": "BOTT-67",
+    "stepText": "Xác minh sai số đối soát swap dưới 0.01%"
+  },
+  {
+    "name": "Opal Guard",
+    "provider": "AGY",
+    "homeRoom": "incident",
+    "wing": "incident",
+    "cardId": "BOTT-174",
+    "stepText": "Theo dõi độ lệch trượt giá real-time trên XAUUSD"
+  },
+  {
+    "name": "Pyro Ship",
+    "provider": "Codex",
+    "homeRoom": "launch",
+    "wing": "wing-launch",
+    "cardId": "BOTT-173",
+    "stepText": "Chuẩn bị kênh phát hành canary 10% lưu lượng"
+  },
+  {
+    "name": "Quill Vault",
+    "provider": "AGY",
+    "homeRoom": "archive",
+    "wing": "wing-archive",
+    "cardId": "BOTT-168",
+    "stepText": "Lập chỉ mục nhật ký đối chiếu 90 ngày qua"
+  },
+  {
+    "name": "Rumi Rest",
+    "provider": "AGY",
+    "homeRoom": "lounge",
+    "wing": "wing-lounge",
+    "cardId": null,
+    "stepText": "Đang nghỉ giải lao tại Khoang Sạc-B chờ ca kế"
+  }
+]

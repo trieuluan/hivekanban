@@ -176,9 +176,7 @@ fn sanitize_completion(raw: &str, is_next: bool) -> Option<String> {
     let mut s = raw.to_string();
     while let Some(start) = s.find("<think>") {
         let after_open = start + "<think>".len();
-        let Some(rel_end) = s[after_open..].find("</think>") else {
-            return None;
-        };
+        let rel_end = s[after_open..].find("</think>")?;
         let end = after_open + rel_end + "</think>".len();
         s.replace_range(start..end, "");
     }
@@ -190,8 +188,7 @@ fn sanitize_completion(raw: &str, is_next: bool) -> Option<String> {
             .unwrap_or(t)
             .trim()
     } else {
-        let without_leading_nl = trimmed_end.trim_start_matches(['\r', '\n']);
-        without_leading_nl
+        trimmed_end.trim_start_matches(['\r', '\n'])
     };
     if cleaned.is_empty() || cleaned.chars().any(char::is_control) {
         return None;

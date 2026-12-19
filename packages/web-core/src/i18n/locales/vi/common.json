@@ -36,7 +36,6 @@
   },
   "artifactRail": {
     "files": "Files",
-    "swipe": "Vuốt ngang",
     "showAll": "Xem tất cả",
     "collapse": "Thu gọn",
     "previous": "Cuộn về trước",
@@ -153,7 +152,9 @@
     "date": "Ngày",
     "label": "Nhãn"
   },
-  "documents": { "title": "Tài liệu" },
+  "documents": {
+    "title": "Tài liệu"
+  },
   "workspaces": {
     "processRunning": "đang chạy {{time}}",
     "processDone": "xong {{time}} trước",
@@ -267,7 +268,6 @@
     "cancel": "Huỷ",
     "saveChanges": "Lưu thay đổi",
     "copied": "Đã sao chép",
-    "collapse": "Thu gọn",
     "copy": "Sao chép"
   },
   "comments": {
@@ -284,9 +284,6 @@
     "selectGitRepository": "Chọn Git repo",
     "chooseExistingRepo": "Chọn một repo có sẵn trên máy"
   },
-  "empty": {
-    "noChanges": "Không có thay đổi"
-  },
   "commandBar": {
     "noResults": "Không có kết quả.",
     "back": "Quay lại",
@@ -299,7 +296,6 @@
     "selectProcessToView": "Chọn một tiến trình để xem log"
   },
   "processes": {
-    "noProcesses": "Không có tiến trình",
     "terminal": "Terminal",
     "openInTerminal": "Mở trong Terminal",
     "send": "Gửi",
@@ -439,7 +435,6 @@
     "selectColorFor": "Chọn màu cho",
     "createTag": "Tạo",
     "noPrCreated": "Chưa tạo PR",
-    "noCommentsYet": "Chưa có bình luận. Bắt đầu bằng một ghi chú.",
     "comments": "Bình luận",
     "deleteCommentTitle": "Xóa bình luận?",
     "deleteCommentConfirm": "Bình luận này sẽ bị xóa vĩnh viễn.",
@@ -454,7 +449,6 @@
     "moreActions": "Thêm thao tác",
     "closePanel": "Đóng bảng",
     "copyLink": "Sao chép link",
-    "issueTitlePlaceholder": "Tiêu đề issue...",
     "issueDescriptionPlaceholder": "Nhập mô tả task...",
     "createDraftWorkspaceImmediately": "Tạo workspace nháp ngay",
     "createDraftWorkspaceDescription": "Sau khi tạo issue, mở form tạo workspace với sẵn thông tin của issue",
@@ -492,7 +486,6 @@
     "subIssueBoardTitle": "Board issue con",
     "subIssueBoardBack": "Quay lại issue cha",
     "viewTabs": {
-      "active": "Đang làm",
       "all": "Tất cả"
     },
     "team": "Nhóm",
@@ -504,8 +497,6 @@
     "filterByPriority": "Lọc theo độ ưu tiên",
     "tags": "Tag",
     "sortBy": "Sắp xếp",
-    "sortAscending": "Tăng dần",
-    "sortDescending": "Giảm dần",
     "priority": "Độ ưu tiên",
     "subIssuesFilterHint": "Hiện tất cả issue con thành thẻ riêng. Khi tắt, thẻ con nằm gọn trong thẻ cha và tự bung khi cần duyệt.",
     "subIssuesFilterLabel": "Issue con",
@@ -578,13 +569,6 @@
     "modeHintAsk": "Hỏi trước khi chạy lệnh/sửa file. Bấm \"Duyệt cả phiên\" để không hỏi lặp lại.",
     "modeHintPlan": "Tự cho phép đọc code, EXPLORE & MCP khảo sát; ghi plan.md và chặn sửa code repo.",
     "agentLocked": "Thuyền trưởng luôn chạy với agent riêng của nó."
-  },
-  "crashScreen": {
-    "title": "Đã có lỗi xảy ra",
-    "description": "Ứng dụng gặp lỗi không mong muốn.",
-    "reload": "Tải lại",
-    "showDetails": "Xem chi tiết",
-    "hideDetails": "Ẩn chi tiết"
   },
   "syncError": {
     "networkErrors": "Lỗi mạng",

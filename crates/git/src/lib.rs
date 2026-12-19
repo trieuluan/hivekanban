@@ -177,12 +177,13 @@ fn extract_json_top_level_version(raw: &str) -> Option<String> {
                             while i < bytes.len() && bytes[i].is_ascii_whitespace() {
                                 i += 1;
                             }
-                            if i < bytes.len() && bytes[i] == b'"' {
-                                if let Some((ver, _)) = read_string(i) {
-                                    let trimmed = ver.trim();
-                                    if !trimmed.is_empty() {
-                                        return Some(trimmed.to_string());
-                                    }
+                            if i < bytes.len()
+                                && bytes[i] == b'"'
+                                && let Some((ver, _)) = read_string(i)
+                            {
+                                let trimmed = ver.trim();
+                                if !trimmed.is_empty() {
+                                    return Some(trimmed.to_string());
                                 }
                             }
                         }

@@ -14,6 +14,7 @@ pub mod lineage;
 pub mod links;
 pub mod pr;
 pub mod repos;
+mod stages;
 pub mod streams;
 pub mod workspace_summary;
 
@@ -63,6 +64,7 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
             "/",
             get(core::get_workspaces).post(create::create_workspace),
         )
+        .route("/captain-flow", post(stages::dispatch))
         .route("/start", post(create::create_and_start_workspace))
         .route("/orchestrator", post(create::spawn_orchestrator))
         .route("/orchestrator/close", post(create::close_orchestrator))

@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use executors::{
     actions::{ExecutorAction, ExecutorActionType},
-    profile::ExecutorProfileId,
+    profile::{ExecutorConfig, ExecutorProfileId},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -776,6 +776,14 @@ impl ExecutionProcess {
         pool: &SqlitePool,
         session_id: Uuid,
     ) -> Result<Option<ExecutorProfileId>, ExecutionProcessError> {
+        Ok(Self::latest_config(pool, session_id)
+            .await?
+            .map(|c| c.profile_id()))
+    }
+    pub async fn latest_config(
+        pool: &SqlitePool,
+        session_id: Uuid,
+    ) -> Result<Option<ExecutorConfig>, ExecutionProcessError> {
         // Find the latest CodingAgent execution process for this session
         let latest_execution_process = sqlx::query_as!(
             ExecutionProcess,
@@ -810,14 +818,12 @@ impl ExecutionProcess {
 
         match &action.typ {
             ExecutorActionType::CodingAgentInitialRequest(request) => {
-                Ok(Some(request.executor_config.profile_id()))
+                Ok(Some(request.executor_config.clone()))
             }
             ExecutorActionType::CodingAgentFollowUpRequest(request) => {
-                Ok(Some(request.executor_config.profile_id()))
+                Ok(Some(request.executor_config.clone()))
             }
-            ExecutorActionType::ReviewRequest(request) => {
-                Ok(Some(request.executor_config.profile_id()))
-            }
+            ExecutorActionType::ReviewRequest(request) => Ok(Some(request.executor_config.clone())),
             _ => Err(ExecutionProcessError::ValidationError(
                 "Couldn't find profile from initial request".to_string(),
             )),

@@ -591,7 +591,7 @@ pub async fn search_workspace_memories(
     Query(filter): Query<MemoryFilterQuery>,
 ) -> Result<ResponseJson<ApiResponse<Vec<ResolvedMemoryItem>>>, ApiError> {
     let pool = &deployment.db().pool;
-    let (project_id, _) = resolve_workspace_project_and_issue(pool, workspace_id).await?;
+    let (project_id, issue) = resolve_workspace_project_and_issue(pool, workspace_id).await?;
     let items = ProjectMemory::search_resolved(
         pool,
         project_id,
@@ -599,6 +599,10 @@ pub async fn search_workspace_memories(
         parse_category(filter.category.as_deref()),
     )
     .await?;
+    if let (Some(project), Some(issue)) = (project_id, issue) {
+        use services::services::events::valley::{Facility, visit};
+        visit(project, issue, workspace_id, Facility::Library);
+    }
     Ok(ResponseJson(ApiResponse::success(items)))
 }
 

@@ -17,11 +17,7 @@
     "browseDescription": "Choose an existing Git repository or any plain folder on disk for direct in-place work.",
     "pickParentTitle": "Select Parent Directory",
     "pickParentDescription": "The new project folder will be created inside this location.",
-    "folderNotFound": "Folder does not exist: {{path}}",
-    "repoLabel": "Repository",
-    "repoLater": "Choose later",
-    "repoHelper": "Captain and cards will work in this Git repository",
-    "repoNone": "No repositories yet — add one in Settings → Repositories"
+    "folderNotFound": "Folder does not exist: {{path}}"
   },
   "deleteProjectDialog": {
     "title": "Delete Project?",

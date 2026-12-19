@@ -235,8 +235,21 @@ fn apply_sub_issue_base_resolution(
 }
 
 pub async fn create_and_start_workspace(
+    headers: axum::http::HeaderMap,
     State(deployment): State<DeploymentImpl>,
     Json(payload): Json<CreateAndStartWorkspaceRequest>,
+) -> Result<ResponseJson<ApiResponse<CreateAndStartWorkspaceResponse>>, ApiError> {
+    let reuse = headers
+        .get("x-hivekanban-workspace-mode")
+        .is_some_and(|v| v != "separate");
+    launch(deployment, payload, None, reuse).await
+}
+
+pub(super) async fn launch(
+    deployment: DeploymentImpl,
+    payload: CreateAndStartWorkspaceRequest,
+    stage: Option<(&str, Option<Uuid>)>,
+    reuse: bool,
 ) -> Result<ResponseJson<ApiResponse<CreateAndStartWorkspaceResponse>>, ApiError> {
     let CreateAndStartWorkspaceRequest {
         name,
@@ -283,6 +296,11 @@ pub async fn create_and_start_workspace(
     let _start_lock = if let Some(issue) = &linked_local_issue {
         let guard = services::services::context_handoff::lock(issue.id)
             .map_err(|_| ApiError::BadRequest("Issue launch already in progress".into()))?;
+        if reuse && let Some(existing)=sqlx::query_scalar::<_,Uuid>(
+            "SELECT w.id FROM issue_workspaces l JOIN workspaces w ON w.id=l.workspace_id WHERE l.issue_id=? AND w.archived=0 AND w.worktree_deleted=0 AND w.kind IS NULL AND w.ephemeral=0 ORDER BY w.created_at DESC LIMIT 1")
+            .bind(issue.id).fetch_optional(pool).await? {
+            return Err(ApiError::Conflict(format!("Existing workspace {existing}. Inspect its sessions and reuse after any required approvals. Do not retry with separate_workspace.")));
+        }
         if issue
             .extension_metadata
             .pointer("/plan_workflow/status")
@@ -457,6 +475,9 @@ pub async fn create_and_start_workspace(
             .map_err(ApiError::from)?;
     }
 
+    if stage.is_some() && !sibling_repos.is_empty() {
+        return Err(ApiError::Conflict("Unexpected extra repository".into()));
+    }
     for repo in &sibling_repos {
         match managed_workspace
             .add_repository(repo, deployment.git())
@@ -495,7 +516,7 @@ pub async fn create_and_start_workspace(
     let workspace = managed_workspace.workspace.clone();
     tracing::info!("Created workspace {}", workspace.id);
 
-    if kind != Some(WorkspaceKind::Orchestrator) {
+    if stage.is_none() && kind != Some(WorkspaceKind::Orchestrator) {
         let mut mention_source = workspace_prompt.clone();
         if let Some(issue) = &linked_local_issue
             && let Some(desc) = issue.description.as_deref()
@@ -581,6 +602,20 @@ pub async fn create_and_start_workspace(
         );
     }
 
+    if let Some((name, source)) = stage {
+        let issue = linked_local_issue
+            .as_ref()
+            .ok_or_else(|| ApiError::Conflict("Missing card".into()))?;
+        let mut expected = super::stages::profile(name)?;
+        ExecutorConfigs::get_cached().normalize_config_variant(&mut expected);
+        if executor_config.profile_id() != expected.profile_id()
+            || executor_config.permission_policy != expected.permission_policy
+        {
+            return Err(ApiError::Conflict("Stage policy changed".into()));
+        }
+        sqlx::query("INSERT INTO captain_stages(workspace_id,issue_id,stage,source_execution_id) VALUES(?,?,?,?)")
+          .bind(workspace.id).bind(issue.id).bind(name).bind(source).execute(pool).await?;
+    }
     let execution_process = deployment
         .container()
         .start_workspace(&workspace, executor_config.clone(), workspace_prompt)
@@ -609,10 +644,16 @@ pub(crate) fn enable_plan_mode_for_kickoff(
 ) {
     if matches!(
         executor_config.executor,
-        BaseCodingAgent::ClaudeCode | BaseCodingAgent::ClaudeCodeHeaded | BaseCodingAgent::Codex
+        BaseCodingAgent::ClaudeCode
+            | BaseCodingAgent::ClaudeCodeHeaded
+            | BaseCodingAgent::Codex
+            | BaseCodingAgent::Antigravity
     ) {
         executor_config.permission_policy = Some(executors::model_selector::PermissionPolicy::Plan);
-        return;
+        // Native AGY Plan still needs the HiveDeck artifact contract.
+        if executor_config.executor != BaseCodingAgent::Antigravity {
+            return;
+        }
     }
 
     if !prompt.contains("<!-- vk:plan-mode:start -->") {

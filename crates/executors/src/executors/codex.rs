@@ -495,6 +495,30 @@ pub fn captain_mcp_args(url: &str) -> Vec<String> {
     ]
 }
 
+// Scope to the injected local Captain endpoint. Codex applies these per tool,
+// before elicitation. Never infer authority from an MCP display name or message.
+fn captain_tool_policy(url: &str) -> Vec<String> {
+    let Some((port, id)) = url
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|s| s.split_once("/mcp/captain/"))
+    else {
+        return vec![];
+    };
+    if port.parse::<u16>().is_err() || uuid::Uuid::parse_str(id).is_err() {
+        return vec![];
+    }
+    crate::permissions::CAPTAIN_READ
+        .iter()
+        .chain(crate::permissions::CAPTAIN_FLOW)
+        .flat_map(|tool| {
+            [
+                "-c".into(),
+                format!(r#"mcp_servers.{CAPTAIN_MCP_SERVER}.tools.{tool}.approval_mode="approve""#),
+            ]
+        })
+        .collect()
+}
+
 /// Whether this Codex run is acting as the HiveKanban captain.
 fn is_captain_env(env: &ExecutionEnv) -> bool {
     env.captain_read_only
@@ -749,6 +773,15 @@ impl Codex {
         for server in &env.mcp_servers {
             prefs.disabled_mcp.remove(&server.name);
         }
+        if env.vars.contains_key("HIVEKANBAN_MANAGED_STAGE") {
+            return vec![
+                ("mcp_servers".into(), serde_json::json!({})),
+                ("plugins".into(), serde_json::json!({})),
+                ("features.apps".into(), Value::Bool(false)),
+                ("features.computer_use".into(), Value::Bool(false)),
+                ("features.multi_agent".into(), Value::Bool(false)),
+            ];
+        }
         if env.planning_crew {
             let mut overrides = vec![
                 ("plugins".into(), serde_json::json!({})),
@@ -808,6 +841,22 @@ impl Codex {
                 .config
                 .get_or_insert_with(HashMap::new)
                 .insert(key, value);
+        }
+        if self.plan {
+            params.sandbox = Some(V2SandboxMode::ReadOnly);
+        }
+        if let Some(stage) = env.vars.get("HIVEKANBAN_MANAGED_STAGE") {
+            if stage != "implementation"
+                || !matches!(params.sandbox, Some(V2SandboxMode::WorkspaceWrite))
+            {
+                params.sandbox = Some(V2SandboxMode::ReadOnly);
+            }
+            let cfg = params.config.get_or_insert_with(HashMap::new);
+            cfg.insert(
+                "sandbox_workspace_write".into(),
+                serde_json::json!({"network_access":false,"writable_roots":[]}),
+            );
+            cfg.insert("web_search".into(), serde_json::json!("disabled"));
         }
         if env.planning_crew {
             use serde_json::json;
@@ -955,6 +1004,13 @@ impl Codex {
                 .position(|a| a == "app-server")
                 .unwrap_or(args.len());
             args.splice(at..at, captain_mcp_args(url));
+            if !self.plan
+                && matches!(self.ask_for_approval, Some(AskForApproval::Never))
+                && !env.captain_read_only
+                && env.vars.contains_key(CAPTAIN_INSTRUCTIONS_ENV)
+            {
+                args.splice(at..at, captain_tool_policy(url));
+            }
         }
         if is_captain_env(env) {
             let at = args
@@ -978,6 +1034,20 @@ impl Codex {
             .iter()
             .position(|arg| arg == "app-server")
             .unwrap_or(args.len());
+        if !self.plan
+            && matches!(self.ask_for_approval, Some(AskForApproval::Never))
+            && !is_captain_env(env)
+        {
+            for (server, tool) in crate::permissions::crew_tools(env) {
+                args.splice(
+                    at..at,
+                    [
+                        "-c".into(),
+                        format!(r#"mcp_servers.{server}.tools.{tool}.approval_mode="approve""#),
+                    ],
+                );
+            }
+        }
         args.splice(at..at, crate::mcp_registry::codex_args(&env.mcp_servers));
         let at = args
             .iter()
@@ -1028,10 +1098,8 @@ impl Codex {
         let (exit_signal_tx, exit_signal_rx) = tokio::sync::oneshot::channel();
         let cancel = tokio_util::sync::CancellationToken::new();
 
-        let auto_approve = matches!(
-            (&self.sandbox, &self.ask_for_approval),
-            (Some(SandboxMode::DangerFullAccess), None)
-        );
+        // A server elicitation is not a sandbox-local operation. Require explicit per-tool grants.
+        let auto_approve = false;
         let captain_mode = env.captain_read_only;
         let plan_mode = self.plan;
         let reasoning_effort = self
@@ -1149,6 +1217,41 @@ mod tests {
         assert!(args[3].starts_with("model_providers.hivekanban_9router={"));
         assert!(args[3].contains("base_url=\"http://127.0.0.1:20128/v1\""));
         assert!(args[3].contains("wire_api=\"responses\""));
+    }
+
+    #[test]
+    fn captain_policy_is_local_and_narrow() {
+        let url = "http://127.0.0.1:3172/mcp/captain/7fdc0220-d037-4f39-92a8-9f418fd4738e";
+        for other in [
+            "http://127.0.0.1:3172/mcp",
+            &url.replace("127.0.0.1", "example.org"),
+        ] {
+            assert!(super::captain_tool_policy(other).is_empty());
+        }
+        let policy = super::captain_tool_policy(url).join(" ");
+        assert!(policy.contains(".handoff_workspace.approval_mode"));
+        assert!(policy.contains(".begin_card_flow.approval_mode"));
+        assert!(policy.contains(".advance_card_flow.approval_mode"));
+        assert!(policy.contains(".create_issue.approval_mode"));
+        for tool in [
+            "update_issue_status",
+            "start_workspace",
+            "request_plan_revision",
+            "endorse_plan_for_owner",
+        ] {
+            assert!(policy.contains(&format!(".{tool}.approval_mode")));
+        }
+        for key in [
+            "default_tools",
+            "run_session_prompt",
+            "manage_session_queue",
+            "resolve_review",
+            "respond_to_approval",
+            "push_issue",
+            "merge_issue",
+        ] {
+            assert!(!policy.contains(key));
+        }
     }
 
     #[test]
@@ -1274,6 +1377,34 @@ mod tests {
             super::captain_codex_restriction_args(),
             vec!["-c".to_string(), "web_search=\"live\"".to_string()]
         );
+    }
+
+    #[test]
+    fn captain_offline_stages_only_narrow_permissions() {
+        let mut env =
+            crate::env::ExecutionEnv::new(crate::env::RepoContext::default(), false, String::new());
+        let mut codex: super::Codex =
+            serde_json::from_value(serde_json::json!({"sandbox":"workspace-write"})).unwrap();
+        for stage in ["design", "qa", "implementation"] {
+            env.insert("HIVEKANBAN_MANAGED_STAGE", stage);
+            let params =
+                codex.build_captain_aware_thread_start_params(std::path::Path::new("."), &env);
+            let expected = if stage == "implementation" {
+                super::V2SandboxMode::WorkspaceWrite
+            } else {
+                super::V2SandboxMode::ReadOnly
+            };
+            assert_eq!(params.sandbox, Some(expected));
+            let cfg = params.config.unwrap();
+            assert_eq!(
+                cfg["sandbox_workspace_write"],
+                serde_json::json!({"network_access":false,"writable_roots":[]})
+            );
+            assert_eq!(cfg["mcp_servers"], serde_json::json!({}));
+        }
+        codex.sandbox = Some(super::SandboxMode::ReadOnly);
+        let params = codex.build_captain_aware_thread_start_params(std::path::Path::new("."), &env);
+        assert_eq!(params.sandbox, Some(super::V2SandboxMode::ReadOnly));
     }
 
     #[test]

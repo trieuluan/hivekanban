@@ -1,0 +1,66 @@
+.orbit-layer {
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+}
+.orbit-cloud {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.orbit-route {
+  opacity: 0;
+}
+.orbit-skip {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  background: #11161edb;
+  color: white;
+  border: 1px solid #ffffff44;
+  border-radius: 6px;
+  padding: 8px 14px;
+  cursor: pointer;
+}
+.orbit-route {
+  position: fixed;
+  bottom: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #090f18cc;
+  padding: 12px 20px;
+  border-radius: 6px;
+  text-align: center;
+  min-width: 215px;
+  letter-spacing: 0.09em;
+  font:
+    600 12px ui-monospace,
+    monospace;
+  text-transform: uppercase;
+}
+.orbit-route:after {
+  content: '';
+  display: block;
+  height: 2px;
+  background: #ff8a34;
+  margin-top: 10px;
+  transform: scaleX(var(--pct));
+  transform-origin: left;
+}
+/* Keep compositor work bounded during the station zoom. */
+.orbit-layer[inert] .station-world * {
+  animation-play-state: paused !important;
+}
+.orbit-layer[inert] .topbar,
+.orbit-layer[inert] .inspector,
+.orbit-layer[inert] .stage-hud-bottom {
+  backdrop-filter: none;
+}
+.orbit-layer[inert]
+  :is(.mission-hud, .vc-bar, .vc-strip, .vc-captain, .vc-exit) {
+  visibility: hidden;
+}

@@ -1,0 +1,177 @@
+[
+  {
+    "index": 1,
+    "planetType": "ocean",
+    "orbitRadius": 186,
+    "eccentricity": 0.06,
+    "inclination": -0.07,
+    "ascendingNode": 1.2,
+    "orbitSpeed": 0.033,
+    "worldRadius": 29.89,
+    "spinSpeed": 0.095,
+    "accent": "#38bdf8",
+    "rimColor": [72, 198, 255],
+    "initialAngle": 5.46,
+    "satellites": [
+      {
+        "dist": 1.62,
+        "speed": 0.72,
+        "angle": 1.4,
+        "tilt": 0.28,
+        "color": "#22c55e"
+      },
+      {
+        "dist": 2.02,
+        "speed": -0.52,
+        "angle": 4.1,
+        "tilt": -0.42,
+        "color": "#f97316"
+      }
+    ]
+  },
+  {
+    "index": 0,
+    "planetType": "lava",
+    "orbitRadius": 126,
+    "eccentricity": 0.05,
+    "inclination": 0.11,
+    "ascendingNode": 0.4,
+    "orbitSpeed": 0.044,
+    "worldRadius": 23.79,
+    "spinSpeed": 0.11,
+    "accent": "#f97316",
+    "rimColor": [255, 136, 56],
+    "initialAngle": 3.18,
+    "satellites": [
+      {
+        "dist": 1.72,
+        "speed": 0.85,
+        "angle": 0.7,
+        "tilt": 0.35,
+        "color": "#f97316"
+      }
+    ]
+  },
+  {
+    "index": 2,
+    "planetType": "arid",
+    "orbitRadius": 248,
+    "eccentricity": 0.06,
+    "inclination": 0.09,
+    "ascendingNode": 2.1,
+    "orbitSpeed": 0.026,
+    "worldRadius": 26.23,
+    "spinSpeed": 0.08,
+    "accent": "#fb923c",
+    "rimColor": [242, 152, 92],
+    "initialAngle": 3.37,
+    "satellites": [
+      {
+        "dist": 1.68,
+        "speed": 0.68,
+        "angle": 2.8,
+        "tilt": 0.22,
+        "color": "#22c55e"
+      }
+    ]
+  },
+  {
+    "index": 3,
+    "planetType": "gas_ringed",
+    "orbitRadius": 318,
+    "eccentricity": 0.07,
+    "inclination": -0.06,
+    "ascendingNode": 0.75,
+    "orbitSpeed": 0.02,
+    "worldRadius": 35.38,
+    "spinSpeed": 0.13,
+    "accent": "#f59e0b",
+    "rimColor": [248, 206, 146],
+    "initialAngle": 0.82,
+    "satellites": [
+      {
+        "dist": 2.35,
+        "speed": 0.52,
+        "angle": 0.9,
+        "tilt": 0.12,
+        "color": "#f59e0b"
+      },
+      {
+        "dist": 2.68,
+        "speed": -0.38,
+        "angle": 3.7,
+        "tilt": -0.18,
+        "color": "#38bdf8"
+      }
+    ]
+  },
+  {
+    "index": 4,
+    "planetType": "ice",
+    "orbitRadius": 384,
+    "eccentricity": 0.05,
+    "inclination": 0.1,
+    "ascendingNode": 3.6,
+    "orbitSpeed": 0.016,
+    "worldRadius": 26.84,
+    "spinSpeed": 0.075,
+    "accent": "#7dd3fc",
+    "rimColor": [165, 232, 255],
+    "initialAngle": 2.71,
+    "satellites": [
+      {
+        "dist": 1.7,
+        "speed": 0.62,
+        "angle": 5,
+        "tilt": 0.38,
+        "color": "#38bdf8"
+      }
+    ]
+  },
+  {
+    "index": 5,
+    "planetType": "emerald",
+    "orbitRadius": 448,
+    "eccentricity": 0.06,
+    "inclination": -0.09,
+    "ascendingNode": 4.5,
+    "orbitSpeed": 0.013,
+    "worldRadius": 28.06,
+    "spinSpeed": 0.088,
+    "accent": "#34d399",
+    "rimColor": [94, 234, 192],
+    "initialAngle": 7.109999999999999,
+    "satellites": [
+      {
+        "dist": 1.72,
+        "speed": 0.56,
+        "angle": 2.1,
+        "tilt": -0.32,
+        "color": "#94a3b8"
+      }
+    ]
+  },
+  {
+    "index": 6,
+    "planetType": "obsidian",
+    "orbitRadius": 514,
+    "eccentricity": 0.07,
+    "inclination": 0.08,
+    "ascendingNode": 5.4,
+    "orbitSpeed": 0.01,
+    "worldRadius": 25.62,
+    "spinSpeed": 0.062,
+    "accent": "#a78bfa",
+    "rimColor": [165, 178, 232],
+    "initialAngle": 8.879999999999999,
+    "satellites": [
+      {
+        "dist": 1.76,
+        "speed": 0.48,
+        "angle": 0.3,
+        "tilt": 0.42,
+        "color": "#f59e0b"
+      }
+    ]
+  }
+]

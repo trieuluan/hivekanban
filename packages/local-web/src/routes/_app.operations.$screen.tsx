@@ -1,5 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router';
+import { lazy, Suspense } from 'react';
 import { Operations } from '@/pages/operations/Operations';
+const Orbit = lazy(() => import('@/pages/kanban/OrbitPage'));
 export const Route = createFileRoute('/_app/operations/$screen')({
   validateSearch: (
     raw: Record<string, unknown>
@@ -12,6 +14,12 @@ export const Route = createFileRoute('/_app/operations/$screen')({
 function Page() {
   const { screen } = Route.useParams();
   const { id, run } = Route.useSearch();
+  if (screen === 'orbit')
+    return (
+      <Suspense fallback={<div>Orbit…</div>}>
+        <Orbit projectId={id} demo={run === 'demo'} />
+      </Suspense>
+    );
   return (
     <Operations key={screen + ':' + id} screen={screen} id={id} run={run} />
   );

@@ -32,6 +32,13 @@ enum SplitMode {
 }
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 struct DelegationNotes {
+    /// Optional Orbit display hint. Department ID only, never a permission or dispatch rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    department: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    specialization: Option<String>,
     goal: String,
     #[serde(default)]
     constraint_sources: Vec<String>,
@@ -2142,6 +2149,17 @@ fn build_update_ack(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orbit_handoff_is_optional_and_structured() {
+        let legacy: DelegationNotes = serde_json::from_str(r#"{"goal":"verify"}"#).unwrap();
+        assert!(serde_json::json!(legacy).get("department").is_none());
+        let notes: DelegationNotes = serde_json::from_str(
+            r#"{"goal":"verify","department":"research","phase":"qa","specialization":"design"}"#,
+        )
+        .unwrap();
+        assert_eq!(serde_json::json!(notes)["phase"], "qa");
+    }
 
     #[tokio::test]
     async fn chat_approval_tools_send_explicit_revision_and_owner() {

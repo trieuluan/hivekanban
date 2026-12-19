@@ -19,6 +19,7 @@ pub mod patches;
 mod streams;
 #[path = "events/types.rs"]
 pub mod types;
+pub mod valley;
 
 pub use patches::{execution_process_patch, scratch_patch, workspace_patch};
 pub use types::{EventError, EventPatch, EventPatchInner, HookTables, RecordTypes};
@@ -26,6 +27,10 @@ pub use types::{EventError, EventPatch, EventPatchInner, HookTables, RecordTypes
 // Coalesced invalidations only. Consumers always re-read their own project.
 static ATTENTION: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
     std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
+
+pub fn invalidate_attention() {
+    ATTENTION.send_replace(());
+}
 
 pub fn attention_changes() -> tokio::sync::watch::Receiver<()> {
     ATTENTION.subscribe()

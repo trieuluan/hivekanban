@@ -227,6 +227,10 @@ pub fn compute_issue_lineage(
 
     let mut out = Vec::with_capacity(sorted.len());
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Pass immutable lineage indexes separately from traversal state"
+    )]
     fn push_dfs(
         id: Uuid,
         depth: usize,

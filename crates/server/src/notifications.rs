@@ -184,8 +184,7 @@ fn text(v: &serde_json::Value) -> &str {
 }
 
 async fn board(pool: &SqlitePool, vi: bool) -> Result<Snapshot, sqlx::Error> {
-    if let Err(err) =
-        services::services::plan_first::promote_expired_captain_reviews(pool, None).await
+    if let Err(err) = services::services::plan_first::mark_delayed_captain_reviews(pool, None).await
     {
         tracing::warn!(error = %err, "Failed Captain plan review watchdog check in notification board");
     }
@@ -221,7 +220,8 @@ async fn board(pool: &SqlitePool, vi: bool) -> Result<Snapshot, sqlx::Error> {
             },
         );
     }
-    let git:Vec<(Uuid,Option<Uuid>,Uuid,Option<Uuid>,Option<Uuid>,String)>=sqlx::query_as("SELECT g.id,coalesce(g.project_id,w.captain_project_id),w.id,g.captain_session_id,g.issue_id,coalesce(p.name,w.name,'Captain')
+    type GitNoticeRow = (Uuid, Option<Uuid>, Uuid, Option<Uuid>, Option<Uuid>, String);
+    let git: Vec<GitNoticeRow> = sqlx::query_as("SELECT g.id,coalesce(g.project_id,w.captain_project_id),w.id,g.captain_session_id,g.issue_id,coalesce(p.name,w.name,'Captain')
         FROM pending_git_confirmations g JOIN workspaces w ON w.id=g.captain_workspace_id
         LEFT JOIN projects p ON p.id=coalesce(g.project_id,w.captain_project_id)
         WHERE g.status='pending' AND w.archived=0 ORDER BY g.created_at DESC,g.rowid DESC").fetch_all(&mut *tx).await?;
@@ -582,19 +582,15 @@ mod tests {
             .unwrap();
         sqlx::query("UPDATE issues SET extension_metadata=json_object('plan_workflow',json_object('enabled',1,'status','captain_review','captain_review_started_at',strftime('%Y-%m-%dT%H:%M:%SZ','now')))").execute(&pool).await.unwrap();
         assert!(board(&pool, true).await.unwrap().is_empty());
-        // If Captain turns off while in `captain_review`, watchdog promotes to
-        // `awaiting_approval` and surfaces a single `Kind::Plan` notice.
+        // Losing the watcher cannot stand in for an endorsement.
         sqlx::query("DELETE FROM captain_loop_intent")
             .execute(&pool)
             .await
             .unwrap();
-        let watchdog_plan = board(&pool, true).await.unwrap();
-        assert_eq!(
-            (watchdog_plan[&key].kind, watchdog_plan[&key].workspace),
-            (Kind::Plan, Some(issue))
-        );
-        // Watchdog expiry or Captain endorsement promotes to `awaiting_approval`
-        // and surfaces a single `Kind::Plan` notice.
+        assert!(board(&pool, true).await.unwrap().is_empty());
+        sqlx::query("UPDATE issues SET extension_metadata=json_set(extension_metadata,'$.plan_workflow.captain_review_started_at','2020-01-01T00:00:00Z')").execute(&pool).await.unwrap();
+        assert!(board(&pool, true).await.unwrap().is_empty());
+        // Only the owner decision stage produces a plan notice.
         sqlx::query("UPDATE issues SET extension_metadata=json_object('plan_workflow',json_object('enabled',1,'status','awaiting_approval'))").execute(&pool).await.unwrap();
         let plan = board(&pool, true).await.unwrap();
         assert_eq!(

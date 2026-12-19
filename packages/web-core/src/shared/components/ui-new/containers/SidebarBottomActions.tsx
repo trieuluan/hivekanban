@@ -1,4 +1,5 @@
 import {
+  PlanetIcon,
   GaugeIcon,
   HardDrivesIcon,
   FolderSimpleIcon,
@@ -64,6 +65,21 @@ export function SidebarRailNav({
 
   return (
     <>
+      <SidebarBarButton
+        label="Orbit"
+        icon={PlanetIcon}
+        className={cn(
+          'w-full py-1.5 h-auto [&>span:last-child]:text-[10px]',
+          idleCls
+        )}
+        onClick={() =>
+          void navigate({
+            to: '/operations/$screen',
+            params: { screen: 'orbit' },
+            search: { id: activeProjectId ?? undefined },
+          })
+        }
+      />
       <SidebarBarButton
         label="Projects"
         icon={KanbanIcon}

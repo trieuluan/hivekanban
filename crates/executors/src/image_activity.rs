@@ -132,12 +132,11 @@ async fn save_output(dir: Option<&Path>, encoded: &str) -> Option<String> {
         let path = dir.join(format!("generated-{}.{ext}", &hash[..24]));
         let mut file = tempfile::NamedTempFile::new_in(dir).ok()?;
         std::io::Write::write_all(&mut file, &bytes).ok()?;
-        if let Err(error) = file.persist_noclobber(&path) {
-            if error.error.kind() != std::io::ErrorKind::AlreadyExists
-                || !path.symlink_metadata().ok()?.is_file()
-            {
-                return None;
-            }
+        if let Err(error) = file.persist_noclobber(&path)
+            && (error.error.kind() != std::io::ErrorKind::AlreadyExists
+                || !path.symlink_metadata().ok()?.is_file())
+        {
+            return None;
         }
         Some(path)
     })

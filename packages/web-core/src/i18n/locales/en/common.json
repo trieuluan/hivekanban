@@ -36,7 +36,6 @@
   },
   "artifactRail": {
     "files": "Files",
-    "swipe": "Swipe horizontally",
     "showAll": "Show all",
     "collapse": "Collapse",
     "previous": "Scroll to previous files",
@@ -153,7 +152,9 @@
     "date": "Date",
     "label": "Label"
   },
-  "documents": { "title": "Documents" },
+  "documents": {
+    "title": "Documents"
+  },
   "workspaces": {
     "processRunning": "running {{time}}",
     "processDone": "done {{time}} ago",
@@ -262,7 +263,6 @@
     "cancel": "Cancel",
     "saveChanges": "Save Changes",
     "copied": "Copied",
-    "collapse": "Collapse",
     "copy": "Copy"
   },
   "comments": {
@@ -279,9 +279,6 @@
     "selectGitRepository": "Select Git Repository",
     "chooseExistingRepo": "Choose an existing repository from your file system"
   },
-  "empty": {
-    "noChanges": "No changes to display"
-  },
   "commandBar": {
     "noResults": "No results found.",
     "back": "Back",
@@ -294,7 +291,6 @@
     "selectProcessToView": "Select a process to view logs"
   },
   "processes": {
-    "noProcesses": "No processes",
     "terminal": "Terminal",
     "openInTerminal": "Open in Terminal",
     "send": "Send",
@@ -434,7 +430,6 @@
     "selectColorFor": "Select color for",
     "createTag": "Create",
     "noPrCreated": "No PR created",
-    "noCommentsYet": "No comments yet. Start with a note.",
     "comments": "Comments",
     "deleteCommentTitle": "Delete comment?",
     "deleteCommentConfirm": "This comment will be permanently deleted.",
@@ -449,7 +444,6 @@
     "moreActions": "More actions",
     "closePanel": "Close panel",
     "copyLink": "Copy link",
-    "issueTitlePlaceholder": "Issue Title...",
     "issueDescriptionPlaceholder": "Enter task description here...",
     "createDraftWorkspaceImmediately": "Create draft workspace immediately",
     "createDraftWorkspaceDescription": "After creating the issue, open the workspace creation form pre-filled with the issue details",
@@ -489,7 +483,6 @@
     "subIssueBoardTitle": "Sub-issue board",
     "subIssueBoardBack": "Back to parent",
     "viewTabs": {
-      "active": "Active",
       "all": "All"
     },
     "team": "Team",
@@ -501,8 +494,6 @@
     "filterByPriority": "Filter by priority",
     "tags": "Tags",
     "sortBy": "Sort",
-    "sortAscending": "Ascending",
-    "sortDescending": "Descending",
     "priority": "Priority",
     "subIssuesFilterHint": "Show all sub-issues as standalone cards. When off, sub-issues stay nested in their parent and auto-expand when awaiting review.",
     "subIssuesFilterLabel": "Sub-issues",
@@ -575,13 +566,6 @@
     "modeHintAsk": "Asks before commands or edits. Use \"Allow for session\" to remember a tool.",
     "modeHintPlan": "Auto-allows read-only tools, EXPLORE & research MCPs; writes plan.md and blocks repo edits.",
     "agentLocked": "The captain always runs as its own agent."
-  },
-  "crashScreen": {
-    "title": "Something went wrong",
-    "description": "The application encountered an unexpected error.",
-    "reload": "Reload",
-    "showDetails": "Show details",
-    "hideDetails": "Hide details"
   },
   "syncError": {
     "networkErrors": "Network Errors",

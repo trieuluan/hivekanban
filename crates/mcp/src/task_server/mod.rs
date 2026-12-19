@@ -139,6 +139,39 @@ impl McpServer {
         }
     }
 
+    pub fn captain_scope(mut self, plan: bool) -> Self {
+        // Advertise only the fields the scoped HTTP gateway accepts.
+        if let Some(route) = self.tool_router.map.get_mut("create_issue")
+            && let Some(fields) = std::sync::Arc::make_mut(&mut route.attr.input_schema)
+                .get_mut("properties")
+                .and_then(serde_json::Value::as_object_mut)
+        {
+            fields.remove("handoff");
+            fields.remove("task_origin");
+        }
+        if let Some(route) = self.tool_router.map.get_mut("start_workspace") {
+            route.attr.description=Some("Start one linked Plan-First workspace for an in-progress planning card. Use plan_first=true, issue_id and project repositories. Omit variant, skills and mcp_servers. Never start an implementation or duplicate workspace here.".into());
+        }
+        if let Some(route) = self.tool_router.map.get_mut("update_issue_status") {
+            route.attr.description=Some("Move an open issue to the project in-progress column. Pass issue_id and status_id from list_project_statuses, omit status_name.".into());
+        }
+        self.tool_router.map.retain(|name, _| {
+            let key: &str = name.as_ref();
+            if plan {
+                executors::permissions::CAPTAIN_READ.contains(&key)
+            } else {
+                !matches!(key, "respond_to_approval" | "confirm_revision_approval")
+            }
+        });
+        self
+    }
+
+    pub fn with_workspace_handoff(mut self) -> Self {
+        self.tool_router =
+            self.tool_router + Self::workspace_handoff_router() + Self::receipt_router();
+        self
+    }
+
     /// Drop `get_context` for servers that never load a workspace context
     /// (the global HTTP endpoint built without `init`).
     pub fn without_context_tool(mut self) -> Self {

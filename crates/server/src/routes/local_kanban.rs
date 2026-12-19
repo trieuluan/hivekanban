@@ -162,6 +162,8 @@ async fn plan_runs(
     Query(q): Query<ProjectScope>,
 ) -> Result<ResponseJson<Value>, ApiError> {
     let mut value = attention_snapshot(&deployment.db().pool, q.project_id).await?;
+    super::sessions::handoff::attach(q.project_id, &mut value);
+    services::services::events::valley::attach(q.project_id, &mut value);
     if value.as_object().is_some_and(|cards| {
         cards.values().any(|v| {
             matches!(
@@ -214,7 +216,7 @@ pub(crate) async fn attention_snapshot(
     project: Uuid,
 ) -> Result<Value, sqlx::Error> {
     if let Err(err) =
-        services::services::plan_first::promote_expired_captain_reviews(pool, Some(project)).await
+        services::services::plan_first::mark_delayed_captain_reviews(pool, Some(project)).await
     {
         tracing::warn!(project_id = %project, error = %err, "Failed Captain plan review watchdog check");
     }
@@ -1066,7 +1068,7 @@ pub(crate) fn is_review_status_name(name: &str) -> bool {
         && (lower.contains("review") || lower.contains("duyệt") || lower.contains("nghiệm thu"))
 }
 
-fn select_in_progress_status_id(statuses: &[DbProjectStatus]) -> Option<Uuid> {
+pub(crate) fn select_in_progress_status_id(statuses: &[DbProjectStatus]) -> Option<Uuid> {
     let candidates: Vec<&DbProjectStatus> = statuses
         .iter()
         .filter(|s| {

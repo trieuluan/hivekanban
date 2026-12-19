@@ -44,6 +44,22 @@ struct EndorsePlanForOwner {
     note: String,
 }
 
+#[tool_router(router = receipt_router, vis = "pub")]
+impl McpServer {
+    #[tool(
+        description = "Captain only. Acknowledge a non-plan review receipt without closing the card. Never accepts work. Use instead of resolve_review for resolved, delegated, waiting, blocked or awaiting_owner."
+    )]
+    async fn acknowledge_review(
+        &self,
+        Parameters(req): Parameters<ResolveReview>,
+    ) -> ToolCallResult {
+        if matches!(req.outcome, Outcome::AcceptReadOnly) {
+            return Self::err("Read-only acceptance needs resolve_review", None);
+        }
+        self.resolve_review(Parameters(req)).await
+    }
+}
+
 #[tool_router(router = review_tools_router, vis = "pub(super)")]
 impl McpServer {
     #[tool(

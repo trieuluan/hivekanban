@@ -1676,6 +1676,31 @@ pub trait ContainerService {
         execution_id: Uuid,
         launch: Option<&ExecutorAction>,
     ) -> Result<ExecutionProcess, ContainerError> {
+        // Resolve after checkpoint seeding so stored and launched actions agree.
+        let mut stored_action = executor_action.clone();
+        if let Some(cfg) = stored_action.executor_config_mut() {
+            let previous = if cfg.permission_policy.is_none() && cfg.variant.is_none() {
+                ExecutionProcess::latest_config(&self.db().pool, session.id).await?
+            } else {
+                None
+            };
+            let boundary = super::remediation::boundary(&self.db().pool, workspace.id).await?;
+            executors::permissions::resolve(
+                cfg,
+                previous.as_ref(),
+                boundary.planning,
+                &executors::profile::ExecutorConfigs::get_cached(),
+            )
+            .map_err(|e| ContainerError::Other(anyhow!(e)))?;
+        }
+        let executor_action = &stored_action;
+        let mut launch = launch.cloned();
+        if let Some(start) = launch.as_mut().and_then(|a| a.executor_config_mut())
+            && let Some(resolved) = executor_action.executor_config()
+        {
+            *start = resolved.clone();
+        }
+        let launch = launch.as_ref();
         // Create new execution process record
         // Capture current HEAD per repository as the "before" commit for this execution
         let repositories =

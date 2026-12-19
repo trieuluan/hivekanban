@@ -121,7 +121,7 @@ export function UniversalPlanToggle({
       )}
     >
       <ListBulletsIcon className="size-3.5" weight="bold" />
-      <span>
+      <span className="hd-plan-toggle-text">
         {issuePlanStatus === 'captain_review'
           ? 'Plan · Rà'
           : issuePlanStatus === 'awaiting_approval'

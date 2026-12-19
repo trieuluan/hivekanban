@@ -42,6 +42,7 @@ interface PlanReviewProps {
   revision?: string;
   vi: boolean;
   variant?: PlanReviewTriggerVariant;
+  radioViewOnly?: boolean;
   initialFocus?: 'approve' | 'replan';
   openInitially?: boolean;
   onOpenWorkbench?: (workspaceId: string, issueId: string) => void;
@@ -147,6 +148,7 @@ export function PlanReview({
   revision,
   vi,
   variant = 'crew_banner',
+  radioViewOnly,
   initialFocus = 'approve',
   openInitially = false,
   onOpenWorkbench,
@@ -218,14 +220,32 @@ export function PlanReview({
   const hasRevision = Boolean(review?.snapshot.revision);
   const checkoutReady = !review?.checkout || review.checkout.state === 'ready';
   const isCaptainReview = review?.status === 'captain_review';
+  // A refreshed snapshot must still identify the exact Radio workspace and revision.
+  const readOnly =
+    radioViewOnly !== undefined &&
+    (radioViewOnly ||
+      !revision ||
+      review?.snapshot.revision !== revision ||
+      review.snapshot.workspace !== workspaceId ||
+      review.status !== 'awaiting_approval' ||
+      review.captain_note_kind === 'max_rounds_reached' ||
+      review.captain_note_kind === 'watchdog_fallback');
   const isOwnerDecisionStage =
-    isCaptainReview || review?.status === 'awaiting_approval';
+    !readOnly && (isCaptainReview || review?.status === 'awaiting_approval');
   const { agent, selector, unsupported } = usePlanAgent(
     review,
     executionPolicy
   );
+  const waitingForCaptain =
+    isCaptainReview ||
+    review?.captain_note_kind === 'watchdog_fallback' ||
+    review?.captain_note_kind === 'max_rounds_reached';
   const canApprove =
-    !unsupported && isOwnerDecisionStage && hasRevision && checkoutReady;
+    !waitingForCaptain &&
+    !unsupported &&
+    isOwnerDecisionStage &&
+    hasRevision &&
+    checkoutReady;
   const resolvedWorkspaceId =
     review?.snapshot.workspace || workspaceId || undefined;
   const shortWs = resolvedWorkspaceId ? resolvedWorkspaceId.slice(0, 8) : null;
@@ -264,7 +284,7 @@ export function PlanReview({
   }
 
   async function decide(action: PlanDecisionAction) {
-    if (!review || locked.current) return;
+    if (readOnly || !review || locked.current) return;
     if (action !== 'disable' && !review.snapshot.workspace) return;
     locked.current = true;
     setBusy(true);
@@ -638,8 +658,8 @@ export function PlanReview({
                         isCaptainReview && (
                           <p className="leading-relaxed opacity-85">
                             {vi
-                              ? 'Nếu phát hiện thiếu sót, Captain sẽ tự gửi yêu cầu sửa cho Crew (tối đa 2 vòng). Bạn vẫn có thể duyệt trực tiếp hoặc gửi góp ý ngay nếu cần.'
-                              : 'If gaps are found, Captain can request up to 2 automatic revisions in Plan Mode. You can still override and approve or request changes now.'}
+                              ? 'Captain có thể yêu cầu Crew sửa tối đa hai vòng. Bạn có thể gửi góp ý trong lúc chờ Captain xác nhận.'
+                              : 'Captain may request up to two revisions. You can send feedback while waiting for endorsement.'}
                           </p>
                         )
                       )}
@@ -708,10 +728,15 @@ export function PlanReview({
                         <MarkdownPreview
                           content={review.markdown}
                           theme={actualTheme}
-                          onCommentSection={(heading) =>
-                            appendToNote(
-                              vi ? `Mục "${heading}":` : `Section "${heading}":`
-                            )
+                          onCommentSection={
+                            readOnly
+                              ? undefined
+                              : (heading) =>
+                                  appendToNote(
+                                    vi
+                                      ? `Mục "${heading}":`
+                                      : `Section "${heading}":`
+                                  )
                           }
                         />
                       ) : (
@@ -853,7 +878,13 @@ export function PlanReview({
             {/* Footer */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-secondary/20 px-4 py-3">
               <div className="flex flex-wrap items-center gap-2">
-                {review &&
+                {readOnly && (
+                  <span className="text-xs text-low">
+                    Chỉ đọc · Xem trạng thái mới nhất tại Hive Core
+                  </span>
+                )}
+                {!readOnly &&
+                  review &&
                   (review.status === 'planning' ||
                     review.status === 'captain_review' ||
                     review.status === 'awaiting_approval') &&
@@ -930,7 +961,7 @@ export function PlanReview({
                             : 'Request Plan Revision'}
                       </span>
                     </button>
-                    {hasRevision && (
+                    {hasRevision && !waitingForCaptain && (
                       <button
                         type="button"
                         disabled={busy || !canApprove}
@@ -939,13 +970,7 @@ export function PlanReview({
                       >
                         <CheckIcon className="size-3.5" weight="bold" />
                         <span>
-                          {isCaptainReview
-                            ? vi
-                              ? 'Duyệt & Chạy ngay (Bỏ qua rà soát)'
-                              : 'Approve & Implement (Override)'
-                            : vi
-                              ? 'Phê duyệt & Chạy code'
-                              : 'Approve & Implement'}
+                          {vi ? 'Phê duyệt & Chạy code' : 'Approve & Implement'}
                         </span>
                       </button>
                     )}

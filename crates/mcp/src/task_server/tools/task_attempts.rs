@@ -26,6 +26,10 @@ struct McpWorkspaceRepoInput {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct StartWorkspaceRequest {
     #[schemars(
+        description = "Only for explicitly requested independent parallel work, review or handoff. Otherwise resume the existing workspace."
+    )]
+    separate_workspace: Option<bool>,
+    #[schemars(
         description = "Captain phase: design, implementation, review or qa. Omit for manual executor selection."
     )]
     phase: Option<String>,
@@ -150,10 +154,13 @@ fn build_workspace_prompt_from_issue(issue: &api_types::Issue) -> Option<String>
 
 #[tool_router(router = task_attempts_tools_router, vis = "pub")]
 impl McpServer {
-    #[tool(description = "Create a new workspace and start its first session.")]
+    #[tool(
+        description = "Start the first workspace for this card. Reuse an existing session across phases."
+    )]
     async fn start_workspace(
         &self,
         Parameters(StartWorkspaceRequest {
+            separate_workspace,
             phase,
             complex_design,
             simple_verified,
@@ -403,6 +410,14 @@ impl McpServer {
             .send_json(
                 self.client
                     .post(&create_and_start_url)
+                    .header(
+                        "x-hivekanban-workspace-mode",
+                        if separate_workspace == Some(true) {
+                            "separate"
+                        } else {
+                            "reuse"
+                        },
+                    )
                     .json(&create_and_start_payload),
             )
             .await
@@ -515,10 +530,14 @@ fn resolve_start_workspace_config(
             executors::executors::BaseCodingAgent::ClaudeCode
                 | executors::executors::BaseCodingAgent::ClaudeCodeHeaded
                 | executors::executors::BaseCodingAgent::Codex
+                | executors::executors::BaseCodingAgent::Antigravity
         );
         if native_plan {
             permission_policy = Some(executors::model_selector::PermissionPolicy::Plan);
-        } else if !workspace_prompt.contains("<!-- vk:plan-mode:start -->") {
+        }
+        if (!native_plan || base_executor == executors::executors::BaseCodingAgent::Antigravity)
+            && !workspace_prompt.contains("<!-- vk:plan-mode:start -->")
+        {
             let block = [
                 "<!-- vk:plan-mode:start -->",
                 "## Chế độ Lên Plan (Read-Only trước khi Code)",
@@ -610,7 +629,7 @@ mod tests {
             &profiles,
         );
         assert_eq!(v4.as_deref(), Some("PLAN"));
-        assert_eq!(pol4, None);
+        assert_eq!(pol4, Some(PermissionPolicy::Plan));
         assert!(p4.starts_with("<!-- vk:plan-mode:start -->"));
 
         let mut p5 = "Small fix".to_string();

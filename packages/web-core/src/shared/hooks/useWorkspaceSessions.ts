@@ -17,6 +17,7 @@ export function requestNotificationSession(workspace: string, session: string) {
 
 interface UseWorkspaceSessionsOptions {
   enabled?: boolean;
+  selectCachedOnMount?: boolean;
 }
 
 /** Discriminated union for session selection state */
@@ -48,11 +49,17 @@ export function useWorkspaceSessions(
 ): UseWorkspaceSessionsResult {
   const hostId = useHostId();
   const { enabled = true } = options;
+  const client = useQueryClient();
   const [selection, setSelection] = useState<SessionSelection | undefined>(
-    undefined
+    () => {
+      if (!enabled || !workspaceId || !options.selectCachedOnMount) return;
+      const latest = client.getQueryData<Session[]>(
+        workspaceSessionKeys.byWorkspace(workspaceId, hostId)
+      )?.[0];
+      return latest ? { mode: 'existing', sessionId: latest.id } : undefined;
+    }
   );
   const prevWorkspaceIdRef = useRef(workspaceId);
-  const client = useQueryClient();
   useEffect(() => {
     if (!enabled || !workspaceId) return;
     const onImplementation = (event: Event) => {

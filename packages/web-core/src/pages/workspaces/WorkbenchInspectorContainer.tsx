@@ -1014,50 +1014,58 @@ function InlineArtifactDocViewer({
                     <PencilSimpleIcon className="size-3.5" />
                     <span>Yêu cầu chỉnh Plan</span>
                   </button>
-                  <div className="inline-flex items-center">
-                    <button
-                      type="button"
-                      disabled={
-                        Boolean(planWorkflow?.enabled && unsupported) ||
-                        isFinishingPlanTurn ||
-                        isStartingExecution ||
-                        isApprovingInline
-                      }
-                      onClick={() => void handleApproveAndExecute()}
-                      className={cn(
-                        'inline-flex h-7 items-center gap-1 border border-emerald-500/50 bg-emerald-500/20 px-2.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed',
-                        planWorkflow?.enabled && linkedIssueId
-                          ? 'rounded-l border-r-0'
-                          : 'rounded'
-                      )}
-                    >
-                      <CheckIcon className="size-3.5" weight="bold" />
-                      <span>
-                        {isFinishingPlanTurn || isApprovingInline
-                          ? 'Đang duyệt & chạy…'
-                          : planWorkflow?.enabled
-                            ? selectedExecutionPolicy === PermissionPolicy.AUTO
-                              ? `Duyệt & Chạy ${agentLabel ?? ''} (Auto)`
-                              : `Duyệt & Chạy ${agentLabel ?? ''} (Hỏi quyền)`
-                            : '✅ Duyệt & Thực thi ngay'}
-                      </span>
-                    </button>
-                    {planWorkflow?.enabled && linkedIssueId && (
-                      <button
-                        type="button"
-                        disabled={isApprovingInline}
-                        onClick={() => setShowApproveOptions((prev) => !prev)}
-                        title="Tuỳ chọn chế độ chạy & ghi chú khi duyệt"
-                        className="inline-flex h-7 items-center justify-center rounded-r border border-emerald-500/50 bg-emerald-500/15 px-1.5 text-[11px] text-emerald-200 hover:bg-emerald-500/30 transition-colors"
-                      >
-                        {showApproveOptions ? (
-                          <CaretUpIcon className="size-3" />
-                        ) : (
-                          <CaretDownIcon className="size-3" />
+                  {lifecycleStage === 'awaiting_approval' &&
+                    planWorkflow?.captain_note_kind !== 'watchdog_fallback' &&
+                    planWorkflow?.captain_note_kind !==
+                      'max_rounds_reached' && (
+                      <div className="inline-flex items-center">
+                        <button
+                          type="button"
+                          disabled={
+                            Boolean(planWorkflow?.enabled && unsupported) ||
+                            isFinishingPlanTurn ||
+                            isStartingExecution ||
+                            isApprovingInline
+                          }
+                          onClick={() => void handleApproveAndExecute()}
+                          className={cn(
+                            'inline-flex h-7 items-center gap-1 border border-emerald-500/50 bg-emerald-500/20 px-2.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed',
+                            planWorkflow?.enabled && linkedIssueId
+                              ? 'rounded-l border-r-0'
+                              : 'rounded'
+                          )}
+                        >
+                          <CheckIcon className="size-3.5" weight="bold" />
+                          <span>
+                            {isFinishingPlanTurn || isApprovingInline
+                              ? 'Đang duyệt & chạy…'
+                              : planWorkflow?.enabled
+                                ? selectedExecutionPolicy ===
+                                  PermissionPolicy.AUTO
+                                  ? `Duyệt & Chạy ${agentLabel ?? ''} (Auto)`
+                                  : `Duyệt & Chạy ${agentLabel ?? ''} (Hỏi quyền)`
+                                : '✅ Duyệt & Thực thi ngay'}
+                          </span>
+                        </button>
+                        {planWorkflow?.enabled && linkedIssueId && (
+                          <button
+                            type="button"
+                            disabled={isApprovingInline}
+                            onClick={() =>
+                              setShowApproveOptions((prev) => !prev)
+                            }
+                            title="Tuỳ chọn chế độ chạy & ghi chú khi duyệt"
+                            className="inline-flex h-7 items-center justify-center rounded-r border border-emerald-500/50 bg-emerald-500/15 px-1.5 text-[11px] text-emerald-200 hover:bg-emerald-500/30 transition-colors"
+                          >
+                            {showApproveOptions ? (
+                              <CaretUpIcon className="size-3" />
+                            ) : (
+                              <CaretDownIcon className="size-3" />
+                            )}
+                          </button>
                         )}
-                      </button>
+                      </div>
                     )}
-                  </div>
                 </>
               )}
 
@@ -1180,8 +1188,7 @@ function InlineArtifactDocViewer({
             </div>
           </div>
           {showApproveOptions &&
-            (lifecycleStage === 'awaiting_approval' ||
-              lifecycleStage === 'captain_review') &&
+            lifecycleStage === 'awaiting_approval' &&
             planWorkflow?.enabled &&
             linkedIssueId && (
               <div className="border-t border-border/70 bg-background/60 px-3 py-2.5 space-y-2 text-xs">
@@ -1344,7 +1351,9 @@ function InlineArtifactDocViewer({
               >
                 <span className="min-w-0 truncate">
                   <span className="font-semibold text-emerald-300">
-                    🛡️ Captain đã rà:
+                    {planWorkflow.captain_note_kind === 'endorsed'
+                      ? 'Captain đã rà'
+                      : 'Ghi chú rà soát'}
                   </span>{' '}
                   <span className="text-low">{planWorkflow.captain_note}</span>
                 </span>
