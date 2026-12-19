@@ -33,6 +33,17 @@ ipcRenderer.on('desktop:play-sound', (_, sound: string) => {
 const bridge: DesktopBridge = {
   isElectron: true,
   onClassicRoute: (cb) => subscribe<string>('desktop:classic-route', cb),
+  ...(process.argv.includes('--hivedeck-manager')
+    ? {
+        desktopExtensions: {
+          status: (catalog = false) =>
+            ipcRenderer.invoke('extensions:status', catalog),
+          change: (
+            action: import('../../ui/src/lib/desktopExtensions').ExtensionAction
+          ) => ipcRenderer.invoke('extensions:change', action),
+        },
+      }
+    : {}),
   openHiveWorld: (route) => ipcRenderer.invoke('desktop:hiveworld', route),
   platform: process.platform,
   readClipboardText: () => ipcRenderer.invoke('desktop:read-clipboard-text'),

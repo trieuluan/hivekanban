@@ -102,6 +102,7 @@
         "pluginsDesc": "Install MCP + skills once for every CLI",
         "mcp": "MCP Servers",
         "mcpDesc": "Model Context Protocol servers",
+        "desktopExtensions": "Desktop Extensions",
         "extensions": "CLI Controls",
         "extensionsDesc": "Token, budget, skill & MCP overrides per CLI",
         "telegram": "Telegram",
@@ -1216,6 +1217,30 @@
         "rotate": "Rotate combos per session",
         "rotateHint": "Each agent session stays on one model of the combo; new sessions start on different models, so every provider's quota gets used. Off: every session starts at the top of the combo and falls through in order (prompt cache stays warm either way)."
       }
+    },
+    "desktopExtensions": {
+      "choose": "Choose release folder…",
+      "intro": "Manage companion apps on this computer.",
+      "refresh": "Check for updates",
+      "absent": "Not installed",
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "broken": "Needs repair",
+      "description": "Manage projects in Galaxy, Valley Works and Office. Enable HiveWorld to show Orbit in the sidebar.",
+      "missing": "No compatible HiveWorld package was found in the release directory.",
+      "install": "Install and enable",
+      "open": "Open HiveWorld",
+      "disable": "Disable",
+      "enable": "Enable",
+      "remove": "Uninstall",
+      "confirm": "Remove the HiveWorld copy installed by HiveDeck? Your projects, preferences and standalone app will remain.",
+      "cancel": "Cancel",
+      "update": "Update to v{{version}}",
+      "rollback": "Roll back to v{{version}}",
+      "repair": "Reinstall",
+      "busy": "Working…",
+      "close": "Close the HiveWorld window before changing the extension.",
+      "error": "Could not complete the operation. Check the version, package signature and permissions, then retry."
     },
     "extensions": {
       "loading": "Loading what your CLIs have installed…",

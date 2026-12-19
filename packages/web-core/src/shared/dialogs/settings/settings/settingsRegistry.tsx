@@ -1,5 +1,7 @@
+import { DesktopExtensionsSection } from './DesktopExtensionsSection';
 import {
   GearIcon,
+  SquaresFourIcon,
   ChatTeardropTextIcon,
   AnchorIcon,
   GitBranchIcon,
@@ -36,6 +38,7 @@ export type SettingsSectionType =
   | 'repos'
   | 'agents'
   | 'plugins'
+  | 'desktopExtensions'
   | 'extensions'
   | 'telegram';
 
@@ -50,6 +53,7 @@ export type SettingsSectionInitialState = {
   repos: { repoId?: string } | undefined;
   agents: { executor?: string; variant?: string } | undefined;
   plugins: undefined;
+  desktopExtensions: undefined;
   extensions: undefined;
   telegram: undefined;
 };
@@ -69,6 +73,7 @@ export const SETTINGS_SECTION_DEFINITIONS: SettingsSectionDefinition[] = [
   { id: 'repos', icon: GitBranchIcon, group: 'host' },
   { id: 'agents', icon: CpuIcon, group: 'host' },
   { id: 'plugins', icon: PackageIcon, group: 'host' },
+  { id: 'desktopExtensions', icon: SquaresFourIcon, group: 'host' },
   { id: 'extensions', icon: PuzzlePieceIcon, group: 'host' },
   { id: 'telegram', icon: TelegramLogoIcon, group: 'host' },
 ];
@@ -112,6 +117,8 @@ export function renderSettingsSection(
       return <AgentsSettingsSection />;
     case 'plugins':
       return <PluginsSettingsSection />;
+    case 'desktopExtensions':
+      return <DesktopExtensionsSection />;
     case 'extensions':
       return <ExtensionsSettingsSection />;
     case 'telegram':

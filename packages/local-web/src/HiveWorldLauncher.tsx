@@ -1,3 +1,5 @@
+import { useHiveWorld } from '@/shared/hooks/useHiveWorld';
+import { SettingsDialog } from '@/shared/dialogs/settings/SettingsDialog';
 import { getDesktopBridge } from '@/shared/lib/platform';
 import { useEffect, useState } from 'react';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
@@ -15,8 +17,12 @@ export default function Launcher({
   if (projectId) target.searchParams.set('id', projectId);
   if (demo) target.searchParams.set('run', 'demo');
   const route = target.pathname + target.search;
-  const open = getDesktopBridge()?.openHiveWorld;
+  const { data } = useHiveWorld();
+  const desktop = getDesktopBridge();
+  const blocked = !!desktop && !data?.enabled;
+  const open = blocked ? undefined : desktop?.openHiveWorld;
   useEffect(() => {
+    if (blocked) return;
     if (!open) {
       setMessage('Mở HiveWorld từ máy đang chạy HiveDeck.');
       return;
@@ -35,12 +41,25 @@ export default function Launcher({
     return () => {
       active = false;
     };
-  }, [route, open]);
+  }, [route, open, blocked]);
   return (
     <main className="new-design flex h-full flex-col items-center justify-center gap-4 bg-primary text-normal">
       <h1 className="text-xl font-semibold text-high">HiveWorld</h1>
-      <p role="status">{message}</p>
-      {open ? (
+      <p role="status">
+        {blocked
+          ? 'Cài đặt và bật HiveWorld trong Tiện ích để mở Orbit.'
+          : message}
+      </p>
+      {blocked ? (
+        <button
+          className="text-brand"
+          onClick={() =>
+            void SettingsDialog.show({ initialSection: 'desktopExtensions' })
+          }
+        >
+          Quản lý tiện ích
+        </button>
+      ) : open ? (
         <button
           className="text-brand"
           onClick={() =>

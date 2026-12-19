@@ -1,3 +1,4 @@
+import { getDesktopBridge } from '@/shared/lib/platform';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { useTranslation } from 'react-i18next';
@@ -60,6 +61,8 @@ function SettingsDialogNavigation({
   const hostSections = SETTINGS_SECTION_DEFINITIONS.filter(
     (section) =>
       section.group === 'host' &&
+      (section.id !== 'desktopExtensions' ||
+        !!getDesktopBridge()?.desktopExtensions) &&
       (showAdvanced ||
         (section.id !== 'pipeline' && section.id !== 'recurrent'))
   );
@@ -220,9 +223,7 @@ function SettingsDialogContent({
       }}
     >
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay
-          className="fixed inset-0 z-[9998] bg-black/50 animate-in fade-in-0 duration-200"
-        />
+        <DialogPrimitive.Overlay className="fixed inset-0 z-[9998] bg-black/50 animate-in fade-in-0 duration-200" />
         <DialogPrimitive.Content
           aria-modal="true"
           aria-describedby={undefined}

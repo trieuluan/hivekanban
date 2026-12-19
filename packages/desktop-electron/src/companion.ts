@@ -38,33 +38,32 @@ export function companionSession(directory: string, origin: string) {
   if (!entry || !fs.existsSync(path.join(base, entry)))
     throw new Error('Missing companion renderer');
   const ses = session.fromPartition('persist:hiveworld-v1');
-  if (!ses.protocol.isProtocolHandled('http')) {
-    ses.protocol.handle('http', async (request) => {
-      const url = new URL(request.url);
+  if (ses.protocol.isProtocolHandled('http')) ses.protocol.unhandle('http');
+  ses.protocol.handle('http', async (request) => {
+    const url = new URL(request.url);
+    if (
+      url.origin === origin &&
+      request.method === 'GET' &&
+      !/^\/(api|v1)(\/|$)/.test(url.pathname)
+    ) {
+      const name =
+        request.mode === 'navigate' || url.pathname === '/operations/orbit'
+          ? 'index.html'
+          : url.pathname.slice(1);
+      if (!name || name.includes('..') || /\.(cjs|map)$/.test(name))
+        return new Response(null, { status: 404 });
+      const file = path.join(base, name);
       if (
-        url.origin === origin &&
-        request.method === 'GET' &&
-        !/^\/(api|v1)(\/|$)/.test(url.pathname)
+        fs.existsSync(file) &&
+        fs.realpathSync(file).startsWith(base + path.sep) &&
+        fs.statSync(file).isFile()
       ) {
-        const name =
-          request.mode === 'navigate' || url.pathname === '/operations/orbit'
-            ? 'index.html'
-            : url.pathname.slice(1);
-        if (!name || name.includes('..') || /\.(cjs|map)$/.test(name))
-          return new Response(null, { status: 404 });
-        const file = path.join(base, name);
-        if (
-          fs.existsSync(file) &&
-          fs.realpathSync(file).startsWith(base + path.sep) &&
-          fs.statSync(file).isFile()
-        ) {
-          return net.fetch(pathToFileURL(file).href);
-        }
-        if (url.pathname.startsWith('/assets/'))
-          return new Response(null, { status: 404 });
+        return net.fetch(pathToFileURL(file).href);
       }
-      return net.fetch(request, { bypassCustomProtocolHandlers: true });
-    });
-  }
+      if (url.pathname.startsWith('/assets/'))
+        return new Response(null, { status: 404 });
+    }
+    return net.fetch(request, { bypassCustomProtocolHandlers: true });
+  });
   return ses;
 }

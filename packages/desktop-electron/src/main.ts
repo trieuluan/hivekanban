@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  dialog,
   ipcMain,
   Menu,
   nativeImage,
@@ -12,6 +13,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { ExtensionManager } from './extensions';
 import { companionRoute, companionSession } from './companion';
 import { autoUpdater } from 'electron-updater';
 import { DesktopNotifications } from './notifications';
@@ -204,10 +206,14 @@ async function startEmbeddedServer(): Promise<{ port: number; url: string }> {
   return { port, url: `http://localhost:${port}` };
 }
 
-function createMainWindow(startUrl: string, world = standalone): BrowserWindow {
+function createMainWindow(
+  startUrl: string,
+  directory = standalone ? releaseDir() : undefined
+): BrowserWindow {
   const origin = new URL(startUrl).origin;
-  const worldSession = world
-    ? companionSession(releaseDir(), origin)
+  const world = !!directory;
+  const worldSession = directory
+    ? companionSession(directory, origin)
     : undefined;
   const iconPath = resolveAppIconPngPath();
   const win = new BrowserWindow({
@@ -225,6 +231,7 @@ function createMainWindow(startUrl: string, world = standalone): BrowserWindow {
         }
       : {}),
     webPreferences: {
+      additionalArguments: world ? [] : ['--hivedeck-manager'],
       session: worldSession,
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -382,7 +389,12 @@ function registerWebviewGuards(): void {
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle('desktop:hiveworld', async (event, raw: unknown) => {
+  const manager = new ExtensionManager(
+    path.join(app.getPath('userData'), 'extensions', 'hiveworld'),
+    releaseDir(),
+    process.env.HIVEWORLD_PUBLIC_KEY
+  );
+  function requireClassic(event: Electron.IpcMainInvokeEvent) {
     if (
       standalone ||
       event.sender !== mainWindow?.webContents ||
@@ -390,6 +402,30 @@ function registerIpcHandlers(): void {
       new URL(event.sender.getURL()).origin !== windowUrl
     )
       throw new Error('Invalid launcher');
+  }
+  ipcMain.handle('extensions:status', (event, catalog) => {
+    requireClassic(event);
+    return manager.status(catalog === true);
+  });
+  ipcMain.handle('extensions:change', async (event, action) => {
+    requireClassic(event);
+    if (worldWindow && !worldWindow.isDestroyed())
+      throw Error('Close HiveWorld first');
+    if (action === 'choose') {
+      const result = await dialog.showOpenDialog(mainWindow!, {
+        title: 'HiveWorld · release',
+        properties: ['openDirectory'],
+      });
+      if (result.canceled || !result.filePaths[0]) return manager.status(true);
+      requireClassic(event);
+      if (worldWindow && !worldWindow.isDestroyed())
+        throw Error('Close HiveWorld first');
+      return manager.change('install', result.filePaths[0]);
+    }
+    return manager.change(action);
+  });
+  ipcMain.handle('desktop:hiveworld', async (event, raw: unknown) => {
+    requireClassic(event);
     const route = companionRoute(raw);
     const allowed = process.env.HIVEWORLD_PROJECTS?.split(',');
     if (
@@ -400,7 +436,10 @@ function registerIpcHandlers(): void {
     )
       throw new Error('Project disabled');
     if (!worldWindow || worldWindow.isDestroyed())
-      worldWindow = createMainWindow(windowUrl + route, true);
+      worldWindow = createMainWindow(
+        windowUrl + route,
+        await manager.launchPath()
+      );
     else {
       if (worldWindow.isMinimized()) worldWindow.restore();
       worldWindow.show();

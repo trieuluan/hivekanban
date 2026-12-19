@@ -1,3 +1,4 @@
+import { useHiveWorld } from '@/shared/hooks/useHiveWorld';
 import {
   PlanetIcon,
   GaugeIcon,
@@ -45,6 +46,7 @@ export function SidebarRailNav({
   const appNavigation = useAppNavigation();
   const { pathname } = useLocation();
   const navigate = useNavigate();
+  const world = useHiveWorld();
 
   const { data: routerStatus } = useQuery({
     queryKey: ['nineRouter', 'status'],
@@ -65,21 +67,23 @@ export function SidebarRailNav({
 
   return (
     <>
-      <SidebarBarButton
-        label="Orbit"
-        icon={PlanetIcon}
-        className={cn(
-          'w-full py-1.5 h-auto [&>span:last-child]:text-[10px]',
-          idleCls
-        )}
-        onClick={() =>
-          void navigate({
-            to: '/operations/$screen',
-            params: { screen: 'orbit' },
-            search: { id: activeProjectId ?? undefined },
-          })
-        }
-      />
+      {world.data?.enabled && (
+        <SidebarBarButton
+          label="Orbit"
+          icon={PlanetIcon}
+          className={cn(
+            'w-full py-1.5 h-auto [&>span:last-child]:text-[10px]',
+            idleCls
+          )}
+          onClick={() =>
+            void navigate({
+              to: '/operations/$screen',
+              params: { screen: 'orbit' },
+              search: { id: activeProjectId ?? undefined },
+            })
+          }
+        />
+      )}
       <SidebarBarButton
         label="Projects"
         icon={KanbanIcon}

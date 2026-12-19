@@ -102,6 +102,7 @@
         "pluginsDesc": "Cài MCP + skill một lần cho mọi CLI",
         "mcp": "MCP server",
         "mcpDesc": "Server Model Context Protocol",
+        "desktopExtensions": "Tiện ích ứng dụng",
         "extensions": "Kiểm soát CLI",
         "extensionsDesc": "Kiểm soát token, ngân sách, skill & MCP của từng CLI",
         "telegram": "Telegram",
@@ -1216,6 +1217,30 @@
         "rotate": "Xoay vòng combo theo phiên",
         "rotateHint": "Mỗi phiên agent ở yên một model của combo; phiên mới bắt đầu ở model khác nên quota của mọi provider đều được dùng. Tắt: mọi phiên bắt đầu từ đầu combo và chuyển xuống theo thứ tự khi model hết lượt (cache prompt vẫn giữ trong cả hai cách)."
       }
+    },
+    "desktopExtensions": {
+      "choose": "Chọn thư mục release…",
+      "intro": "Quản lý ứng dụng bổ sung trên máy này.",
+      "refresh": "Kiểm tra cập nhật",
+      "absent": "Chưa cài",
+      "enabled": "Đang bật",
+      "disabled": "Đã tắt",
+      "broken": "Cần sửa chữa",
+      "description": "Quản lý dự án trong Galaxy, Valley Works và Office. Bật tiện ích để hiện Orbit trên thanh bên.",
+      "missing": "Chưa tìm thấy gói HiveWorld tương thích trong thư mục release.",
+      "install": "Cài đặt và bật",
+      "open": "Mở HiveWorld",
+      "disable": "Tắt",
+      "enable": "Bật",
+      "remove": "Gỡ cài đặt",
+      "confirm": "Gỡ bản HiveWorld đã cài trong HiveDeck? Dự án, thiết lập và ứng dụng độc lập vẫn được giữ lại.",
+      "cancel": "Hủy",
+      "update": "Cập nhật lên v{{version}}",
+      "rollback": "Quay lại v{{version}}",
+      "repair": "Cài lại",
+      "busy": "Đang xử lý…",
+      "close": "Hãy đóng cửa sổ HiveWorld trước khi thay đổi tiện ích.",
+      "error": "Không thể hoàn tất. Kiểm tra phiên bản, chữ ký gói và quyền truy cập rồi thử lại."
     },
     "extensions": {
       "loading": "Đang đọc những gì CLI đã cài…",
