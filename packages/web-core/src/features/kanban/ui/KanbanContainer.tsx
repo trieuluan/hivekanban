@@ -109,6 +109,7 @@ import { PriorityIcon } from '@vibe/ui/components/PriorityIcon';
 import { KanbanWorkspaceDispatch } from '@vibe/ui/components/KanbanWorkspaceDispatch';
 import { handleApiResponse } from '@/shared/lib/api';
 import { getPlanWorkflowMeta } from '@/shared/lib/planWorkflow';
+import { FinishedCleanupDialog } from '@/shared/dialogs/FinishedCleanupDialog';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import { workspaceSummaryKeys } from '@/shared/hooks/workspaceSummaryKeys';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -932,60 +933,12 @@ export function KanbanContainer({
         : finishedCleanableWorkspaceIds;
       const count = targetIds.length;
       if (count === 0 || isCleaningFinished) return;
-      const scopeLabel = statusFilter ? statusFilter.name : 'Done or Cancelled';
-      const confirmed = await ConfirmDialog.show({
-        title: t('kanban.cleanupFinishedConfirmTitle', {
-          count,
-          defaultValue: 'Clean up {{count}} finished workspace(s)?',
-        }),
-        message: statusFilter
-          ? `Thao tác này sẽ xóa ${count} workspace (không ghim) thuộc các card ở cột ${scopeLabel}, bao gồm worktree và git branch. HiveDeck sẽ dừng dev server do mình quản lý. Giữ lại workspace đã ghim, đang chạy tác vụ hoặc có tiến trình bên ngoài.`
-          : t('kanban.cleanupFinishedConfirmMessage', {
-              count,
-              defaultValue:
-                'This deletes {{count}} non-pinned workspace(s) linked to Done or Cancelled cards, including their worktrees and git branches. Pinned workspaces are kept.',
-            }),
-        confirmText: t('kanban.cleanupFinishedConfirmButton', {
-          defaultValue: 'Clean up',
-        }),
-        cancelText: t('common:buttons.cancel'),
-        variant: 'destructive',
-      });
-      if (confirmed !== 'confirmed') return;
-
       setIsCleaningFinished(true);
       try {
-        const res = await workspacesApi.cleanupFinished({
-          project_id: projectId,
-          workspace_ids: targetIds,
-          dry_run: false,
-        });
+        await FinishedCleanupDialog.show({ projectId, ids: targetIds });
         refreshWorkspaceCaches();
         queryClient.invalidateQueries({
           queryKey: ['workspaces', 'cleanup-finished-preview'],
-        });
-        if (res.retained.length) {
-          await ConfirmDialog.show({
-            title: t('kanban.cleanupFinishedPartialTitle'),
-            message:
-              t('kanban.cleanupFinishedPartialMessage', {
-                deleted: res.deleted_count,
-                skipped: res.retained.length,
-              }) +
-              '\n' +
-              res.retained.slice(0, 6).join('\n'),
-            confirmText: t('common:ok'),
-            showCancelButton: false,
-            variant: 'info',
-          });
-        }
-      } catch (error) {
-        await ConfirmDialog.show({
-          title: t('common:error'),
-          message: error instanceof Error ? error.message : String(error),
-          confirmText: t('common:ok'),
-          showCancelButton: false,
-          variant: 'destructive',
         });
       } finally {
         setIsCleaningFinished(false);
@@ -998,7 +951,6 @@ export function KanbanContainer({
       isCleaningFinished,
       projectId,
       refreshWorkspaceCaches,
-      t,
     ]
   );
 

@@ -721,9 +721,11 @@ pushed: boolean,
  */
 push_error: string | null, };
 
-export type CleanupFinishedWorkspacesRequest = { project_id: string | null, dry_run: boolean, workspace_ids?: Array<string>, };
+export type CleanupFinishedWorkspacesRequest = { project_id: string | null, dry_run: boolean, workspace_ids?: Array<string>, details?: boolean, };
 
-export type CleanupFinishedWorkspacesResponse = { deleted_count: number, skipped_running_count: number, skipped_usage_count: number, docker_unavailable: boolean, retained: Array<string>, eligible_ids: Array<string>, };
+export type CleanupWorkspaceDetail = { workspace_id: string, issue_key: string, branch: string, status: string, reason: string, holders: Array<[number, string]>, managed_servers: number, size_kib: number | null, };
+
+export type CleanupFinishedWorkspacesResponse = { deleted_count: number, skipped_running_count: number, skipped_usage_count: number, docker_unavailable: boolean, retained: Array<string>, eligible_ids: Array<string>, details: Array<CleanupWorkspaceDetail>, };
 
 export type CommitWorkspaceRequest = { repo_id: string, };
 

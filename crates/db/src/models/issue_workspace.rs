@@ -33,6 +33,7 @@ pub struct LinkedWorkspaceRow {
 
 #[derive(Debug, Clone, FromRow)]
 pub struct NonPinnedLinkedWorkspace {
+    pub issue_key: String,
     #[sqlx(flatten)]
     pub workspace: Workspace,
     pub status_name: String,
@@ -235,7 +236,7 @@ impl IssueWorkspace {
         project_id: Option<Uuid>,
     ) -> Result<Vec<NonPinnedLinkedWorkspace>, sqlx::Error> {
         sqlx::query_as::<_, NonPinnedLinkedWorkspace>(
-            r#"SELECT w.*, ps.name AS status_name, ps.is_terminal AS status_is_terminal
+            r#"SELECT w.*, i.simple_id AS issue_key, ps.name AS status_name, ps.is_terminal AS status_is_terminal
                FROM workspaces w
                JOIN issue_workspaces iw ON iw.workspace_id = w.id
                JOIN issues i ON i.id = iw.issue_id

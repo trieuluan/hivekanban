@@ -11,6 +11,8 @@ pub mod execution_logs;
 pub mod http_headers;
 pub mod jwt;
 pub mod log_msg;
+#[cfg(unix)]
+pub mod mcp_lifetime;
 pub mod msg_store;
 pub mod path;
 pub mod port_file;

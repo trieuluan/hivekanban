@@ -1,4 +1,36 @@
 {
+  "cleanup": {
+    "remaining": "{{kept}} retained · {{holders}} unverified processes",
+    "title": "Clean up finished workspaces",
+    "deleted": "Deleted {{count}} workspaces",
+    "summary": "{{ready}} ready · {{kept}} retained · {{holders}} unverified processes",
+    "loading": "Checking processes and disk usage…",
+    "cleaning": "Rechecking and cleaning up…",
+    "error": "Could not confirm the result. Check again before continuing.",
+    "empty": "Nothing to clean up. Pinned workspaces are always kept.",
+    "legacy": "CodeMap still has these folders open. HiveDeck cannot verify who started it. Expand a row to see process IDs.",
+    "external": "Close the app or terminal using this folder, then check again.",
+    "processes": "{{count}} processes",
+    "managed": "Will stop {{count}} HiveDeck-managed dev servers",
+    "unknown": "Unknown application",
+    "warning": "Managed dev servers will stop. Eligible worktrees and Git branches will be deleted. Pinned workspaces stay intact.",
+    "space": "Estimated savings of {{size}}.",
+    "refresh": "Check again",
+    "close": "Close",
+    "action": "Delete {{count}} workspaces",
+    "review": "Review cleanup ({{count}})",
+    "groups": {
+      "ready": "Ready to delete",
+      "deleted": "Deleted",
+      "codemap": "CodeMap MCP still open",
+      "active": "Task running",
+      "docker": "Docker in use or unavailable",
+      "external": "Folder in use",
+      "unknown": "Could not verify usage",
+      "failed": "Deletion failed",
+      "changed": "State changed or dependent workspace"
+    }
+  },
   "continuation": {
     "watcher_off": "Review pending. Project Captain watcher is off.",
     "budget": "Waiting for Captain’s rolling 24-hour token budget.",
@@ -410,11 +442,6 @@
   },
   "kanban": {
     "cleanupFinishedMenuItem": "Clean up finished workspaces ({{count}})",
-    "cleanupFinishedConfirmTitle": "Clean up {{count}} finished workspace(s)?",
-    "cleanupFinishedConfirmMessage": "Clean up {{count}} Done or Cancelled workspaces, including worktrees and Git branches. HiveDeck will stop its managed dev servers and keep pinned workspaces, active tasks and workspaces in external use.",
-    "cleanupFinishedConfirmButton": "Clean up",
-    "cleanupFinishedPartialTitle": "Cleanup completed with skipped workspaces",
-    "cleanupFinishedPartialMessage": "Deleted {{deleted}} workspace(s). Skipped {{skipped}} workspace(s) in use or pending verification.",
     "noVisibleStatuses": "All statuses are hidden. Use display settings or switch to another tab to view issues.",
     "noProjectFound": "No project found",
     "noTagsAvailable": "No tags available",

@@ -23,8 +23,18 @@ pub enum HiveKanbanError {
     Other(#[from] AnyhowError),
 }
 
+fn main() -> Result<(), HiveKanbanError> {
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(utils::mcp_lifetime::FLAG))
+    {
+        std::process::exit(utils::mcp_lifetime::supervise()?);
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<(), HiveKanbanError> {
+async fn serve() -> Result<(), HiveKanbanError> {
     // Install rustls crypto provider before any TLS operations
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()

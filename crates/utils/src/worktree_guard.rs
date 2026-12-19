@@ -170,29 +170,47 @@ pub async fn check_except_managed_groups(
     snapshot: &Mounts,
     groups: &[u32],
 ) -> io::Result<()> {
+    if let Some(pid) = unmanaged_holders(path, snapshot, groups).await?.first() {
+        return Err(retained(&format!(
+            "external or unverified process PID {pid}"
+        )));
+    }
+    Ok(())
+}
+
+pub async fn unmanaged_holders(
+    path: &Path,
+    snapshot: &Mounts,
+    groups: &[u32],
+) -> io::Result<Vec<u32>> {
     if !path.try_exists()? {
-        return Ok(());
+        return Ok(Vec::new());
     }
     if path.symlink_metadata()?.is_symlink() {
         return Err(retained("unexpected symlink"));
     }
     let root = path.canonicalize()?;
     snapshot.check(&root)?;
+    let pids = process_ids(&root).await?;
+    #[cfg(not(unix))]
+    let mut holders = pids;
     #[cfg(unix)]
-    for pid in process_ids(&root).await? {
+    let mut holders = Vec::with_capacity(pids.len());
+    #[cfg(unix)]
+    for pid in pids {
         use nix::unistd::{Pid, getpgid};
         let group = getpgid(Some(Pid::from_raw(pid as i32)))
             .map_err(|_| retained("process scan incomplete"))?
             .as_raw() as u32;
         if !groups.contains(&group) {
-            return Err(retained(&format!(
-                "external or unverified process PID {pid}"
-            )));
+            holders.push(pid);
         }
     }
     #[cfg(not(unix))]
     let _ = groups;
-    Ok(())
+    holders.sort_unstable();
+    holders.dedup();
+    Ok(holders)
 }
 
 pub async fn check_with_mounts(path: &Path, snapshot: &Mounts) -> io::Result<()> {

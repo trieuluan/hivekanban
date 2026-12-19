@@ -272,6 +272,29 @@ fn inspect_progress_snapshot(
     )
 }
 
+#[cfg(unix)]
+fn supervise_stdio(
+    servers: &mut [executors::mcp_registry::InjectedMcpServer],
+    binary: &std::path::Path,
+    socket: &std::path::Path,
+) {
+    for server in servers {
+        if server.transport == "stdio"
+            && let Some(command) = server.command.as_mut()
+        {
+            let program = std::mem::replace(command, binary.to_string_lossy().into_owned());
+            server.args.splice(
+                0..0,
+                [
+                    utils::mcp_lifetime::FLAG.to_owned(),
+                    socket.to_string_lossy().into_owned(),
+                    program,
+                ],
+            );
+        }
+    }
+}
+
 // Detached tmux sessions survive backend restarts. Derive the scratch path
 // from the execution ID so re-adoption and cleanup need no persisted path.
 fn crew_temp_path(id: Uuid) -> PathBuf {
@@ -292,6 +315,8 @@ async fn create_crew_temp(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 async fn cleanup_crew_temp(id: Uuid) {
+    #[cfg(unix)]
+    utils::mcp_lifetime::finish(id);
     if let Err(error) = tokio::fs::remove_dir_all(crew_temp_path(id)).await
         && error.kind() != std::io::ErrorKind::NotFound
     {
@@ -3793,6 +3818,8 @@ impl ContainerService for LocalContainerService {
         execution_process: &ExecutionProcess,
         executor_action: &ExecutorAction,
     ) -> Result<(), ContainerError> {
+        #[cfg(unix)]
+        let mut pending = utils::mcp_lifetime::PendingRun(None);
         // Get the worktree path
         let container_ref = workspace
             .container_ref
@@ -4152,6 +4179,23 @@ impl ContainerService for LocalContainerService {
                         "codemap" | "hivekanban-preview" | "hivekanban-memory" | "context7"
                     )
                 });
+            }
+            #[cfg(unix)]
+            if servers
+                .iter()
+                .any(|s| s.transport == "stdio" && s.command.is_some())
+            {
+                // Detached tmux agents can outlive and be re-adopted by the backend.
+                let socket = if executor_action.interactive_config().is_some() {
+                    PathBuf::from(utils::mcp_lifetime::DETACHED)
+                } else {
+                    let path = utils::mcp_lifetime::listen(execution_process.id)
+                        .map_err(|e| anyhow!(e))?;
+                    pending.0 = Some(execution_process.id);
+                    path
+                };
+                let binary = std::env::current_exe().map_err(|e| anyhow!(e))?;
+                supervise_stdio(&mut servers, &binary, &socket);
             }
             available_mcp = servers.iter().map(|s| s.name.clone()).collect();
             executors::mcp_oauth::spawn_background_instruction_probe(dir.clone(), plugins.clone());
@@ -4719,6 +4763,10 @@ impl ContainerService for LocalContainerService {
             {
                 cleanup_crew_temp(execution_process.id).await;
             }
+            #[cfg(unix)]
+            if result.is_ok() {
+                pending.0 = None;
+            }
             return result;
         }
 
@@ -4789,6 +4837,10 @@ impl ContainerService for LocalContainerService {
         );
         self.add_exit_monitor_handle(execution_process.id, hn).await;
 
+        #[cfg(unix)]
+        {
+            pending.0 = None;
+        }
         Ok(())
     }
 
@@ -6060,5 +6112,64 @@ mod crew_temp_tests {
         assert!(!first.exists());
         assert!(second.is_dir());
         cleanup_crew_temp(b).await;
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn stdio_supervision_preserves_transport_across_agent_adapters() {
+    use executors::mcp_registry::*;
+    let local = InjectedMcpServer {
+        name: "test-local".into(),
+        transport: "stdio".into(),
+        command: Some("npx".into()),
+        args: vec!["--yes".into(), "package with spaces".into()],
+        url: None,
+        headers: Default::default(),
+        env: Default::default(),
+        instructions: None,
+    };
+    let remote = InjectedMcpServer {
+        name: "test-http".into(),
+        transport: "http".into(),
+        url: Some("http://localhost:39123".into()),
+        command: None,
+        args: vec![],
+        ..local.clone()
+    };
+    let mut servers = [local, remote];
+    supervise_stdio(
+        &mut servers,
+        std::path::Path::new("/test/server"),
+        std::path::Path::new("/test/socket"),
+    );
+    assert_eq!(
+        servers[0].args,
+        [
+            utils::mcp_lifetime::FLAG,
+            "/test/socket",
+            "npx",
+            "--yes",
+            "package with spaces"
+        ]
+    );
+    assert!(servers[1].command.is_none() && servers[1].args.is_empty());
+    for config in [
+        codex_args(&servers).join(" "),
+        opencode_config(&servers, None),
+        gemini_family_settings(&servers, None, false),
+        gemini_family_settings(&servers, None, true),
+        copilot_config(&servers),
+        claude_config(&servers, None),
+        antigravity_config(&servers, None, None),
+    ] {
+        for expected in [
+            "/test/server",
+            "/test/socket",
+            "package with spaces",
+            "localhost:39123",
+        ] {
+            assert!(config.contains(expected), "{config}");
+        }
     }
 }

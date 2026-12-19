@@ -12,7 +12,6 @@ import {
   XIcon,
 } from '@phosphor-icons/react';
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
-import { useOperationsNavigation } from '@/shared/hooks/useOperations';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
 import type { SidebarWorkspace } from '@/shared/hooks/useWorkspaces';
 import { useWorkspaceProjectMembership } from '@/shared/hooks/useWorkspaceProjectMembership';
@@ -20,6 +19,7 @@ import { useProjects } from '@/shared/hooks/useProjects';
 import { useUiPreferencesStore } from '@/shared/stores/useUiPreferencesStore';
 import { workspaceSummaryKeys } from '@/shared/hooks/workspaceSummaryKeys';
 import { workspacesApi } from '@/shared/lib/api';
+import { FinishedCleanupDialog } from '@/shared/dialogs/FinishedCleanupDialog';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import { cn } from '@/shared/lib/utils';
 
@@ -65,7 +65,6 @@ export function WorkspacesDashboard() {
     [projects]
   );
 
-  const goToOperations = useOperationsNavigation();
   const {
     data: cleanupPreview,
     error: previewError,
@@ -89,60 +88,11 @@ export function WorkspacesDashboard() {
   };
 
   const handleCleanupFinished = async () => {
-    if (cleanableFinishedCount === 0 || isCleaningFinished) return;
-    const confirmed = await ConfirmDialog.show({
-      title: t('kanban.cleanupFinishedConfirmTitle', {
-        count: cleanableFinishedCount,
-        defaultValue: 'Clean up {{count}} finished workspace(s)?',
-      }),
-      message: t('kanban.cleanupFinishedConfirmMessage', {
-        count: cleanableFinishedCount,
-        defaultValue:
-          'This deletes {{count}} non-pinned workspace(s) linked to Done or Cancelled cards, including their worktrees and git branches. Pinned workspaces are kept.',
-      }),
-      confirmText: t('kanban.cleanupFinishedConfirmButton', {
-        defaultValue: 'Clean up',
-      }),
-      cancelText: t('buttons.cancel'),
-      variant: 'destructive',
-    });
-    if (confirmed !== 'confirmed') return;
-
+    if (isCleaningFinished) return;
     setIsCleaningFinished(true);
     try {
-      const res = await workspacesApi.cleanupFinished({
-        project_id: projectId ?? null,
-        workspace_ids: cleanupPreview?.eligible_ids ?? [],
-        dry_run: false,
-      });
+      await FinishedCleanupDialog.show({ projectId: projectId ?? null });
       await invalidateWorkspaces();
-      if (res.skipped_running_count + res.skipped_usage_count > 0) {
-        await ConfirmDialog.show({
-          title: t('kanban.cleanupFinishedPartialTitle', {
-            defaultValue: 'Cleanup completed with skipped workspaces',
-          }),
-          message:
-            t('kanban.cleanupFinishedPartialMessage', {
-              deleted: res.deleted_count,
-              skipped: res.skipped_running_count + res.skipped_usage_count,
-              defaultValue:
-                'Deleted {{deleted}} workspace(s). Skipped {{skipped}} workspace(s) with running processes.',
-            }) +
-            '\n' +
-            res.retained.slice(0, 6).join('\n'),
-          confirmText: t('ok'),
-          showCancelButton: false,
-          variant: 'info',
-        });
-      }
-    } catch (error) {
-      await ConfirmDialog.show({
-        title: t('error'),
-        message: error instanceof Error ? error.message : String(error),
-        confirmText: t('ok'),
-        showCancelButton: false,
-        variant: 'destructive',
-      });
     } finally {
       setIsCleaningFinished(false);
     }
@@ -304,25 +254,14 @@ export function WorkspacesDashboard() {
             </div>
           </div>
 
-          {(previewError || !!cleanupPreview?.retained.length) && (
-            <button
-              className="text-xs text-brand hover:underline"
-              title={cleanupPreview?.retained.join('\n')}
-              onClick={() => goToOperations('resources')}
-            >
-              {previewError
-                ? 'Chưa kiểm tra được workspace'
-                : (cleanupPreview?.docker_unavailable
-                    ? 'Docker chưa kết nối'
-                    : 'Cần kiểm tra tài nguyên') +
-                  ' · Giữ ' +
-                  cleanupPreview?.retained.length +
-                  ' · Xem chi tiết →'}
-            </button>
-          )}
           <button
             type="button"
-            disabled={cleanableFinishedCount === 0 || isCleaningFinished}
+            disabled={
+              (!previewError &&
+                cleanableFinishedCount === 0 &&
+                !cleanupPreview?.retained.length) ||
+              isCleaningFinished
+            }
             onClick={() => void handleCleanupFinished()}
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-overlay px-2.5 py-1.5 text-xs font-medium text-normal transition-colors hover:border-border-strong hover:bg-surface/60 disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -330,10 +269,18 @@ export function WorkspacesDashboard() {
             <span>
               {isCleaningFinished
                 ? t('workspaces.dashboard.cleaningFinished')
-                : t('workspaces.dashboard.cleanupFinished', {
-                    count: cleanableFinishedCount,
-                    defaultValue: 'Clean up finished ({{count}})',
-                  })}
+                : previewError
+                  ? t('cleanup.refresh')
+                  : cleanupPreview?.retained.length
+                    ? t('cleanup.review', {
+                        count:
+                          cleanupPreview.retained.length +
+                          cleanableFinishedCount,
+                      })
+                    : t('workspaces.dashboard.cleanupFinished', {
+                        count: cleanableFinishedCount,
+                        defaultValue: 'Clean up finished ({{count}})',
+                      })}
             </span>
           </button>
         </div>

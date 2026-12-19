@@ -38,6 +38,21 @@ pub struct CleanupFinishedWorkspacesRequest {
     #[serde(default)]
     #[ts(optional)]
     pub workspace_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub details: Option<bool>,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct CleanupWorkspaceDetail {
+    workspace_id: Uuid,
+    issue_key: String,
+    branch: String,
+    status: String,
+    reason: String,
+    holders: Vec<(u32, String)>,
+    managed_servers: usize,
+    size_kib: Option<u32>,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -48,6 +63,7 @@ pub struct CleanupFinishedWorkspacesResponse {
     pub docker_unavailable: bool,
     pub retained: Vec<String>,
     pub eligible_ids: Vec<Uuid>,
+    pub details: Vec<CleanupWorkspaceDetail>,
 }
 
 pub async fn get_workspaces(
@@ -276,6 +292,7 @@ async fn finished_preflight(
     deployment: &DeploymentImpl,
     workspace: &Workspace,
     mounts: Option<&utils::worktree_guard::Mounts>,
+    holders: &mut Vec<u32>,
 ) -> Result<Vec<ExecutionProcess>, ApiError> {
     let pool = &deployment.db().pool;
     let servers =
@@ -294,9 +311,14 @@ async fn finished_preflight(
     {
         let snapshot =
             mounts.ok_or_else(|| ApiError::Conflict("Docker metadata unavailable".into()))?;
-        utils::worktree_guard::check_except_managed_groups(path, snapshot, &groups)
+        *holders = utils::worktree_guard::unmanaged_holders(path, snapshot, &groups)
             .await
             .map_err(|e| ApiError::Conflict(e.to_string()))?;
+    }
+    if let Some(pid) = holders.first() {
+        return Err(ApiError::Conflict(format!(
+            "External or unverified process PID {pid}"
+        )));
     }
     Ok(servers)
 }
@@ -313,9 +335,11 @@ pub(crate) async fn cleanup_available(
         return Ok(false);
     }
     let mounts = utils::worktree_guard::inspect_mounts().await.ok();
-    Ok(finished_preflight(deployment, workspace, mounts.as_ref())
-        .await
-        .is_ok())
+    Ok(
+        finished_preflight(deployment, workspace, mounts.as_ref(), &mut Vec::new())
+            .await
+            .is_ok(),
+    )
 }
 
 async fn cleanup_candidate(
@@ -323,9 +347,12 @@ async fn cleanup_candidate(
     workspace: &Workspace,
     request: &CleanupFinishedWorkspacesRequest,
     mounts: Option<&utils::worktree_guard::Mounts>,
+    holders: &mut Vec<u32>,
+    managed_servers: &mut usize,
 ) -> Result<(), ApiError> {
     let pool = &deployment.db().pool;
-    let servers = finished_preflight(deployment, workspace, mounts).await?;
+    let servers = finished_preflight(deployment, workspace, mounts, holders).await?;
+    *managed_servers = servers.len();
     if !still_finished(pool, workspace, request.project_id).await? {
         return Err(ApiError::Conflict(
             "Workspace changed or has dependent children".into(),
@@ -396,6 +423,7 @@ async fn run_finished_cleanup(
     let mut skipped_running_count = 0;
     let mut retained = Vec::new();
     let mut eligible_ids = Vec::new();
+    let mut details = Vec::new();
     let mounts = utils::worktree_guard::inspect_mounts().await.ok();
 
     for row in candidates {
@@ -406,22 +434,77 @@ async fn run_finished_cleanup(
         {
             continue;
         }
-        if ExecutionProcess::has_running_non_dev_server_processes_for_workspace(pool, w.id).await? {
-            skipped_running_count += 1;
-            retained.push(format!("{} — active agent or script", w.branch));
-            continue;
-        }
-        match cleanup_candidate(&deployment, w, &request, mounts.as_ref()).await {
-            Ok(()) => eligible_ids.push(w.id),
-            Err(ApiError::Conflict(reason)) => retained.push(format!("{} — {}", w.branch, reason)),
-            Err(error) => {
-                tracing::warn!(%error, workspace=%w.id, "Cleanup failed");
-                retained.push(format!("{} — cleanup failed", w.branch));
-            }
+        let mut pids = Vec::new();
+        let mut managed_servers = 0;
+        let reason =
+            if ExecutionProcess::has_running_non_dev_server_processes_for_workspace(pool, w.id)
+                .await?
+            {
+                skipped_running_count += 1;
+                retained.push(format!("{} — active agent or script", w.branch));
+                "active"
+            } else {
+                match cleanup_candidate(
+                    &deployment,
+                    w,
+                    &request,
+                    mounts.as_ref(),
+                    &mut pids,
+                    &mut managed_servers,
+                )
+                .await
+                {
+                    Ok(()) => {
+                        eligible_ids.push(w.id);
+                        if request.dry_run { "ready" } else { "deleted" }
+                    }
+                    Err(ApiError::Conflict(reason)) => {
+                        retained.push(format!("{} — {}", w.branch, reason));
+                        if !pids.is_empty() {
+                            "external"
+                        } else if reason.contains("Docker") {
+                            "docker"
+                        } else if reason.contains("dependent children") {
+                            "changed"
+                        } else {
+                            "unknown"
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, workspace=%w.id, "Cleanup failed");
+                        retained.push(format!("{} — cleanup failed", w.branch));
+                        "failed"
+                    }
+                }
+            };
+        if request.details == Some(true) {
+            let holders = holder_labels(&pids).await;
+            let reason =
+                if reason == "external" && holders.iter().all(|(_, name)| name == "CodeMap MCP") {
+                    "codemap"
+                } else {
+                    reason
+                };
+            let size_kib = if request.dry_run && reason == "ready" {
+                worktree_kib(w.container_ref.as_deref()).await
+            } else {
+                None
+            };
+            details.push(CleanupWorkspaceDetail {
+                workspace_id: w.id,
+                issue_key: row.issue_key,
+                branch: w.branch.clone(),
+                status: row.status_name,
+                reason: reason.into(),
+                holders,
+                managed_servers,
+                size_kib,
+            });
         }
     }
     Ok(ResponseJson(ApiResponse::success(
         CleanupFinishedWorkspacesResponse {
+            details,
             deleted_count: eligible_ids.len(),
             eligible_ids,
             skipped_running_count,
@@ -662,4 +745,113 @@ pub async fn get_live_workspace_telemetry(
         );
     }
     Ok(ResponseJson(ApiResponse::success(out)))
+}
+
+// Presentation only. Never display command arguments, environment, or full paths.
+fn label_processes(pids: &[u32], report: &str) -> Vec<(u32, String)> {
+    let mut names = std::collections::HashMap::new();
+    let mut codemap = std::collections::HashSet::new();
+    for line in report.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(pid) = parts.next().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Some(parent) = parts.next().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Some(bin) = parts
+            .next()
+            .and_then(|p| std::path::Path::new(p).file_name())
+            .and_then(|s| s.to_str())
+        else {
+            continue;
+        };
+        if bin == "npm"
+            && parts.next() == Some("exec")
+            && parts
+                .next()
+                .is_some_and(|s| s == "@codemap-ai/mcp" || s.starts_with("@codemap-ai/mcp@"))
+        {
+            codemap.insert(pid);
+        }
+        names.insert(pid, (parent, bin));
+    }
+    pids.iter()
+        .map(|&pid| {
+            let label = match names.get(&pid) {
+                Some((parent, bin))
+                    if codemap.contains(&pid) || (*bin == "node" && codemap.contains(parent)) =>
+                {
+                    "CodeMap MCP".to_owned()
+                }
+                Some((_, bin)) => bin.chars().take(48).collect(),
+                None => String::new(),
+            };
+            (pid, label)
+        })
+        .collect()
+}
+
+async fn holder_labels(pids: &[u32]) -> Vec<(u32, String)> {
+    if pids.is_empty() {
+        return Vec::new();
+    }
+    let ids = pids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        tokio::process::Command::new("ps")
+            .args(["-p", &ids, "-o", "pid=,ppid=,comm="])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await;
+    match output {
+        Ok(Ok(out)) => label_processes(pids, &String::from_utf8_lossy(&out.stdout)),
+        _ => label_processes(pids, ""),
+    }
+}
+
+async fn worktree_kib(path: Option<&str>) -> Option<u32> {
+    let path = std::path::Path::new(path?);
+    if !path.is_absolute() || path.is_symlink() {
+        return None;
+    }
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        tokio::process::Command::new("du")
+            .arg("-skx")
+            .arg(path)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+#[test]
+fn cleanup_labels_do_not_expose_arguments_or_mislabel_other_nodes() {
+    let report = "23 22 /usr/bin/node\n22 1 npm exec @codemap-ai/mcp@latest\n24 1 /usr/bin/node private\n25 1 /bin/zsh";
+    assert_eq!(
+        label_processes(&[22, 23, 24, 25, 26], report),
+        [
+            (22, "CodeMap MCP".into()),
+            (23, "CodeMap MCP".into()),
+            (24, "node".into()),
+            (25, "zsh".into()),
+            (26, String::new())
+        ]
+    );
 }

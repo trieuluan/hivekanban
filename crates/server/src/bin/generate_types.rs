@@ -174,6 +174,7 @@ fn generate_types_content() -> String {
         server::routes::workspaces::git::ShipWorkspaceRequest::decl(),
         server::routes::workspaces::git::ShipWorkspaceResponse::decl(),
         server::routes::workspaces::core::CleanupFinishedWorkspacesRequest::decl(),
+        server::routes::workspaces::core::CleanupWorkspaceDetail::decl(),
         server::routes::workspaces::core::CleanupFinishedWorkspacesResponse::decl(),
         server::routes::workspaces::git::CommitWorkspaceRequest::decl(),
         server::routes::workspaces::git::CommitWorkspaceResponse::decl(),

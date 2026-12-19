@@ -1005,11 +1005,22 @@ async fn probe_mcp_server_uncached(
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
 
-        let mut child = cmd.spawn().map_err(|err| {
+        use workspace_utils::command_ext::GroupSpawnNoWindowExt;
+        let mut group = cmd.group_spawn_no_window().map_err(|err| {
             PluginError::BadRequest(format!(
                 "Không chạy được MCP command '{command_raw}': {err}"
             ))
         })?;
+        // A package runner (e.g. npx) may have spawned a separate MCP child.
+        // Signal only our own group, before reaping, including on cancellation.
+        struct ProbeGuard<'a>(&'a mut command_group::AsyncGroupChild);
+        impl Drop for ProbeGuard<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.start_kill();
+            }
+        }
+        let guard = ProbeGuard(&mut group);
+        let child = guard.0.inner();
         let mut stdin = child
             .stdin
             .take()
@@ -1065,7 +1076,8 @@ async fn probe_mcp_server_uncached(
             ))
         })
         .await;
-        let _ = child.kill().await;
+        drop(guard);
+        let _ = tokio::time::timeout(Duration::from_secs(2), group.wait()).await;
         let stderr_tail = match stderr_task {
             Some(handle) => tokio::time::timeout(Duration::from_millis(200), handle)
                 .await
@@ -1095,6 +1107,37 @@ async fn probe_mcp_server_uncached(
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_probe_reaps_package_runner_and_its_child() {
+        let dir = TempDir::new().unwrap();
+        let pid_file = dir.path().join("child");
+        let plugin: InstalledPlugin = serde_json::from_value(serde_json::json!({
+            "name":"probe","version":"1","source":"local","asset_hash":"test",
+            "mcp":[{"name":"local","transport":"stdio","command":"/bin/sh",
+              "args":["-c",r#"sleep 30 & echo $! > "$1"
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}'
+wait"#,"probe",pid_file]}]
+        }))
+        .unwrap();
+        let result = probe_mcp_server_uncached(dir.path(), &plugin, &plugin.mcp[0])
+            .await
+            .unwrap();
+        assert!(result.tools.is_empty());
+        let pid = std::fs::read_to_string(pid_file).unwrap();
+        for _ in 0..20 {
+            let status = std::process::Command::new("ps")
+                .args(["-p", pid.trim(), "-o", "stat="])
+                .output()
+                .unwrap();
+            if status.stdout.is_empty() || status.stdout.starts_with(b"Z") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("stdio probe child survived");
+    }
 
     #[test]
     fn extract_resource_metadata_parses_quoted_and_unquoted() {

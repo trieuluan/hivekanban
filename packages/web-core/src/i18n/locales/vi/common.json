@@ -1,4 +1,36 @@
 {
+  "cleanup": {
+    "remaining": "{{kept}} giữ lại · {{holders}} tiến trình chưa xác minh",
+    "title": "Dọn workspace đã hoàn tất",
+    "deleted": "Đã xoá {{count}} workspace",
+    "summary": "{{ready}} có thể dọn · {{kept}} giữ lại · {{holders}} tiến trình chưa xác minh",
+    "loading": "Đang kiểm tra tiến trình và dung lượng…",
+    "cleaning": "Đang kiểm tra lại và dọn workspace…",
+    "error": "Chưa xác nhận được kết quả. Kiểm tra lại trước khi tiếp tục.",
+    "empty": "Không có workspace nào cần dọn. Luôn giữ workspace ghim.",
+    "legacy": "CodeMap còn mở trong các thư mục này. HiveDeck chưa xác minh được nguồn khởi chạy nên sẽ giữ lại. Mở từng dòng để xem PID.",
+    "external": "Đóng ứng dụng hoặc terminal đang dùng thư mục rồi kiểm tra lại.",
+    "processes": "{{count}} tiến trình",
+    "managed": "Sẽ dừng {{count}} dev server do HiveDeck quản lý",
+    "unknown": "Chưa rõ ứng dụng",
+    "warning": "HiveDeck sẽ dừng dev server do mình quản lý và xoá cả worktree lẫn nhánh Git của các mục có thể dọn. Luôn giữ workspace ghim.",
+    "space": "Ước tính thu hồi {{size}}.",
+    "refresh": "Kiểm tra lại",
+    "close": "Đóng",
+    "action": "Xoá {{count}} workspace",
+    "review": "Kiểm tra để dọn ({{count}})",
+    "groups": {
+      "ready": "Có thể dọn",
+      "deleted": "Đã xoá",
+      "codemap": "CodeMap MCP còn mở",
+      "active": "Tác vụ đang chạy",
+      "docker": "Docker đang dùng hoặc chưa kết nối",
+      "external": "Ứng dụng đang dùng thư mục",
+      "unknown": "Chưa xác minh được quyền sử dụng",
+      "failed": "Không thể xoá",
+      "changed": "Trạng thái đã đổi hoặc có workspace con"
+    }
+  },
   "continuation": {
     "watcher_off": "Đang chờ xem kết quả. Vòng Captain của dự án chưa bật.",
     "budget": "Đang chờ ngân sách token 24 giờ của Captain.",
@@ -415,11 +447,6 @@
   },
   "kanban": {
     "cleanupFinishedMenuItem": "Dọn workspace đã xong ({{count}})",
-    "cleanupFinishedConfirmTitle": "Dọn {{count}} workspace đã hoàn tất?",
-    "cleanupFinishedConfirmMessage": "Dọn {{count}} workspace của card Done hoặc Cancelled, bao gồm worktree và nhánh Git. HiveDeck sẽ dừng dev server do mình quản lý. Workspace ghim, đang chạy tác vụ hoặc có tiến trình bên ngoài sẽ được giữ lại.",
-    "cleanupFinishedConfirmButton": "Dọn sạch",
-    "cleanupFinishedPartialTitle": "Đã dọn xong (có workspace bị bỏ qua)",
-    "cleanupFinishedPartialMessage": "Đã xoá {{deleted}} workspace. Bỏ qua {{skipped}} workspace đang chạy, đang được sử dụng hoặc chưa thể kiểm tra.",
     "noVisibleStatuses": "Tất cả trạng thái đang bị ẩn. Dùng cài đặt hiển thị hoặc chuyển tab khác để xem issue.",
     "noProjectFound": "Không tìm thấy project",
     "noTagsAvailable": "Chưa có tag",
