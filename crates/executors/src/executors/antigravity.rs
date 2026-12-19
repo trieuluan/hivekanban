@@ -80,21 +80,28 @@ impl Antigravity {
             }
             builder = builder.extend_params(["--add-dir", &dir.to_string_lossy()]);
         }
-        if env.agy_captain_mcp {
-            if planning
-                || env.captain_read_only
-                || self.runtime_policy == Some(PermissionPolicy::Supervised)
-            {
-                return Err(CommandBuildError::InvalidShellParams(
-                    "AGY Captain supports Auto only".into(),
-                ));
+        let auto = !planning
+            && !env.captain_read_only
+            && self.runtime_policy != Some(PermissionPolicy::Supervised);
+        if env.agy_captain_mcp && !auto {
+            return Err(CommandBuildError::InvalidShellParams(
+                "AGY Captain supports Auto only".into(),
+            ));
+        }
+        if auto && !env.mcp_servers.is_empty() {
+            // Recompute on resume from this run's scoped injection, never from
+            // the merged workspace file (which can include user or stale MCPs).
+            let mut allow = std::collections::BTreeSet::new();
+            for server in &env.mcp_servers {
+                if !crate::plugins::valid_name(&server.name) {
+                    return Err(CommandBuildError::InvalidShellParams(
+                        "Invalid MCP server name for AGY permissions. Use letters, digits, '-' or '_'.".into(),
+                    ));
+                }
+                allow.insert(format!("mcp({}/*)", server.name));
             }
-            // Headless Auto cannot answer MCP approval prompts. Grant only the
-            // injected Captain server for this process, never the global profile.
-            builder = builder.extend_params([
-                "--settings",
-                r#"{"permissions":{"allow":["mcp(hivekanban/*)"]}}"#,
-            ]);
+            let settings = serde_json::json!({"permissions": {"allow": allow}}).to_string();
+            builder = builder.extend_params(["--settings", &settings]);
         }
         apply_overrides(builder, &self.cmd)
     }
@@ -131,7 +138,9 @@ impl Antigravity {
                 "Conflicting AGY plan override",
             )));
         }
-        if env.agy_captain_mcp
+        if !planning
+            && !env.captain_read_only
+            && !env.mcp_servers.is_empty()
             && args
                 .iter()
                 .filter(|arg| arg.starts_with("--settings"))
@@ -140,7 +149,7 @@ impl Antigravity {
         {
             return Err(ExecutorError::Io(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                "Conflicting AGY Captain settings",
+                "Conflicting AGY MCP settings",
             )));
         }
         if !planning && !env.mcp_servers.is_empty() {
@@ -1013,6 +1022,85 @@ fn inject_agy_workspace_mcp(
 mod tests {
     use super::*;
 
+    fn test_mcp(name: &str) -> crate::mcp_registry::InjectedMcpServer {
+        crate::mcp_registry::InjectedMcpServer {
+            name: name.into(),
+            transport: "http".into(),
+            command: None,
+            args: vec![],
+            url: Some("http://localhost/private".into()),
+            headers: Default::default(),
+            env: Default::default(),
+            instructions: None,
+        }
+    }
+
+    #[test]
+    fn auto_grants_only_current_injection_for_both_roles() {
+        let agent: Antigravity = serde_json::from_str("{}").unwrap();
+        for captain in [false, true] {
+            let mut env = ExecutionEnv::new(Default::default(), false, String::new());
+            env.agy_captain_mcp = captain;
+            let base = if captain {
+                "hivekanban"
+            } else {
+                "hivekanban-memory"
+            };
+            env.mcp_servers = vec![test_mcp(base), test_mcp(base)];
+            let mut extra = test_mcp("demo_2");
+            extra.transport = "stdio".into();
+            extra.command = Some("fixture".into());
+            extra.url = None;
+            env.mcp_servers.push(extra);
+            for initial in [true, false] {
+                let builder = agent.build_command_builder(&env).unwrap();
+                let cmd = if initial {
+                    builder.build_initial()
+                } else {
+                    builder.build_follow_up(&["--conversation".into(), "existing".into()])
+                }
+                .unwrap();
+                let mut expected = vec![format!("mcp({base}/*)")];
+                if initial {
+                    expected.insert(0, "mcp(demo_2/*)".into());
+                }
+                let settings = serde_json::json!({"permissions":{"allow":expected}}).to_string();
+                assert!(
+                    cmd.args()
+                        .windows(2)
+                        .any(|a| a == ["--settings", &settings])
+                );
+                assert!(cmd.args().iter().any(|a| a == "--sandbox"));
+                env.mcp_servers.pop();
+            }
+        }
+    }
+
+    #[test]
+    fn mcp_grants_exclude_plan_and_reject_permission_patterns() {
+        let mut agent: Antigravity = serde_json::from_str("{}").unwrap();
+        let mut env = ExecutionEnv::new(Default::default(), false, String::new());
+        for name in ["", "*", "bad/*", "bad)"] {
+            env.mcp_servers = vec![test_mcp(name)];
+            assert!(agent.build_command_builder(&env).is_err());
+        }
+        env.mcp_servers = vec![test_mcp("demo")];
+        for planning_crew in [true, false] {
+            env.planning_crew = planning_crew;
+            agent.runtime_policy = (!planning_crew).then_some(PermissionPolicy::Plan);
+            let cmd = agent
+                .build_command_builder(&env)
+                .unwrap()
+                .build_initial()
+                .unwrap();
+            assert!(cmd.args().windows(2).any(|a| a == ["--mode", "plan"]));
+            assert!(cmd.args().iter().any(|a| a == "--sandbox"));
+            assert!(!cmd.args().iter().any(|a| a == "--settings"));
+        }
+        env.agy_captain_mcp = true;
+        assert!(agent.build_command_builder(&env).is_err());
+    }
+
     #[test]
     fn captain_uses_sandbox_and_project_dirs_on_start_and_resume() {
         let agent: Antigravity = serde_json::from_str("{}").unwrap();
@@ -1030,6 +1118,7 @@ mod tests {
                 .any(|a| a == "--settings")
         );
         env.agy_captain_mcp = true;
+        env.mcp_servers.push(test_mcp("hivekanban"));
         let builder = agent.build_command_builder(&env).unwrap();
         for cmd in [
             builder.build_initial().unwrap(),
