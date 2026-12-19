@@ -3803,9 +3803,14 @@ impl ContainerService for LocalContainerService {
         let repo_context = RepoContext::new(current_dir.clone(), repo_names);
 
         let config = self.config.read().await;
+        use services::services::config::SuggestionProvider;
+        // A custom Router model selects the fallback only.
         let native_prompt_suggestions = config.next_prompt
-            && config.suggestion_provider == services::services::config::SuggestionProvider::Claude
-            && config.suggestion_model.trim().is_empty();
+            && match config.suggestion_provider {
+                SuggestionProvider::Router => true,
+                SuggestionProvider::Claude => config.suggestion_model.trim().is_empty(),
+                _ => false,
+            };
         let commit_reminder_enabled = config.commit_reminder_enabled
             && auto_commit_enabled()
             && workspace.kind.is_none()
@@ -4686,7 +4691,7 @@ impl ContainerService for LocalContainerService {
                         executor_action,
                         cfg,
                         &effective_dir,
-                        &workspace,
+                        workspace,
                         env,
                     ),
                 )

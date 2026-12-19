@@ -341,9 +341,22 @@ fn resolve_post_turn_watchdog_outcome(
     }
 }
 
+// Claude emits prompt_suggestion after result and cancels it on EOF.
+// Reuse the interruptible stdin timer so steers and cancellation stay live.
+fn prediction_grace(requested: bool, succeeded: bool, pending_steers: usize) -> Option<Duration> {
+    if pending_steers > 0 {
+        Some(POST_TURN_STDIN_CLOSE_GRACE)
+    } else if requested && succeeded {
+        Some(Duration::from_secs(3))
+    } else {
+        None
+    }
+}
+
 /// Handles bidirectional control protocol communication
 #[derive(Clone)]
 pub struct ProtocolPeer {
+    request_prediction: bool,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
 }
 
@@ -355,8 +368,10 @@ impl ProtocolPeer {
         cancel: CancellationToken,
         exit_signal_tx: Option<oneshot::Sender<ExecutorExitResult>>,
         steer_rx: Option<tokio::sync::mpsc::Receiver<SteerCommand>>,
+        request_prediction: bool,
     ) -> Self {
         let peer = Self {
+            request_prediction,
             stdin: Arc::new(Mutex::new(Some(stdin))),
         };
 
@@ -397,6 +412,7 @@ impl ProtocolPeer {
         let mut unconsumed_steers: usize = 0;
         let mut last_step_progress_at = Instant::now();
         let mut post_turn_started_at: Option<Instant> = None;
+        let mut awaiting_prediction = false;
         let mut pending_stdin_close_at: Option<Instant> = None;
 
         loop {
@@ -448,6 +464,7 @@ impl ProtocolPeer {
                                         main_turn_succeeded = false;
                                         post_turn_started_at = None;
                                         pending_stdin_close_at = None;
+                                        awaiting_prediction = false;
                                         unconsumed_steers = unconsumed_steers.saturating_add(1);
                                         last_step_progress_at = Instant::now();
                                         let steer_line = synthetic_user_steer_log_line(&cmd.prompt);
@@ -475,6 +492,7 @@ impl ProtocolPeer {
                     }
                 }, if pending_stdin_close_at.is_some() => {
                     pending_stdin_close_at = None;
+                    awaiting_prediction = false;
                     unconsumed_steers = 0;
                     if main_turn_finished && active_bg_tasks.is_empty() {
                         self.close_stdin().await;
@@ -555,7 +573,17 @@ impl ProtocolPeer {
                                         }
                                         _ => false,
                                     };
+                                if awaiting_prediction && msg_type == Some("prompt_suggestion")
+                                    && val.get("parent_tool_use_id").is_none_or(|v| v.is_null())
+                                {
+                                    awaiting_prediction = false;
+                                    if main_turn_finished && active_bg_tasks.is_empty() {
+                                        pending_stdin_close_at = None;
+                                        self.close_stdin().await;
+                                    }
+                                }
                                 if is_top_level_turn_wakeup {
+                                    awaiting_prediction = false;
                                     main_turn_finished = false;
                                     main_turn_succeeded = false;
                                     post_turn_started_at = None;
@@ -568,6 +596,7 @@ impl ProtocolPeer {
                                 {
                                     unconsumed_steers = 0;
                                     if msg_type == Some("queue-operation") {
+                                        awaiting_prediction = false;
                                         main_turn_finished = false;
                                         post_turn_started_at = None;
                                         pending_stdin_close_at = None;
@@ -726,9 +755,10 @@ impl ProtocolPeer {
                                         post_turn_started_at = Some(Instant::now());
                                     }
                                     if active_bg_tasks.is_empty() {
-                                        if unconsumed_steers > 0 {
-                                            pending_stdin_close_at =
-                                                Some(Instant::now() + POST_TURN_STDIN_CLOSE_GRACE);
+                                        awaiting_prediction = false;
+                                        if let Some(grace) = prediction_grace(self.request_prediction, main_turn_succeeded, unconsumed_steers) {
+                                            awaiting_prediction = unconsumed_steers == 0;
+                                            pending_stdin_close_at = Some(Instant::now() + grace);
                                         } else {
                                             pending_stdin_close_at = None;
                                             self.close_stdin().await;
@@ -915,6 +945,96 @@ mod tests {
         prune_bg_tasks_on_task_updated, resolve_bg_bash_timeout,
         resolve_post_turn_watchdog_outcome, result_message_succeeded,
     };
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn prediction_window_accepts_steer_and_closes_early_on_next_prediction() {
+        use crate::{
+            agent_input::AgentInput, env::RepoContext, executors::codex::client::LogWriter,
+        };
+        use std::process::Stdio;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let mut child = tokio::process::Command::new("sh")
+            .args([
+                "-c",
+                r#"
+                echo '{"type":"result","subtype":"success"}'
+                read -r steer || exit 1
+                echo '{"type":"assistant"}'
+                echo '{"type":"result","subtype":"success"}'
+                echo '{"type":"prompt_suggestion","suggestion":"Check coverage"}'
+                if read -r extra; then exit 2; fi
+            "#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let (writer, reader) = tokio::io::duplex(4096);
+        let cancel = super::CancellationToken::new();
+        let client = super::ClaudeAgentClient::new(
+            LogWriter::new(writer),
+            None,
+            false,
+            false,
+            None,
+            RepoContext::default(),
+            String::new(),
+            cancel.clone(),
+        );
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let _peer = super::ProtocolPeer::spawn(
+            child.stdin.take().unwrap(),
+            child.stdout.take().unwrap(),
+            client,
+            cancel,
+            None,
+            Some(rx),
+            true,
+        );
+        let mut logs = BufReader::new(reader).lines();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            assert!(logs.next_line().await.unwrap().unwrap().contains("result"));
+            let (reply_tx, reply) = super::oneshot::channel();
+            tx.send(super::SteerCommand {
+                prompt: "continue".into(),
+                input: AgentInput {
+                    text: "continue".into(),
+                    ..Default::default()
+                },
+                reply_tx,
+            })
+            .await
+            .unwrap();
+            reply.await.unwrap().unwrap();
+            assert!(child.wait().await.unwrap().success());
+            while let Some(line) = logs.next_line().await.unwrap() {
+                if line.contains("Check coverage") {
+                    return;
+                }
+            }
+            panic!("missing native suggestion");
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn prediction_wait_only_for_requested_successful_turns() {
+        use super::prediction_grace;
+        assert_eq!(
+            prediction_grace(true, true, 0),
+            Some(Duration::from_secs(3))
+        );
+        assert_eq!(prediction_grace(false, true, 0), None);
+        assert_eq!(prediction_grace(true, false, 0), None);
+        assert_eq!(
+            prediction_grace(true, true, 1),
+            Some(super::POST_TURN_STDIN_CLOSE_GRACE)
+        );
+    }
 
     #[test]
     fn daemon_is_cut_after_short_grace_and_finite_bash_keeps_long_timeout() {

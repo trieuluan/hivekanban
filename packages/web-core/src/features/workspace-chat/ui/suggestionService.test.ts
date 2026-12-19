@@ -1484,3 +1484,31 @@ it('suppresses a scheduled wakeup but permits an explicit plan approval', () => 
       .linked
   ).toBe('actionable');
 });
+
+it.each(['captain', 'crew'] as const)(
+  '%s prefers native with Router and shares one fallback for a missing prediction',
+  async (role) => {
+    const fetch = modelReply('Run the integration tests');
+    const service = new SuggestionService({ ...prefs, suggestion_model: '' });
+    const suggest = (native: string) =>
+      service.suggest(
+        '',
+        { ...info, native },
+        role,
+        'demo',
+        false,
+        new AbortController().signal
+      );
+    expect(await suggest('Check the integration logs')).toBe(
+      'Check the integration logs'
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    await Promise.all([suggest(''), suggest('')]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({
+      provider: 'router',
+      model: '',
+      next: true,
+    });
+  }
+);

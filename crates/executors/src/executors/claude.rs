@@ -1095,7 +1095,7 @@ impl ClaudeCode {
         if self.approvals.unwrap_or(false) || self.plan.unwrap_or(false) {
             captain.retain(|arg| !arg.starts_with("--allowedTools="));
         }
-        if env.native_prompt_suggestions
+        let request_prediction = env.native_prompt_suggestions
             && !env.planning_crew
             && !env.captain_read_only
             && !self.plan.unwrap_or(false)
@@ -1103,9 +1103,9 @@ impl ClaudeCode {
                 &args,
                 prompt,
                 program_path.starts_with(crate::versions::root().join("claude")),
-            )
-        {
-            args.push("--prompt-suggestions".into());
+            );
+        if request_prediction {
+            args.extend(["--prompt-suggestions".into(), "true".into()]);
         }
         args.retain(|a| !a.starts_with("--dangerously-skip-permissions"));
         if !self.plan.unwrap_or(false) && !self.approvals.unwrap_or(false) {
@@ -1269,6 +1269,7 @@ impl ClaudeCode {
                 cancel_for_task,
                 Some(exit_signal_tx),
                 Some(peer_steer_rx),
+                request_prediction,
             );
 
             // Initialize control protocol

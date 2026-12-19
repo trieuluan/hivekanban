@@ -395,11 +395,13 @@ export function ChatSuggestionSettings({
             )}
           </div>
 
-          {p === 'claude' && d.next_prompt && !d.suggestion_model.trim() && (
-            <p className="text-xs text-low">
-              {t('settings.chat.suggestions.nativeClaude')}
-            </p>
-          )}
+          {d.next_prompt &&
+            (p === 'router' ||
+              (p === 'claude' && !d.suggestion_model.trim())) && (
+              <p className="text-xs text-low">
+                {t('settings.chat.suggestions.nativeClaude')}
+              </p>
+            )}
 
           {/* CLI Latency Warning when inline typing is enabled */}
           {cli && d.chat_suggestions && (
