@@ -7,6 +7,18 @@ use crate::{
 
 pub const CAPTAIN_READ: &[&str] = &[
     "get_orchestrator_prompt",
+    "list_projects",
+    "list_repos",
+    "list_workspaces",
+    "list_sessions",
+    "list_issue_priorities",
+    "list_issue_tags",
+    "list_memories",
+    "list_wakeups",
+    "list_pending_approvals",
+    "context_status",
+    "context_policy",
+    "context_checkpoints",
     "list_project_statuses",
     "list_issues",
     "get_issue",

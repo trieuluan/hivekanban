@@ -122,6 +122,7 @@ impl McpServer {
 
         let repo_summaries: Vec<McpRepoSummary> = repos
             .into_iter()
+            .filter(|r| self.inventory_contains(r.id))
             .map(|r| McpRepoSummary {
                 id: r.id.to_string(),
                 name: r.name,

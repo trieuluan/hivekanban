@@ -533,6 +533,39 @@ mod tests {
     }
 
     #[test]
+    fn captain_surface_restores_coordination_and_preserves_owner_review() {
+        install_rustls_provider();
+        let make = || {
+            McpServer::new_global_for_workspace("http://127.0.0.1:3002", Some(Uuid::new_v4()), true)
+                .with_workspace_handoff()
+                .without_context_tool()
+        };
+        let mut expected = tool_names(make().tool_router);
+        assert!(expected.remove("confirm_revision_approval"));
+        let scope = std::sync::Arc::new(std::collections::HashSet::new());
+        let captain = make().captain_scope(false, scope.clone());
+        let create = &captain.tool_router.map["create_issue"].attr.input_schema["properties"];
+        assert!(create.get("handoff").is_some() && create.get("task_origin").is_some());
+        assert!(
+            captain.tool_router.map["update_issue_status"]
+                .attr
+                .description
+                .as_deref()
+                .unwrap()
+                .contains("status_name")
+        );
+        assert_eq!(tool_names(captain.tool_router), expected);
+        let plan = make().captain_scope(true, scope);
+        assert_eq!(
+            tool_names(plan.tool_router),
+            executors::permissions::CAPTAIN_READ
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<BTreeSet<_>>()
+        );
+    }
+
+    #[test]
     fn orchestrator_mode_exposes_only_scoped_workflow_tools() {
         let actual = tool_names(McpServer::orchestrator_mode_router());
         let expected = BTreeSet::from([

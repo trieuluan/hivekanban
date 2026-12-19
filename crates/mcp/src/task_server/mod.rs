@@ -47,6 +47,7 @@ pub struct McpContext {
 
 #[derive(Debug, Clone)]
 pub enum McpMode {
+    Captain(std::sync::Arc<std::collections::HashSet<Uuid>>),
     Global,
     Orchestrator,
     Preview,
@@ -139,28 +140,30 @@ impl McpServer {
         }
     }
 
-    pub fn captain_scope(mut self, plan: bool) -> Self {
-        // Advertise only the fields the scoped HTTP gateway accepts.
-        if let Some(route) = self.tool_router.map.get_mut("create_issue")
-            && let Some(fields) = std::sync::Arc::make_mut(&mut route.attr.input_schema)
-                .get_mut("properties")
-                .and_then(serde_json::Value::as_object_mut)
-        {
-            fields.remove("handoff");
-            fields.remove("task_origin");
+    // A stateless HTTP service handles one tool call. The gateway supplies
+    // the set of IDs for the requested inventory before filtering/pagination.
+    fn inventory_contains(&self, id: Uuid) -> bool {
+        match &self.mode {
+            McpMode::Captain(ids) => ids.contains(&id),
+            _ => true,
         }
+    }
+
+    pub fn captain_scope(
+        mut self,
+        plan: bool,
+        inventory: std::sync::Arc<std::collections::HashSet<Uuid>>,
+    ) -> Self {
+        self.mode = McpMode::Captain(inventory);
         if let Some(route) = self.tool_router.map.get_mut("start_workspace") {
-            route.attr.description=Some("Start one Crew workspace for an open issue_id using its project repositories. Omit plan_first to run normally or inherit the existing card workflow. Only enable plan_first when requested. Omit skills and mcp_servers. Reuse existing workspaces.".into());
-        }
-        if let Some(route) = self.tool_router.map.get_mut("update_issue_status") {
-            route.attr.description=Some("Move an open issue to the project in-progress column. Pass issue_id and status_id from list_project_statuses, omit status_name.".into());
+            route.attr.description=Some("Start Crew for an open issue_id with project repositories. Omit plan_first to inherit the card workflow. Reuse existing workspaces unless explicitly asked for independent work.".into());
         }
         self.tool_router.map.retain(|name, _| {
             let key: &str = name.as_ref();
             if plan {
                 executors::permissions::CAPTAIN_READ.contains(&key)
             } else {
-                !matches!(key, "respond_to_approval" | "confirm_revision_approval")
+                key != "confirm_revision_approval"
             }
         });
         self

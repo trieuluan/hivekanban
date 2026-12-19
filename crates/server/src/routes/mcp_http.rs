@@ -67,6 +67,8 @@ pub(super) fn router(deployment: &DeploymentImpl) -> Router {
         )
 }
 
+mod captain;
+
 async fn handle_captain_mcp(
     AxumPath(workspace_id): AxumPath<Uuid>,
     State(deployment): State<DeploymentImpl>,
@@ -80,136 +82,122 @@ async fn handle_captain_mcp(
             .into_response();
     };
     use db::models::execution_process::ExecutionProcess;
+    use serde_json::{Value, json};
+    let (mut parts, body) = request.into_parts();
+    let Ok(mut bytes) = axum::body::to_bytes(body, 2 * 1024 * 1024).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let mut msg = if parts.method == axum::http::Method::POST {
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(value @ Value::Object(_)) => value,
+            _ => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "Expected a JSON-RPC request object.",
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        Value::Null
+    };
+    let denied = |reason: &'static str| {
+        if msg["method"] == "tools/call" {
+            captain::failure(
+                &msg["id"],
+                msg["params"]["name"].as_str().unwrap_or("Captain"),
+                reason,
+            )
+        } else {
+            (StatusCode::FORBIDDEN, reason).into_response()
+        }
+    };
     let pool = &deployment.db().pool;
     let Ok(Some(active)) =
         ExecutionProcess::find_latest_running_coding_agent_for_workspace(pool, workspace_id).await
     else {
-        return StatusCode::FORBIDDEN.into_response();
+        return denied("No running Captain execution. Reconnect from the active Captain session.");
     };
     let Ok(action) = active.executor_action() else {
-        return StatusCode::FORBIDDEN.into_response();
+        return denied("Cannot read the active Captain action.");
     };
     let Some(cfg) = action.executor_config() else {
-        return StatusCode::FORBIDDEN.into_response();
+        return denied("No executor configuration for this Captain.");
     };
     let plan = cfg.permission_policy == Some(executors::model_selector::PermissionPolicy::Plan)
         || cfg.variant.as_deref() == Some("PLAN");
-    let Ok(Some(project))=sqlx::query_scalar::<_,Uuid>("SELECT captain_project_id FROM workspaces WHERE id=? AND archived=0 AND kind='orchestrator' AND captain_project_id IS NOT NULL").bind(workspace_id).fetch_optional(pool).await else{return StatusCode::FORBIDDEN.into_response()};
-    // Validate before forwarding. Never trust a project supplied by the model.
-    let (parts, body) = request.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, 2 * 1024 * 1024).await else {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    let Ok(Some(project)) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT captain_project_id FROM workspaces
+         WHERE id=? AND archived=0 AND kind='orchestrator' AND captain_project_id IS NOT NULL",
+    )
+    .bind(workspace_id)
+    .fetch_optional(pool)
+    .await
+    else {
+        return denied("Workspace is not an active project Captain. Open the project's Captain.");
     };
-    if parts.method == axum::http::Method::POST {
-        let Ok(serde_json::Value::Object(msg)) = serde_json::from_slice(&bytes) else {
-            return StatusCode::BAD_REQUEST.into_response();
+    let mut inventory = std::collections::HashSet::new();
+    if msg["method"] == "tools/call" {
+        let Some(name) = msg["params"]["name"].as_str().map(str::to_owned) else {
+            return (StatusCode::BAD_REQUEST, "Missing MCP tool name.").into_response();
         };
-        if msg.get("method").and_then(|v| v.as_str()) == Some("tools/call") {
-            let Some(params) = msg.get("params") else {
-                return StatusCode::BAD_REQUEST.into_response();
-            };
-            let args = &params["arguments"];
-            let name = params["name"].as_str().unwrap_or_default();
-            let id = |key: &str| args[key].as_str().and_then(|s| Uuid::parse_str(s).ok());
-            if (!args["project_id"].is_null()
-                || matches!(
-                    name,
-                    "create_issue"
-                        | "list_issues"
-                        | "list_tags"
-                        | "get_orchestrator_prompt"
-                        | "list_project_statuses"
-                ))
-                && id("project_id") != Some(project)
-            {
-                return StatusCode::FORBIDDEN.into_response();
+        let id = msg["id"].clone();
+        let args = &mut msg["params"]["arguments"];
+        if args.is_null() {
+            *args = json!({})
+        }
+        if !args.is_object() {
+            return captain::failure(&id, &name, "Expected an object of tool arguments.");
+        }
+        let scope = captain::Scope {
+            pool,
+            project,
+            plan,
+        };
+        inventory = match scope.validate(&name, args).await {
+            Ok(ids) => ids,
+            Err(reason) => return captain::failure(&id, &name, &reason),
+        };
+        if name == "respond_to_approval" {
+            if args["execution_process_id"] == json!(active.id) {
+                return captain::failure(&id, &name, "Captain cannot answer its own approval.");
             }
-            if name == "get_execution" {
-                let Ok(Some(_))=sqlx::query_scalar::<_,Uuid>("SELECT e.id FROM execution_processes e JOIN sessions s ON s.id=e.session_id JOIN issue_workspaces w ON w.workspace_id=s.workspace_id JOIN issues i ON i.id=w.issue_id WHERE e.id=? AND i.project_id=? AND e.dropped=0").bind(id("execution_id")).bind(project).fetch_optional(pool).await else{return StatusCode::FORBIDDEN.into_response()};
+            let approvals = deployment.approvals();
+            let approval = args["approval_id"].as_str().unwrap_or_default();
+            if approvals.pending_plan_execution(approval).is_some() {
+                return captain::failure(&id, &name, "Plan approval requires the owner.");
             }
-            for key in ["issue_id", "parent_issue_id", "issue"] {
-                if !args[key].is_null() {
-                    let Ok(Some(_)) = sqlx::query_scalar::<_, Uuid>(
-                        "SELECT id FROM issues WHERE id=? AND project_id=?",
-                    )
-                    .bind(id(key))
-                    .bind(project)
-                    .fetch_optional(pool)
-                    .await
-                    else {
-                        return StatusCode::FORBIDDEN.into_response();
-                    };
-                }
-            }
-            if name == "read_artifact" {
-                let Some((folder, file)) =
-                    args["path"].as_str().and_then(|path| path.split_once('/'))
-                else {
-                    return StatusCode::FORBIDDEN.into_response();
-                };
-                if Uuid::parse_str(folder).is_err()
-                    || !matches!(file, "plan.md" | "mockup.html" | "mockup-notes.md")
-                {
-                    return StatusCode::FORBIDDEN.into_response();
-                }
-            }
-            if matches!(name, "update_issue_status" | "start_workspace") {
-                let Some(issue) = id("issue_id") else {
-                    return StatusCode::FORBIDDEN.into_response();
-                };
-                let Ok(statuses) =
-                    db::models::project_status::ProjectStatus::list_by_project(pool, project).await
-                else {
-                    return StatusCode::FORBIDDEN.into_response();
-                };
-                let Ok(Some(card)) = db::models::issue::Issue::find_by_id(pool, issue).await else {
-                    return StatusCode::FORBIDDEN.into_response();
-                };
-                if plan
-                    || card.project_id != project
-                    || card.completed_at.is_some()
-                    || !statuses
-                        .iter()
-                        .any(|s| s.id == card.status_id && !s.is_terminal && !s.hidden)
-                {
-                    return StatusCode::FORBIDDEN.into_response();
-                }
-                if name == "update_issue_status" {
-                    let Some(progress) =
-                        super::local_kanban::select_in_progress_status_id(&statuses)
-                    else {
-                        return StatusCode::FORBIDDEN.into_response();
-                    };
-
-                    if id("status_id") != Some(progress) || !args["status_name"].is_null() {
-                        return StatusCode::FORBIDDEN.into_response();
-                    }
-                } else {
-                    if let Err(reason) = validate_captain_start(args, &card.extension_metadata) {
-                        return axum::Json(serde_json::json!({
-                            "jsonrpc":"2.0", "id":msg.get("id"),
-                            "result":{"isError":true,"content":[{"type":"text","text":reason}]}
-                        }))
-                        .into_response();
-                    }
-                    for repo in args["repositories"].as_array().into_iter().flatten() {
-                        let repo_id = repo["repo_id"]
-                            .as_str()
-                            .and_then(|s| Uuid::parse_str(s).ok());
-                        if !matches!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM project_repos WHERE project_id=? AND repo_id=?)").bind(project).bind(repo_id).fetch_one(pool).await, Ok(true)) {
-                            return StatusCode::FORBIDDEN.into_response();
-                        }
-                    }
-                }
-            }
-            if name == "create_issue"
-                && (!args["task_origin"].is_null() || !args["handoff"].is_null())
-            {
-                return StatusCode::FORBIDDEN.into_response();
+            if !approvals.pending_targets().iter().any(|(key, exec, _)| {
+                key == approval && args["execution_process_id"] == json!(exec)
+            }) {
+                return captain::failure(
+                    &id,
+                    &name,
+                    "No matching pending approval. Refresh list_pending_approvals.",
+                );
             }
         }
+        bytes = msg.to_string().into();
+        parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     }
-    let request = Request::from_parts(parts, Body::from(bytes));
+    forward_captain(
+        port,
+        workspace_id,
+        plan,
+        inventory,
+        Request::from_parts(parts, Body::from(bytes)),
+    )
+    .await
+}
+
+async fn forward_captain(
+    port: u16,
+    workspace_id: Uuid,
+    plan: bool,
+    inventory: std::collections::HashSet<Uuid>,
+    request: Request<Body>,
+) -> Response {
+    let inventory = Arc::new(inventory);
     let service = StreamableHttpService::new(
         move || {
             Ok(McpServer::new_global_for_workspace(
@@ -218,7 +206,7 @@ async fn handle_captain_mcp(
                 true,
             )
             .with_workspace_handoff()
-            .captain_scope(plan)
+            .captain_scope(plan, inventory.clone())
             .without_context_tool())
         },
         Arc::new(LocalSessionManager::default()),
@@ -246,7 +234,9 @@ fn validate_captain_start(
             return Err("Plan-First is enabled on this card. Omit plan_first and variant.");
         }
     }
-    if args["separate_workspace"] == true {
+    if (workflow["enabled"] == true || args["plan_first"] == true)
+        && args["separate_workspace"] == true
+    {
         return Err("Reuse the linked workspace instead of creating a duplicate.");
     }
     if !args["repositories"]
@@ -255,19 +245,18 @@ fn validate_captain_start(
     {
         return Err("Supply at least one repository from this project.");
     }
-    if ["skills", "mcp_servers"]
-        .iter()
-        .any(|k| !args[*k].is_null() && !args[*k].as_array().is_some_and(Vec::is_empty))
-    {
-        return Err("Omit skills and mcp_servers on Captain dispatch.");
-    }
     use executors::executors::BaseCodingAgent;
-    let Some((executor, None)) = args["executor"]
+    let Some((executor, inline_variant)) = args["executor"]
         .as_str()
         .and_then(executors::profile::parse_executor_and_variant)
     else {
-        return Err("Use a valid executor name and specify the variant separately.");
+        return Err("Use a valid executor name.");
     };
+    if (workflow["enabled"] == true || args["plan_first"] == true)
+        && inline_variant.as_deref().is_some_and(|v| v != "PLAN")
+    {
+        return Err("Omit the executor variant for Plan-First.");
+    }
     if (workflow["enabled"] == true || args["plan_first"] == true)
         && !matches!(
             executor,
@@ -383,13 +372,11 @@ mod tests {
             req["plan_first"] = json!(false);
             assert!(validate_captain_start(&req, &meta).is_ok(), "{executor}");
         }
-        for (key, value) in [
-            ("separate_workspace", json!(true)),
-            ("repositories", json!([])),
-            ("skills", json!(["x"])),
-            ("mcp_servers", json!(["x"])),
-            ("executor", json!("unknown")),
-        ] {
+        req["separate_workspace"] = json!(true);
+        req["skills"] = json!(["review"]);
+        req["mcp_servers"] = json!(["docs"]);
+        assert!(validate_captain_start(&req, &meta).is_ok());
+        for (key, value) in [("repositories", json!([])), ("executor", json!("unknown"))] {
             let mut invalid = req.clone();
             invalid[key] = value;
             assert!(validate_captain_start(&invalid, &meta).is_err(), "{key}");

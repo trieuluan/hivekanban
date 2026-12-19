@@ -133,6 +133,7 @@ impl McpServer {
             Err(e) => return Ok(Self::tool_error(e)),
         };
 
+        workspaces.retain(|w| self.inventory_contains(w.id));
         if let Some(archived_filter) = archived {
             workspaces.retain(|w| w.archived == archived_filter);
         }

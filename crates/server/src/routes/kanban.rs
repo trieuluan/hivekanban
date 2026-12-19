@@ -163,7 +163,7 @@ fn to_api_project(p: DbProject) -> ApiProject {
     }
 }
 
-fn to_api_status(s: DbProjectStatus) -> ApiProjectStatus {
+pub(super) fn to_api_status(s: DbProjectStatus) -> ApiProjectStatus {
     ApiProjectStatus {
         id: s.id,
         project_id: s.project_id,
@@ -176,7 +176,7 @@ fn to_api_status(s: DbProjectStatus) -> ApiProjectStatus {
     }
 }
 
-fn to_api_issue(i: DbIssue) -> ApiIssue {
+pub(super) fn to_api_issue(i: DbIssue) -> ApiIssue {
     ApiIssue {
         id: i.id,
         project_id: i.project_id,

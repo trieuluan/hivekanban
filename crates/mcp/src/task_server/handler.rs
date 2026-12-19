@@ -18,6 +18,9 @@ impl ServerHandler for McpServer {
         tool_names.sort();
 
         let preamble = match self.mode() {
+            McpMode::Captain(_) => {
+                "Manage only this Captain's project. Use list_project_statuses for valid status IDs. Owner decisions stay with the owner."
+            }
             McpMode::Global => {
                 "A HiveKanban MCP server for task, issue, repository, workspace, and session management."
             }

@@ -2552,7 +2552,7 @@ impl LocalContainerService {
         executor_action: &ExecutorAction,
         cfg: &InteractiveTmuxConfig,
         current_dir: &Path,
-        branch: &str,
+        workspace: &Workspace,
         env: ExecutionEnv,
     ) -> Result<(), ContainerError> {
         {
@@ -2675,7 +2675,7 @@ impl LocalContainerService {
                 &prompt,
                 telegram_channel,
                 resume,
-                branch,
+                &workspace.branch,
             );
             let command = claude
                 .build_interactive_command(&session_uuid, &effective_prompt, resume)
@@ -2728,7 +2728,10 @@ impl LocalContainerService {
                     // otherwise swallow the prompt.
                     format!(
                         "--mcp-config={}",
-                        services::services::captain::mcp_config_json(port)
+                        services::services::captain::mcp_config_json_for_workspace(
+                            port,
+                            workspace.id
+                        )
                     ),
                 ]
                 .into_iter()
@@ -4683,7 +4686,7 @@ impl ContainerService for LocalContainerService {
                         executor_action,
                         cfg,
                         &effective_dir,
-                        &workspace.branch,
+                        &workspace,
                         env,
                     ),
                 )

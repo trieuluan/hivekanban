@@ -124,6 +124,7 @@ impl McpServer {
         let mut project_summaries: Vec<ProjectSummary> = response
             .projects
             .into_iter()
+            .filter(|project| self.inventory_contains(project.id))
             .map(ProjectSummary::from_project)
             .collect();
         for summary in &mut project_summaries {
