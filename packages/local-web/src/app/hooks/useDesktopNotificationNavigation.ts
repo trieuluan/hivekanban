@@ -11,6 +11,19 @@ import { router } from '@web/app/router';
 
 // Construct only typed, internal routes. Never navigate to a payload URL.
 export function useDesktopNotificationNavigation() {
+  useEffect(
+    () =>
+      getDesktopBridge()?.onClassicRoute?.((route) => {
+        const url = new URL(route, window.location.origin);
+        if (
+          url.origin === window.location.origin &&
+          !url.pathname.startsWith('//')
+        ) {
+          router.history.push(url.pathname + url.search + url.hash);
+        }
+      }),
+    []
+  );
   useEffect(() => {
     const bridge = getDesktopBridge();
     if (!bridge) return;

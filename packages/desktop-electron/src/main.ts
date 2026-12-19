@@ -12,6 +12,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { companionRoute, companionSession } from './companion';
 import { autoUpdater } from 'electron-updater';
 import { DesktopNotifications } from './notifications';
 import { CdpDebuggerHost } from './cdp-host';
@@ -21,6 +22,16 @@ import type {
   UnregisterWebviewPayload,
 } from './types';
 
+const standalone = process.env.HIVEWORLD_STANDALONE === '1';
+let worldWindow: BrowserWindow | null = null;
+function releaseDir() {
+  return (
+    process.env.HIVEWORLD_DIR ||
+    (standalone
+      ? __dirname
+      : path.join(app.getPath('home'), 'Development', 'hiveworld', 'release'))
+  );
+}
 let mainWindow: BrowserWindow | null = null;
 let backendProcess: ChildProcessWithoutNullStreams | null = null;
 let isQuitting = false;
@@ -34,7 +45,7 @@ function ensureWindow() {
 const notifications = new DesktopNotifications(() => mainWindow, ensureWindow);
 const isDev = process.env.ELECTRON_DEV === '1';
 
-app.setName('HiveKanban');
+app.setName(standalone ? 'HiveWorld' : 'HiveKanban');
 
 function resolveAppIconPngPath(): string {
   const retinaIcon = path.resolve(__dirname, '../assets/icon@2x.png');
@@ -54,7 +65,7 @@ function sendCloseActiveTab(): void {
 }
 
 function applyAppBranding(): void {
-  app.setName('HiveKanban');
+  app.setName(standalone ? 'HiveWorld' : 'HiveKanban');
   const iconPath = resolveAppIconPngPath();
   if (fs.existsSync(iconPath) && process.platform === 'darwin' && app.dock) {
     const iconImg = nativeImage.createFromPath(iconPath);
@@ -193,14 +204,18 @@ async function startEmbeddedServer(): Promise<{ port: number; url: string }> {
   return { port, url: `http://localhost:${port}` };
 }
 
-function createMainWindow(startUrl: string): BrowserWindow {
+function createMainWindow(startUrl: string, world = standalone): BrowserWindow {
+  const origin = new URL(startUrl).origin;
+  const worldSession = world
+    ? companionSession(releaseDir(), origin)
+    : undefined;
   const iconPath = resolveAppIconPngPath();
   const win = new BrowserWindow({
     width: 1400,
     height: 860,
     minWidth: 800,
     minHeight: 600,
-    title: 'HiveKanban',
+    title: world ? 'HiveWorld' : 'HiveKanban',
     ...(fs.existsSync(iconPath) ? { icon: iconPath } : {}),
     show: false,
     ...(process.platform === 'darwin'
@@ -210,6 +225,7 @@ function createMainWindow(startUrl: string): BrowserWindow {
         }
       : {}),
     webPreferences: {
+      session: worldSession,
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
@@ -218,6 +234,11 @@ function createMainWindow(startUrl: string): BrowserWindow {
     },
   });
 
+  win.once('closed', () => {
+    if (mainWindow === win) mainWindow = null;
+    if (worldWindow === win) worldWindow = null;
+    if (standalone && !isQuitting) app.quit();
+  });
   win.once('ready-to-show', () => {
     win.show();
   });
@@ -231,7 +252,7 @@ function createMainWindow(startUrl: string): BrowserWindow {
 
   // On macOS, hide window instead of quitting when clicking traffic light close
   win.on('close', (event) => {
-    if (!isQuitting && process.platform === 'darwin') {
+    if (!world && !isQuitting && process.platform === 'darwin') {
       event.preventDefault();
       win.hide();
     }
@@ -244,6 +265,31 @@ function createMainWindow(startUrl: string): BrowserWindow {
     return { action: 'deny' };
   });
 
+  if (world) {
+    win.webContents.on('will-navigate', (event, raw) => {
+      if (new URL(raw).origin !== origin) event.preventDefault();
+    });
+    if (!standalone) {
+      win.webContents.on('did-navigate-in-page', (_event, raw, top) => {
+        if (!top || !mainWindow || mainWindow.isDestroyed()) return;
+        const target = new URL(raw);
+        if (
+          target.origin === origin &&
+          target.pathname !== '/operations/orbit'
+        ) {
+          mainWindow.webContents.send(
+            'desktop:classic-route',
+            target.pathname + target.search + target.hash
+          );
+          mainWindow.show();
+          mainWindow.focus();
+          win.close();
+        }
+      });
+    }
+    void win.loadURL(startUrl);
+    return win;
+  }
   notifications.loading();
   win.webContents.on(
     'did-start-navigation',
@@ -336,10 +382,41 @@ function registerWebviewGuards(): void {
 }
 
 function registerIpcHandlers(): void {
+  ipcMain.handle('desktop:hiveworld', async (event, raw: unknown) => {
+    if (
+      standalone ||
+      event.sender !== mainWindow?.webContents ||
+      event.senderFrame !== event.sender.mainFrame ||
+      new URL(event.sender.getURL()).origin !== windowUrl
+    )
+      throw new Error('Invalid launcher');
+    const route = companionRoute(raw);
+    const allowed = process.env.HIVEWORLD_PROJECTS?.split(',');
+    if (
+      allowed &&
+      !allowed.includes(
+        new URL(route, windowUrl).searchParams.get('id') || 'galaxy'
+      )
+    )
+      throw new Error('Project disabled');
+    if (!worldWindow || worldWindow.isDestroyed())
+      worldWindow = createMainWindow(windowUrl + route, true);
+    else {
+      if (worldWindow.isMinimized()) worldWindow.restore();
+      worldWindow.show();
+      worldWindow.focus();
+      if (
+        route !== '/operations/orbit' &&
+        worldWindow.webContents.getURL() !== windowUrl + route
+      )
+        await worldWindow.loadURL(windowUrl + route);
+    }
+  });
   ipcMain.handle('desktop:read-clipboard-text', () => clipboard.readText());
   ipcMain.handle(
     'desktop:is-fullscreen',
-    () => mainWindow?.isFullScreen() ?? false
+    (event) =>
+      BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false
   );
 
   ipcMain.handle('desktop:open-external', (_e, rawUrl: string) => {
@@ -428,7 +505,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'browser:qa-frame',
     (event, workspaceId: string | null, index: number) => {
-      if (event.sender !== mainWindow?.webContents) return null;
+      if (
+        !mainWindow ||
+        mainWindow.isDestroyed() ||
+        event.sender !== mainWindow.webContents
+      )
+        return null;
       return cdpHost.qaFrame(workspaceId, index, true);
     }
   );
@@ -509,30 +591,55 @@ app.on('window-all-closed', () => {
   }
 });
 
-void app.whenReady().then(async () => {
-  applyAppBranding();
-  registerWebviewGuards();
-  registerIpcHandlers();
+if (standalone) {
+  if (!app.requestSingleInstanceLock()) app.exit(0);
+  app.on('second-instance', () => {
+    mainWindow?.show();
+    mainWindow?.focus();
+  });
+}
+void app
+  .whenReady()
+  .then(async () => {
+    applyAppBranding();
+    registerWebviewGuards();
+    registerIpcHandlers();
 
-  if (isDev) {
-    const frontendPort = Number(process.env.FRONTEND_PORT || 3001);
-    const backendPort = Number(process.env.BACKEND_PORT || 3002);
-    windowUrl = `http://localhost:${frontendPort}`;
-    ensureWindow();
-    notifications.start(backendPort, electronSecret);
-    cdpHost.start(backendPort);
-    return;
-  }
+    if (standalone) {
+      const port = Number(process.env.HIVEDECK_PORT);
+      if (!Number.isInteger(port) || port < 1 || port > 65535)
+        throw new Error('Invalid HiveDeck port');
+      await waitForHealth(port);
+      windowUrl = 'http://127.0.0.1:' + port;
+      mainWindow = createMainWindow(
+        windowUrl +
+          companionRoute(process.env.HIVEWORLD_ROUTE || '/operations/orbit')
+      );
+      return;
+    }
+    if (isDev) {
+      const frontendPort = Number(process.env.FRONTEND_PORT || 3001);
+      const backendPort = Number(process.env.BACKEND_PORT || 3002);
+      windowUrl = `http://localhost:${frontendPort}`;
+      ensureWindow();
+      notifications.start(backendPort, electronSecret);
+      cdpHost.start(backendPort);
+      return;
+    }
 
-  try {
-    const { port, url } = await startEmbeddedServer();
-    windowUrl = url;
-    ensureWindow();
-    notifications.start(port, electronSecret);
-    cdpHost.start(port);
-    setupAutoUpdater();
-  } catch (err) {
-    console.error('Failed to start HiveKanban desktop:', err);
-    app.quit();
-  }
-});
+    try {
+      const { port, url } = await startEmbeddedServer();
+      windowUrl = url;
+      ensureWindow();
+      notifications.start(port, electronSecret);
+      cdpHost.start(port);
+      setupAutoUpdater();
+    } catch (err) {
+      console.error('Failed to start HiveKanban desktop:', err);
+      app.quit();
+    }
+  })
+  .catch((error) => {
+    console.error('Desktop startup failed', error);
+    app.exit(1);
+  });

@@ -77,6 +77,8 @@ export default schemas;
   };
 }
 
+// The companion build consumes a compiled renderer. Classic has no game dependency.
+const world = process.env.HIVEWORLD_ENTRY;
 export default defineConfig({
   customLogger: createFilteredLogger(),
   publicDir: path.resolve(__dirname, '../public'),
@@ -84,6 +86,18 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(pkg.version),
   },
   plugins: [
+    world && {
+      name: 'companion-entry',
+      enforce: 'pre',
+      load(id) {
+        if (id !== path.resolve(__dirname, 'src/HiveWorldLauncher.tsx')) return;
+        return [
+          'import ' +
+            JSON.stringify(path.join(path.dirname(world), 'style.css')),
+          'export { default } from ' + JSON.stringify(world),
+        ].join(';');
+      },
+    },
     tanstackRouter({
       target: 'react',
       autoCodeSplitting: false,
@@ -110,6 +124,15 @@ export default defineConfig({
     executorSchemasPlugin(),
   ],
   resolve: {
+    dedupe: world
+      ? [
+          'react',
+          'react-dom',
+          '@tanstack/react-query',
+          '@tanstack/react-router',
+          'react-compiler-runtime',
+        ]
+      : [],
     alias: [
       {
         find: '@hiveworld/host-v1',
@@ -159,7 +182,7 @@ export default defineConfig({
     ],
   },
   optimizeDeps: {
-    exclude: ['wa-sqlite', '@hiveworld/orbit'],
+    exclude: ['wa-sqlite'],
   },
   build: { sourcemap: false },
 });

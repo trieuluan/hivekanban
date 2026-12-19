@@ -32,6 +32,8 @@ ipcRenderer.on('desktop:play-sound', (_, sound: string) => {
 
 const bridge: DesktopBridge = {
   isElectron: true,
+  onClassicRoute: (cb) => subscribe<string>('desktop:classic-route', cb),
+  openHiveWorld: (route) => ipcRenderer.invoke('desktop:hiveworld', route),
   platform: process.platform,
   readClipboardText: () => ipcRenderer.invoke('desktop:read-clipboard-text'),
   isWindowFullscreen: () => ipcRenderer.invoke('desktop:is-fullscreen'),

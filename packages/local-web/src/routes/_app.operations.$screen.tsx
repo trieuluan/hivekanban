@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { lazy, Suspense } from 'react';
 import { Operations } from '@/pages/operations/Operations';
-const Orbit = lazy(() => import('@web/hiveworld'));
+const Orbit = lazy(() => import('@web/HiveWorldLauncher'));
 export const Route = createFileRoute('/_app/operations/$screen')({
   validateSearch: (
     raw: Record<string, unknown>
@@ -16,7 +16,7 @@ function Page() {
   const { id, run } = Route.useSearch();
   if (screen === 'orbit')
     return (
-      <Suspense fallback={<div>Orbit…</div>}>
+      <Suspense fallback={<div>HiveWorld…</div>}>
         <Orbit projectId={id} demo={run === 'demo'} />
       </Suspense>
     );

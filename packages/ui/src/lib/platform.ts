@@ -94,6 +94,8 @@ export interface NotificationTarget {
 }
 
 export interface DesktopBridge {
+  onClassicRoute?: (cb: (url: string) => void) => () => void;
+  openHiveWorld?: (route: string) => Promise<void>;
   isElectron: true;
   platform: string;
   readClipboardText: () => Promise<string>;
