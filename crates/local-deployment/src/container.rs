@@ -2280,8 +2280,12 @@ impl LocalContainerService {
         }
 
         // Get latest agent turn for session continuity (from coding agent turns)
-        let latest_session_info =
-            CodingAgentTurn::find_latest_session_info(&self.db.pool, ctx.session.id).await?;
+        let latest_session_info = CodingAgentTurn::find_latest_session_info(
+            &self.db.pool,
+            ctx.session.id,
+            &queued_data.executor_config.executor.to_string(),
+        )
+        .await?;
 
         let repos =
             WorkspaceRepo::find_repos_for_workspace(&self.db.pool, ctx.workspace.id).await?;

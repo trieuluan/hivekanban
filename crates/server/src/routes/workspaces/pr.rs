@@ -141,8 +141,12 @@ async fn trigger_pr_description_follow_up(
     };
 
     // Get latest agent turn if one exists (for coding agent continuity)
-    let latest_session_info =
-        CodingAgentTurn::find_latest_session_info(&deployment.db().pool, session.id).await?;
+    let latest_session_info = CodingAgentTurn::find_latest_session_info(
+        &deployment.db().pool,
+        session.id,
+        &executor_profile_id.executor.to_string(),
+    )
+    .await?;
 
     let working_dir = session
         .agent_working_dir

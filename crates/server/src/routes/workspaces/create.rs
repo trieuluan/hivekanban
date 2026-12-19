@@ -1198,8 +1198,12 @@ pub async fn spawn_orchestrator(
         let mut resume_fallback = false;
         if !payload.new_session {
             if let Some(session) = Session::find_latest_by_workspace_id(pool, existing.id).await? {
-                let resume_info =
-                    CodingAgentTurn::find_latest_session_info(pool, session.id).await?;
+                let resume_info = CodingAgentTurn::find_latest_session_info(
+                    pool,
+                    session.id,
+                    &executor_config.executor.to_string(),
+                )
+                .await?;
                 if resume_info.is_some_and(|info| !info.session_id.trim().is_empty()) {
                     let resume_prompt = if backend_loop {
                         crate::captain_loop::tick_message(&tick_prompt)

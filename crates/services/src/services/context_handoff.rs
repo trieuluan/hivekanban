@@ -454,7 +454,7 @@ pub async fn apply<C: ContainerService + Sync>(
     if let Some(expected) = o.revision {
         ensure!(Some(expected) == rev, "Conversation changed. Preview again")
     }
-    let resume = CodingAgentTurn::find_latest_session_info(pool, s.id).await?;
+    let resume = CodingAgentTurn::find_latest_session_info(pool, s.id, source).await?;
     let pending: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM context_checkpoints WHERE target=? AND consumed_by IS NULL)",
     )

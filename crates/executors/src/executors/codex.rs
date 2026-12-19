@@ -57,6 +57,36 @@ pub(crate) fn resolve_model(model: Option<&str>) -> (Option<&str>, bool) {
     }
 }
 
+fn missing_thread(message: &str, id: &str) -> bool {
+    message.ends_with(&format!(
+        "thread/resume request failed: no rollout found for thread id {id}"
+    ))
+}
+
+pub(crate) fn resume_params_from(
+    thread_id: String,
+    params: ThreadStartParams,
+) -> ThreadResumeParams {
+    ThreadResumeParams {
+        thread_id,
+        exclude_turns: true,
+        runtime_workspace_roots: params.runtime_workspace_roots,
+        approvals_reviewer: params.approvals_reviewer,
+        permissions: params.permissions,
+        personality: params.personality,
+        model: params.model,
+        model_provider: params.model_provider,
+        cwd: params.cwd,
+        approval_policy: params.approval_policy,
+        sandbox: params.sandbox,
+        config: params.config,
+        base_instructions: params.base_instructions,
+        developer_instructions: params.developer_instructions,
+        service_tier: params.service_tier,
+        ..Default::default()
+    }
+}
+
 pub(crate) fn fork_params_from(thread_id: String, params: ThreadStartParams) -> ThreadForkParams {
     ThreadForkParams {
         thread_id,
@@ -76,7 +106,7 @@ pub(crate) fn fork_params_from(thread_id: String, params: ThreadStartParams) -> 
 use async_trait::async_trait;
 use codex_app_server_protocol::{
     AskForApproval as V2AskForApproval, ReviewTarget, SandboxMode as V2SandboxMode,
-    ThreadForkParams, ThreadStartParams,
+    ThreadForkParams, ThreadResumeParams, ThreadStartParams,
 };
 use derivative::Derivative;
 use schemars::JsonSchema;
@@ -952,11 +982,30 @@ impl Codex {
                 (response.thread.id, response.model)
             }
             Some(session_id) => {
-                let response = client
-                    .thread_fork(fork_params_from(session_id, thread_start_params))
-                    .await?;
-                tracing::debug!("forked thread, new thread_id={}", response.thread.id);
-                (response.thread.id, response.model)
+                match client
+                    .thread_resume(resume_params_from(
+                        session_id.clone(),
+                        thread_start_params.clone(),
+                    ))
+                    .await
+                {
+                    Ok(response) if response.thread.id == session_id => {
+                        (response.thread.id, response.model)
+                    }
+                    Ok(_) => {
+                        return Err(ExecutorError::Io(std::io::Error::other(
+                            "Codex returned a different thread on resume",
+                        )));
+                    }
+                    Err(err) if missing_thread(&err.to_string(), &session_id) => {
+                        tracing::warn!(
+                            "Codex thread {session_id} missing, starting a fresh thread without prior history"
+                        );
+                        let response = client.thread_start(thread_start_params).await?;
+                        (response.thread.id, response.model)
+                    }
+                    Err(err) => return Err(err),
+                }
             }
         };
 
@@ -1506,5 +1555,34 @@ mod tests {
         assert!(!super::is_captain_env(&env));
         let params = codex.build_captain_aware_thread_start_params(std::path::Path::new("."), &env);
         assert_eq!(params.sandbox, Some(super::V2SandboxMode::DangerFullAccess));
+    }
+}
+
+#[cfg(test)]
+mod native_sessions {
+    use super::*;
+    #[test]
+    fn preserves_provider_and_config_without_replaying_turns() {
+        let params = ThreadStartParams {
+            model_provider: Some("fixture".into()),
+            config: Some(HashMap::from([(
+                "mcp_servers".to_owned(),
+                serde_json::json!({"test":{}}),
+            )])),
+            ..Default::default()
+        };
+        let resume = resume_params_from("same".into(), params.clone());
+        assert_eq!(resume.thread_id, "same");
+        assert_eq!(resume.model_provider, params.model_provider);
+        assert_eq!(resume.config, params.config);
+        assert!(resume.exclude_turns);
+        assert!(missing_thread(
+            "thread/resume request failed: no rollout found for thread id abc",
+            "abc"
+        ));
+        assert!(!missing_thread(
+            "thread/resume request failed: permission denied",
+            "abc"
+        ));
     }
 }

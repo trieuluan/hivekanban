@@ -530,7 +530,12 @@ pub(crate) async fn dispatch_follow_up(
     let latest_session_info = if mode == DispatchMode::Implement {
         None
     } else {
-        CodingAgentTurn::find_latest_session_info(pool, session.id).await?
+        CodingAgentTurn::find_latest_session_info(
+            pool,
+            session.id,
+            &executor_profile_id.executor.to_string(),
+        )
+        .await?
     };
 
     let repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id).await?;

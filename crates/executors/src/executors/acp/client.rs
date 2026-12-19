@@ -1,4 +1,10 @@
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use agent_client_protocol::{self as acp};
 use async_trait::async_trait;
@@ -19,6 +25,7 @@ pub struct AcpClient {
     approvals: Option<Arc<dyn ExecutorApprovalService>>,
     approved_tools: Arc<Mutex<HashSet<String>>>,
     feedback_queue: Arc<Mutex<Vec<String>>>,
+    replaying: Arc<AtomicBool>,
     captain_read_only: bool,
     cancel: CancellationToken,
 }
@@ -35,9 +42,14 @@ impl AcpClient {
             approvals,
             approved_tools: Arc::new(Mutex::new(HashSet::new())),
             feedback_queue: Arc::new(Mutex::new(Vec::new())),
+            replaying: Arc::default(),
             captain_read_only: false,
             cancel,
         }
+    }
+
+    pub(super) fn set_replaying(&self, replaying: bool) {
+        self.replaying.store(replaying, Ordering::Relaxed);
     }
 
     pub fn with_captain_read_only(mut self, captain_read_only: bool) -> Self {
@@ -288,6 +300,11 @@ impl acp::Client for AcpClient {
     }
 
     async fn session_notification(&self, args: acp::SessionNotification) -> Result<(), acp::Error> {
+        // session/load replays the whole transcript. Drop it at ingress rather
+        // than buffering it again in the live log and local history.
+        if self.replaying.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         // Convert to typed events
         let event = match args.update {
             acp::SessionUpdate::AgentMessageChunk(chunk) => Some(AcpEvent::Message(chunk.content)),

@@ -114,6 +114,7 @@ struct HealthResponse {
 
 #[derive(Debug, Deserialize)]
 struct SessionResponse {
+    directory: Option<String>,
     id: String,
 }
 
@@ -274,7 +275,7 @@ async fn run_session_inner(
         Some(existing) => {
             tokio::select! {
                 _ = cancel.cancelled() => return Ok(()),
-                res = fork_session(&client, &config.base_url, &config.directory, existing) => res?,
+                res = resume_session(&client, &config.base_url, &config.directory, existing) => res?,
             }
         }
         None => tokio::select! {
@@ -583,31 +584,54 @@ pub(super) async fn create_session(
     Ok(session.id)
 }
 
-pub(super) async fn fork_session(
+fn same_directory(left: &str, right: &str) -> bool {
+    left == right
+        || matches!((std::fs::canonicalize(left),std::fs::canonicalize(right)),(Ok(a),Ok(b)) if a==b)
+}
+
+pub(super) async fn resume_session(
     client: &reqwest::Client,
     base_url: &str,
     directory: &str,
     session_id: &str,
 ) -> Result<String, ExecutorError> {
+    if session_id.is_empty()
+        || !session_id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    {
+        return Err(ExecutorError::Io(io::Error::other(
+            "Invalid OpenCode session ID",
+        )));
+    }
     let resp = client
-        .post(format!("{base_url}/session/{session_id}/fork"))
+        .get(format!("{base_url}/session/{session_id}"))
         .query(&[("directory", directory)])
-        .json(&serde_json::json!({}))
         .send()
         .await
         .map_err(|err| ExecutorError::Io(io::Error::other(err)))?;
-
-    if !resp.status().is_success() {
-        return Err(ExecutorError::Io(io::Error::other(format!(
-            "OpenCode session.fork failed: HTTP {}",
-            resp.status()
-        ))));
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        tracing::warn!(
+            "OpenCode session {session_id} missing, starting fresh without prior history"
+        );
+        return create_session(client, base_url, directory).await;
     }
-
     let session = resp
+        .error_for_status()
+        .map_err(|err| ExecutorError::Io(io::Error::other(err)))?
         .json::<SessionResponse>()
         .await
         .map_err(|err| ExecutorError::Io(io::Error::other(err)))?;
+    if session.id != session_id
+        || session
+            .directory
+            .as_deref()
+            .is_some_and(|d| !same_directory(d, directory))
+    {
+        return Err(ExecutorError::Io(io::Error::other(
+            "OpenCode session ID or workspace mismatch",
+        )));
+    }
     Ok(session.id)
 }
 
@@ -1909,4 +1933,69 @@ fn answers_to_opencode_format(questions: &[Value], answers: &[QuestionAnswer]) -
                 })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod native_sessions {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    async fn probe(responses: Vec<(u16, &'static str)>) -> Result<String, ExecutorError> {
+        let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", socket.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for (i, (status, body)) in responses.into_iter().enumerate() {
+                let (mut stream, _) = socket.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap();
+                let request = String::from_utf8_lossy(&buf[..n]);
+                let expected = if i == 0 {
+                    "GET /session/ses_old?"
+                } else {
+                    "POST /session?"
+                };
+                assert!(request.starts_with(expected));
+                stream.write_all(format!("HTTP/1.1 {status} Response\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let result = resume_session(
+            &reqwest::Client::builder().no_proxy().build().unwrap(),
+            &url,
+            "/repo",
+            "ses_old",
+        )
+        .await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn opencode_and_mimo_recover_only_missing_sessions() {
+        assert_eq!(
+            probe(vec![(200, r#"{"id":"ses_old","directory":"/repo"}"#)])
+                .await
+                .unwrap(),
+            "ses_old"
+        );
+        assert_eq!(
+            probe(vec![(404, "{}"), (200, r#"{"id":"ses_new"}"#)])
+                .await
+                .unwrap(),
+            "ses_new"
+        );
+        for invalid in [
+            (401, "{}"),
+            (500, "{}"),
+            (200, r#"{"id":"ses_other"}"#),
+            (200, r#"{"id":"ses_old","directory":"/elsewhere"}"#),
+        ] {
+            assert!(probe(vec![invalid]).await.is_err());
+        }
+    }
 }

@@ -28,6 +28,69 @@ use crate::{
     executors::{ExecutorError, ExecutorExitResult, SpawnedChild, acp::AcpEvent},
 };
 
+async fn open_native_session(
+    conn: &proto::ClientSideConnection,
+    client: &AcpClient,
+    session_manager: &SessionManager,
+    cwd: &Path,
+    existing_session: Option<&str>,
+    prompt: &str,
+) -> Result<(String, String), String> {
+    let init = conn
+        .initialize(proto::InitializeRequest::new(proto::ProtocolVersion::V1))
+        .await
+        .map_err(|e| format!("ACP initialize: {e}"))?;
+    if let Some(existing) = existing_session
+        && init.agent_capabilities.load_session
+    {
+        client.set_replaying(true);
+        let result = conn
+            .load_session(proto::LoadSessionRequest::new(
+                proto::SessionId::new(existing.to_owned()),
+                cwd.to_path_buf(),
+            ))
+            .await;
+        client.set_replaying(false);
+        match result {
+            Ok(_) => return Ok((existing.to_owned(), prompt.to_owned())),
+            Err(e)
+                if e.code == proto::ErrorCode::RESOURCE_NOT_FOUND.code
+                    || e.code == proto::ErrorCode::METHOD_NOT_FOUND.code => {}
+            Err(e) => return Err(format!("ACP session/load: {e}")),
+        }
+    }
+    let mut req = proto::NewSessionRequest::new(cwd.to_path_buf());
+    let history = existing_session
+        .map(|existing| {
+            tracing::warn!(
+                "ACP load unavailable for {existing}, restoring local history into a new session"
+            );
+            session_manager.read_session_raw(existing)
+        })
+        .transpose()
+        .map_err(|e| format!("ACP read history: {e}"))?;
+    if let Some(history) = &history {
+        req = req.meta(serde_json::Map::from_iter([(
+            "history_jsonl".into(),
+            serde_json::Value::String(history.clone()),
+        )]));
+    }
+    let resp = conn
+        .new_session(req)
+        .await
+        .map_err(|e| format!("ACP session/new: {e}"))?;
+    let id = resp.session_id.0.to_string();
+    if let Some(history) = history {
+        session_manager
+            .seed_history(&history, &id)
+            .map_err(|e| format!("ACP restore history: {e}"))?;
+        if !history.is_empty() {
+            return Ok((id, SessionManager::generate_resume_prompt(&history, prompt)));
+        }
+    }
+    Ok((id, prompt.to_owned()))
+}
+
 /// Reusable harness for ACP-based conns (Gemini, Qwen, etc.)
 pub struct AcpAgentHarness {
     session_namespace: String,
@@ -322,8 +385,6 @@ impl AcpAgentHarness {
                                 .with_captain_read_only(captain_read_only);
                         let client_feedback_handle = client.clone();
 
-                        client.record_user_prompt_event(&prompt);
-
                         // Set up connection
                         let (conn, io_fut) =
                             proto::ClientSideConnection::new(client, outgoing, incoming, |fut| {
@@ -336,56 +397,27 @@ impl AcpAgentHarness {
                             let _ = io_fut.await;
                         });
 
-                        // Initialize
-                        let _ = conn
-                            .initialize(proto::InitializeRequest::new(proto::ProtocolVersion::V1))
-                            .await;
-
-                        // Handle session creation/forking
-                        let (acp_session_id, display_session_id, prompt_to_send) =
-                            if let Some(existing) = existing_session {
-                                // Fork existing session
-                                let new_ui_id = uuid::Uuid::new_v4().to_string();
-                                let _ = session_manager.fork_session(&existing, &new_ui_id);
-
-                                let history = session_manager.read_session_raw(&new_ui_id).ok();
-                                let meta =
-                                    history.map(|h| serde_json::json!({ "history_jsonl": h }));
-
-                                let mut req = proto::NewSessionRequest::new(cwd.clone());
-                                if let Some(m) = meta
-                                    && let Some(obj) = m.as_object()
-                                {
-                                    req = req.meta(obj.clone());
+                        let open_session = open_native_session(
+                            &conn,
+                            &client_feedback_handle,
+                            &session_manager,
+                            &cwd,
+                            existing_session.as_deref(),
+                            &prompt,
+                        );
+                        let (acp_session_id, prompt_to_send) = match open_session.await {
+                            Ok(pair) => pair,
+                            Err(message) => {
+                                let _ = log_tx.send(AcpEvent::Error(message).to_string());
+                                if let Some(tx) = exit_signal_tx.take() {
+                                    let _ = tx.send(ExecutorExitResult::Failure);
                                 }
-                                match conn.new_session(req).await {
-                                    Ok(resp) => {
-                                        let resume_prompt = session_manager
-                                            .generate_resume_prompt(&new_ui_id, &prompt)
-                                            .unwrap_or_else(|_| prompt.clone());
-                                        (resp.session_id.0.to_string(), new_ui_id, resume_prompt)
-                                    }
-                                    Err(e) => {
-                                        error!("Failed to create session: {}", e);
-                                        return;
-                                    }
-                                }
-                            } else {
-                                // New session
-                                match conn
-                                    .new_session(proto::NewSessionRequest::new(cwd.clone()))
-                                    .await
-                                {
-                                    Ok(resp) => {
-                                        let sid = resp.session_id.0.to_string();
-                                        (sid.clone(), sid, prompt)
-                                    }
-                                    Err(e) => {
-                                        error!("Failed to create session: {}", e);
-                                        return;
-                                    }
-                                }
-                            };
+                                let _ = shutdown_tx.send(true);
+                                return;
+                            }
+                        };
+                        client_feedback_handle.record_user_prompt_event(&prompt);
+                        let display_session_id = acp_session_id.clone();
 
                         // Emit session ID
                         let _ = log_tx
@@ -447,13 +479,6 @@ impl AcpAgentHarness {
                                 let _ = sm_for_writer.append_raw_line(&sess_id_for_writer, &line);
                             }
                         });
-
-                        // Save prompt to session
-                        let _ = session_manager.append_raw_line(
-                            &display_session_id,
-                            &serde_json::to_string(&serde_json::json!({ "user": prompt_to_send }))
-                                .unwrap_or_default(),
-                        );
 
                         // Build prompt request
                         let initial_req = proto::PromptRequest::new(

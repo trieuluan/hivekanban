@@ -31,8 +31,14 @@ impl SessionManager {
     }
 
     /// Get the file path for a session
-    fn session_file_path(&self, session_id: &str) -> PathBuf {
-        self.base_dir.join(format!("{session_id}.jsonl"))
+    fn session_file_path(&self, session_id: &str) -> Result<PathBuf> {
+        if session_id.is_empty() || session_id.contains(['/', '\\', '\0']) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid ACP session ID",
+            ));
+        }
+        Ok(self.base_dir.join(format!("{session_id}.jsonl")))
     }
 
     /// Append a raw JSON line to the session log
@@ -48,7 +54,7 @@ impl SessionManager {
             return Ok(());
         };
 
-        let path = self.session_file_path(session_id);
+        let path = self.session_file_path(session_id)?;
         let mut file = OpenOptions::new().create(true).append(true).open(path)?;
 
         writeln!(file, "{normalized}")?;
@@ -110,7 +116,7 @@ impl SessionManager {
 
     /// Read the raw JSONL content of a session
     pub fn read_session_raw(&self, session_id: &str) -> Result<String> {
-        let path = self.session_file_path(session_id);
+        let path = self.session_file_path(session_id)?;
         if !path.exists() {
             return Ok(String::new());
         }
@@ -118,30 +124,18 @@ impl SessionManager {
         fs::read_to_string(path)
     }
 
-    /// Fork a session to create a new one with the same history
-    pub fn fork_session(&self, old_id: &str, new_id: &str) -> Result<()> {
-        let old_path = self.session_file_path(old_id);
-        let new_path = self.session_file_path(new_id);
-
-        if old_path.exists() {
-            fs::copy(&old_path, &new_path)?;
-        } else {
-            // Create empty new file if old doesn't exist
-            OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&new_path)?;
-        }
-
-        Ok(())
+    /// Only needed when the provider cannot restore the native session.
+    pub fn seed_history(&self, history: &str, new_id: &str) -> Result<()> {
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(self.session_file_path(new_id)?)?
+            .write_all(history.as_bytes())
     }
 
     /// Generate a resume prompt from session history
-    pub fn generate_resume_prompt(&self, session_id: &str, current_prompt: &str) -> Result<String> {
-        let session_context = self.read_session_raw(session_id)?;
-
-        Ok(format!(
+    pub fn generate_resume_prompt(session_context: &str, current_prompt: &str) -> String {
+        format!(
             concat!(
                 "RESUME CONTEXT FOR CONTINUING TASK\n\n",
                 "=== EXECUTION HISTORY ===\n",
@@ -155,6 +149,24 @@ impl SessionManager {
                 "the previous execution left off, taking into account all the context provided above."
             ),
             session_context, current_prompt
-        ))
+        )
+    }
+}
+
+#[cfg(test)]
+mod native_sessions {
+    use super::*;
+    #[test]
+    fn fallback_never_overwrites_another_session() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let sm = SessionManager {
+            base_dir: dir.path().into(),
+        };
+        fs::write(dir.path().join("old.jsonl"), "old")?;
+        sm.seed_history(&sm.read_session_raw("old")?, "new")?;
+        assert_eq!(sm.read_session_raw("new")?, "old");
+        assert!(sm.seed_history("", "new").is_err());
+        assert!(sm.read_session_raw("../other").is_err());
+        Ok(())
     }
 }

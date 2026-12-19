@@ -24,7 +24,7 @@ pub struct CreateCodingAgentTurn {
 }
 
 /// Session info from a coding agent turn, used for follow-up requests
-#[derive(Debug)]
+#[derive(Debug, FromRow)]
 pub struct CodingAgentResumeInfo {
     pub session_id: String,
     pub message_id: Option<String>,
@@ -32,26 +32,34 @@ pub struct CodingAgentResumeInfo {
 
 impl CodingAgentTurn {
     /// Find session info from the latest coding agent turn for a session.
-    /// Only returns turns that have an agent_session_id set.
+    /// A reset can drop turns that were appended to the same mutable native
+    /// thread. Never replay those discarded turns into the next request.
     pub async fn find_latest_session_info(
         pool: &SqlitePool,
         session_id: Uuid,
+        executor: &str,
     ) -> Result<Option<CodingAgentResumeInfo>, sqlx::Error> {
-        sqlx::query_as!(
-            CodingAgentResumeInfo,
-            r#"SELECT
-                cat.agent_session_id as "session_id!",
-                cat.agent_message_id as "message_id"
+        sqlx::query_as::<_, CodingAgentResumeInfo>(
+            r#"WITH latest AS (SELECT cat.agent_session_id AS session_id, cat.agent_message_id AS message_id, ep.session_id AS owner
                FROM execution_processes ep
                JOIN coding_agent_turns cat ON ep.id = cat.execution_process_id
-               WHERE ep.session_id = $1
-                 AND ep.run_reason = 'codingagent'
-                 AND ep.dropped = FALSE
-                 AND cat.agent_session_id IS NOT NULL
-               ORDER BY ep.created_at DESC
-               LIMIT 1"#,
-            session_id
+               WHERE ep.session_id = ? AND ep.run_reason = 'codingagent'
+                 AND ep.dropped = FALSE AND trim(cat.agent_session_id) <> ''
+                 AND json_extract(ep.executor_action, '$.typ.executor_config.executor') = ?
+               ORDER BY ep.created_at DESC, ep.rowid DESC
+               LIMIT 1)
+               SELECT session_id, message_id FROM latest
+               WHERE (? NOT IN ('CODEX','OPENCODE','MIMO_CODE','GEMINI','QWEN_CODE','COPILOT')
+                      OR NOT EXISTS (
+                          SELECT 1 FROM execution_processes discarded
+                          JOIN coding_agent_turns t ON t.execution_process_id = discarded.id
+                          WHERE discarded.session_id = latest.owner AND discarded.dropped
+                            AND t.agent_session_id = latest.session_id
+                      ))"#,
         )
+        .bind(session_id)
+        .bind(executor)
+        .bind(executor)
         .fetch_optional(pool)
         .await
     }
@@ -251,5 +259,67 @@ impl CodingAgentTurn {
         .await?;
 
         Ok(result.into_iter().collect())
+    }
+}
+
+#[cfg(test)]
+mod native_sessions {
+    use super::*;
+
+    #[tokio::test]
+    async fn isolates_sessions_and_executors_and_excludes_reset_history() -> Result<(), sqlx::Error>
+    {
+        let db = SqlitePool::connect("sqlite::memory:").await?;
+        sqlx::raw_sql("CREATE TABLE execution_processes(id INTEGER PRIMARY KEY, session_id BLOB, executor_action TEXT, run_reason TEXT, dropped BOOLEAN DEFAULT FALSE, created_at INTEGER DEFAULT 0);
+            CREATE TABLE coding_agent_turns(execution_process_id INTEGER,agent_session_id TEXT,agent_message_id TEXT);").execute(&db).await?;
+        let session = Uuid::new_v4();
+        for executor in [
+            "CODEX",
+            "OPENCODE",
+            "MIMO_CODE",
+            "GEMINI",
+            "QWEN_CODE",
+            "COPILOT",
+        ] {
+            let action = serde_json::json!({"typ":{"executor_config":{"executor":executor}}});
+            for _ in 0..2 {
+                let row=sqlx::query("INSERT INTO execution_processes(session_id,executor_action,run_reason) VALUES(?,?,'codingagent')").bind(session).bind(action.to_string()).execute(&db).await?;
+                sqlx::query("INSERT INTO coding_agent_turns VALUES(?,?,NULL)")
+                    .bind(row.last_insert_rowid())
+                    .bind(executor)
+                    .execute(&db)
+                    .await?;
+            }
+        }
+        for executor in [
+            "CODEX",
+            "OPENCODE",
+            "MIMO_CODE",
+            "GEMINI",
+            "QWEN_CODE",
+            "COPILOT",
+        ] {
+            assert_eq!(
+                CodingAgentTurn::find_latest_session_info(&db, session, executor)
+                    .await?
+                    .unwrap()
+                    .session_id,
+                executor
+            );
+            assert!(
+                CodingAgentTurn::find_latest_session_info(&db, Uuid::new_v4(), executor)
+                    .await?
+                    .is_none()
+            );
+        }
+        sqlx::query("UPDATE execution_processes SET dropped=TRUE WHERE id=2")
+            .execute(&db)
+            .await?;
+        assert!(
+            CodingAgentTurn::find_latest_session_info(&db, session, "CODEX")
+                .await?
+                .is_none()
+        );
+        Ok(())
     }
 }

@@ -50,11 +50,6 @@ impl OpencodeSlashCommand {
     pub(super) fn requires_existing_session(&self) -> bool {
         matches!(self, Self::Compact)
     }
-
-    /// Returns true if this command should fork the session.
-    pub(super) fn should_fork_session(&self) -> bool {
-        true
-    }
 }
 
 impl<'a> From<SlashCommandCall<'a>> for OpencodeSlashCommand {
@@ -414,13 +409,12 @@ pub(super) async fn execute(
     }
 
     let session_id = match config.resume_session_id.as_deref() {
-        Some(existing) if command.should_fork_session() => {
+        Some(existing) => {
             tokio::select! {
                 _ = cancel.cancelled() => return Ok(()),
-                res = sdk::fork_session(&client, &config.base_url, &config.directory, existing) => res?,
+                res = sdk::resume_session(&client, &config.base_url, &config.directory, existing) => res?,
             }
         }
-        Some(existing) => existing.to_string(),
         None => tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
             res = sdk::create_session(&client, &config.base_url, &config.directory) => res?,
