@@ -162,10 +162,6 @@ async fn handle_captain_mcp(
                 else {
                     return StatusCode::FORBIDDEN.into_response();
                 };
-                let Some(progress) = super::local_kanban::select_in_progress_status_id(&statuses)
-                else {
-                    return StatusCode::FORBIDDEN.into_response();
-                };
                 let Ok(Some(card)) = db::models::issue::Issue::find_by_id(pool, issue).await else {
                     return StatusCode::FORBIDDEN.into_response();
                 };
@@ -179,14 +175,22 @@ async fn handle_captain_mcp(
                     return StatusCode::FORBIDDEN.into_response();
                 }
                 if name == "update_issue_status" {
+                    let Some(progress) =
+                        super::local_kanban::select_in_progress_status_id(&statuses)
+                    else {
+                        return StatusCode::FORBIDDEN.into_response();
+                    };
+
                     if id("status_id") != Some(progress) || !args["status_name"].is_null() {
                         return StatusCode::FORBIDDEN.into_response();
                     }
                 } else {
-                    if card.status_id != progress
-                        || !safe_plan_start(args, &card.extension_metadata)
-                    {
-                        return StatusCode::FORBIDDEN.into_response();
+                    if let Err(reason) = validate_captain_start(args, &card.extension_metadata) {
+                        return axum::Json(serde_json::json!({
+                            "jsonrpc":"2.0", "id":msg.get("id"),
+                            "result":{"isError":true,"content":[{"type":"text","text":reason}]}
+                        }))
+                        .into_response();
                     }
                     for repo in args["repositories"].as_array().into_iter().flatten() {
                         let repo_id = repo["repo_id"]
@@ -226,23 +230,56 @@ async fn handle_captain_mcp(
     res.into_response()
 }
 
-// Auto permits a single linked planning turn, never an implementation launch.
-fn safe_plan_start(args: &serde_json::Value, meta: &serde_json::Value) -> bool {
-    args["plan_first"] == true
-        && meta["plan_workflow"]["enabled"] == true
-        && meta["plan_workflow"]["status"] == "planning"
-        && args["separate_workspace"] != true
-        && args["repositories"]
-            .as_array()
-            .is_some_and(|r| !r.is_empty())
-        && matches!(
-            args["executor"].as_str(),
-            Some("CODEX" | "CLAUDE_CODE" | "ANTIGRAVITY")
+// The card owns the workflow. Leave omitted plan_first untouched so the
+// normal start_workspace handler can inherit it, including on retries.
+fn validate_captain_start(
+    args: &serde_json::Value,
+    meta: &serde_json::Value,
+) -> Result<(), &'static str> {
+    let workflow = &meta["plan_workflow"];
+    if workflow["enabled"] == true {
+        if workflow["status"] != "planning" {
+            return Err("Continue the existing Plan-First workspace and respect its review state.");
+        }
+        if args["plan_first"] == false || !(args["variant"].is_null() || args["variant"] == "PLAN")
+        {
+            return Err("Plan-First is enabled on this card. Omit plan_first and variant.");
+        }
+    }
+    if args["separate_workspace"] == true {
+        return Err("Reuse the linked workspace instead of creating a duplicate.");
+    }
+    if !args["repositories"]
+        .as_array()
+        .is_some_and(|r| !r.is_empty())
+    {
+        return Err("Supply at least one repository from this project.");
+    }
+    if ["skills", "mcp_servers"]
+        .iter()
+        .any(|k| !args[*k].is_null() && !args[*k].as_array().is_some_and(Vec::is_empty))
+    {
+        return Err("Omit skills and mcp_servers on Captain dispatch.");
+    }
+    use executors::executors::BaseCodingAgent;
+    let Some((executor, None)) = args["executor"]
+        .as_str()
+        .and_then(executors::profile::parse_executor_and_variant)
+    else {
+        return Err("Use a valid executor name and specify the variant separately.");
+    };
+    if (workflow["enabled"] == true || args["plan_first"] == true)
+        && !matches!(
+            executor,
+            BaseCodingAgent::ClaudeCode
+                | BaseCodingAgent::ClaudeCodeHeaded
+                | BaseCodingAgent::Codex
+                | BaseCodingAgent::Antigravity
         )
-        && (args["variant"].is_null() || args["variant"] == "PLAN")
-        && ["skills", "mcp_servers"]
-            .iter()
-            .all(|k| args[*k].is_null() || args[*k].as_array().is_some_and(Vec::is_empty))
+    {
+        return Err("Choose an executor with native Plan mode for Plan-First.");
+    }
+    Ok(())
 }
 
 async fn handle_preview_mcp(
@@ -330,26 +367,50 @@ async fn handle_wakeup_mcp(
 }
 
 #[cfg(test)]
-#[test]
-fn captain_auto_start_stays_in_plan() {
+mod tests {
+    use super::validate_captain_start;
     use serde_json::json;
-    let meta = json!({"plan_workflow":{"enabled":true,"status":"planning"}});
-    let mut req = json!({"plan_first":true,"executor":"CODEX","repositories":[{"repo_id":"r"}]});
-    assert!(safe_plan_start(&req, &meta));
-    assert!(!safe_plan_start(
-        &req,
-        &json!({"plan_workflow":{"enabled":true,"status":"approved"}})
-    ));
-    for (field, value) in [
-        ("plan_first", json!(false)),
-        ("separate_workspace", json!(true)),
-        ("variant", json!("DEFAULT")),
-        ("skills", json!(["x"])),
-        ("repositories", json!([])),
-    ] {
-        req[field] = value;
-        assert!(!safe_plan_start(&req, &meta));
-        req[field] = serde_json::Value::Null;
+
+    #[test]
+    fn ordinary_card_dispatch_does_not_require_or_enable_plan() {
+        let meta = json!({});
+        let mut req =
+            json!({"executor":"CODEX","repositories":[{"repo_id":"r","branch":"codex/scaffold"}]});
+        assert!(validate_captain_start(&req, &meta).is_ok());
+        assert!(req.get("plan_first").is_none());
+        for executor in ["CODEX", "CLAUDE_CODE", "ANTIGRAVITY", "GEMINI", "OPENCODE"] {
+            req["executor"] = json!(executor);
+            req["plan_first"] = json!(false);
+            assert!(validate_captain_start(&req, &meta).is_ok(), "{executor}");
+        }
+        for (key, value) in [
+            ("separate_workspace", json!(true)),
+            ("repositories", json!([])),
+            ("skills", json!(["x"])),
+            ("mcp_servers", json!(["x"])),
+            ("executor", json!("unknown")),
+        ] {
+            let mut invalid = req.clone();
+            invalid[key] = value;
+            assert!(validate_captain_start(&invalid, &meta).is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn existing_plan_cannot_be_bypassed() {
+        let mut meta = json!({"plan_workflow":{"enabled":true,"status":"planning"}});
+        let mut req = json!({"executor":"CODEX","repositories":[{"repo_id":"r"}]});
+        assert!(validate_captain_start(&req, &meta).is_ok());
+        req["plan_first"] = json!(false);
+        assert!(validate_captain_start(&req, &meta).is_err());
         req["plan_first"] = json!(true);
+        assert!(validate_captain_start(&req, &meta).is_ok());
+        req["executor"] = json!("GEMINI");
+        assert!(validate_captain_start(&req, &meta).is_err());
+        req["executor"] = json!("CODEX");
+        for state in ["awaiting_approval", "captain_review", "approved"] {
+            meta["plan_workflow"]["status"] = json!(state);
+            assert!(validate_captain_start(&req, &meta).is_err());
+        }
     }
 }

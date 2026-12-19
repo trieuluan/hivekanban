@@ -1208,27 +1208,7 @@ impl ClaudeCode {
             && !self.approvals.unwrap_or(false)
             && let Some(pre) = hooks.as_mut().and_then(|h| h["PreToolUse"].as_array_mut())
         {
-            let id = if env.vars.contains_key(CAPTAIN_MCP_CONFIG_ENV) && !env.captain_read_only {
-                "captain_mcp"
-            } else {
-                "external_mcp"
-            };
-            let allowed = if id == "external_mcp" {
-                crate::permissions::crew_tools(env)
-                    .into_iter()
-                    .map(|(s, t)| format!("mcp__{s}__{t}"))
-                    .collect::<Vec<_>>()
-            } else {
-                vec![]
-            };
-            let matcher = if allowed.is_empty() {
-                "^mcp__".to_string()
-            } else {
-                let names = allowed.join("|");
-                pre.push(serde_json::json!({"matcher":format!("^({names})$"),"hookCallbackIds":[client::AUTO_APPROVE_CALLBACK_ID]}));
-                format!("^(?!({names})$)mcp__")
-            };
-            pre.push(serde_json::json!({"matcher":matcher,"hookCallbackIds":[id]}));
+            pre.push(serde_json::json!({"matcher":"^mcp__","hookCallbackIds":["tool_approval"]}));
         }
         if let Some(policy) = self
             .approvals_service
@@ -1249,7 +1229,7 @@ impl ClaudeCode {
         // Create cancellation token for graceful shutdown
         let cancel = CancellationToken::new();
         let (exit_signal_tx, exit_signal_rx) = tokio::sync::oneshot::channel();
-        let plan_mode = self.plan.unwrap_or(false);
+        let plan_mode = self.plan.unwrap_or(false) || env.planning_crew || env.captain_read_only;
         let bash_requires_approval = !plan_mode && self.approvals.unwrap_or(false);
         let artifacts_dir = env
             .get("HIVEKANBAN_ARTIFACTS_DIR")

@@ -150,7 +150,7 @@ impl McpServer {
             fields.remove("task_origin");
         }
         if let Some(route) = self.tool_router.map.get_mut("start_workspace") {
-            route.attr.description=Some("Start one linked Plan-First workspace for an in-progress planning card. Use plan_first=true, issue_id and project repositories. Omit variant, skills and mcp_servers. Never start an implementation or duplicate workspace here.".into());
+            route.attr.description=Some("Start one Crew workspace for an open issue_id using its project repositories. Omit plan_first to run normally or inherit the existing card workflow. Only enable plan_first when requested. Omit skills and mcp_servers. Reuse existing workspaces.".into());
         }
         if let Some(route) = self.tool_router.map.get_mut("update_issue_status") {
             route.attr.description=Some("Move an open issue to the project in-progress column. Pass issue_id and status_id from list_project_statuses, omit status_name.".into());

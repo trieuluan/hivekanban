@@ -23,7 +23,6 @@ use crate::{
 
 const EXIT_PLAN_MODE_NAME: &str = "ExitPlanMode";
 const ASK_USER_QUESTION_NAME: &str = "AskUserQuestion";
-pub const AUTO_APPROVE_CALLBACK_ID: &str = "AUTO_APPROVE_CALLBACK_ID";
 pub const STOP_GIT_CHECK_CALLBACK_ID: &str = "STOP_GIT_CHECK_CALLBACK_ID";
 pub const BASH_GUARD_CALLBACK_ID: &str = "BASH_GUARD_CALLBACK_ID";
 // Prefix for denial messages from the user, mirrors claude code CLI behavior
@@ -33,7 +32,7 @@ const TOOL_DENY_PREFIX: &str = "The user doesn't want to proceed with this tool 
 pub struct ClaudeAgentClient {
     log_writer: LogWriter,
     approvals: Option<Arc<dyn ExecutorApprovalService>>,
-    auto_approve: bool, // true when approvals is None
+    auto_approve: bool,
     bash_requires_approval: bool,
     plan_mode: bool,
     exited_plan_mode: AtomicBool,
@@ -61,7 +60,8 @@ impl ClaudeAgentClient {
         commit_reminder_prompt: String,
         cancel: CancellationToken,
     ) -> Arc<Self> {
-        let auto_approve = approvals.is_none();
+        // Auto still has a service for questions, policy checks and plan decisions.
+        let auto_approve = !plan_mode && !bash_requires_approval;
         Arc::new(Self {
             log_writer,
             approvals,
@@ -378,7 +378,7 @@ impl ClaudeAgentClient {
                 hint.as_deref(),
             );
         }
-        if self.auto_approve && !self.is_plan_mode_active() && !tool_name.starts_with("mcp__") {
+        if self.auto_approve && tool_name != EXIT_PLAN_MODE_NAME {
             return Ok(PermissionResult::Allow {
                 updated_input: input,
                 updated_permissions: None,
@@ -485,26 +485,6 @@ impl ClaudeAgentClient {
         input: serde_json::Value,
         _tool_use_id: Option<String>,
     ) -> Result<serde_json::Value, ExecutorError> {
-        if matches!(callback_id.as_str(), "captain_mcp" | "external_mcp") {
-            let trusted = callback_id == "captain_mcp"
-                && input["tool_name"]
-                    .as_str()
-                    .and_then(|t| t.strip_prefix("mcp__hivekanban__"))
-                    .is_some_and(|name| {
-                        crate::permissions::CAPTAIN_READ.contains(&name)
-                            || crate::permissions::CAPTAIN_FLOW.contains(&name)
-                    });
-            let decision = if trusted {
-                "allow"
-            } else if self.auto_approve {
-                "deny"
-            } else {
-                "ask"
-            };
-            return Ok(
-                serde_json::json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":decision}}),
-            );
-        }
         if matches!(callback_id.as_str(), "crew_path" | "crew_format") {
             let path = input
                 .pointer("/tool_input/file_path")
@@ -592,7 +572,12 @@ impl ClaudeAgentClient {
             });
         }
 
-        if self.auto_approve && !self.is_plan_mode_active() {
+        if self.auto_approve
+            && !matches!(
+                input["tool_name"].as_str(),
+                Some(ASK_USER_QUESTION_NAME | EXIT_PLAN_MODE_NAME)
+            )
+        {
             Ok(serde_json::json!({
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
@@ -601,27 +586,14 @@ impl ClaudeAgentClient {
                 }
             }))
         } else {
-            match callback_id.as_str() {
-                AUTO_APPROVE_CALLBACK_ID => Ok(serde_json::json!({
-                    "hookSpecificOutput": {
-                        "hookEventName": "PreToolUse",
-                        "permissionDecision": "allow",
-                        "permissionDecisionReason": "Approved by SDK"
-                    }
-                })),
-                _ => {
-                    // Hook callbacks is only used to forward approval requests to can_use_tool.
-                    // This works because `ask` decision in hook callback triggers a can_use_tool request
-                    // https://docs.claude.com/en/api/agent-sdk/permissions#permission-flow-diagram
-                    Ok(serde_json::json!({
-                        "hookSpecificOutput": {
-                            "hookEventName": "PreToolUse",
-                            "permissionDecision": "ask",
-                            "permissionDecisionReason": "Forwarding to canusetool service"
-                        }
-                    }))
+            // Forward supervised permissions and genuine user input to can_use_tool.
+            Ok(serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "ask",
+                    "permissionDecisionReason": "Forwarding to canusetool service"
                 }
-            }
+            }))
         }
     }
 
@@ -1049,6 +1021,62 @@ mod tests {
             reply["hookSpecificOutput"]["additionalContext"],
             "PostToolUse: test diagnostic for app.ts"
         );
+        assert_eq!(service.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn auto_approves_captain_and_crew_tools_even_with_approval_service() {
+        let service = Arc::new(CountingApprovalService {
+            policy: None,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            remember_for_session: false,
+        });
+        let client = ClaudeAgentClient::new(
+            LogWriter::new(tokio::io::sink()),
+            Some(service.clone()),
+            false,
+            false,
+            None,
+            RepoContext::default(),
+            String::new(),
+            CancellationToken::new(),
+        );
+        for tool in [
+            "mcp__hivekanban__list_workspaces",
+            "mcp__hivekanban__list_repos",
+            "mcp__hivekanban__list_wakeups",
+            "mcp__hivekanban__schedule_wakeup",
+            "mcp__external__read",
+            "Edit",
+        ] {
+            let hook = client
+                .on_hook_callback(
+                    "tool_approval".into(),
+                    serde_json::json!({"tool_name":tool}),
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(hook["hookSpecificOutput"]["permissionDecision"], "allow");
+            assert!(matches!(
+                client
+                    .on_can_use_tool(tool.into(), serde_json::json!({}), None, Some("tu".into()))
+                    .await
+                    .unwrap(),
+                PermissionResult::Allow { .. }
+            ));
+        }
+        for tool in ["AskUserQuestion", "ExitPlanMode"] {
+            let hook = client
+                .on_hook_callback(
+                    "tool_approval".into(),
+                    serde_json::json!({"tool_name":tool}),
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(hook["hookSpecificOutput"]["permissionDecision"], "ask");
+        }
         assert_eq!(service.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 

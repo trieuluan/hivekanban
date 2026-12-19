@@ -580,6 +580,22 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_codex_card_keeps_its_default_mode_and_prompt() {
+        let original = "Execution agent: CODEX\nTier: strong";
+        let mut prompt = original.to_owned();
+        let config = resolve_start_workspace_config(
+            BaseCodingAgent::Codex,
+            None,
+            &mut prompt,
+            false,
+            false,
+            &profiles_with_agy_plan(),
+        );
+        assert_eq!(config, (None, None));
+        assert_eq!(prompt, original);
+    }
+
+    #[test]
     fn resolve_start_workspace_config_handles_missing_and_configured_variants() {
         let profiles = profiles_with_agy_plan();
 

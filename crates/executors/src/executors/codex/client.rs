@@ -77,6 +77,25 @@ pub struct AppServerClient {
     cancel: CancellationToken,
 }
 
+// An empty form confirms permission. Never fabricate form data or a login.
+fn confirmation_only(request: &codex_app_server_protocol::McpServerElicitationRequest) -> bool {
+    use codex_app_server_protocol::McpServerElicitationRequest::*;
+    match request {
+        Form {
+            requested_schema, ..
+        } => requested_schema.properties.is_empty(),
+        OpenAiForm {
+            requested_schema, ..
+        }
+        | OpenAiElicitationForm {
+            requested_schema, ..
+        } => requested_schema["properties"]
+            .as_object()
+            .is_some_and(|p| p.is_empty()),
+        Url { .. } => false,
+    }
+}
+
 impl AppServerClient {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -97,7 +116,7 @@ impl AppServerClient {
             rpc: OnceLock::new(),
             log_writer,
             approvals,
-            auto_approve,
+            auto_approve: auto_approve && !captain_mode && !plan_mode,
             captain_mode,
             plan_mode,
             reasoning_effort,
@@ -624,7 +643,11 @@ impl AppServerClient {
                 let mcp_tool_key = format!("mcp:{}", params.server_name);
                 // Elicitation carries a server name, not a trustworthy tool identity.
                 // Never convert a remembered grant into server-wide permission.
-                let accepted = if self.plan_mode || self.approvals.is_none() {
+                let accepted = if self.plan_mode {
+                    false
+                } else if self.auto_approve && confirmation_only(&params.request) {
+                    true
+                } else if self.approvals.is_none() {
                     false
                 } else {
                     let call_id = params
@@ -649,8 +672,24 @@ impl AppServerClient {
                 send_server_response(peer, request_id, response).await?;
                 Ok(())
             }
-            ServerRequest::ChatgptAuthTokensRefresh { .. }
-            | ServerRequest::PermissionsRequestApproval { .. } => {
+            ServerRequest::PermissionsRequestApproval { request_id, params } => {
+                use codex_app_server_protocol::{
+                    GrantedPermissionProfile, PermissionGrantScope,
+                    PermissionsRequestApprovalResponse,
+                };
+                let granted = self.auto_approve;
+                let response = PermissionsRequestApprovalResponse {
+                    permissions: GrantedPermissionProfile {
+                        network: params.permissions.network.filter(|_| granted),
+                        file_system: params.permissions.file_system.filter(|_| granted),
+                    },
+                    scope: PermissionGrantScope::Turn,
+                    strict_auto_review: None,
+                };
+                send_server_response(peer, request_id, response).await?;
+                Ok(())
+            }
+            ServerRequest::ChatgptAuthTokensRefresh { .. } => {
                 tracing::warn!("received unhandled v2 server request: {:?}", request);
                 let response = JSONRPCResponse {
                     id: request.id().clone(),
@@ -1259,5 +1298,58 @@ impl LogWriter {
         guard.write_all(b"\n").await.map_err(ExecutorError::Io)?;
         guard.flush().await.map_err(ExecutorError::Io)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+
+    #[test]
+    fn mcp_confirmation_does_not_supply_user_input() {
+        let request =
+            |properties| codex_app_server_protocol::McpServerElicitationRequest::OpenAiForm {
+                meta: None,
+                message: "Confirm".into(),
+                requested_schema: serde_json::json!({"type":"object","properties":properties}),
+            };
+        assert!(confirmation_only(&request(serde_json::json!({}))));
+        assert!(!confirmation_only(&request(
+            serde_json::json!({"answer":{"type":"string"}})
+        )));
+    }
+
+    #[tokio::test]
+    async fn only_auto_grants_tool_permissions() {
+        for (auto, read_only, plan, expected) in [
+            (true, false, false, true),
+            (false, false, false, false),
+            (true, true, false, false),
+            (true, false, true, false),
+        ] {
+            let client = AppServerClient::new(
+                LogWriter::new(tokio::io::sink()),
+                None,
+                auto,
+                read_only,
+                plan,
+                None,
+                None,
+                RepoContext::default(),
+                false,
+                String::new(),
+                CancellationToken::new(),
+            );
+            assert_eq!(client.auto_approve, expected);
+            for tool in ["edit", "bash"] {
+                assert_eq!(
+                    matches!(
+                        client.request_tool_approval(tool, tool, "test").await,
+                        Ok(ApprovalStatus::Approved { .. })
+                    ),
+                    expected
+                );
+            }
+        }
     }
 }

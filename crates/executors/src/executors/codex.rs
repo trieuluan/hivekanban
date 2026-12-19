@@ -1098,8 +1098,12 @@ impl Codex {
         let (exit_signal_tx, exit_signal_rx) = tokio::sync::oneshot::channel();
         let cancel = tokio_util::sync::CancellationToken::new();
 
-        // A server elicitation is not a sandbox-local operation. Require explicit per-tool grants.
-        let auto_approve = false;
+        // Never is also used by Plan. Resolve the mode before answering callbacks.
+        let auto_approve = !self.plan
+            && !env.captain_read_only
+            && !env.planning_crew
+            && !env.vars.contains_key("HIVEKANBAN_MANAGED_STAGE")
+            && matches!(self.ask_for_approval, None | Some(AskForApproval::Never));
         let captain_mode = env.captain_read_only;
         let plan_mode = self.plan;
         let reasoning_effort = self
