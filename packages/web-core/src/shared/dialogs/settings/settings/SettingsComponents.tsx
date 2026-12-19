@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { cn } from '@/shared/lib/utils';
 import { useTranslation } from 'react-i18next';
 import {
@@ -78,8 +78,20 @@ export function TwoColumnPickerItem({
   trailing,
   children,
 }: TwoColumnPickerItemProps) {
+  const item = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!selected || !item.current) return;
+    const list = item.current.parentElement;
+    if (!list) return;
+    const bounds = list.getBoundingClientRect();
+    const row = item.current.getBoundingClientRect();
+    if (row.top < bounds.top) list.scrollTop += row.top - bounds.top;
+    else if (row.bottom > bounds.bottom)
+      list.scrollTop += row.bottom - bounds.bottom;
+  }, [selected]);
   return (
     <div
+      ref={item}
       className={cn(
         'group flex items-center gap-half px-base py-half cursor-pointer transition-colors',
         'hover:bg-secondary',

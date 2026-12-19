@@ -68,7 +68,7 @@ export function AgentsSettingsSection({
     isSaving: profilesSaving,
     error: profilesError,
     save: saveProfiles,
-  } = useMachineProfiles(machineClient);
+  } = useMachineProfiles(machineClient, !!initialState?.executor);
 
   const { config, updateAndSaveConfig, reloadSystem } = useUserSystem();
 
@@ -442,6 +442,13 @@ export function AgentsSettingsSection({
   const executorsMap =
     localParsedProfiles?.executors as unknown as ExecutorsMap;
 
+  const selectedProfile =
+    selectedExecutorType && selectedConfiguration
+      ? (executorsMap?.[selectedExecutorType]?.[selectedConfiguration]?.[
+          selectedExecutorType
+        ] as Record<string, unknown> | undefined)
+      : undefined;
+
   return (
     <>
       {/* Status messages */}
@@ -613,17 +620,21 @@ export function AgentsSettingsSection({
           </TwoColumnPicker>
 
           {/* Config form */}
-          {selectedExecutorType && selectedConfiguration && (
+          {selectedExecutorType &&
+            selectedConfiguration &&
+            !selectedProfile && (
+              <p role="alert" className="text-error">
+                {t('settings.captain.missing')} ·{' '}
+                {getAgentName(selectedExecutorType)} / {selectedConfiguration}
+              </p>
+            )}
+          {selectedExecutorType && selectedConfiguration && selectedProfile && (
             <div className="bg-secondary/50 border border-border rounded-sm p-4">
               {(() => {
                 const canonical = canonicalCliAgent(selectedExecutorType);
                 const status = cliStatusMap.get(canonical);
                 if (!status) return null;
-                const profile = executorsMap?.[selectedExecutorType]?.[
-                  selectedConfiguration
-                ]?.[selectedExecutorType] as
-                  | Record<string, unknown>
-                  | undefined;
+                const profile = selectedProfile;
                 const bin = profile?.claude_code_router
                   ? 'ccr'
                   : status.binary_name;
@@ -670,11 +681,7 @@ export function AgentsSettingsSection({
               <ExecutorConfigForm
                 key={`${selectedExecutorType}-${selectedConfiguration}`}
                 executor={selectedExecutorType}
-                value={
-                  (executorsMap?.[selectedExecutorType]?.[
-                    selectedConfiguration
-                  ]?.[selectedExecutorType] as Record<string, unknown>) || {}
-                }
+                value={selectedProfile}
                 onChange={(formData) =>
                   handleExecutorConfigChange(
                     selectedExecutorType,

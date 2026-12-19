@@ -80,7 +80,8 @@ export function useProfiles(hostId?: string | null): UseProfilesReturn {
 }
 
 export function useMachineProfiles(
-  machineClient: MachineClient | null
+  machineClient: MachineClient | null,
+  refreshOnOpen = false
 ): UseProfilesReturn {
   const queryClient = useQueryClient();
   const queryKey = [
@@ -88,7 +89,14 @@ export function useMachineProfiles(
     ...(machineClient?.queryScopeKey ?? ['machine', 'unselected']),
   ] as const;
 
-  const { data, isLoading, isError, error, refetch } = useQuery({
+  const {
+    data: loaded,
+    isLoading,
+    isFetchedAfterMount,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
     queryKey,
     queryFn: () => {
       if (!machineClient) {
@@ -98,6 +106,7 @@ export function useMachineProfiles(
       return machineClient.loadProfiles();
     },
     enabled: machineClient != null,
+    refetchOnMount: refreshOnOpen ? 'always' : true,
     staleTime: 1000 * 60,
   });
 
@@ -124,6 +133,10 @@ export function useMachineProfiles(
     await saveMutation(content);
   };
 
+  // The server canonicalizes profile keys on save. Never seed a linked
+  // editor from the optimistic cache, which can still contain the typed name.
+  const waiting = refreshOnOpen && !!machineClient && !isFetchedAfterMount;
+  const data = waiting || isError ? undefined : loaded;
   const parsedProfiles = useMemo(() => {
     if (!data?.content) return null;
     try {
@@ -141,7 +154,7 @@ export function useMachineProfiles(
     profilesContent: data?.content ?? '',
     parsedProfiles,
     profilesPath: data?.path ?? '',
-    isLoading,
+    isLoading: isLoading || waiting,
     isError,
     error,
     isSaving,
