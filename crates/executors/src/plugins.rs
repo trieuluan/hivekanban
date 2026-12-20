@@ -3447,13 +3447,18 @@ pub fn write_run_settings(
     run_id: &str,
     servers: &[InjectedMcpServer],
     qwen: bool,
+    planning: bool,
 ) -> Result<PathBuf, PluginError> {
     let run_root = asset_dir.join("run_skills").join(run_id);
     fs::create_dir_all(&run_root)?;
     let path = run_root.join("settings.json");
     fs::write(
         &path,
-        mcp_registry::gemini_family_settings(servers, None, qwen),
+        mcp_registry::gemini_family_settings(
+            servers,
+            (planning && !qwen).then_some(r#"{"experimental":{"plan":true}}"#),
+            qwen,
+        ),
     )?;
     Ok(path)
 }

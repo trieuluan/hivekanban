@@ -656,7 +656,7 @@
     "askUnsupportedHint": "This CLI runs one-shot without mid-turn approval prompts",
     "modeHintAuto": "Runs tools, edits, and MCPs automatically without prompting.",
     "modeHintAsk": "Asks before commands or edits. Use \"Allow for session\" to remember a tool.",
-    "modeHintPlan": "Auto-allows read-only tools, EXPLORE & research MCPs; writes plan.md and blocks repo edits.",
+    "modeHintPlan": "Use native CLI plan mode. Agents and MCP tools may write files depending on settings.",
     "agentLocked": "The captain always runs as its own agent."
   },
   "syncError": {

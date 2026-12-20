@@ -15,7 +15,15 @@ describe('universalPlanPrompt', () => {
     expect(executorSupportsNativePlanPolicy('CLAUDE_CODE_HEADED')).toBe(true);
     expect(executorSupportsNativePlanPolicy('CODEX')).toBe(true);
     expect(executorSupportsNativePlanPolicy('ANTIGRAVITY')).toBe(true);
-    expect(executorSupportsNativePlanPolicy('GEMINI')).toBe(false);
+    for (const name of [
+      'GEMINI',
+      'QWEN_CODE',
+      'MIMO_CODE',
+      'OPENCODE',
+      'OPENCODE_HEADED',
+    ])
+      expect(executorSupportsNativePlanPolicy(name)).toBe(true);
+    expect(executorSupportsNativePlanPolicy('DROID')).toBe(false);
     expect(executorSupportsNativePlanPolicy(null)).toBe(false);
   });
 

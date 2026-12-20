@@ -1,6 +1,6 @@
 # ADR-130 — Read-only Plan-First and verified MCP tools
 
-**Status** Accepted
+**Status** Superseded by [ADR-133](ADR-133-native-plan.md)
 **Date** 2026-12-20
 
 ## Context

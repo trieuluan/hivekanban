@@ -12,10 +12,10 @@ use std::sync::{Arc, OnceLock};
 pub const MAX_CAPTAIN_PLAN_ROUNDS: u32 = 2;
 pub const CAPTAIN_REVIEW_WATCHDOG_SECS: i64 = 120;
 
-pub const INSTRUCTION: &str = "\n\nPlan-First: repository files are strictly read-only (do NOT modify, create or delete tracked/worktree source files, commit or implement). Use the host output format for design artifacts. Return the complete proposed plan in the final assistant message between <!-- hivekanban:plan --> and <!-- /hivekanban:plan --> (or call ExitPlanMode with the full design). Include the implementation scope, source files and verification. Keep temporary planning restrictions outside the plan. If the tool only returns a preview, include the complete framed plan in the final response. The host saves plan.md. If blocked, explain without these markers.";
+pub const INSTRUCTION: &str = "\n\nPlan-First: prepare a plan for review. Wait for Owner approval before implementation or committing changes. Use the host output format for design artifacts. Return the complete proposed plan in the final assistant message between <!-- hivekanban:plan --> and <!-- /hivekanban:plan --> (or call ExitPlanMode with the full design). Include the implementation scope, source files and verification. Keep temporary planning restrictions outside the plan. If the tool only returns a preview, include the complete framed plan in the final response. The host saves plan.md. If blocked, explain without these markers.";
 
 pub const DESIGN_INSTRUCTION: &str = r#"
-For UI design or a requested mockup, even in read-only mode, PRODUCE the standalone offline mockup now. Inspect source with read-only tools. Do not write files or launch commands to generate the mockup. Within the full plan body (inside <proposed_plan> for Codex native mode, otherwise inside the plan markers), after the plan include exactly these two fenced blocks with real contents:
+For UI design or a requested mockup, produce the standalone offline mockup now. Within the full plan body (inside <proposed_plan> for Codex native mode, otherwise inside the plan markers), after the plan include exactly these two fenced blocks with real contents:
 ```hive-mockup
 <!doctype html>...complete HTML including inline CSS and JS...
 ```

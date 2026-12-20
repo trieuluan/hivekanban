@@ -81,7 +81,7 @@ struct McpCreateIssueRequest {
     )]
     tags: Option<Vec<String>>,
     #[schemars(
-        description = "When true, enables single-card Plan-First workflow (`extension_metadata.plan_workflow = { enabled: true, status: 'planning' }`): the crew first explores read-only and produces `plan.md` (+ `mockup.html` for UI) for owner approval on the Right Workbench before writing code."
+        description = "When true, enables single-card Plan-First workflow (`extension_metadata.plan_workflow = { enabled: true, status: 'planning' }`): the crew uses native Plan mode and produces `plan.md` (+ `mockup.html` for UI) for owner approval on the Right Workbench before writing code."
     )]
     #[serde(default)]
     plan_first: Option<bool>,

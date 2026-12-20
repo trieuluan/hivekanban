@@ -2580,7 +2580,7 @@ impl LocalContainerService {
             ))
         })?;
         if has_overrides || executor_config.has_overrides() {
-            agent.apply_overrides(&executor_config);
+            executors::permissions::apply_profile_overrides(&mut agent, &executor_config);
         }
         match agent {
             CodingAgent::ClaudeCode(cc) => Ok(cc),
@@ -2653,7 +2653,7 @@ impl LocalContainerService {
                 ))
             })?;
             if has_overrides || executor_config.has_overrides() {
-                agent.apply_overrides(&executor_config);
+                executors::permissions::apply_profile_overrides(&mut agent, &executor_config);
             }
             // OpenCode Headed launches its TUI via a dedicated path: it has no
             // Claude transcript to tail, no `--settings` approval hook, and no
@@ -3964,6 +3964,7 @@ impl ContainerService for LocalContainerService {
             None => Arc::new(NoopExecutorApprovalService {}),
         };
 
+        let mut crew_artifacts = None;
         if let Some((issue_id, _)) = artifact_issue {
             let dir = utils::path::artifacts_dir()?
                 .join(issue_id.to_string())
@@ -3972,12 +3973,14 @@ impl ContainerService for LocalContainerService {
                 .await
                 .map_err(|error| anyhow!(error))?;
             env.insert("HIVEKANBAN_ARTIFACTS_DIR", dir.to_string_lossy());
+            crew_artifacts = Some(dir);
         } else if is_coding_agent_request && !captain {
             let dir = utils::path::artifacts_dir()?.join(workspace.id.to_string());
             tokio::fs::create_dir_all(&dir)
                 .await
                 .map_err(|error| anyhow!(error))?;
             env.insert("HIVEKANBAN_ARTIFACTS_DIR", dir.to_string_lossy());
+            crew_artifacts = Some(dir);
         }
 
         let raw_prompt = match executor_action.typ() {
@@ -4030,17 +4033,11 @@ impl ContainerService for LocalContainerService {
             .and_then(executors::plugins::plugin_cli_key);
         if let Some(cli) = registry_cli {
             let dir = utils::assets::asset_dir();
-            let mut plugins = executors::plugins::read_plugins(&dir)
+            let plugins = executors::plugins::read_plugins(&dir)
                 .map_err(|error| anyhow!("Invalid plugins registry: {error}"))?;
             let role = if captain { "captain" } else { "crew" };
             let board = memory_project_id.map(|id| id.to_string());
-            let plugin_secrets = if env.planning_crew {
-                // Never launch, refresh OAuth or resolve secrets for unverified MCPs.
-                for plugin in &mut plugins {
-                    plugin.mcp.retain(executors::plan_mcp::eligible);
-                }
-                Default::default()
-            } else {
+            let plugin_secrets = {
                 let _ = executors::mcp_oauth::ensure_fresh_tokens(&dir, &plugins).await;
                 executors::plugins::read_plugin_secrets(&dir)
                     .map_err(|error| anyhow!("Invalid plugin secrets: {error}"))?
@@ -4220,31 +4217,6 @@ impl ContainerService for LocalContainerService {
                         ),
                     });
             }
-            if env.planning_crew {
-                let entries: Vec<_> = plugins
-                    .iter()
-                    .filter(|p| p.enabled)
-                    .flat_map(|p| &p.mcp)
-                    .filter(|m| m.enabled)
-                    .collect();
-                let root = match executor_action.typ() {
-                    ExecutorActionType::CodingAgentInitialRequest(req) => {
-                        req.effective_dir(&current_dir)
-                    }
-                    ExecutorActionType::CodingAgentFollowUpRequest(req) => {
-                        req.effective_dir(&current_dir)
-                    }
-                    _ => current_dir.clone(),
-                };
-                let verified =
-                    executors::plan_mcp::resolve_all(&dir, &root, &servers, &entries).await;
-                if verified.len() < servers.len() {
-                    tracing::warn!(
-                        "Omitted unverified Plan MCP servers. Native reads remain available."
-                    );
-                }
-                servers = verified;
-            }
             #[cfg(unix)]
             if servers
                 .iter()
@@ -4270,13 +4242,16 @@ impl ContainerService for LocalContainerService {
                     plugins.clone(),
                 );
             }
-            if matches!(cli, "gemini" | "qwen_code") && !servers.is_empty() {
+            if (matches!(cli, "gemini" | "qwen_code") && !servers.is_empty())
+                || (cli == "gemini" && env.planning_crew)
+            {
                 let qwen = cli == "qwen_code";
                 let settings = executors::plugins::write_run_settings(
                     &dir,
                     &execution_process.id.to_string(),
                     &servers,
                     qwen,
+                    env.planning_crew,
                 )
                 .map_err(|error| anyhow!("Failed to write run settings: {error}"))?;
                 env.insert(
@@ -4325,9 +4300,7 @@ impl ContainerService for LocalContainerService {
                 );
             }
             env.mcp_servers = servers;
-            if !env.planning_crew {
-                env.merge(&secrets);
-            }
+            env.merge(&secrets);
         }
 
         // Telegram channel: hand Claude Code agents their per-branch channel
@@ -4548,21 +4521,7 @@ impl ContainerService for LocalContainerService {
                         | BaseCodingAgent::Codex
                 ) && !prompt.contains("<!-- vk:plan-mode:start -->")
                 {
-                    let block = [
-                        "<!-- vk:plan-mode:start -->",
-                        "## Chế độ Lên Plan (Read-Only trước khi Code)",
-                        "- CHỈ đọc và khảo sát codebase để thiết kế kế hoạch kỹ thuật. **TUYỆT ĐỐI KHÔNG sửa, tạo mới hoặc xoá bất kỳ file mã nguồn nào trong git repository, và không chạy lệnh thay đổi code/migration.**",
-                        "- Ghi bản kế hoạch chi tiết chuẩn Markdown (chia mục `## ...`, nêu rõ các file liên quan kèm dòng tham chiếu, luồng dữ liệu, và danh sách kiểm thử xác minh) vào `$HIVEKANBAN_ARTIFACTS_DIR/plan.md`.",
-                        "- Nếu yêu cầu có liên quan đến giao diện UI/UX hoặc màn hình, hãy tạo thêm mockup HTML/CSS tương tác tự chạy được vào `$HIVEKANBAN_ARTIFACTS_DIR/mockup.html` để người dùng xem trực tiếp trên Browser tab.",
-                        "- Tóm tắt ngắn gọn các ý chính trong Chat và DỪNG LẠI chờ người dùng duyệt trên Right Workbench trước khi bắt đầu code.",
-                        "<!-- vk:plan-mode:end -->",
-                    ]
-                    .join("\n");
-                    if prompt.trim().is_empty() {
-                        *prompt = block;
-                    } else {
-                        *prompt = format!("{block}\n\n{prompt}");
-                    }
+                    prompt.push_str(services::services::plan_first::INSTRUCTION);
                 }
             }
         }
@@ -4798,6 +4757,13 @@ impl ContainerService for LocalContainerService {
             let temp = crew_temp_path(execution_process.id);
             create_crew_temp(&temp).await.map_err(|e| anyhow!(e))?;
             env.insert("HIVEKANBAN_TEMP_DIR", temp.to_string_lossy());
+            if !captain
+                && !env.planning_crew
+                && executor_action.base_executor() == Some(BaseCodingAgent::Antigravity)
+                && let Some(artifacts) = crew_artifacts
+            {
+                env.crew_output_dirs = Some([artifacts, temp]);
+            }
         }
 
         // Interactive (detached tmux) path: run the agent's TUI in a tmux

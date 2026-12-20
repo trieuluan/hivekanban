@@ -101,14 +101,14 @@ export function UniversalPlanToggle({
       onClick={handleToggle}
       title={
         unsupported
-          ? 'Agent này chưa hỗ trợ Plan chỉ đọc'
+          ? 'HiveDeck chưa hỗ trợ Plan gốc của agent này'
           : issuePlanStatus === 'captain_review'
             ? 'Captain đang rà soát Plan-First. Nhấn để mở hộp kiểm tra Plan.'
             : issuePlanStatus === 'awaiting_approval'
               ? 'Plan đã sẵn sàng chờ bạn duyệt. Nhấn để mở hộp duyệt Plan.'
               : isActive
-                ? 'Đang bật Chế độ Lên Plan (chỉ khảo sát & xuất plan.md). Nhấn để tắt.'
-                : 'Bật Chế độ Lên Plan (Agent chỉ đọc codebase & xuất plan.md chờ duyệt trước khi code)'
+                ? 'Đang bật Chế độ Lên Plan. Nhấn để tắt.'
+                : 'Bật Chế độ Lên Plan (quyền công cụ theo CLI và profile agent)'
       }
       className={cn(
         'inline-flex h-6 items-center gap-1 rounded-sm border px-2 text-[11px] font-medium transition-colors shrink-0 disabled:opacity-50 disabled:cursor-not-allowed',

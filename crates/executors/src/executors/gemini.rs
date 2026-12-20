@@ -56,7 +56,9 @@ impl Gemini {
             builder = builder.extend_params(["--model", model.as_str()]);
         }
 
-        if self.yolo.unwrap_or(false) && !env.captain_read_only {
+        if env.planning_crew {
+            builder = builder.extend_params(["--approval-mode", "plan"]);
+        } else if self.yolo.unwrap_or(false) && !env.captain_read_only {
             builder = builder.extend_params(["--yolo"]);
             builder = builder.extend_params(["--allowed-tools", "run_shell_command"]);
         }
@@ -244,7 +246,11 @@ impl StandardCodingAgentExecutor for Gemini {
                     },
                 ],
                 default_model: Some("gemini-3-pro-preview".to_string()),
-                permissions: vec![PermissionPolicy::Auto, PermissionPolicy::Supervised],
+                permissions: vec![
+                    PermissionPolicy::Auto,
+                    PermissionPolicy::Supervised,
+                    PermissionPolicy::Plan,
+                ],
                 ..Default::default()
             },
             ..Default::default()
@@ -260,6 +266,26 @@ mod tests {
     use super::*;
     use crate::env::RepoContext;
 
+    #[test]
+    fn native_plan_replaces_yolo_only_for_planning() {
+        let agent: Gemini = serde_json::from_value(serde_json::json!({"yolo":true})).unwrap();
+        let mut env = ExecutionEnv::new(Default::default(), false, String::new());
+        for plan in [true, false] {
+            env.planning_crew = plan;
+            let cmd = agent
+                .build_command_builder(&env)
+                .unwrap()
+                .build_initial()
+                .unwrap();
+            assert_eq!(
+                cmd.args()
+                    .windows(2)
+                    .any(|w| w == ["--approval-mode", "plan"]),
+                plan
+            );
+            assert_eq!(cmd.args().iter().any(|a| a == "--yolo"), !plan);
+        }
+    }
     #[test]
     fn captain_omits_yolo_and_includes_additional_dirs() {
         let gemini = Gemini {

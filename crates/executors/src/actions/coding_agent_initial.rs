@@ -94,7 +94,7 @@ impl Executable for CodingAgentInitialRequest {
                 .ok_or(ExecutorError::UnknownExecutorType(profile_id.to_string()))?;
 
             if effective_config.has_overrides() {
-                agent.apply_overrides(&effective_config);
+                crate::permissions::apply_profile_overrides(&mut agent, &effective_config);
             }
             agent.use_approvals(approvals.clone());
 

@@ -19,26 +19,36 @@ pub(super) struct Review {
     checkpoint: String,
 }
 
-// A plan failure is a Crew receipt, never a plan ready for approval.
-// Only the current session's latest attempt can trigger recovery.
-async fn plan_denials(
+// Count only consecutive denials in the current phase of the same session.
+// A later successful turn or an Owner-directed phase switch resets the limit.
+pub(crate) async fn agy_denials(
     conn: &mut sqlx::SqliteConnection,
-    item: &Review,
-) -> Result<usize, sqlx::Error> {
-    let attempts = sqlx::query_scalar::<_,bool>(
-        "SELECT e.status='failed' AND coalesce(e.exit_code,0)=?3
+    session: Uuid,
+    issue: Option<Uuid>,
+) -> Result<(usize, bool), sqlx::Error> {
+    let attempts = sqlx::query_as::<_,(bool,bool)>(
+        "SELECT e.status='failed' AND coalesce(e.exit_code,0)=?3,
+         coalesce(json_extract(CASE WHEN json_valid(e.executor_action) THEN e.executor_action END,
+                  '$.typ.executor_config.permission_policy')='PLAN',
+                  json_extract(CASE WHEN json_valid(i.extension_metadata) THEN i.extension_metadata END,
+                  '$.plan_workflow.status')='planning',0)
          FROM execution_processes e JOIN sessions s ON s.id=e.session_id
          JOIN issue_workspaces l ON l.workspace_id=s.workspace_id
          JOIN issues i ON i.id=l.issue_id
-         WHERE s.id=?1 AND i.id=?2 AND s.executor='ANTIGRAVITY'
-           AND json_extract(CASE WHEN json_valid(i.extension_metadata) THEN i.extension_metadata END,
-                            '$.plan_workflow.status')='planning'
+         WHERE s.id=?1 AND (?2 IS NULL OR i.id=?2) AND s.executor='ANTIGRAVITY'
            AND e.run_reason='codingagent' AND e.dropped=0
-         ORDER BY e.created_at DESC,e.rowid DESC LIMIT 2")
-        .bind(item.source).bind(item.issue)
+         GROUP BY e.id ORDER BY e.created_at DESC,e.rowid DESC LIMIT 2")
+        .bind(session).bind(issue)
         .bind(executors::executors::antigravity::PERMISSION_EXIT)
         .fetch_all(conn).await?;
-    Ok(attempts.into_iter().take_while(|denied| *denied).count())
+    let planning = attempts.first().is_some_and(|row| row.1);
+    Ok((
+        attempts
+            .into_iter()
+            .take_while(|&(denied, plan)| denied && plan == planning)
+            .count(),
+        planning,
+    ))
 }
 
 pub(super) async fn due(pool: &SqlitePool, project: Uuid) -> Result<Vec<Review>, sqlx::Error> {
@@ -150,15 +160,18 @@ pub(super) async fn claim(pool: &SqlitePool, items: &mut Vec<Review>) -> Result<
             // Decide under the same lease as delivery. A superseded receipt
             // cannot block a newer turn or authorize a second recovery.
             if item.reason == "crew" {
-                let failures = plan_denials(&mut tx, &item).await?;
+                let (failures, planning) =
+                    agy_denials(&mut tx, item.source, Some(item.issue)).await?;
                 if failures >= 2 || (failures == 1 && item.notices > 0) {
                     sqlx::query("UPDATE captain_reviews SET outcome='blocked',summary=? WHERE receipt=?")
-                        .bind("Antigravity bị chặn quyền khi chạy nền và chưa trả kế hoạch. Hãy kiểm tra lượt Crew rồi tiếp tục trong Plan-First chỉ đọc.")
+                        .bind(if planning {"Antigravity bị chặn quyền khi chạy nền và chưa trả kế hoạch. Hãy kiểm tra lượt Crew rồi tiếp tục trong Plan-First chỉ đọc."} else {"Antigravity bị từ chối quyền khi chạy nền. Đã dừng thử lại tự động. Kiểm tra công cụ và đường dẫn trong log Crew trước khi tiếp tục."})
                         .bind(receipt).execute(&mut *tx).await?;
                     continue;
                 }
-                if failures == 1 {
-                    item.checkpoint.push_str("\n[Plan-First] AGY headless permission denial. No plan was produced. If authorized and no hold or newer work exists, resume this same session once in read-only Plan-First with list_dir, find_by_name, grep_search and read_file only. No shell or permission changes. Otherwise acknowledge blocked and explain to the Owner.");
+                if failures == 1 && !planning {
+                    item.checkpoint.push_str("\n[AGY] Headless permission denied. Inspect the failed tool and target. Never repeat the denied action or bypass permissions. If a safe correction is available, retry at most once in the same session. Otherwise acknowledge blocked and notify the Owner.");
+                } else if failures == 1 {
+                    item.checkpoint.push_str("\n[Plan-First] AGY headless permission denial. No plan was produced. If authorized and no hold or newer work exists, resume this same session once in native Plan mode using the configured profile. Do not escalate permissions. Otherwise acknowledge blocked and explain to the Owner.");
                 }
             }
             accepted.push(Review { receipt, ..item });
@@ -287,6 +300,67 @@ mod tests {
                 .unwrap();
         }
         (pool, p, captain)
+    }
+
+    #[tokio::test]
+    async fn agy_auto_denials_stop_retries_until_a_new_turn() {
+        let (pool, p, _) = fixture().await;
+        sqlx::query("UPDATE sessions SET executor='ANTIGRAVITY' WHERE id=?")
+            .bind(p)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let session = db::models::session::Session::find_by_id(&pool, p)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-hivekanban-mcp-caller", "1".parse().unwrap());
+        for n in 1..=3 {
+            let id = Uuid::new_v4();
+            sqlx::query("INSERT INTO execution_processes(id,session_id,status,run_reason) VALUES(?,?,'running','codingagent')").bind(id).bind(p).execute(&pool).await.unwrap();
+            sqlx::query("UPDATE execution_processes SET status=?,exit_code=? WHERE id=?")
+                .bind(if n == 3 { "completed" } else { "failed" })
+                .bind(if n == 3 { 0 } else { 77 })
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(
+                agy_denials(&mut pool.acquire().await.unwrap(), p, None)
+                    .await
+                    .unwrap(),
+                (n % 3, false)
+            );
+            use crate::routes::sessions::guard_automatic_retry;
+            assert_eq!(
+                guard_automatic_retry(&pool, &session, &headers)
+                    .await
+                    .is_err(),
+                n == 2
+            );
+            assert!(
+                guard_automatic_retry(&pool, &session, &Default::default())
+                    .await
+                    .is_ok()
+            );
+            let mut items = due(&pool, p).await.unwrap();
+            claim(&pool, &mut items).await.unwrap();
+            if n == 1 {
+                assert!(items[0].checkpoint.contains("failed tool"));
+            }
+            if n == 2 {
+                assert!(items.is_empty());
+                let msg: String = sqlx::query_scalar(
+                    "SELECT summary FROM captain_review_state WHERE issue=? AND progress='blocked'",
+                )
+                .bind(p)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert!(!msg.contains("Plan-First"));
+            }
+        }
     }
 
     #[tokio::test]

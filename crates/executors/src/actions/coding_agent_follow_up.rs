@@ -104,7 +104,7 @@ impl Executable for CodingAgentFollowUpRequest {
                 .ok_or(ExecutorError::UnknownExecutorType(profile_id.to_string()))?;
 
             if effective_config.has_overrides() {
-                agent.apply_overrides(&effective_config);
+                crate::permissions::apply_profile_overrides(&mut agent, &effective_config);
             }
             agent.use_approvals(approvals.clone());
 
@@ -113,14 +113,10 @@ impl Executable for CodingAgentFollowUpRequest {
                     || env.captain_read_only
                     || effective_config.permission_policy
                         == Some(crate::model_selector::PermissionPolicy::Plan)
-                    || env
-                        .mcp_servers
-                        .iter()
-                        .any(|server| !crate::plan_mcp::tools(server).is_empty())
                 {
                     return Err(ExecutorError::Io(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
-                        "Implementation cannot resume with a planning sandbox or gateway",
+                        "Implementation cannot resume with a planning or Captain policy",
                     )));
                 }
                 if !has_resume_state(&agent, env, &effective_dir, &self.session_id).await {

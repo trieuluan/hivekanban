@@ -1,6 +1,6 @@
 # ADR-131 — Read-only MCP gateway for Plan-First
 
-**Status** Accepted
+**Status** Superseded by [ADR-133](ADR-133-native-plan.md)
 
 ## Context
 

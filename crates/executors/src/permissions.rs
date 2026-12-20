@@ -77,7 +77,7 @@ pub fn crew_tools(env: &crate::env::ExecutionEnv) -> Vec<(&'static str, &'static
     .collect()
 }
 
-/// Captain v1 requires management MCP on every turn. AGY Plan omits it and Supervised
+/// Captain v1 requires management MCP on every turn. AGY Plan cannot guarantee it and Supervised
 /// cannot request interactive approval. Crew Plan remains independent.
 pub fn validate_captain(cfg: &ExecutorConfig) -> Result<(), &'static str> {
     if cfg.executor == Agent::Antigravity
@@ -97,17 +97,37 @@ pub fn validate_captain(cfg: &ExecutorConfig) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// A prompt alone is never a permission boundary.
+/// Never silently substitute execution mode for a native plan.
 pub fn require_plan_support(agent: Agent) -> Result<(), &'static str> {
     #[cfg(feature = "qa-mode")]
     if agent == Agent::QaMock {
         return Ok(());
     }
     match agent {
-        Agent::ClaudeCode | Agent::ClaudeCodeHeaded | Agent::Codex | Agent::Antigravity => Ok(()),
-        _ => Err(
-            "Plan-First requires read-only enforcement. Choose Claude Code, Codex or Antigravity. No automatic fallback to Auto.",
-        ),
+        Agent::ClaudeCode
+        | Agent::ClaudeCodeHeaded
+        | Agent::Codex
+        | Agent::Antigravity
+        | Agent::Gemini
+        | Agent::QwenCode
+        | Agent::Opencode
+        | Agent::OpencodeHeaded
+        | Agent::MimoCode => Ok(()),
+        _ => Err("This executor has no supported native Plan mode. Select a different planner."),
+    }
+}
+
+/// A resolved UI mode is a lossy summary. Reapplying an unchanged mode
+/// can turn a custom autonomy level into full access or suppress prompts.
+pub fn apply_profile_overrides(agent: &mut crate::executors::CodingAgent, cfg: &ExecutorConfig) {
+    let mut overrides = cfg.clone();
+    if overrides.permission_policy != Some(Mode::Plan)
+        && overrides.permission_policy == agent.get_preset_options().permission_policy
+    {
+        overrides.permission_policy = None;
+    }
+    if overrides.has_overrides() {
+        agent.apply_overrides(&overrides);
     }
 }
 
@@ -179,19 +199,33 @@ pub fn resolve(
 mod tests {
     use super::*;
     #[test]
-    fn unsupported_planners_never_fall_back_to_auto() {
-        let profiles = ExecutorConfigs::get_cached();
-        for agent in [
+    fn native_plan_keeps_executor_and_selects_plan_agent() {
+        let profiles = ExecutorConfigs::from_defaults();
+        for id in [
             Agent::Gemini,
             Agent::QwenCode,
-            Agent::Amp,
-            Agent::CursorAgent,
-            Agent::Droid,
-            Agent::Copilot,
             Agent::Opencode,
             Agent::OpencodeHeaded,
             Agent::MimoCode,
+            Agent::Antigravity,
+            Agent::ClaudeCode,
+            Agent::ClaudeCodeHeaded,
+            Agent::Codex,
         ] {
+            let mut cfg = ExecutorConfig::new(id);
+            resolve(&mut cfg, None, true, &profiles).unwrap();
+            assert_eq!(cfg.permission_policy, Some(Mode::Plan));
+            let mut agent = profiles.get_coding_agent(&cfg.profile_id()).unwrap();
+            apply_profile_overrides(&mut agent, &cfg);
+            if matches!(id, Agent::Opencode | Agent::MimoCode) {
+                assert_eq!(agent.get_preset_options().agent_id.as_deref(), Some("plan"));
+            }
+        }
+    }
+    #[test]
+    fn unsupported_planners_never_fall_back_to_auto() {
+        let profiles = ExecutorConfigs::get_cached();
+        for agent in [Agent::Amp, Agent::CursorAgent, Agent::Droid, Agent::Copilot] {
             let mut cfg = ExecutorConfig::new(agent);
             cfg.permission_policy = Some(Mode::Auto);
             assert!(resolve(&mut cfg, None, true, &profiles).is_err());

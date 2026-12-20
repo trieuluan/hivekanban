@@ -46,14 +46,51 @@ pub struct Antigravity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
         title = "Dangerously Skip Permissions",
-        description = "Auto-approve all tool permission requests without prompting (--dangerously-skip-permissions)."
+        description = "Auto-approve tools (--dangerously-skip-permissions) outside read-only and managed turns. This can allow writes outside the workspace."
     )]
     pub dangerously_skip_permissions: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        title = "Sandbox",
+        description = "Restrict AGY terminal access (--sandbox). Linked worktree Git operations may be blocked."
+    )]
+    pub sandbox: Option<bool>,
     #[serde(flatten)]
     pub cmd: CmdOverrides,
 }
 
+// Inspect each component without following symlinks. On Windows canonicalize
+// can add a verbatim prefix even to a normal directory.
+fn safe_output_root(root: &Path) -> bool {
+    root.is_absolute()
+        && root.to_str().is_some()
+        && !root
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        && root.ancestors().all(|part| {
+            part.symlink_metadata().is_ok_and(|meta| {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                        return false;
+                    }
+                }
+                meta.is_dir()
+            })
+        })
+}
+
 impl Antigravity {
+    fn launch_permissions(&self, env: &ExecutionEnv) -> (bool, bool) {
+        let protected = env.captain_read_only || env.get("HIVEKANBAN_MANAGED_STAGE").is_some();
+        (
+            protected || self.sandbox.unwrap_or_default(),
+            !protected && self.dangerously_skip_permissions.unwrap_or_default(),
+        )
+    }
+
     pub(crate) fn build_command_builder(
         &self,
         env: &ExecutionEnv,
@@ -61,12 +98,15 @@ impl Antigravity {
         let mut builder = CommandBuilder::new(resolve_agy_binary().to_string_lossy().into_owned())
             .params(["--output-format=stream-json"]);
         let planning = env.planning_crew || self.runtime_policy == Some(PermissionPolicy::Plan);
-        builder = builder.extend_params([
-            "--no-server",
-            "--sandbox",
-            "--mode",
-            if planning { "plan" } else { "auto" },
-        ]);
+        let (sandbox, skip) = self.launch_permissions(env);
+        builder = builder.extend_params(["--no-server"]);
+        if sandbox {
+            builder = builder.extend_params(["--sandbox"]);
+        }
+        if skip {
+            builder = builder.extend_params(["--dangerously-skip-permissions"]);
+        }
+        builder = builder.extend_params(["--mode", if planning { "plan" } else { "auto" }]);
         if let Some(model) = &self.model {
             builder = builder.extend_params(["--model", model.as_str()]);
         }
@@ -83,6 +123,23 @@ impl Antigravity {
         let auto = !planning
             && !env.captain_read_only
             && self.runtime_policy != Some(PermissionPolicy::Supervised);
+        // Rebuild the workspace for each process, including --conversation.
+        // Grant only host-allocated leaf directories, never the shared parent.
+        if auto
+            && !env.agy_captain_mcp
+            && let Some(roots) = &env.crew_output_dirs
+        {
+            for root in roots {
+                if !safe_output_root(root) {
+                    return Err(CommandBuildError::InvalidShellParams(
+                        "Unsafe AGY output directory".into(),
+                    ));
+                }
+                if seen.insert(root) {
+                    builder = builder.extend_params(["--add-dir", &root.to_string_lossy()]);
+                }
+            }
+        }
         if env.agy_captain_mcp && !auto {
             return Err(CommandBuildError::InvalidShellParams(
                 "AGY Captain supports Auto only".into(),
@@ -110,33 +167,29 @@ impl Antigravity {
         &self,
         current_dir: &Path,
         program: std::path::PathBuf,
-        mut args: Vec<String>,
+        args: Vec<String>,
         prompt: &str,
         env: &ExecutionEnv,
     ) -> Result<SpawnedChild, ExecutorError> {
-        if self.runtime_policy == Some(PermissionPolicy::Supervised)
-            || args
-                .iter()
-                .any(|a| a.starts_with("--dangerously-skip-permissions"))
-        {
-            return Err(ExecutorError::Io(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "AGY cannot supervise requests or bypass sandbox",
-            )));
-        }
         let planning = env.planning_crew || self.runtime_policy == Some(PermissionPolicy::Plan);
-        if (planning && args.iter().any(|arg| arg.starts_with("--settings")))
+        let (sandbox, skip) = self.launch_permissions(env);
+        let matches_flag = |flag: &str, enabled: bool| {
+            let mut flags = args.iter().filter(|a| a.starts_with(flag));
+            flags.next().map(String::as_str) == enabled.then_some(flag) && flags.next().is_none()
+        };
+        if self.runtime_policy == Some(PermissionPolicy::Supervised)
+            || (planning && args.iter().any(|arg| arg.starts_with("--settings")))
             || args
                 .iter()
                 .filter(|a| a.as_str() == "--mode" || a.starts_with("--mode="))
                 .count()
                 != 1
-            || args.iter().filter(|a| a.starts_with("--sandbox")).count() != 1
-            || !args.iter().any(|a| a == "--sandbox")
+            || !matches_flag("--sandbox", sandbox)
+            || !matches_flag("--dangerously-skip-permissions", skip)
         {
             return Err(ExecutorError::Io(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                "Conflicting AGY plan override",
+                "Conflicting AGY permission flags. Configure permissions in the agent profile.",
             )));
         }
         if !planning
@@ -153,69 +206,13 @@ impl Antigravity {
                 "Conflicting AGY MCP settings",
             )));
         }
-        if !planning && !env.mcp_servers.is_empty() {
+        if !env.mcp_servers.is_empty() {
             inject_agy_workspace_mcp(current_dir, &env.mcp_servers, &env.vars)?;
         }
 
-        // The project config is additive. Give each planning turn a fresh
-        // workspace instead of merging with (or writing into) the checkout.
-        let mut launch_dir = current_dir.to_path_buf();
-        let mut scope = String::new();
-        let reads = crate::plan_mcp::grants(&env.mcp_servers);
-        if planning {
-            let temp = env.get("HIVEKANBAN_TEMP_DIR").ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "AGY Plan requires an isolated launch directory",
-                )
-            })?;
-            let effective = env.clone().with_profile(&self.cmd);
-            let home = effective
-                .get("HOME")
-                .map(std::path::PathBuf::from)
-                .or_else(dirs::home_dir)
-                .ok_or_else(|| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        "AGY home unavailable",
-                    )
-                })?;
-            check_plan_global_mcp(&home)?;
-            launch_dir = Path::new(temp).join("agy-plan");
-            std::fs::create_dir(&launch_dir)?;
-            let root = current_dir.canonicalize()?;
-            args.extend(["--add-dir".into(), root.to_string_lossy().into_owned()]);
-            scope = format!(
-                "Read-only repository root: {}. Use absolute paths for native reads. The launch directory is empty.\n",
-                root.display()
-            );
-            let mut config = serde_json::json!({"mcpServers":{}});
-            if !reads.is_empty() {
-                config = serde_json::from_str(&crate::mcp_registry::antigravity_config(
-                    &env.mcp_servers,
-                    None,
-                    None,
-                ))?;
-                let allow: Vec<_> = reads
-                    .iter()
-                    .map(|(name, tool)| format!("mcp({name}/{tool})"))
-                    .collect();
-                args.extend([
-                    "--settings".into(),
-                    serde_json::json!({"permissions":{"allow":allow}}).to_string(),
-                ]);
-            }
-            let agents = launch_dir.join(".agents");
-            std::fs::create_dir(&agents)?;
-            std::fs::write(agents.join("mcp_config.json"), config.to_string())?;
-        }
-        let mcp_instructions = if planning && reads.is_empty() {
-            None
-        } else {
-            crate::mcp_registry::format_mcp_instructions(&env.mcp_servers)
-        }
-        .map(|s| format!("{s}\n\n"))
-        .unwrap_or_default();
+        let mcp_instructions = crate::mcp_registry::format_mcp_instructions(&env.mcp_servers)
+            .map(|s| format!("{s}\n\n"))
+            .unwrap_or_default();
         // AGY 1.5.30 rejects image blocks on stdin. Workspace uploads are staged
         // under .vibe-attachments by FileService for both initial and resumed turns.
         let image_hint = if crate::agent_input::AgentInput::has_images(prompt) {
@@ -223,9 +220,8 @@ impl Antigravity {
         } else {
             ""
         };
-        let inspection = if planning { PLAN_INSPECTION } else { "" };
         let combined_prompt = format!(
-            "{scope}{}{}{image_hint}{}{inspection}",
+            "{}{}{image_hint}{}",
             crate::plugins::skills_catalog(&env.skill_dirs).unwrap_or_default(),
             mcp_instructions,
             self.append_prompt.combine_prompt(prompt)
@@ -237,7 +233,7 @@ impl Antigravity {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .current_dir(launch_dir)
+            .current_dir(current_dir)
             .args(&args)
             .arg(format!("--print={combined_prompt}"));
 
@@ -261,7 +257,6 @@ impl StandardCodingAgentExecutor for Antigravity {
             self.effort = Some(reasoning_id.clone());
         }
         self.runtime_policy = executor_config.permission_policy.clone();
-        self.dangerously_skip_permissions = Some(false);
     }
 
     async fn spawn(
@@ -974,10 +969,6 @@ fn build_agy_tool_action(
     }
 }
 
-// Native read tools stay inside the existing sandbox. Shell allow rules for
-// even a simple "ls" can include compound commands and redirections.
-const PLAN_INSPECTION: &str = "\n\nRead-only headless planning. Use verified read-only MCP tools when available. Inspect the workspace with list_dir, find_by_name, grep_search and read_file. Use list_dir for directory listings. Do not use run_command, launch a browser, write files or request permissions. Return the plan and any requested mockup inline for the host. If a required read is unavailable, report the blocker in text.";
-
 // EX_NOPERM distinguishes a silent headless denial from an ordinary CLI failure.
 pub const PERMISSION_EXIT: i64 = 77;
 
@@ -1020,10 +1011,43 @@ fn parse_agy_idle_background_status(line: &str) -> Option<String> {
     }
 }
 
-fn agy_stderr_entry(content: String) -> NormalizedEntry {
+fn denied_path(stdout: &str, tool: &str) -> Option<String> {
+    stdout.lines().rev().find_map(|line| {
+        let event: serde_json::Value = serde_json::from_str(line).ok()?;
+        let step = &event["step_update"];
+        let info = &step["tool_info"];
+        if step["state"] != "ERROR"
+            || step["tool_name"] != tool
+            || !info["error"]["message"]
+                .as_str()?
+                .starts_with("permission check failed")
+        {
+            return None;
+        }
+        let path = info["parameters"]["Path"].as_str()?;
+        (path.len() <= 1024 && !path.chars().any(char::is_control)).then(|| path.to_owned())
+    })
+}
+
+fn agy_stderr_entry(content: String, store: &MsgStore) -> NormalizedEntry {
     let stripped = strip_ansi_escapes::strip_str(&content);
-    let stripped = if stripped.lines().any(|line| headless_denial(line.trim())) {
-        "Antigravity không trả kết quả vì một công cụ cần cấp quyền khi chạy nền. Khi lập kế hoạch, hãy thử lại bằng list_dir, find_by_name, grep_search và read_file trong sandbox chỉ đọc.".to_owned()
+    let stripped = if let Some(line) = stripped.lines().find(|line| headless_denial(line.trim())) {
+        let tool = line
+            .split('"')
+            .nth(1)
+            .filter(|t| {
+                !t.is_empty()
+                    && t.len() < 96
+                    && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+            .unwrap_or("tool");
+        let (stdout, _) = store.stdio_tail(64 * 1024);
+        let target = denied_path(&stdout, tool)
+            .map(|p| format!(" ({p})"))
+            .unwrap_or_default();
+        format!(
+            "Antigravity bị từ chối quyền {tool}{target} khi chạy nền vì không thể hỏi xác nhận. Hãy kiểm tra phạm vi quyền của lượt chạy trước khi thử lại."
+        )
     } else {
         stripped
     };
@@ -1064,8 +1088,9 @@ fn normalize_agy_stderr_logs(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut stderr = msg_store.stderr_chunked_stream();
+        let history = msg_store.clone();
         let mut processor = PlainTextLogProcessor::builder()
-            .normalized_entry_producer(Box::new(agy_stderr_entry))
+            .normalized_entry_producer(Box::new(move |content| agy_stderr_entry(content, &history)))
             .time_gap(Duration::from_secs(2))
             .index_provider(entry_index_provider)
             .build();
@@ -1092,33 +1117,6 @@ fn normalize_agy_logs(
             state.process_line(&line, &msg_store, &entry_index_provider, &worktree_path);
         }
     })
-}
-
-// Project MCP config is additive. Never grant an inherited server the same
-// permissions as the verified runtime, or launch an unverified global server.
-fn check_plan_global_mcp(home: &Path) -> std::io::Result<()> {
-    let raw = match std::fs::read_to_string(home.join(".gemini/config/mcp_config.json")) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    if raw.trim().is_empty() {
-        return Ok(());
-    }
-    let config: serde_json::Value = serde_json::from_str(&raw)?;
-    if config.is_object()
-        && config.get("mcpServers").is_none_or(|servers| {
-            servers
-                .as_object()
-                .is_some_and(|map| map.values().all(|s| s["disabled"] == true))
-        })
-    {
-        return Ok(());
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::PermissionDenied,
-        "AGY Plan cannot isolate global MCP servers. Select Codex or Claude Code for this turn.",
-    ))
 }
 
 fn inject_agy_workspace_mcp(
@@ -1152,6 +1150,120 @@ mod tests {
             env: Default::default(),
             instructions: None,
         }
+    }
+
+    #[test]
+    fn crew_output_grants_are_scoped_to_auto_start_and_resume() {
+        let mut agent: Antigravity = serde_json::from_str("{}").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let dirs = [root.join("artifacts"), root.join("scratch")];
+        for d in &dirs {
+            std::fs::create_dir(d).unwrap();
+        }
+        let mut env = ExecutionEnv::new(Default::default(), false, String::new());
+        env.insert("HIVEKANBAN_ARTIFACTS_DIR", "/untrusted");
+        env.crew_output_dirs = Some(dirs.clone());
+        env.mcp_servers = vec![test_mcp("codemap")];
+        for (plan, captain, policy) in [
+            (false, false, None),
+            (true, false, None),
+            (false, true, None),
+            (false, false, Some(PermissionPolicy::Plan)),
+        ] {
+            env.planning_crew = plan;
+            env.captain_read_only = captain;
+            agent.runtime_policy = policy;
+            let builder = agent.build_command_builder(&env).unwrap();
+            for cmd in [
+                builder.build_initial().unwrap(),
+                builder
+                    .build_follow_up(&["--conversation".into(), "id".into()])
+                    .unwrap(),
+            ] {
+                let actual = cmd
+                    .args()
+                    .windows(2)
+                    .filter(|a| a[0] == "--add-dir")
+                    .map(|a| std::path::PathBuf::from(&a[1]))
+                    .collect::<Vec<_>>();
+                if plan || captain || agent.runtime_policy.is_some() {
+                    assert!(actual.is_empty())
+                } else {
+                    assert_eq!(actual, dirs)
+                }
+                assert_eq!(cmd.args().iter().any(|a| a == "--sandbox"), captain);
+            }
+        }
+        #[cfg(unix)]
+        {
+            agent.runtime_policy = None;
+            let link = root.join("link");
+            std::os::unix::fs::symlink(&root, &link).unwrap();
+            env.crew_output_dirs = Some([link, dirs[1].clone()]);
+            assert!(agent.build_command_builder(&env).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "set HD_AGY_DENIAL_LOG to a local artifact write denial recording"]
+    fn agy_replay_artifact_denial() {
+        let history = MsgStore::new();
+        let recording =
+            std::fs::read_to_string(std::env::var("HD_AGY_DENIAL_LOG").unwrap()).unwrap();
+        for line in recording.lines() {
+            history.push(serde_json::from_str(line).unwrap());
+        }
+        assert!(permission_failure(&history));
+        let (_, stderr) = history.stdio_tail(16384);
+        let entry = agy_stderr_entry(stderr, &history);
+        assert!(
+            entry.content.contains("write_file") && entry.content.contains("visual-comparison.md")
+        );
+        assert!(!entry.content.contains("kế hoạch"));
+    }
+
+    #[test]
+    fn agy_plan_and_auto_use_profile_permissions() {
+        let mut env = ExecutionEnv::new(Default::default(), false, String::new());
+        for plan in [false, true] {
+            env.planning_crew = plan;
+            for sandbox in [false, true] {
+                for skip in [false, true] {
+                    let agent: Antigravity = serde_json::from_value(
+                        serde_json::json!({"sandbox":sandbox,"dangerously_skip_permissions":skip}),
+                    )
+                    .unwrap();
+                    let cmd = agent
+                        .build_command_builder(&env)
+                        .unwrap()
+                        .build_initial()
+                        .unwrap();
+                    assert!(
+                        cmd.args()
+                            .windows(2)
+                            .any(|args| args == ["--mode", if plan { "plan" } else { "auto" }])
+                    );
+                    for (key, expected) in [
+                        ("--sandbox", sandbox),
+                        ("--dangerously-skip-permissions", skip),
+                    ] {
+                        assert_eq!(
+                            cmd.args().iter().filter(|s| s.as_str() == key).count(),
+                            usize::from(expected)
+                        );
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn agy_denial_identifies_artifact_without_plan_or_bypass_advice() {
+        let store = MsgStore::new();
+        store.push_stdout(r#"{"event":"step_update","step_update":{"step_index":401,"state":"ERROR","tool_name":"write_file","tool_info":{"parameters":{"Path":"/artifacts/visual-comparison.md"},"error":{"message":"permission check failed for write_file"}}}}"#);
+        let msg=agy_stderr_entry(r#"jetski: no output produced — a tool required the "write_file" permission that headless mode cannot prompt for, so it was auto-denied. --dangerously-skip-permissions"#.into(), &store).content;
+        assert!(msg.contains("write_file") && msg.contains("/artifacts/visual-comparison.md"));
+        assert!(!msg.contains("kế hoạch") && !msg.contains("--dangerously"));
     }
 
     #[test]
@@ -1189,7 +1301,7 @@ mod tests {
                         .windows(2)
                         .any(|a| a == ["--settings", &settings])
                 );
-                assert!(cmd.args().iter().any(|a| a == "--sandbox"));
+                assert!(!cmd.args().iter().any(|a| a == "--sandbox"));
                 env.mcp_servers.pop();
             }
         }
@@ -1213,7 +1325,7 @@ mod tests {
                 .build_initial()
                 .unwrap();
             assert!(cmd.args().windows(2).any(|a| a == ["--mode", "plan"]));
-            assert!(cmd.args().iter().any(|a| a == "--sandbox"));
+            assert!(!cmd.args().iter().any(|a| a == "--sandbox"));
             assert!(!cmd.args().iter().any(|a| a == "--settings"));
         }
         env.agy_captain_mcp = true;
@@ -1222,7 +1334,7 @@ mod tests {
 
     #[test]
     fn captain_uses_sandbox_and_project_dirs_on_start_and_resume() {
-        let agent: Antigravity = serde_json::from_str("{}").unwrap();
+        let agent: Antigravity = serde_json::from_str(r#"{"sandbox":true}"#).unwrap();
         let mut env = ExecutionEnv::new(Default::default(), false, String::new());
         env.skill_dirs.push("skills".into());
         env.additional_dirs = vec!["repo one".into(), "skills".into(), "repo two".into()];
@@ -1411,89 +1523,6 @@ mod tests {
         assert_eq!(patches.len(), 5);
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn agy_planning_uses_native_reads_and_rejects_permission_overrides() {
-        use tokio::io::AsyncReadExt;
-        let agent: Antigravity = serde_json::from_str("{}").unwrap();
-        let mut env = ExecutionEnv::new(Default::default(), false, String::new());
-        env.planning_crew = true;
-        let dir = tempfile::tempdir().unwrap();
-        let scratch = tempfile::tempdir().unwrap();
-        env.insert("HIVEKANBAN_TEMP_DIR", scratch.path().to_string_lossy());
-        env.insert("HOME", scratch.path().to_string_lossy());
-        let global = scratch.path().join(".gemini/config");
-        std::fs::create_dir_all(&global).unwrap();
-        std::fs::write(
-            global.join("mcp_config.json"),
-            r#"{"mcpServers":{"codemap_plan":{"command":"custom"}}}"#,
-        )
-        .unwrap();
-        assert!(check_plan_global_mcp(scratch.path()).is_err());
-        std::fs::write(global.join("mcp_config.json"), "{}").unwrap();
-        let cmd = agent
-            .build_command_builder(&env)
-            .unwrap()
-            .build_initial()
-            .unwrap();
-        let mut args = cmd.args().to_vec();
-        let mut child = agent
-            .spawn_with_args(dir.path(), "/bin/echo".into(), args.clone(), "test", &env)
-            .await
-            .unwrap();
-        let mut out = String::new();
-        child
-            .child
-            .inner()
-            .stdout
-            .take()
-            .unwrap()
-            .read_to_string(&mut out)
-            .await
-            .unwrap();
-        child.child.wait().await.unwrap();
-        assert!(out.contains("--sandbox --mode plan"));
-        assert!(out.contains("list_dir"));
-        assert!(!out.contains("--settings"));
-        let fresh = tempfile::tempdir().unwrap();
-        env.insert("HIVEKANBAN_TEMP_DIR", fresh.path().to_string_lossy());
-        env.mcp_servers = crate::plan_mcp::plan_fixture().into();
-        let mut child = agent
-            .spawn_with_args(dir.path(), "/bin/echo".into(), args.clone(), "test", &env)
-            .await
-            .unwrap();
-        out.clear();
-        child
-            .child
-            .inner()
-            .stdout
-            .take()
-            .unwrap()
-            .read_to_string(&mut out)
-            .await
-            .unwrap();
-        child.child.wait().await.unwrap();
-        assert!(out.contains("mcp(codemap_plan/get_file)"));
-        assert!(out.contains("mcp(plan_docs/query-docs)"));
-        assert!(!out.contains("mcp(plan_docs/get_file)"));
-        assert!(!dir.path().join(".agents").exists());
-        for arg in [
-            "--settings={}",
-            "--dangerously-skip-permissions",
-            "--mode=auto",
-            "--sandbox=false",
-        ] {
-            args.push(arg.into());
-            assert!(
-                agent
-                    .spawn_with_args(dir.path(), "/bin/echo".into(), args.clone(), "test", &env)
-                    .await
-                    .is_err()
-            );
-            args.pop();
-        }
-    }
-
     #[test]
     fn agy_empty_success_requires_terminal_permission_diagnostic() {
         use workspace_utils::log_msg::LogMsg::{Stderr, Stdout};
@@ -1506,7 +1535,11 @@ mod tests {
         assert!(!permission_failure(&history));
         history.push(Stderr(denial[10..].into()));
         assert!(permission_failure(&history));
-        assert!(agy_stderr_entry(denial.into()).content.contains("list_dir"));
+        assert!(
+            agy_stderr_entry(denial.into(), &history)
+                .content
+                .contains("command")
+        );
         history.push(Stdout(format!(
             "\n{}",
             result.replace(r#""""#, r#""plan""#)
@@ -1522,6 +1555,7 @@ mod tests {
     fn test_agy_stderr_idle_status_is_system_message() {
         let entry = agy_stderr_entry(
             "root agent idle; waiting for 1 background task(s) to finish\n".to_string(),
+            &MsgStore::new(),
         );
         assert!(matches!(
             entry.entry_type,
@@ -1532,7 +1566,8 @@ mod tests {
             "Waiting for 1 background task(s) to finish..."
         );
 
-        let err_entry = agy_stderr_entry("fatal: permission denied\n".to_string());
+        let err_entry =
+            agy_stderr_entry("fatal: permission denied\n".to_string(), &MsgStore::new());
         assert!(matches!(
             err_entry.entry_type,
             NormalizedEntryType::ErrorMessage { .. }

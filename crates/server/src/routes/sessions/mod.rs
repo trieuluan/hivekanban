@@ -179,22 +179,40 @@ async fn enforce_planning_executor_config(
     let profiles = executors::profile::ExecutorConfigs::get_cached();
     let _ = pool;
     executor_config.permission_policy = Some(executors::model_selector::PermissionPolicy::Plan);
-    if matches!(
-        executor_config.executor,
-        executors::executors::BaseCodingAgent::ClaudeCode
-            | executors::executors::BaseCodingAgent::ClaudeCodeHeaded
-            | executors::executors::BaseCodingAgent::Codex
-    ) {
-        if executor_config.variant.as_deref() == Some("PLAN")
-            && !profiles.has_variant(executor_config.executor, "PLAN")
-        {
-            executor_config.variant = None;
-        }
-    } else if executor_config.variant.is_none()
-        && profiles.has_variant(executor_config.executor, "PLAN")
-    {
-        executor_config.variant = Some("PLAN".to_string());
+    if executor_config.variant.is_none() && profiles.has_variant(executor_config.executor, "PLAN") {
+        executor_config.variant = Some("PLAN".into());
     }
+    profiles.normalize_config_variant(executor_config);
+}
+
+pub(crate) async fn guard_automatic_retry(
+    pool: &sqlx::SqlitePool,
+    session: &Session,
+    headers: &axum::http::HeaderMap,
+) -> Result<(), ApiError> {
+    let workspace = headers.get("x-hivekanban-mcp-workspace");
+    if session.executor.as_deref() != Some("ANTIGRAVITY")
+        || (workspace.is_none() && !headers.contains_key("x-hivekanban-mcp-caller"))
+    {
+        return Ok(());
+    }
+    let (failures, _) =
+        crate::captain_loop::reviews::agy_denials(&mut *pool.acquire().await?, session.id, None)
+            .await?;
+    if failures < 2 {
+        return Ok(());
+    }
+    if let Some(id) = workspace
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| Uuid::parse_str(v.trim()).ok())
+        && Session::find_by_workspace_id(pool, id)
+            .await?
+            .iter()
+            .any(|s| crate::captain_loop::is_owner_chat_turn(s.id))
+    {
+        return Ok(());
+    }
+    Err(ApiError::Conflict("Repeated AGY permission denial. Stop automatic retries and request Owner review of the blocked tool and target.".into()))
 }
 
 pub(super) async fn prepare_plan_follow_up(
@@ -386,6 +404,7 @@ pub async fn follow_up(
             delivered_to_live_session: false,
         })));
     }
+    guard_automatic_retry(pool, &session, &headers).await?;
     prepare_plan_follow_up(
         &deployment,
         &session,
@@ -857,12 +876,14 @@ async fn session_permissions(
         || cfg.variant.as_deref() == Some("PLAN");
     let sandbox = match ExecutorConfigs::get_cached().get_coding_agent(&cfg.profile_id()) {
         Some(CodingAgent::Codex(c)) => match c.sandbox {
-            _ if plan || stage.as_deref().is_some_and(|s| s != "implementation") => "read-only",
+            _ if stage.as_deref().is_some_and(|s| s != "implementation") => "read-only",
             Some(SandboxMode::ReadOnly) => "read-only",
             Some(SandboxMode::DangerFullAccess) => "full access",
             _ => "workspace-write",
         },
-        Some(CodingAgent::Antigravity(_)) => "AGY sandbox",
+        Some(CodingAgent::Antigravity(a)) if a.sandbox.unwrap_or_default() || stage.is_some() => {
+            "AGY sandbox"
+        }
         _ => "CLI / hooks",
     };
     let commit = workspace.kind.is_none()

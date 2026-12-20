@@ -6,6 +6,11 @@ const NATIVE_PLAN_EXECUTORS = new Set([
   'CLAUDE_CODE_HEADED',
   'CODEX',
   'ANTIGRAVITY',
+  'GEMINI',
+  'QWEN_CODE',
+  'MIMO_CODE',
+  'OPENCODE',
+  'OPENCODE_HEADED',
 ]);
 
 export function executorSupportsNativePlanPolicy(
@@ -18,8 +23,8 @@ export function executorSupportsNativePlanPolicy(
 export function buildPlanModeInstructionBlock(): string {
   return [
     PLAN_MODE_START,
-    '## Chế độ Lên Plan (Read-Only trước khi Code)',
-    '- CHỈ đọc và khảo sát codebase để thiết kế kế hoạch kỹ thuật. **TUYỆT ĐỐI KHÔNG sửa, tạo mới hoặc xoá bất kỳ file mã nguồn nào trong git repository, và không chạy lệnh thay đổi code/migration.**',
+    '## Chế độ Lên Plan (chờ duyệt trước khi code)',
+    '- Khảo sát codebase và đề xuất kế hoạch kỹ thuật. Chờ duyệt trước khi triển khai.',
     '- Ghi bản kế hoạch chi tiết chuẩn Markdown (chia mục `## ...`, nêu rõ các file liên quan kèm dòng tham chiếu, luồng dữ liệu, và danh sách kiểm thử xác minh) vào `$HIVEKANBAN_ARTIFACTS_DIR/plan.md`.',
     '- Nếu yêu cầu có liên quan đến giao diện UI/UX hoặc màn hình, hãy tạo thêm mockup HTML/CSS tương tác tự chạy được vào `$HIVEKANBAN_ARTIFACTS_DIR/mockup.html` để người dùng xem trực tiếp trên Browser tab.',
     '- Tóm tắt ngắn gọn các ý chính trong Chat và DỪNG LẠI chờ người dùng duyệt trên Right Workbench trước khi bắt đầu code.',

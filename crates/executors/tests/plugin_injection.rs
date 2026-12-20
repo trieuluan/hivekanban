@@ -494,7 +494,7 @@ async fn plugin_injection_across_clis_hash_stability_and_uninstall() {
         );
         assert!(catalog.contains("fixture-skill/SKILL.md"));
         let settings =
-            plugins::write_run_settings(asset_dir.path(), &run_id, &servers, qwen).unwrap();
+            plugins::write_run_settings(asset_dir.path(), &run_id, &servers, qwen, false).unwrap();
         let text = std::fs::read_to_string(&settings).unwrap();
         assert!(text.contains("fixture-tool"));
         assert!(!text.contains("secret-fixture-value"));
@@ -771,6 +771,7 @@ async fn context7_plugin_reaches_every_installed_cli() {
             &format!("ctx7-{name}"),
             &select(cli),
             qwen,
+            false,
         )
         .unwrap();
         let mut args = vec!["-p".to_string(), "Reply with OK".into()];
@@ -899,4 +900,24 @@ async fn context7_plugin_reaches_every_installed_cli() {
             .filter(|(_, seen)| !*seen)
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn native_plan_settings_are_run_scoped() {
+    let dir = tempfile::tempdir().unwrap();
+    for (run, qwen, planning) in [
+        ("plan", false, true),
+        ("default", false, false),
+        ("qwen", true, true),
+    ] {
+        let path = plugins::write_run_settings(dir.path(), run, &[], qwen, planning).unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            settings
+                .pointer("/experimental/plan")
+                .and_then(|v| v.as_bool()),
+            (planning && !qwen).then_some(true)
+        );
+    }
 }

@@ -20,7 +20,6 @@ import {
   DownloadSimpleIcon,
   FileTextIcon,
   GlobeIcon,
-  LightningIcon,
   ListChecksIcon,
   MagnifyingGlassIcon,
   PaperclipIcon,
@@ -308,8 +307,6 @@ function InlineArtifactDocViewer({
   const [isSubmittingReplan, setIsSubmittingReplan] = useState(false);
   const [replanError, setReplanError] = useState<string | null>(null);
   const [showPlanApproveModal, setShowPlanApproveModal] = useState(false);
-  const [selectedExecutionPolicy, setSelectedExecutionPolicy] =
-    useState<PermissionPolicy>(PermissionPolicy.AUTO);
   const [showApproveOptions, setShowApproveOptions] = useState(false);
   const [approveNote, setApproveNote] = useState('');
   const [clearApproveQueue, setClearApproveQueue] = useState(true);
@@ -486,7 +483,9 @@ function InlineArtifactDocViewer({
     selector,
     label: agentLabel,
     unsupported,
-  } = usePlanAgent(planReviewPreflight, selectedExecutionPolicy);
+    policy: selectedExecutionPolicy,
+    policySelector,
+  } = usePlanAgent(planReviewPreflight);
   const planWorkflow = getPlanWorkflowMeta(linkedIssue?.extension_metadata);
   const effectiveSemanticKind = activeMilestone?.semanticKind;
   const isInternalHandoff =
@@ -1040,10 +1039,12 @@ function InlineArtifactDocViewer({
                             {isFinishingPlanTurn || isApprovingInline
                               ? 'Đang duyệt & chạy…'
                               : planWorkflow?.enabled
-                                ? selectedExecutionPolicy ===
-                                  PermissionPolicy.AUTO
-                                  ? `Duyệt & Chạy ${agentLabel ?? ''} (Auto)`
-                                  : `Duyệt & Chạy ${agentLabel ?? ''} (Hỏi quyền)`
+                                ? !selectedExecutionPolicy
+                                  ? `Duyệt & Chạy ${agentLabel ?? ''} (DEFAULT)`
+                                  : selectedExecutionPolicy ===
+                                      PermissionPolicy.AUTO
+                                    ? `Duyệt & Chạy ${agentLabel ?? ''} (Auto)`
+                                    : `Duyệt & Chạy ${agentLabel ?? ''} (Hỏi quyền)`
                                 : '✅ Duyệt & Thực thi ngay'}
                           </span>
                         </button>
@@ -1199,38 +1200,7 @@ function InlineArtifactDocViewer({
                       ? 'Chế độ chạy code sau khi duyệt:'
                       : 'Execution mode after approval:'}
                   </span>
-                  <div className="inline-flex rounded-lg border border-border bg-secondary p-0.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSelectedExecutionPolicy(PermissionPolicy.AUTO)
-                      }
-                      className={cn(
-                        'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors',
-                        selectedExecutionPolicy === PermissionPolicy.AUTO
-                          ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-500/40'
-                          : 'text-low hover:text-high'
-                      )}
-                    >
-                      <LightningIcon className="size-3" weight="bold" />
-                      <span>Tự động (Auto)</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSelectedExecutionPolicy(PermissionPolicy.SUPERVISED)
-                      }
-                      className={cn(
-                        'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors',
-                        selectedExecutionPolicy === PermissionPolicy.SUPERVISED
-                          ? 'bg-amber-500/25 text-amber-200 border border-amber-500/40'
-                          : 'text-low hover:text-high'
-                      )}
-                    >
-                      <ShieldCheckIcon className="size-3" weight="bold" />
-                      <span>Hỏi quyền</span>
-                    </button>
-                  </div>
+                  {policySelector(true)}
                 </div>
                 {(planReviewPreflight?.queued_count ?? 0) > 0 && (
                   <label className="flex items-center gap-2 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-100 cursor-pointer">
@@ -1372,8 +1342,8 @@ function InlineArtifactDocViewer({
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-semibold text-amber-200">
                     {isVi
-                      ? 'Gửi yêu cầu lập lại Plan (giữ sandbox chỉ đọc · không bị lỗi 409)'
-                      : 'Send revision feedback to re-plan (stays read-only · no 409 lock)'}
+                      ? 'Gửi yêu cầu lập lại Plan'
+                      : 'Send revision feedback to re-plan'}
                   </span>
                   <button
                     type="button"

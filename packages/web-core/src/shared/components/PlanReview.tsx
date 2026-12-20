@@ -6,7 +6,6 @@ import {
   ArrowsClockwiseIcon,
   CheckIcon,
   GitBranchIcon,
-  LightningIcon,
   LockKeyOpenIcon,
   PencilSimpleIcon,
   ShieldCheckIcon,
@@ -169,9 +168,6 @@ export function PlanReview({
   const [viewMode, setViewMode] = useState<'rendered' | 'raw'>('rendered');
   const [note, setNote] = useState('');
   const [clearQueue, setClearQueue] = useState(true);
-  const [executionPolicy, setExecutionPolicy] = useState<PermissionPolicy>(
-    PermissionPolicy.AUTO
-  );
   const [confirmDisable, setConfirmDisable] = useState(false);
   const locked = useRef(false);
 
@@ -232,10 +228,13 @@ export function PlanReview({
       review.captain_note_kind === 'watchdog_fallback');
   const isOwnerDecisionStage =
     !readOnly && (isCaptainReview || review?.status === 'awaiting_approval');
-  const { agent, selector, unsupported } = usePlanAgent(
-    review,
-    executionPolicy
-  );
+  const {
+    agent,
+    selector,
+    unsupported,
+    policy: executionPolicy,
+    policySelector,
+  } = usePlanAgent(review);
   const waitingForCaptain =
     isCaptainReview ||
     review?.captain_note_kind === 'watchdog_fallback' ||
@@ -404,8 +403,8 @@ export function PlanReview({
           </div>
           <p className="text-xs text-low leading-relaxed">
             {vi
-              ? 'Crew đang giữ sandbox chỉ đọc. Bạn có thể gõ góp ý trực tiếp vào ô chat Crew để sửa plan, hoặc bấm nút dưới để phê duyệt chạy code.'
-              : 'Crew stays read-only. You can type feedback directly in Crew chat to revise the plan, or approve execution below.'}
+              ? 'Bạn có thể gõ góp ý trực tiếp vào ô chat Crew để sửa plan, hoặc bấm nút dưới để phê duyệt chạy code.'
+              : 'You can type feedback directly in Crew chat to revise the plan, or approve execution below.'}
           </p>
           <div className="flex flex-wrap items-center gap-1.5">
             <button
@@ -763,43 +762,7 @@ export function PlanReview({
                             ? 'Chế độ chạy code sau khi duyệt:'
                             : 'Execution mode after approval:'}
                         </span>
-                        <div className="inline-flex rounded-lg border border-border bg-primary p-0.5">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              setExecutionPolicy(PermissionPolicy.AUTO)
-                            }
-                            className={cn(
-                              'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors',
-                              executionPolicy === PermissionPolicy.AUTO
-                                ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-200'
-                                : 'text-low hover:text-high'
-                            )}
-                          >
-                            <LightningIcon className="size-3.5" weight="bold" />
-                            <span>{vi ? 'Tự động (Auto)' : 'Auto'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              setExecutionPolicy(PermissionPolicy.SUPERVISED)
-                            }
-                            className={cn(
-                              'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors',
-                              executionPolicy === PermissionPolicy.SUPERVISED
-                                ? 'border border-amber-500/40 bg-amber-500/20 text-amber-200'
-                                : 'text-low hover:text-high'
-                            )}
-                          >
-                            <ShieldCheckIcon
-                              className="size-3.5"
-                              weight="bold"
-                            />
-                            <span>{vi ? 'Hỏi quyền' : 'Supervised'}</span>
-                          </button>
-                        </div>
+                        {policySelector(vi, busy)}
                       </div>
                       {(review.queued_count ?? 0) > 0 && (
                         <label className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-100 cursor-pointer">
@@ -857,8 +820,8 @@ export function PlanReview({
                         placeholder={
                           focusMode === 'replan'
                             ? vi
-                              ? 'Nhập điểm cần Crew chỉnh sửa lại trong Plan (sẽ giữ chế độ chỉ đọc)...'
-                              : 'Describe what Crew should revise in the plan (stays read-only)...'
+                              ? 'Nhập điểm cần Crew chỉnh sửa lại trong Plan...'
+                              : 'Describe what Crew should revise in the plan...'
                             : vi
                               ? 'Ví dụ: Duyệt Phương án B, giữ nguyên schema DB cũ và chạy pytest trước khi báo cáo...'
                               : 'Example: Approve Option B, keep existing DB schema and run tests before reporting...'

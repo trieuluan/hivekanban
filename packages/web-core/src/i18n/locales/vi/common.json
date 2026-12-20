@@ -651,7 +651,7 @@
     "askUnsupportedHint": "CLI này chạy one-shot nên không hỗ trợ dừng hỏi quyền giữa lượt",
     "modeHintAuto": "Tự chạy lệnh, sửa file và gọi MCP không dừng hỏi quyền.",
     "modeHintAsk": "Hỏi trước khi chạy lệnh/sửa file. Bấm \"Duyệt cả phiên\" để không hỏi lặp lại.",
-    "modeHintPlan": "Tự cho phép đọc code, EXPLORE & MCP khảo sát; ghi plan.md và chặn sửa code repo.",
+    "modeHintPlan": "Dùng chế độ lập kế hoạch của CLI. Agent và MCP có thể ghi file tùy cấu hình.",
     "agentLocked": "Thuyền trưởng luôn chạy với agent riêng của nó."
   },
   "syncError": {

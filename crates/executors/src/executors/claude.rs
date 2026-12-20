@@ -332,10 +332,6 @@ impl ClaudeCode {
                         "matcher": "^(ExitPlanMode|AskUserQuestion)$",
                         "hookCallbackIds": ["tool_approval"],
                     },
-                    {
-                        "matcher": "^(?!(Bash|ExitPlanMode|AskUserQuestion)$).*",
-                        "hookCallbackIds": ["tool_approval"],
-                    }
                 ]),
             );
         } else if self.approvals.unwrap_or(false) {
@@ -526,7 +522,10 @@ impl StandardCodingAgentExecutor for ClaudeCode {
         let mut args = vec!["--resume".to_string(), session_id.to_string()];
         // Explicitly leave native plan mode. The stdio permission handler
         // still governs every tool according to the approved policy.
-        if env.approved_resume && !self.approvals.unwrap_or(false) {
+        if env.approved_resume
+            && !self.approvals.unwrap_or(false)
+            && !self.dangerously_skip_permissions.unwrap_or(false)
+        {
             args.push("--permission-mode=default".to_string());
         }
 
@@ -1096,25 +1095,6 @@ impl ClaudeCode {
         env: &ExecutionEnv,
     ) -> Result<SpawnedChild, ExecutorError> {
         let (program_path, mut args) = command_parts.into_resolved().await?;
-        if env.planning_crew
-            && args.iter().any(|a| {
-                [
-                    "--mcp-config",
-                    "--allowedTools",
-                    "--allowed-tools",
-                    "--dangerously-skip-permissions",
-                    "--settings",
-                    "--plugin-dir",
-                ]
-                .iter()
-                .any(|flag| a.starts_with(flag))
-            })
-        {
-            return Err(ExecutorError::Io(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "Conflicting Claude Plan override",
-            )));
-        }
         let mut captain = captain_args(env);
         if self.approvals.unwrap_or(false) || self.plan.unwrap_or(false) {
             captain.retain(|arg| !arg.starts_with("--allowedTools="));
@@ -1131,8 +1111,15 @@ impl ClaudeCode {
         if request_prediction {
             args.extend(["--prompt-suggestions".into(), "true".into()]);
         }
-        args.retain(|a| !a.starts_with("--dangerously-skip-permissions"));
-        if !self.plan.unwrap_or(false) && !self.approvals.unwrap_or(false) {
+        let skip = self.dangerously_skip_permissions.unwrap_or(false)
+            && !env.captain_read_only
+            && env.get("HIVEKANBAN_MANAGED_STAGE").is_none()
+            && !self.plan.unwrap_or(false)
+            && !self.approvals.unwrap_or(false);
+        if !skip {
+            args.retain(|a| !a.starts_with("--dangerously-skip-permissions"));
+        }
+        if !skip && !self.plan.unwrap_or(false) && !self.approvals.unwrap_or(false) {
             args.push("--permission-prompt-tool=stdio".into());
         }
         args.extend(captain);
@@ -1145,12 +1132,7 @@ impl ClaudeCode {
         }
         // The owner's per-CLI choices for headless runs (skills, MCP, hooks,
         // budget); see ADR-038.
-        let mut prefs = crate::extensions::ExtensionPrefs::load().for_cli("CLAUDE_CODE");
-        if env.planning_crew {
-            // Per-server filtering otherwise reconstructs user and project MCP configs.
-            prefs.disabled_mcp.clear();
-            prefs.disable_hooks = true;
-        }
+        let prefs = crate::extensions::ExtensionPrefs::load().for_cli("CLAUDE_CODE");
         let main_model = args
             .iter()
             .position(|a| a == "--model")
@@ -1158,9 +1140,7 @@ impl ClaudeCode {
             .cloned();
         let model_overrides =
             crate::extensions::gateway_model_overrides(main_model.as_deref(), &env.vars);
-        let mcp_config = if env.planning_crew {
-            Some(crate::mcp_registry::claude_config(&env.mcp_servers, None))
-        } else if env.mcp_servers.is_empty() {
+        let mcp_config = if env.mcp_servers.is_empty() {
             env.vars.get(CAPTAIN_MCP_CONFIG_ENV).cloned()
         } else {
             Some(crate::mcp_registry::claude_config(
@@ -1174,30 +1154,16 @@ impl ClaudeCode {
             mcp_config.as_deref(),
             &model_overrides,
         ));
-        if !env.planning_crew {
-            args.extend(crate::plugins::claude_tool_policy_args(
-                &workspace_utils::assets::asset_dir(),
-                &env.mcp_servers,
-            ));
-        }
+        args.extend(crate::plugins::claude_tool_policy_args(
+            &workspace_utils::assets::asset_dir(),
+            &env.mcp_servers,
+        ));
         for dir in &env.skill_dirs {
             args.push(format!("--add-dir={}", dir.display()));
         }
         for dir in &env.additional_dirs {
             if !env.skill_dirs.contains(dir) {
                 args.push(format!("--add-dir={}", dir.display()));
-            }
-        }
-        if env.planning_crew {
-            args.retain(|arg| {
-                !arg.starts_with("--permission-mode=") && arg != "--dangerously-skip-permissions"
-            });
-            args.push("--permission-mode=plan".into());
-            args.push("--strict-mcp-config".into());
-            args.push("--disallowedTools=NotebookEdit,Edit,Write,MultiEdit,Bash,Agent,Task".into());
-            let allowed = crate::plan_mcp::claude_grants(&env.mcp_servers);
-            if !allowed.is_empty() {
-                args.push(format!("--allowedTools={}", allowed.join(",")));
             }
         }
         let combined_prompt = self.append_prompt.combine_prompt(prompt);
@@ -1262,7 +1228,7 @@ impl ClaudeCode {
         let cancel = CancellationToken::new();
         let (exit_signal_tx, exit_signal_rx) = tokio::sync::oneshot::channel();
         let plan_mode = self.plan.unwrap_or(false) || env.planning_crew || env.captain_read_only;
-        let bash_requires_approval = !plan_mode && self.approvals.unwrap_or(false);
+        let bash_requires_approval = !plan_mode && !skip;
         let artifacts_dir = env
             .get("HIVEKANBAN_ARTIFACTS_DIR")
             .map(std::path::PathBuf::from);
@@ -1281,9 +1247,6 @@ impl ClaudeCode {
         let commit_reminder_prompt = env.commit_reminder_prompt.clone();
         let cancel_for_task = cancel.clone();
         let (steer_handle, mut raw_steer_rx) = ExecutorSteerHandle::channel();
-        let plan_reads = env
-            .planning_crew
-            .then(|| crate::plan_mcp::claude_grants(&env.mcp_servers));
         let (peer_steer_tx, peer_steer_rx) = tokio::sync::mpsc::channel(16);
         tokio::spawn(async move {
             let log_writer = LogWriter::new(new_stdout);
@@ -1297,9 +1260,6 @@ impl ClaudeCode {
                 commit_reminder_prompt,
                 cancel_for_task.clone(),
             );
-            if let Some(reads) = plan_reads {
-                client.bind_read_only_crew(reads);
-            }
             let protocol_peer = ProtocolPeer::spawn(
                 child_stdin,
                 child_stdout,
@@ -1319,7 +1279,8 @@ impl ClaudeCode {
                 return;
             }
 
-            if let Err(e) = protocol_peer.set_permission_mode(permission_mode).await {
+            // Sending Default here would undo the profile’s explicit CLI bypass.
+            if !skip && let Err(e) = protocol_peer.set_permission_mode(permission_mode).await {
                 tracing::warn!("Failed to set permission mode to {permission_mode}: {e}");
             }
 

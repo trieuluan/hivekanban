@@ -591,7 +591,7 @@ pub(super) async fn launch(
         let profiles = ExecutorConfigs::get_cached();
         normalize_kickoff_executor_and_prompt(
             &mut executor_config,
-            &mut workspace_prompt,
+            &workspace_prompt,
             linked_local_issue
                 .as_ref()
                 .and_then(|issue| issue.description.as_deref()),
@@ -638,46 +638,13 @@ fn is_plan_workflow_approved(extension_metadata: &serde_json::Value) -> bool {
         && plan_workflow.get("status").and_then(|v| v.as_str()) == Some("approved")
 }
 
-pub(crate) fn enable_plan_mode_for_kickoff(
-    executor_config: &mut ExecutorConfig,
-    prompt: &mut String,
-) {
+fn enable_plan_mode_for_kickoff(executor_config: &mut ExecutorConfig) {
     executor_config.permission_policy = Some(executors::model_selector::PermissionPolicy::Plan);
-    if matches!(
-        executor_config.executor,
-        BaseCodingAgent::ClaudeCode
-            | BaseCodingAgent::ClaudeCodeHeaded
-            | BaseCodingAgent::Codex
-            | BaseCodingAgent::Antigravity
-    ) {
-        // Native AGY Plan still needs the HiveDeck artifact contract.
-        if executor_config.executor != BaseCodingAgent::Antigravity {
-            return;
-        }
-    }
-
-    if !prompt.contains("<!-- vk:plan-mode:start -->") {
-        let block = [
-            "<!-- vk:plan-mode:start -->",
-            "## Chế độ Lên Plan (Read-Only trước khi Code)",
-            "- CHỈ đọc và khảo sát codebase để thiết kế kế hoạch kỹ thuật. **TUYỆT ĐỐI KHÔNG sửa, tạo mới hoặc xoá bất kỳ file mã nguồn nào trong git repository, và không chạy lệnh thay đổi code/migration.**",
-            "- Ghi bản kế hoạch chi tiết chuẩn Markdown (chia mục `## ...`, nêu rõ các file liên quan kèm dòng tham chiếu, luồng dữ liệu, và danh sách kiểm thử xác minh) vào `$HIVEKANBAN_ARTIFACTS_DIR/plan.md`.",
-            "- Nếu yêu cầu có liên quan đến giao diện UI/UX hoặc màn hình, hãy tạo thêm mockup HTML/CSS tương tác tự chạy được vào `$HIVEKANBAN_ARTIFACTS_DIR/mockup.html` để người dùng xem trực tiếp trên Browser tab.",
-            "- Tóm tắt ngắn gọn các ý chính trong Chat và DỪNG LẠI chờ người dùng duyệt trên Right Workbench trước khi bắt đầu code.",
-            "<!-- vk:plan-mode:end -->",
-        ]
-        .join("\n");
-        if prompt.trim().is_empty() {
-            *prompt = block;
-        } else {
-            *prompt = format!("{block}\n\n{prompt}");
-        }
-    }
 }
 
 pub(crate) fn normalize_kickoff_executor_and_prompt(
     executor_config: &mut ExecutorConfig,
-    workspace_prompt: &mut String,
+    workspace_prompt: &str,
     issue_description: Option<&str>,
     extension_metadata: Option<&serde_json::Value>,
     profiles: &ExecutorConfigs,
@@ -687,16 +654,11 @@ pub(crate) fn normalize_kickoff_executor_and_prompt(
     let explicit_default = executor_config.variant.as_deref() == Some("DEFAULT");
     let dropped_plan_variant = profiles.normalize_config_variant(executor_config);
     if dropped_plan_variant && !is_plan_approved {
-        enable_plan_mode_for_kickoff(executor_config, workspace_prompt);
+        enable_plan_mode_for_kickoff(executor_config);
     }
 
     if let Some(meta) = extension_metadata {
-        apply_plan_first_to_kickoff_with_profiles(
-            executor_config,
-            workspace_prompt,
-            meta,
-            profiles,
-        );
+        apply_plan_first_to_kickoff_with_profiles(executor_config, meta, profiles);
     }
 
     if explicit_default {
@@ -704,12 +666,11 @@ pub(crate) fn normalize_kickoff_executor_and_prompt(
     }
     let card_text = match issue_description {
         Some(desc) if !desc.is_empty() => format!("{desc}\n{workspace_prompt}"),
-        _ => workspace_prompt.clone(),
+        _ => workspace_prompt.to_owned(),
     };
     apply_card_directive_variant_fallback_with_approval(
         executor_config,
         &card_text,
-        workspace_prompt,
         is_plan_approved,
         profiles,
     );
@@ -719,7 +680,6 @@ pub(crate) fn normalize_kickoff_executor_and_prompt(
 /// is enabled and not yet approved.
 pub(crate) fn apply_plan_first_to_kickoff_with_profiles(
     executor_config: &mut ExecutorConfig,
-    prompt: &mut String,
     extension_metadata: &serde_json::Value,
     profiles: &ExecutorConfigs,
 ) {
@@ -740,22 +700,16 @@ pub(crate) fn apply_plan_first_to_kickoff_with_profiles(
         executor_config.variant = Some("PLAN".to_string());
     }
 
-    enable_plan_mode_for_kickoff(executor_config, prompt);
+    enable_plan_mode_for_kickoff(executor_config);
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn apply_plan_first_to_kickoff(
     executor_config: &mut ExecutorConfig,
-    prompt: &mut String,
     extension_metadata: &serde_json::Value,
 ) {
     let profiles = ExecutorConfigs::get_cached();
-    apply_plan_first_to_kickoff_with_profiles(
-        executor_config,
-        prompt,
-        extension_metadata,
-        &profiles,
-    );
+    apply_plan_first_to_kickoff_with_profiles(executor_config, extension_metadata, &profiles);
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -764,11 +718,9 @@ pub(crate) fn apply_card_directive_variant_fallback(
     card_text: &str,
     profiles: &ExecutorConfigs,
 ) {
-    let mut unused_prompt = card_text.to_string();
     apply_card_directive_variant_fallback_with_approval(
         executor_config,
         card_text,
-        &mut unused_prompt,
         false,
         profiles,
     );
@@ -777,7 +729,6 @@ pub(crate) fn apply_card_directive_variant_fallback(
 pub(crate) fn apply_card_directive_variant_fallback_with_approval(
     executor_config: &mut ExecutorConfig,
     card_text: &str,
-    workspace_prompt: &mut String,
     is_plan_approved: bool,
     profiles: &ExecutorConfigs,
 ) {
@@ -798,7 +749,7 @@ pub(crate) fn apply_card_directive_variant_fallback_with_approval(
         if profiles.has_variant(executor_config.executor, &inferred) {
             executor_config.variant = Some(inferred);
         } else if inferred == "PLAN" && !is_plan_approved {
-            enable_plan_mode_for_kickoff(executor_config, workspace_prompt);
+            enable_plan_mode_for_kickoff(executor_config);
         }
     }
 }
@@ -1765,15 +1716,8 @@ mod captain_executor_tests {
             reasoning_id: None,
             permission_policy: Some(PermissionPolicy::Auto),
         };
-        let mut claude_prompt = "Implement feature X".to_string();
-        apply_plan_first_to_kickoff_with_profiles(
-            &mut claude_cfg,
-            &mut claude_prompt,
-            &pending_meta,
-            &profiles,
-        );
+        apply_plan_first_to_kickoff_with_profiles(&mut claude_cfg, &pending_meta, &profiles);
         assert_eq!(claude_cfg.permission_policy, Some(PermissionPolicy::Plan));
-        assert_eq!(claude_prompt, "Implement feature X");
 
         let mut agy_cfg = ExecutorConfig {
             executor: BaseCodingAgent::Antigravity,
@@ -1783,17 +1727,8 @@ mod captain_executor_tests {
             reasoning_id: None,
             permission_policy: Some(PermissionPolicy::Auto),
         };
-        let mut agy_prompt = "Redesign checkout".to_string();
-        apply_plan_first_to_kickoff_with_profiles(
-            &mut agy_cfg,
-            &mut agy_prompt,
-            &pending_meta,
-            &profiles,
-        );
+        apply_plan_first_to_kickoff_with_profiles(&mut agy_cfg, &pending_meta, &profiles);
         assert_eq!(agy_cfg.variant.as_deref(), Some("PLAN"));
-        assert!(agy_prompt.starts_with("<!-- vk:plan-mode:start -->"));
-        assert!(agy_prompt.contains("$HIVEKANBAN_ARTIFACTS_DIR/plan.md"));
-        assert!(agy_prompt.ends_with("Redesign checkout"));
 
         let mut explicit_model_cfg = ExecutorConfig {
             executor: BaseCodingAgent::Antigravity,
@@ -1803,10 +1738,8 @@ mod captain_executor_tests {
             reasoning_id: None,
             permission_policy: Some(PermissionPolicy::Auto),
         };
-        let mut explicit_model_prompt = "Custom".to_string();
         apply_plan_first_to_kickoff_with_profiles(
             &mut explicit_model_cfg,
-            &mut explicit_model_prompt,
             &pending_meta,
             &profiles,
         );
@@ -1823,11 +1756,9 @@ mod captain_executor_tests {
             reasoning_id: None,
             permission_policy: Some(PermissionPolicy::Auto),
         };
-        let mut approved_prompt = "Proceed".to_string();
-        apply_plan_first_to_kickoff(&mut approved_cfg, &mut approved_prompt, &approved_meta);
+        apply_plan_first_to_kickoff(&mut approved_cfg, &approved_meta);
         assert_eq!(approved_cfg.permission_policy, Some(PermissionPolicy::Auto));
         assert_eq!(approved_cfg.variant, None);
-        assert_eq!(approved_prompt, "Proceed");
 
         let mut directive_agy = ExecutorConfig::new(BaseCodingAgent::Antigravity);
         apply_card_directive_variant_fallback(
@@ -1862,10 +1793,10 @@ mod captain_executor_tests {
             reasoning_id: None,
             permission_policy: Some(PermissionPolicy::Auto),
         };
-        let mut prompt1 = "Design regime plugin".to_string();
+        let prompt1 = "Design regime plugin".to_string();
         normalize_kickoff_executor_and_prompt(
             &mut claude_plan_with_pending,
-            &mut prompt1,
+            &prompt1,
             Some("Execution agent: CLAUDE_CODE PLAN\nTier: design-plan"),
             Some(&pending_meta),
             &profiles,
@@ -1884,10 +1815,10 @@ mod captain_executor_tests {
             reasoning_id: None,
             permission_policy: None,
         };
-        let mut prompt2 = "Design regime plugin".to_string();
+        let prompt2 = "Design regime plugin".to_string();
         normalize_kickoff_executor_and_prompt(
             &mut claude_plan_without_meta,
-            &mut prompt2,
+            &prompt2,
             None,
             None,
             &profiles,
@@ -1907,10 +1838,10 @@ mod captain_executor_tests {
             reasoning_id: None,
             permission_policy: Some(PermissionPolicy::Auto),
         };
-        let mut prompt3 = "Goal: plan".to_string();
+        let prompt3 = "Goal: plan".to_string();
         normalize_kickoff_executor_and_prompt(
             &mut claude_directive,
-            &mut prompt3,
+            &prompt3,
             Some("Execution agent: CLAUDE_CODE PLAN\nTier: design-plan"),
             None,
             &profiles,
@@ -1930,10 +1861,10 @@ mod captain_executor_tests {
             reasoning_id: None,
             permission_policy: Some(PermissionPolicy::Auto),
         };
-        let mut prompt4 = "Implement approved plan".to_string();
+        let prompt4 = "Implement approved plan".to_string();
         normalize_kickoff_executor_and_prompt(
             &mut claude_approved,
-            &mut prompt4,
+            &prompt4,
             Some("Execution agent: CLAUDE_CODE PLAN\nTier: design-plan"),
             Some(&approved_meta),
             &profiles,
@@ -1947,10 +1878,10 @@ mod captain_executor_tests {
         // Configured variant (ANTIGRAVITY:PLAN) is preserved
         let mut agy_explicit_plan = ExecutorConfig::new(BaseCodingAgent::Antigravity);
         agy_explicit_plan.variant = Some("PLAN".to_string());
-        let mut prompt5 = "Design UI".to_string();
+        let prompt5 = "Design UI".to_string();
         normalize_kickoff_executor_and_prompt(
             &mut agy_explicit_plan,
-            &mut prompt5,
+            &prompt5,
             None,
             None,
             &profiles,
@@ -1966,8 +1897,8 @@ mod captain_executor_tests {
             reasoning_id: None,
             permission_policy: Some(PermissionPolicy::Auto),
         };
-        let mut prompt6 = "Quick fix".to_string();
-        normalize_kickoff_executor_and_prompt(&mut codex_fast, &mut prompt6, None, None, &profiles);
+        let prompt6 = "Quick fix".to_string();
+        normalize_kickoff_executor_and_prompt(&mut codex_fast, &prompt6, None, None, &profiles);
         assert_eq!(codex_fast.variant, None);
         assert_eq!(codex_fast.permission_policy, Some(PermissionPolicy::Auto));
     }

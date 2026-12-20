@@ -2982,8 +2982,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
               </div>
               <p className="text-xs text-low">
                 {isVi
-                  ? 'Crew vẫn giữ sandbox chỉ đọc. Bạn có thể gõ góp ý ngay vào ô chat, hoặc mở hộp Plan để duyệt trực tiếp.'
-                  : 'Crew remains read-only. Type feedback directly in chat or open the Plan modal to approve immediately.'}
+                  ? 'Bạn có thể gõ góp ý ngay vào ô chat, hoặc mở hộp Plan để duyệt trực tiếp.'
+                  : 'Type feedback directly in chat or open the Plan modal to approve immediately.'}
               </p>
             </div>
             <button
@@ -3019,13 +3019,13 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
             <div className="min-w-0 space-y-0.5">
               <div className="font-semibold text-sky-200">
                 {isVi
-                  ? '🔒 Sandbox Chỉ đọc đang bật (Plan-First)'
-                  : '🔒 Read-only Sandbox active (Plan-First)'}
+                  ? 'Plan-First · Chế độ lập kế hoạch của CLI'
+                  : 'Plan-First · Native CLI plan mode'}
               </div>
               <p className="text-xs text-low">
                 {isVi
-                  ? 'Crew chỉ khảo sát & viết Plan. Host sẽ tự lưu plan.md khi hoàn tất lượt.'
-                  : 'Crew explores and proposes a plan only. Host saves plan.md automatically.'}
+                  ? 'CLI và MCP có thể ghi file tùy cấu hình agent. HiveDeck sẽ lưu plan.md để bạn duyệt.'
+                  : 'CLI and MCP tools may write files depending on agent settings. HiveDeck saves plan.md for review.'}
               </p>
             </div>
             {effectiveStatus === 'idle' && (

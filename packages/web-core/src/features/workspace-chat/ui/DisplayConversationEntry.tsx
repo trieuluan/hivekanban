@@ -1017,7 +1017,7 @@ function SimpleEnterPlanPill({
   const reason = description.replace(/^Enter plan mode:\s*/i, '').trim();
   const isBare = !reason || /^enter plan mode$/i.test(description.trim());
   const label = isBare
-    ? 'Chuyển sang chế độ Lên kế hoạch (Read-only)'
+    ? 'Chuyển sang chế độ lập kế hoạch'
     : `Chuyển sang chế độ Lên kế hoạch · ${reason}`;
 
   const canOpen = Boolean(workspaceId && milestones.length > 0);
@@ -1765,7 +1765,7 @@ function UserMessageEntry({
             )}
             {showPlanBadge && (
               <div className="mb-1.5 inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-200">
-                <span>📋 Chế độ Lên Plan · Chỉ đọc &amp; xuất plan.md</span>
+                <span>📋 Chế độ Lên Plan · Xuất plan.md</span>
               </div>
             )}
             {body.trim() && (
@@ -1822,7 +1822,7 @@ function PlanTransitionCard({
       ? '✓ Đã phê duyệt Plan · Triển khai code'
       : transition.kind === 'captain_replan'
         ? '🛡️ Captain yêu cầu rà & sửa Plan'
-        : '↻ Yêu cầu Crew chỉnh lại Plan (chỉ đọc)';
+        : '↻ Yêu cầu Crew chỉnh lại Plan';
   const timeLabel = timestamp
     ? new Date(timestamp).toLocaleTimeString([], {
         hour: '2-digit',

@@ -958,7 +958,7 @@ export function ModelSelectorContainer({
                 disabled={disabled}
                 title={
                   disabled && policy === PermissionPolicy.PLAN
-                    ? 'Agent này chưa hỗ trợ Plan chỉ đọc'
+                    ? 'HiveDeck chưa hỗ trợ Plan gốc của agent này'
                     : disabled
                       ? t('modelSelector.askUnsupportedHint')
                       : meta.label

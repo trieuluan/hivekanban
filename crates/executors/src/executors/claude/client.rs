@@ -39,7 +39,6 @@ pub struct ClaudeAgentClient {
     artifacts_dir: Option<PathBuf>,
     last_claude_plan_file: Mutex<Option<PathBuf>>,
     approved_tools: Mutex<HashSet<String>>,
-    crew_reads: std::sync::OnceLock<Vec<String>>,
     repo_context: RepoContext,
     commit_reminder_prompt: String,
     cancel: CancellationToken,
@@ -73,15 +72,10 @@ impl ClaudeAgentClient {
             artifacts_dir,
             last_claude_plan_file: Mutex::new(None),
             approved_tools: Mutex::new(HashSet::new()),
-            crew_reads: Default::default(),
             repo_context,
             commit_reminder_prompt,
             cancel,
         })
-    }
-
-    pub(super) fn bind_read_only_crew(&self, reads: Vec<String>) {
-        let _ = self.crew_reads.set(reads);
     }
 
     fn is_plan_mode_active(&self) -> bool {
@@ -163,8 +157,7 @@ impl ClaudeAgentClient {
                         }]),
                     })
                 } else {
-                    let remember = (remember_for_session.unwrap_or(false)
-                        || self.is_plan_mode_active())
+                    let remember = remember_for_session.unwrap_or(false)
                         && !tool_name.starts_with("mcp__")
                         && tool_name != "Bash";
                     let updated_permissions = if remember {
@@ -338,23 +331,6 @@ impl ClaudeAgentClient {
         permission_suggestions: Option<Vec<PermissionUpdate>>,
         tool_use_id: Option<String>,
     ) -> Result<PermissionResult, ExecutorError> {
-        if let Some(reads) = self.crew_reads.get()
-            && tool_name != EXIT_PLAN_MODE_NAME
-            && tool_name != ASK_USER_QUESTION_NAME
-        {
-            if reads.contains(&tool_name)
-                || matches!(
-                    tool_name.as_str(),
-                    "Read" | "Glob" | "Grep" | "NotebookRead" | "ToolSearch"
-                )
-            {
-                return Ok(PermissionResult::Allow {
-                    updated_input: input,
-                    updated_permissions: None,
-                });
-            }
-            return Ok(PermissionResult::Deny {message:"Plan-First allows only native reads and verified MCP tools. Return the plan inline.".into(),interrupt:Some(false)});
-        }
         if tool_name.eq_ignore_ascii_case("bash") {
             let cmd = input
                 .get("command")
@@ -414,72 +390,33 @@ impl ClaudeAgentClient {
                 updated_permissions: session_scoped_updates(permission_suggestions, &tool_name),
             });
         }
-        if self.is_plan_mode_active() && tool_name != EXIT_PLAN_MODE_NAME {
-            if is_plan_write_tool(&tool_name) {
-                let target_path = input
-                    .get("file_path")
-                    .or_else(|| input.get("notebook_path"))
-                    .or_else(|| input.get("path"))
-                    .and_then(|v| v.as_str());
-                if let Some(p) = target_path
-                    && is_path_inside_plan_outputs(p, self.artifacts_dir.as_deref())
-                {
-                    if crate::logs::is_claude_plans_markdown_path(p) {
-                        *self.last_claude_plan_file.lock().await = Some(PathBuf::from(p.trim()));
-                        if tool_name == "Write"
-                            && let Some(content) = input.get("content").and_then(|v| v.as_str())
-                        {
-                            crate::logs::mirror_plan_to_artifacts_dir(
-                                self.artifacts_dir.as_deref(),
-                                content,
-                            );
-                        }
+        if self.is_plan_mode_active() && is_plan_write_tool(&tool_name) {
+            let target_path = input
+                .get("file_path")
+                .or_else(|| input.get("notebook_path"))
+                .or_else(|| input.get("path"))
+                .and_then(|v| v.as_str());
+            if let Some(p) = target_path
+                && is_path_inside_plan_outputs(p, self.artifacts_dir.as_deref())
+            {
+                if crate::logs::is_claude_plans_markdown_path(p) {
+                    *self.last_claude_plan_file.lock().await = Some(PathBuf::from(p.trim()));
+                    if tool_name == "Write"
+                        && let Some(content) = input.get("content").and_then(|v| v.as_str())
+                    {
+                        crate::logs::mirror_plan_to_artifacts_dir(
+                            self.artifacts_dir.as_deref(),
+                            content,
+                        );
                     }
-                    return Ok(PermissionResult::Allow {
-                        updated_input: input,
-                        updated_permissions: None,
-                    });
                 }
-                return Ok(PermissionResult::Deny {
-                        message: "Plan mode is read-only for repository files. Write your plan or HTML mockup inside $HIVEKANBAN_ARTIFACTS_DIR (or .claude/plans/), or call ExitPlanMode when ready for review.".to_string(),
-                        interrupt: Some(false),
-                    });
-            }
-            if tool_name.eq_ignore_ascii_case("bash") {
-                let cmd = input
-                    .get("command")
-                    .or_else(|| input.get("cmd"))
-                    .and_then(|v| v.as_str());
-                if cmd.is_some_and(is_plan_safe_bash_command) {
-                    return Ok(PermissionResult::Allow {
-                        updated_input: input,
-                        updated_permissions: None,
-                    });
-                }
-            } else if tool_name.starts_with("mcp__") {
-                if is_mutating_mcp_tool(&tool_name) {
-                    return Ok(PermissionResult::Deny {
-                        message: "MCP tool is outside the read-only Plan scope".into(),
-                        interrupt: Some(false),
-                    });
-                } else {
-                    self.approved_tools.lock().await.insert(tool_name.clone());
-                    return Ok(PermissionResult::Allow {
-                        updated_input: input,
-                        updated_permissions: session_scoped_updates(
-                            permission_suggestions,
-                            &tool_name,
-                        ),
-                    });
-                }
-            } else if is_plan_read_only_tool(&tool_name) {
                 return Ok(PermissionResult::Allow {
                     updated_input: input,
-                    updated_permissions: session_scoped_updates(permission_suggestions, &tool_name),
+                    updated_permissions: None,
                 });
             }
         }
-        if !self.is_plan_mode_active() && is_always_safe_read_only_tool(&tool_name) {
+        if is_always_safe_read_only_tool(&tool_name) {
             return Ok(PermissionResult::Allow {
                 updated_input: input,
                 updated_permissions: session_scoped_updates(permission_suggestions, &tool_name),
@@ -571,10 +508,8 @@ impl ClaudeAgentClient {
                     }
                 }));
             }
-            if self.is_plan_mode_active() && !cmd.is_some_and(is_plan_safe_bash_command) {
-                return Ok(
-                    serde_json::json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Command outside Plan scope"}}),
-                );
+            if self.is_plan_mode_active() {
+                return Ok(serde_json::json!({}));
             }
             return Ok(if !self.auto_approve && self.bash_requires_approval {
                 serde_json::json!({
@@ -691,27 +626,6 @@ fn is_always_safe_read_only_tool(tool_name: &str) -> bool {
     )
 }
 
-fn is_plan_read_only_tool(tool_name: &str) -> bool {
-    is_always_safe_read_only_tool(tool_name)
-        || matches!(
-            tool_name,
-            "Task"
-                | "Agent"
-                | "TaskCreate"
-                | "TaskUpdate"
-                | "WebFetch"
-                | "WebSearch"
-                | "EnterPlanMode"
-                | "Skill"
-        )
-}
-
-fn is_mutating_mcp_tool(tool_name: &str) -> bool {
-    !tool_name
-        .strip_prefix("mcp__hivekanban__")
-        .is_some_and(|name| crate::permissions::CAPTAIN_READ.contains(&name))
-}
-
 pub(crate) fn is_path_inside_plan_outputs(raw_path: &str, artifacts_dir: Option<&Path>) -> bool {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
@@ -744,127 +658,11 @@ pub(crate) fn is_path_inside_plan_outputs(raw_path: &str, artifacts_dir: Option<
     false
 }
 
-fn strip_quoted_and_safe_redirects(cmd: &str) -> String {
-    let pre = cmd
-        .replace("2>/dev/null", " ")
-        .replace(">/dev/null", " ")
-        .replace("2>&1", " ")
-        .replace(">&2", " ")
-        .replace("1>&2", " ");
-    let mut out = String::with_capacity(pre.len());
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escape = false;
-    for ch in pre.chars() {
-        if escape {
-            escape = false;
-            continue;
-        }
-        if ch == '\\' && !in_single {
-            escape = true;
-            continue;
-        }
-        if ch == '\'' && !in_double {
-            in_single = !in_single;
-            continue;
-        }
-        if ch == '"' && !in_single {
-            in_double = !in_double;
-            continue;
-        }
-        if !in_single && !in_double {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-fn is_plan_safe_bash_command(cmd: &str) -> bool {
-    let trimmed = cmd.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let unquoted = strip_quoted_and_safe_redirects(trimmed);
-    if unquoted.contains('>') || unquoted.contains("`") || unquoted.contains("$(") {
-        return false;
-    }
-    for segment in unquoted.split(['|', ';']).flat_map(|s| s.split("&&")) {
-        let mut tokens = segment.split_whitespace();
-        let mut head = None;
-        for tok in tokens.by_ref() {
-            if tok.contains('=') && !tok.starts_with('-') {
-                continue;
-            }
-            head = Some(tok);
-            break;
-        }
-        let Some(bin) = head else {
-            continue;
-        };
-        let bin_name = bin.rsplit('/').next().unwrap_or(bin);
-        match bin_name {
-            "cat" | "head" | "tail" | "ls" | "find" | "grep" | "egrep" | "fgrep" | "rg" | "ag"
-            | "fd" | "wc" | "sort" | "uniq" | "cut" | "tr" | "awk" | "jq" | "yq" | "tree"
-            | "stat" | "file" | "readlink" | "realpath" | "dirname" | "basename" | "pwd"
-            | "which" | "echo" | "printf" | "env" | "printenv" | "date" | "uname" | "ps" | "du"
-            | "df" | "diff" | "cmp" | "strings" => {}
-            "sed" => {
-                if segment
-                    .split_whitespace()
-                    .any(|a| a == "-i" || a.starts_with("-i") || a == "--in-place")
-                {
-                    return false;
-                }
-            }
-            "git" => {
-                let Some(sub) = segment
-                    .split_whitespace()
-                    .skip_while(|t| !t.ends_with("git"))
-                    .skip(1)
-                    .find(|t| !t.starts_with('-'))
-                else {
-                    return false;
-                };
-                if !matches!(
-                    sub,
-                    "status"
-                        | "diff"
-                        | "log"
-                        | "show"
-                        | "branch"
-                        | "tag"
-                        | "rev-parse"
-                        | "ls-files"
-                        | "grep"
-                        | "blame"
-                        | "describe"
-                ) {
-                    return false;
-                }
-            }
-            _ => return false,
-        }
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use tempfile::TempDir;
 
     use super::*;
-
-    #[test]
-    fn plan_safe_bash_command_allows_read_queries_and_rejects_mutations() {
-        assert!(is_plan_safe_bash_command(
-            "grep -rnE 'CREATE TABLE|create_table' crates/ 2>/dev/null | head -n 40"
-        ));
-        assert!(is_plan_safe_bash_command("git status && git diff --stat"));
-        assert!(!is_plan_safe_bash_command("echo hi > foo.txt"));
-        assert!(!is_plan_safe_bash_command("rm -rf tmp"));
-        assert!(!is_plan_safe_bash_command("sed -i '' 's/a/b/' src/lib.rs"));
-        assert!(!is_plan_safe_bash_command("git commit -m 'test'"));
-    }
 
     #[test]
     fn plan_outputs_allows_artifacts_dir_and_claude_plans() {
@@ -885,50 +683,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_crew_only_grants_verified_reads() {
-        let dir = TempDir::new().unwrap();
-        let client = ClaudeAgentClient::new(
-            LogWriter::new(tokio::io::sink()),
-            Some(Arc::new(crate::approvals::NoopExecutorApprovalService)),
-            false,
-            true,
-            Some(dir.path().to_path_buf()),
-            RepoContext::default(),
-            String::new(),
-            CancellationToken::new(),
-        );
-
-        client.bind_read_only_crew(crate::plan_mcp::claude_grants(
-            &crate::plan_mcp::plan_fixture(),
-        ));
-        for tool in [
-            "Read",
-            "mcp__codemap_plan__get_file",
-            "mcp__plan_docs__query-docs",
-            "mcp__plan_docs__get_file",
-            "mcp__codemap_plan__refresh_local_index",
-            "mcp__other__get_file",
-            "Write",
-            "Bash",
-            "Agent",
-        ] {
-            let res = client
-                .on_can_use_tool(tool.into(), serde_json::json!({}), None, None)
-                .await
-                .unwrap();
-            assert_eq!(
-                matches!(res, PermissionResult::Allow { .. }),
-                matches!(
-                    tool,
-                    "Read" | "mcp__codemap_plan__get_file" | "mcp__plan_docs__query-docs"
-                ),
-                "{tool}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn plan_denies_unknown_mcp_and_allows_reads() {
+    async fn native_plan_routes_requests_to_approval_service() {
         let dir = TempDir::new().unwrap();
         let client = ClaudeAgentClient::new(
             LogWriter::new(tokio::io::sink()),
@@ -950,7 +705,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(matches!(res, PermissionResult::Deny { .. }));
+        assert!(matches!(res, PermissionResult::Allow { .. }));
 
         let bash_res = client
             .on_can_use_tool(
@@ -972,7 +727,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(matches!(edit_repo, PermissionResult::Deny { .. }));
+        assert!(matches!(edit_repo, PermissionResult::Allow { .. }));
 
         let write_plan = client
             .on_can_use_tool(
@@ -1176,7 +931,7 @@ mod tests {
             counting_plan
                 .calls
                 .load(std::sync::atomic::Ordering::SeqCst),
-            0
+            1
         );
         let _ = plan_client
             .on_can_use_tool(
@@ -1191,7 +946,7 @@ mod tests {
             counting_plan
                 .calls
                 .load(std::sync::atomic::Ordering::SeqCst),
-            1
+            2
         );
 
         let counting_sup = Arc::new(CountingApprovalService {

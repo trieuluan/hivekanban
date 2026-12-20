@@ -327,7 +327,7 @@ impl McpServer {
             (None, None, plan_first == Some(true), false)
         };
 
-        let mut workspace_prompt = match prompt.or(issue_prompt) {
+        let workspace_prompt = match prompt.or(issue_prompt) {
             Some(prompt) => prompt,
             None => {
                 return Self::err(
@@ -374,7 +374,7 @@ impl McpServer {
             } else {
                 variant
             },
-            &mut workspace_prompt,
+            &workspace_prompt,
             issue_plan_first,
             existing_approved,
             &profiles,
@@ -475,7 +475,7 @@ impl McpServer {
 fn resolve_start_workspace_config(
     base_executor: executors::executors::BaseCodingAgent,
     requested_variant: Option<String>,
-    workspace_prompt: &mut String,
+    workspace_prompt: &str,
     issue_plan_first: bool,
     existing_approved: bool,
     profiles: &executors::profile::ExecutorConfigs,
@@ -523,34 +523,8 @@ fn resolve_start_workspace_config(
         }
     }
 
-    let mut permission_policy = None;
-    if effective_plan_mode {
-        let native_plan = matches!(
-            base_executor,
-            executors::executors::BaseCodingAgent::ClaudeCode
-                | executors::executors::BaseCodingAgent::ClaudeCodeHeaded
-                | executors::executors::BaseCodingAgent::Codex
-                | executors::executors::BaseCodingAgent::Antigravity
-        );
-        if native_plan {
-            permission_policy = Some(executors::model_selector::PermissionPolicy::Plan);
-        }
-        if (!native_plan || base_executor == executors::executors::BaseCodingAgent::Antigravity)
-            && !workspace_prompt.contains("<!-- vk:plan-mode:start -->")
-        {
-            let block = [
-                "<!-- vk:plan-mode:start -->",
-                "## Chế độ Lên Plan (Read-Only trước khi Code)",
-                "- CHỈ đọc và khảo sát codebase để thiết kế kế hoạch kỹ thuật. **TUYỆT ĐỐI KHÔNG sửa, tạo mới hoặc xoá bất kỳ file mã nguồn nào trong git repository, và không chạy lệnh thay đổi code/migration.**",
-                "- Ghi bản kế hoạch chi tiết chuẩn Markdown (chia mục `## ...`, nêu rõ các file liên quan kèm dòng tham chiếu, luồng dữ liệu, và danh sách kiểm thử xác minh) vào `$HIVEKANBAN_ARTIFACTS_DIR/plan.md`.",
-                "- Nếu yêu cầu có liên quan đến giao diện UI/UX hoặc màn hình, hãy tạo thêm mockup HTML/CSS tương tác tự chạy được vào `$HIVEKANBAN_ARTIFACTS_DIR/mockup.html` để người dùng xem trực tiếp trên Browser tab.",
-                "- Tóm tắt ngắn gọn các ý chính trong Chat và DỪNG LẠI chờ người dùng duyệt trên Right Workbench trước khi bắt đầu code.",
-                "<!-- vk:plan-mode:end -->",
-            ]
-            .join("\n");
-            *workspace_prompt = format!("{block}\n\n{workspace_prompt}");
-        }
-    }
+    let permission_policy =
+        effective_plan_mode.then_some(executors::model_selector::PermissionPolicy::Plan);
 
     (variant, permission_policy)
 }
@@ -582,11 +556,11 @@ mod tests {
     #[test]
     fn ordinary_codex_card_keeps_its_default_mode_and_prompt() {
         let original = "Execution agent: CODEX\nTier: strong";
-        let mut prompt = original.to_owned();
+        let prompt = original.to_owned();
         let config = resolve_start_workspace_config(
             BaseCodingAgent::Codex,
             None,
-            &mut prompt,
+            &prompt,
             false,
             false,
             &profiles_with_agy_plan(),
@@ -599,11 +573,11 @@ mod tests {
     fn resolve_start_workspace_config_handles_missing_and_configured_variants() {
         let profiles = profiles_with_agy_plan();
 
-        let mut p1 = "Goal: design plugin".to_string();
+        let p1 = "Goal: design plugin".to_string();
         let (v1, pol1) = resolve_start_workspace_config(
             BaseCodingAgent::ClaudeCode,
             Some("PLAN".to_string()),
-            &mut p1,
+            &p1,
             false,
             false,
             &profiles,
@@ -611,11 +585,11 @@ mod tests {
         assert_eq!(v1, None);
         assert_eq!(pol1, Some(PermissionPolicy::Plan));
 
-        let mut p2 = "EDGE3\nExecution agent: CLAUDE_CODE PLAN\nTier: design-plan".to_string();
+        let p2 = "EDGE3\nExecution agent: CLAUDE_CODE PLAN\nTier: design-plan".to_string();
         let (v2, pol2) = resolve_start_workspace_config(
             BaseCodingAgent::ClaudeCode,
             None,
-            &mut p2,
+            &p2,
             false,
             false,
             &profiles,
@@ -623,11 +597,11 @@ mod tests {
         assert_eq!(v2, None);
         assert_eq!(pol2, Some(PermissionPolicy::Plan));
 
-        let mut p3 = "EDGE3\nExecution agent: CLAUDE_CODE PLAN\nTier: design-plan".to_string();
+        let p3 = "EDGE3\nExecution agent: CLAUDE_CODE PLAN\nTier: design-plan".to_string();
         let (v3, pol3) = resolve_start_workspace_config(
             BaseCodingAgent::ClaudeCode,
             None,
-            &mut p3,
+            &p3,
             false,
             true,
             &profiles,
@@ -635,24 +609,24 @@ mod tests {
         assert_eq!(v3, None);
         assert_eq!(pol3, None);
 
-        let mut p4 = "Redesign UI".to_string();
+        let p4 = "Redesign UI".to_string();
         let (v4, pol4) = resolve_start_workspace_config(
             BaseCodingAgent::Antigravity,
             Some("PLAN".to_string()),
-            &mut p4,
+            &p4,
             true,
             false,
             &profiles,
         );
         assert_eq!(v4.as_deref(), Some("PLAN"));
         assert_eq!(pol4, Some(PermissionPolicy::Plan));
-        assert!(p4.starts_with("<!-- vk:plan-mode:start -->"));
+        assert_eq!(p4, "Redesign UI");
 
-        let mut p5 = "Small fix".to_string();
+        let p5 = "Small fix".to_string();
         let (v5, pol5) = resolve_start_workspace_config(
             BaseCodingAgent::Codex,
             Some("FAST".to_string()),
-            &mut p5,
+            &p5,
             false,
             false,
             &profiles,

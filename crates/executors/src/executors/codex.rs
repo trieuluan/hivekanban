@@ -95,8 +95,8 @@ async fn current_mcp_servers(client: &AppServerClient, id: &str, expected: &[Str
                 return false;
             };
             for server in page.data {
-                if server.name == crate::plan_mcp::NAME
-                    || (server.name.starts_with("plan_") && !expected.contains(&server.name))
+                if (server.name == "codemap_plan" || server.name.starts_with("plan_"))
+                    && !expected.contains(&server.name)
                 {
                     return false;
                 }
@@ -327,7 +327,6 @@ impl StandardCodingAgentExecutor for Codex {
                     self.plan = false;
                 }
                 crate::model_selector::PermissionPolicy::Plan => {
-                    self.ask_for_approval = Some(AskForApproval::Never);
                     self.plan = true;
                 }
             }
@@ -870,26 +869,6 @@ impl Codex {
                 ("features.multi_agent".into(), Value::Bool(false)),
             ];
         }
-        if env.planning_crew {
-            let mut servers = serde_json::json!({});
-            for server in &env.mcp_servers {
-                let tools = crate::plan_mcp::tools(server);
-                if tools.is_empty() {
-                    continue;
-                }
-                servers[server.name.as_str()] = serde_json::json!({
-                    "command":server.command, "args":server.args, "enabled_tools":tools,
-                    "tools": tools.iter().map(|tool| (tool.to_string(),serde_json::json!({"approval_mode":"approve"}))).collect::<serde_json::Map<_,_>>()
-                });
-            }
-            return vec![
-                ("mcp_servers".into(), servers),
-                ("plugins".into(), serde_json::json!({})),
-                ("features.apps".into(), Value::Bool(false)),
-                ("features.computer_use".into(), Value::Bool(false)),
-                ("features.multi_agent".into(), Value::Bool(false)),
-            ];
-        }
         crate::extensions::codex_config_overrides(&prefs)
     }
 
@@ -938,9 +917,6 @@ impl Codex {
                 .get_or_insert_with(HashMap::new)
                 .insert(key, value);
         }
-        if self.plan {
-            params.sandbox = Some(V2SandboxMode::ReadOnly);
-        }
         if let Some(stage) = env.vars.get("HIVEKANBAN_MANAGED_STAGE") {
             if stage != "implementation"
                 || !matches!(params.sandbox, Some(V2SandboxMode::WorkspaceWrite))
@@ -954,18 +930,7 @@ impl Codex {
             );
             cfg.insert("web_search".into(), serde_json::json!("disabled"));
         }
-        if env.planning_crew {
-            use serde_json::json;
-            params.sandbox = Some(V2SandboxMode::ReadOnly);
-            params.approval_policy = Some(V2AskForApproval::Never);
-            let cfg = params.config.get_or_insert_with(HashMap::new);
-            cfg.insert(
-                "sandbox_workspace_write".into(),
-                json!({"network_access":false,"writable_roots":[]}),
-            );
-            cfg.insert("web_search".into(), json!("live"));
-            cfg.insert("include_apply_patch_tool".into(), Value::Bool(false));
-        } else if env.captain_read_only {
+        if env.captain_read_only {
             params.sandbox = Some(V2SandboxMode::ReadOnly);
             params.approval_policy = Some(V2AskForApproval::Never);
             let cfg = params.config.get_or_insert_with(HashMap::new);
@@ -1196,13 +1161,7 @@ impl Codex {
         let ext_args: Vec<String> = Self::codex_extension_overrides(env)
             .into_iter()
             .flat_map(|(key, value)| {
-                let rendered = if env.planning_crew && key == "mcp_servers" {
-                    toml::Value::try_from(&value)
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|_| "{}".into())
-                } else {
-                    value.to_string()
-                };
+                let rendered = value.to_string();
                 ["-c".to_string(), format!("{key}={rendered}")]
             })
             .collect();
@@ -1231,9 +1190,7 @@ impl Codex {
                 );
             }
         }
-        if !env.planning_crew {
-            args.splice(at..at, crate::mcp_registry::codex_args(&env.mcp_servers));
-        }
+        args.splice(at..at, crate::mcp_registry::codex_args(&env.mcp_servers));
         let at = args
             .iter()
             .position(|arg| arg == "app-server")
@@ -1587,7 +1544,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_policy_sets_ask_for_approval_never() {
+    fn plan_policy_preserves_approval_settings() {
         use crate::executors::StandardCodingAgentExecutor;
 
         let mut codex = super::Codex {
@@ -1613,10 +1570,7 @@ mod tests {
         cfg.permission_policy = Some(crate::model_selector::PermissionPolicy::Plan);
         codex.apply_overrides(&cfg);
         assert!(codex.plan);
-        assert!(matches!(
-            codex.ask_for_approval,
-            Some(super::AskForApproval::Never)
-        ));
+        assert!(codex.ask_for_approval.is_none());
     }
 
     #[test]
@@ -1656,27 +1610,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_mcp_separates_tools_by_server() {
-        let mut env = crate::env::ExecutionEnv::new(Default::default(), false, String::new());
-        env.planning_crew = true;
-        env.mcp_servers = crate::plan_mcp::plan_fixture().into();
-        let (_, servers) = super::Codex::codex_extension_overrides(&env)
-            .into_iter()
-            .find(|(key, _)| key == "mcp_servers")
-            .unwrap();
-        assert_eq!(
-            servers["codemap_plan"]["enabled_tools"],
-            serde_json::json!(["get_file"])
-        );
-        assert_eq!(
-            servers["plan_docs"]["enabled_tools"],
-            serde_json::json!(["query-docs"])
-        );
-        assert!(servers["plan_docs"]["tools"].get("get_file").is_none());
-    }
-
-    #[test]
-    fn captain_preserves_profile_except_during_explicit_planning() {
+    fn native_plan_preserves_profile_sandbox() {
         let codex = super::Codex {
             append_prompt: Default::default(),
             sandbox: Some(super::SandboxMode::DangerFullAccess),
@@ -1701,21 +1635,7 @@ mod tests {
         env.planning_crew = true;
         env.insert("HIVEKANBAN_ARTIFACTS_DIR", "/tmp/hk-artifacts");
         let plan = codex.build_captain_aware_thread_start_params(std::path::Path::new("."), &env);
-        assert_eq!(plan.sandbox, Some(super::V2SandboxMode::ReadOnly));
-        let plan_cfg = plan
-            .config
-            .expect("plan config overrides should be present");
-        assert_eq!(
-            plan_cfg.get("include_apply_patch_tool"),
-            Some(&serde_json::Value::Bool(false))
-        );
-        assert_eq!(
-            plan_cfg.get("sandbox_workspace_write"),
-            Some(&serde_json::json!({
-                "network_access": false,
-                "writable_roots": []
-            }))
-        );
+        assert_eq!(plan.sandbox, Some(super::V2SandboxMode::DangerFullAccess));
 
         env.vars.remove("HIVEKANBAN_ARTIFACTS_DIR");
         env.planning_crew = false;

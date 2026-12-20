@@ -444,6 +444,7 @@ struct DispatchToWorkspaceRequest {
 async fn dispatch_issue_to_workspace(
     State(deployment): State<DeploymentImpl>,
     Path(id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<DispatchToWorkspaceRequest>,
 ) -> Result<ResponseJson<ApiResponse<FollowUpResponse>>, ApiError> {
     let pool = &deployment.db().pool;
@@ -495,6 +496,7 @@ async fn dispatch_issue_to_workspace(
             .ok_or_else(|| ApiError::BadRequest("workspace has no sessions".into()))?,
     };
 
+    super::sessions::guard_automatic_retry(pool, &session, &headers).await?;
     // Reject concurrent dispatch: a second agent process on the same session
     // would corrupt the conversation. (The DB unique partial index is the hard
     // guarantee against the check-then-act race; this preflight just gives a
@@ -724,19 +726,6 @@ async fn authorize_captain_workspace(
     .await
 }
 
-fn resolve_post_approval_execution_policy(
-    requested: Option<executors::model_selector::PermissionPolicy>,
-) -> Result<executors::model_selector::PermissionPolicy, ApiError> {
-    use executors::model_selector::PermissionPolicy;
-    let policy = requested.unwrap_or(PermissionPolicy::Auto);
-    if policy == PermissionPolicy::Plan {
-        return Err(ApiError::BadRequest(
-            "Execution policy after approval cannot remain Plan".into(),
-        ));
-    }
-    Ok(policy)
-}
-
 // Only the executor identity crosses the approval boundary. None is the
 // canonical DEFAULT variant. Explicit policy prevents follow-up inheritance.
 fn implementation_config(
@@ -750,12 +739,9 @@ fn implementation_config(
         model_selector::PermissionPolicy,
     };
     let mut config = ExecutorConfig::new(selected.unwrap_or(planner));
-    config.permission_policy = Some(resolve_post_approval_execution_policy(policy)?);
-    if config.executor == BaseCodingAgent::Antigravity
-        && config.permission_policy != Some(PermissionPolicy::Auto)
-    {
+    if policy == Some(PermissionPolicy::Plan) {
         return Err(ApiError::BadRequest(
-            "Antigravity cannot run supervised. Select an agent with interactive approval.".into(),
+            "Execution policy after approval cannot remain Plan".into(),
         ));
     }
     let agent = profiles
@@ -768,6 +754,14 @@ fn implementation_config(
             "{} DEFAULT is read-only. Configure a writable DEFAULT with plan disabled or select another agent. The plan has not been approved.",
             config.executor
         )));
+    }
+    config.permission_policy = policy.or_else(|| agent.get_preset_options().permission_policy);
+    if config.executor == BaseCodingAgent::Antigravity
+        && config.permission_policy != Some(PermissionPolicy::Auto)
+    {
+        return Err(ApiError::BadRequest(
+            "Antigravity cannot run supervised. Select an agent with interactive approval.".into(),
+        ));
     }
     Ok(config)
 }
@@ -811,7 +805,7 @@ fn plan_decision_prompt(
             "\n\nOwner decision note (authorizes choices among the reviewed local plan options only; still no push, deploy, remote access or external effects):\n{n}"
         ),
         (Some(n), false) => format!(
-            "\n\nOwner revision feedback (incorporate into the revised read-only plan; do not implement):\n{n}"
+            "\n\nOwner revision feedback (incorporate into the revised plan; do not implement):\n{n}"
         ),
         (None, _) => String::new(),
     };
@@ -969,7 +963,7 @@ async fn decide_plan(
             "Review pending messages before switching plan mode".into(),
         ));
     }
-    // A live native planner has immutable read-only permissions. Only stop
+    // A live native planner is still using its planning profile. Only stop
     // the exact plan pause, never an unrelated running turn.
     if process.status == ExecutionProcessStatus::Running {
         let approvals = deployment
@@ -1182,7 +1176,7 @@ async fn captain_decide_plan(
             .map_err(conflict)?;
             config.permission_policy = Some(PermissionPolicy::Plan);
             let prompt = format!(
-                "Captain plan review feedback (revise the plan in read-only mode; do not implement codebase files):\n{trimmed_note}\n\nPrior plan (reference only):\n{}",
+                "Captain plan review feedback (revise the plan in native Plan mode; do not implement codebase files):\n{trimmed_note}\n\nPrior plan (reference only):\n{}",
                 replan.markdown
             );
             let result = super::sessions::dispatch_follow_up(
@@ -3008,27 +3002,13 @@ mod tests {
     }
 
     #[test]
-    fn plan_decision_defaults_to_auto_and_rejects_plan_policy() {
-        use executors::model_selector::PermissionPolicy;
-
-        let default_req: super::PlanDecision = serde_json::from_str("{}").unwrap();
-        assert_eq!(
-            super::resolve_post_approval_execution_policy(default_req.execution_policy).unwrap(),
-            PermissionPolicy::Auto
-        );
-
-        let sup_req: super::PlanDecision =
-            serde_json::from_str(r#"{"execution_policy":"SUPERVISED"}"#).unwrap();
-        assert_eq!(
-            super::resolve_post_approval_execution_policy(sup_req.execution_policy).unwrap(),
-            PermissionPolicy::Supervised
-        );
-
-        let invalid_req: super::PlanDecision =
-            serde_json::from_str(r#"{"execution_policy":"PLAN"}"#).unwrap();
-        assert!(matches!(
-            super::resolve_post_approval_execution_policy(invalid_req.execution_policy),
-            Err(super::ApiError::BadRequest(_))
-        ));
+    fn approval_defaults_to_profile_permissions() {
+        use executors::{
+            executors::BaseCodingAgent, model_selector::PermissionPolicy, profile::ExecutorConfigs,
+        };
+        let profiles:ExecutorConfigs=serde_json::from_value(serde_json::json!({"executors":{"CLAUDE_CODE":{"DEFAULT":{"CLAUDE_CODE":{"approvals":true}}}}})).unwrap();
+        let cfg = super::implementation_config(BaseCodingAgent::ClaudeCode, None, None, &profiles)
+            .unwrap();
+        assert_eq!(cfg.permission_policy, Some(PermissionPolicy::Supervised));
     }
 }

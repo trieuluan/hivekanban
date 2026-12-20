@@ -1480,7 +1480,7 @@ export type QwenCode = { append_prompt: AppendPrompt, model?: string | null, age
 
 export type Droid = { append_prompt: AppendPrompt, autonomy: Autonomy, model?: string | null, reasoning_effort?: DroidReasoningEffort | null, base_command_override?: string | null, additional_params?: Array<string> | null, env?: { [key in string]?: string } | null, };
 
-export type Antigravity = { append_prompt: AppendPrompt, model?: string | null, effort?: string | null, dangerously_skip_permissions?: boolean | null, base_command_override?: string | null, additional_params?: Array<string> | null, env?: { [key in string]?: string } | null, };
+export type Antigravity = { append_prompt: AppendPrompt, model?: string | null, effort?: string | null, dangerously_skip_permissions?: boolean | null, sandbox?: boolean | null, base_command_override?: string | null, additional_params?: Array<string> | null, env?: { [key in string]?: string } | null, };
 
 export type MimoCode = { append_prompt: AppendPrompt, model?: string | null, variant?: string | null, agent?: string | null, yolo?: boolean | null, base_command_override?: string | null, additional_params?: Array<string> | null, env?: { [key in string]?: string } | null, };
 

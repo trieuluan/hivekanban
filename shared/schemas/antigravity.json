@@ -25,7 +25,15 @@
     },
     "dangerously_skip_permissions": {
       "title": "Dangerously Skip Permissions",
-      "description": "Auto-approve all tool permission requests without prompting (--dangerously-skip-permissions).",
+      "description": "Auto-approve tools (--dangerously-skip-permissions) outside read-only and managed turns. This can allow writes outside the workspace.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "sandbox": {
+      "title": "Sandbox",
+      "description": "Restrict AGY terminal access (--sandbox). Linked worktree Git operations may be blocked.",
       "type": [
         "boolean",
         "null"

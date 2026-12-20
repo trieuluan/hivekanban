@@ -679,9 +679,7 @@ impl AppServerClient {
                 let mcp_tool_key = format!("mcp:{}", params.server_name);
                 // Elicitation carries a server name, not a trustworthy tool identity.
                 // Never convert a remembered grant into server-wide permission.
-                let accepted = if self.plan_mode {
-                    false
-                } else if self.auto_approve && confirmation_only(&params.request) {
+                let accepted = if self.auto_approve && confirmation_only(&params.request) {
                     true
                 } else if self.approvals.is_none() {
                     false

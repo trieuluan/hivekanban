@@ -30,7 +30,7 @@ struct RequestPlanRevision {
     issue: Uuid,
     /// Exact snapshot revision SHA from get_issue (`plan_workflow.snapshot.revision`) or the plan review notice.
     revision: String,
-    /// Specific actionable gaps/fixes for Crew in read-only Plan Mode (1–2000 characters).
+    /// Specific actionable gaps/fixes for Crew in native Plan Mode (1–2000 characters).
     feedback: String,
 }
 
@@ -86,7 +86,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Captain-only Plan-First pre-review: send concrete revision feedback back to Crew in read-only Plan Mode while keeping Crew's session context (max 2 automatic Captain rounds). Use for cards in `captain_review` when plan.md (or UI mockup.html) has concrete bugs, missing edge cases, or scope mismatches. Never grants execution approval."
+        description = "Captain-only Plan-First pre-review: send concrete revision feedback back to Crew in native Plan Mode while keeping Crew's session context (max 2 automatic Captain rounds). Use for cards in `captain_review` when plan.md (or UI mockup.html) has concrete bugs, missing edge cases, or scope mismatches. Never grants execution approval."
     )]
     async fn request_plan_revision(
         &self,

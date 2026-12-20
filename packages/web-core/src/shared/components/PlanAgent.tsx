@@ -8,10 +8,7 @@ const labels: Partial<Record<BaseCodingAgent, string>> = {
   [BaseCodingAgent.CLAUDE_CODE]: 'Claude Code',
 };
 
-export function usePlanAgent(
-  review?: PlanReviewResponse,
-  policy?: PermissionPolicy
-) {
+export function usePlanAgent(review?: PlanReviewResponse) {
   const [selection, setSelection] = useState<{
     key: string;
     agent: BaseCodingAgent;
@@ -19,6 +16,12 @@ export function usePlanAgent(
   const key = review?.snapshot.execution + '@' + review?.snapshot.revision;
   const planner = review?.planner;
   const agent = selection?.key === key ? selection.agent : planner;
+  const [choice, setChoice] = useState<{
+    key: string;
+    policy?: PermissionPolicy;
+  }>();
+  const policyKey = key + '@' + agent;
+  const policy = choice?.key === policyKey ? choice.policy : undefined;
   const label = agent && (labels[agent] ?? agent);
   const unsupported =
     agent === BaseCodingAgent.ANTIGRAVITY &&
@@ -27,6 +30,29 @@ export function usePlanAgent(
     agent,
     label,
     unsupported,
+    policy,
+    policySelector: (vi: boolean, disabled = false) => (
+      <div className="inline-flex rounded-lg border border-border bg-secondary p-0.5">
+        {(
+          [
+            [undefined, vi ? 'Theo profile' : 'Profile'],
+            [PermissionPolicy.AUTO, 'Auto'],
+            [PermissionPolicy.SUPERVISED, vi ? 'Hỏi quyền' : 'Supervised'],
+          ] as const
+        ).map(([value, title]) => (
+          <button
+            key={value ?? 'profile'}
+            type="button"
+            disabled={disabled}
+            aria-pressed={policy === value}
+            onClick={() => setChoice({ key: policyKey, policy: value })}
+            className="rounded-md px-2 py-1 text-xs font-semibold text-low hover:text-high aria-pressed:bg-tertiary aria-pressed:text-high"
+          >
+            {title}
+          </button>
+        ))}
+      </div>
+    ),
     selector: (vi: boolean) =>
       planner && (
         <div>
