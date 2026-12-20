@@ -697,6 +697,13 @@ export function GeneralSettingsSection() {
         description={t('settings.general.commits.description')}
       >
         <SettingsCheckbox
+          id="auto-commit"
+          label={t('settings.general.commits.autoCommit.label')}
+          description={t('settings.general.commits.autoCommit.helper')}
+          checked={draft?.auto_commit_enabled ?? true}
+          onChange={(checked) => updateDraft({ auto_commit_enabled: checked })}
+        />
+        <SettingsCheckbox
           id="commit-reminder"
           label={t('settings.general.commits.reminder.label')}
           description={t('settings.general.commits.reminder.helper')}

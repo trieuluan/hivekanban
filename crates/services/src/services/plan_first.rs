@@ -856,8 +856,18 @@ pub async fn decide(
     expected: &Snapshot,
     implementation: Option<executors::executors::BaseCodingAgent>,
 ) -> Result<Review> {
+    decide_with_root(pool, issue, expected, implementation, None).await
+}
+
+async fn decide_with_root(
+    pool: &SqlitePool,
+    issue: Uuid,
+    expected: &Snapshot,
+    implementation: Option<executors::executors::BaseCodingAgent>,
+    root: Option<&std::path::Path>,
+) -> Result<Review> {
     let approve = implementation.is_some();
-    let mut r = review(pool, issue).await?;
+    let mut r = review_with_root(pool, issue, root).await?;
     ensure!(
         matches!(r.status.as_str(), "awaiting_approval" | "captain_review")
             && r.snapshot == *expected,
@@ -1357,6 +1367,107 @@ mod tests {
                 .await
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn auto_commit_after_approval_on_same_workspace() -> Result<()> {
+        use super::super::{
+            container::{auto_commit_allowed, commit_workspace},
+            verification::git,
+        };
+        use executors::{
+            executors::BaseCodingAgent, model_selector::PermissionPolicy, profile::ExecutorConfig,
+        };
+        use strum::IntoEnumIterator;
+        let (pool, id) = super::super::remediation::tests::fixture().await;
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let source = root.join("source");
+        let dir = root.join("demo");
+        std::fs::create_dir(&source)?;
+        git(&source, &["init", "-b", "main"]).await?;
+        git(&source, &["config", "user.name", "Test"]).await?;
+        git(&source, &["config", "user.email", "test@example.org"]).await?;
+        git(&source, &["config", "commit.gpgsign", "false"]).await?;
+        git(&source, &["commit", "--allow-empty", "-m", "base"]).await?;
+        git(&source, &["worktree", "add", "-b", "demo", "../demo"]).await?;
+        let base = git(&dir, &["rev-parse", "HEAD"]).await?;
+        sqlx::query("UPDATE workspaces SET container_ref=?")
+            .bind(root.to_str())
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO repos(id,path,name,display_name) VALUES(?1,?2,'demo','demo')")
+            .bind(id)
+            .bind(source.to_str())
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO workspace_repos(id,workspace_id,repo_id,target_branch) VALUES(?1,?1,?1,'main')").bind(id).execute(&pool).await?;
+        sqlx::query("UPDATE issues SET extension_metadata=?")
+            .bind(json!({"plan_workflow":{"enabled":true,"status":"planning"}}).to_string())
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO execution_processes(id,session_id,run_reason,status) VALUES(?1,?1,'codingagent','completed')").bind(id).execute(&pool).await?;
+        sqlx::query("INSERT INTO execution_process_repo_states(id,execution_process_id,repo_id,before_head_commit) VALUES(?1,?1,?1,?2)").bind(id).bind(&base).execute(&pool).await?;
+        let mut ws = db::models::workspace::Workspace::find_by_id(&pool, id)
+            .await?
+            .unwrap();
+        let mut cfg = ExecutorConfig::new(BaseCodingAgent::Antigravity);
+        let mut previous = cfg.clone();
+        previous.permission_policy = Some(PermissionPolicy::Plan);
+        cfg.variant = Some("DEFAULT".into());
+        executors::permissions::resolve(
+            &mut cfg,
+            Some(&previous),
+            false,
+            &executors::profile::ExecutorConfigs::from_defaults(),
+        )
+        .unwrap();
+        assert_ne!(cfg.permission_policy, previous.permission_policy);
+        assert!(!auto_commit_allowed(&pool, &ws, &cfg, true).await?);
+        publish(
+            &pool,
+            id,
+            id,
+            "# Design\n## Steps\nImplement chart labels",
+            Some(root),
+        )
+        .await?;
+        let plan = review_with_root(&pool, id, Some(root)).await?;
+        assert!(!auto_commit_allowed(&pool, &ws, &cfg, true).await?);
+        decide_with_root(&pool, id, &plan.snapshot, Some(cfg.executor), Some(root)).await?;
+        check_implementation_agent(&pool, id, cfg.executor).await?;
+        assert!(!auto_commit_allowed(&pool, &ws, &cfg, false).await?);
+        for agent in BaseCodingAgent::iter() {
+            let mut turn = ExecutorConfig::new(agent);
+            turn.variant = Some("DEFAULT".into());
+            assert!(auto_commit_allowed(&pool, &ws, &turn, true).await?);
+            turn.variant = Some("Plan".into());
+            assert!(!auto_commit_allowed(&pool, &ws, &turn, true).await?);
+            turn.variant = None;
+            turn.permission_policy = Some(PermissionPolicy::Plan);
+            assert!(!auto_commit_allowed(&pool, &ws, &turn, true).await?);
+        }
+        let service = ::git::GitService::new();
+        let repos = vec![
+            db::models::repo::Repo::find_by_id(&pool, id)
+                .await?
+                .unwrap(),
+        ];
+        std::fs::write(dir.join("feature.txt"), "implemented")?;
+        assert!(auto_commit_allowed(&pool, &ws, &cfg, true).await?);
+        assert!(commit_workspace(&service, &ws, &repos, "implement")?);
+        assert!(!commit_workspace(&service, &ws, &repos, "retry")?);
+        assert_eq!(
+            git(&dir, &["rev-list", "--count", "main..HEAD"]).await?,
+            "1"
+        );
+        assert_eq!(git(&dir, &["status", "--porcelain"]).await?, "");
+        assert_eq!(git(&source, &["rev-parse", "HEAD"]).await?, base);
+        ws.branch = "wrong".into();
+        assert!(commit_workspace(&service, &ws, &repos, "wrong branch").is_err());
+        ws.kind = Some(db::models::workspace::WorkspaceKind::Orchestrator);
+        assert!(!auto_commit_allowed(&pool, &ws, &cfg, true).await?);
         Ok(())
     }
 

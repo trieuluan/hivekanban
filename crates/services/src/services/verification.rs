@@ -247,9 +247,17 @@ fn captain_rejects_stale_verification() {
 }
 
 pub(super) async fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    git_index(dir, args, None).await
+}
+
+async fn git_index(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
+    let mut command = Command::new("git");
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
     let out = timeout(
         Duration::from_secs(10),
-        Command::new("git")
+        command
             .current_dir(dir)
             .args(args)
             .kill_on_drop(true)
@@ -259,11 +267,28 @@ pub(super) async fn git(dir: &Path, args: &[&str]) -> Result<String> {
     ensure!(out.status.success(), "Git {} failed", args[0]);
     Ok(String::from_utf8(out.stdout)?.trim_end().to_owned())
 }
+// Verify the exact prospective tree without touching the real index or moving HEAD.
+async fn pending_tree(dir: &Path) -> Result<String> {
+    let tmp = tempfile::tempdir()?;
+    let index = tmp.path().join("index");
+    let actual = git(dir, &["rev-parse", "--git-path", "index"]).await?;
+    std::fs::copy(dir.join(actual), &index)?;
+    git_index(dir, &["add", "-A"], Some(&index)).await?;
+    git_index(dir, &["write-tree"], Some(&index)).await
+}
+
 struct Snapshot {
+    trees: Vec<(Uuid, String)>,
+    dirty: bool,
     revision: Vec<String>,
     jobs: Vec<(PathBuf, Check)>,
 }
-async fn snapshot(pool: &SqlitePool, ctx: &ExecutionContext, c: &Config) -> Result<Snapshot> {
+async fn snapshot(
+    pool: &SqlitePool,
+    ctx: &ExecutionContext,
+    c: &Config,
+    allow_pending: bool,
+) -> Result<Snapshot> {
     let root = Path::new(
         ctx.workspace
             .container_ref
@@ -276,6 +301,8 @@ async fn snapshot(pool: &SqlitePool, ctx: &ExecutionContext, c: &Config) -> Resu
         !links.is_empty() && links.len() == ctx.repos.len(),
         "No matching Git worktrees"
     );
+    let mut trees = vec![];
+    let mut dirty = false;
     let mut revision = vec![];
     let mut jobs = vec![];
     for repo in &ctx.repos {
@@ -294,13 +321,20 @@ async fn snapshot(pool: &SqlitePool, ctx: &ExecutionContext, c: &Config) -> Resu
         ensure!(!target.starts_with('-'), "Invalid target");
         let head = git(&dir, &["rev-parse", "HEAD"]).await?;
         let base = git(&dir, &["merge-base", target, "HEAD"]).await?;
-        ensure!(
-            git(&dir, &["status", "--porcelain", "--untracked-files=normal"])
-                .await?
-                .is_empty(),
-            "Worktree has uncommitted changes"
-        );
-        revision.push(format!("{} {head} {base}", repo.id));
+        let tree = if git(&dir, &["status", "--porcelain", "--untracked-files=normal"])
+            .await?
+            .is_empty()
+        {
+            revision.push(format!("{} {head} {base}", repo.id));
+            git(&dir, &["rev-parse", "HEAD^{tree}"]).await?
+        } else {
+            ensure!(allow_pending, "Worktree has uncommitted changes");
+            dirty = true;
+            let tree = pending_tree(&dir).await?;
+            revision.push(format!("{} {head} {base} {tree}", repo.id));
+            tree
+        };
+        trees.push((repo.id, tree.clone()));
         let diff = git(
             &dir,
             &[
@@ -309,7 +343,7 @@ async fn snapshot(pool: &SqlitePool, ctx: &ExecutionContext, c: &Config) -> Resu
                 "--name-only",
                 "-z",
                 &base,
-                &head,
+                &tree,
                 "--",
             ],
         )
@@ -321,7 +355,13 @@ async fn snapshot(pool: &SqlitePool, ctx: &ExecutionContext, c: &Config) -> Resu
         }
     }
     revision.sort();
-    Ok(Snapshot { revision, jobs })
+    trees.sort();
+    Ok(Snapshot {
+        revision,
+        jobs,
+        trees,
+        dirty,
+    })
 }
 
 async fn tail(mut stream: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
@@ -467,6 +507,7 @@ pub async fn verify(
     ctx: &ExecutionContext,
     c: &Config,
     is_retry: bool,
+    commit: impl std::future::Future<Output = bool>,
 ) -> Result<(bool, Option<String>)> {
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let previous = if is_retry {
@@ -500,7 +541,7 @@ pub async fn verify(
             res = timeout(Duration::from_secs(c.seconds), SLOTS.acquire()) => res??,
             () = stopped(pool,id) => anyhow::bail!("Stopped"),
         };
-        let snap = snapshot(pool, ctx, c).await?;
+        let snap = snapshot(pool, ctx, c, true).await?;
         r.revision = snap.revision;
         for (dir, check) in snap.jobs {
             ensure!(
@@ -526,15 +567,29 @@ pub async fn verify(
                 break;
             }
         }
-        ensure!(
-            snapshot(pool, ctx, c).await?.revision == r.revision,
-            "Revision changed during verification"
-        );
         if c.browser {
             let step = browser::step(pool, id).await?;
             let blocked = step.state == "blocked";
             r.checks.push(step);
             ensure!(!blocked, "QA bị gián đoạn hoặc thiếu dữ liệu CDP");
+        }
+        ensure!(
+            snapshot(pool, ctx, c, true).await?.revision == r.revision,
+            "Revision changed during verification"
+        );
+        if snap.dirty && r.checks.iter().all(|step| step.state == "passed") {
+            ensure!(
+                !ExecutionProcess::was_stopped(pool, id).await
+                    && active(pool, ctx).await?.as_ref() == Some(c),
+                "Stopped or configuration changed"
+            );
+            ensure!(commit.await, "Verified changes still need a local commit");
+            let clean = snapshot(pool, ctx, c, false).await?;
+            ensure!(
+                clean.trees == snap.trees,
+                "Committed content differs from verified changes"
+            );
+            r.revision = clean.revision;
         }
         r.state = if r.checks.is_empty() {
             "skipped"
@@ -622,7 +677,7 @@ pub async fn guard(pool: &SqlitePool, project: Uuid, issue: Uuid, target: Uuid) 
     );
     let ctx = ExecutionProcess::load_context(pool, id).await?;
     ensure!(
-        snapshot(pool, &ctx, &c).await?.revision == r.revision,
+        snapshot(pool, &ctx, &c, false).await?.revision == r.revision,
         "Revision changed. Run verification again."
     );
     Ok(())
@@ -846,7 +901,37 @@ mod tests {
         browser::finish(&pool, run, &plan).await.unwrap();
         assert_eq!(browser::step(&pool, id).await.unwrap().state, "passed");
         assert!(browser::step(&pool, Uuid::new_v4()).await.is_err());
-        let outcome = verify(&pool, &ctx, &c, false).await.unwrap();
+        // Pending files must be checked without modifying the user's index or
+        // committing a failed run. A successful retry must bind to the new HEAD.
+        let original = git(&dir, &["rev-parse", "HEAD"]).await.unwrap();
+        std::fs::write(dir.join("lib.rs"), "this is invalid Rust").unwrap();
+        std::fs::write(dir.join("new.rs"), "// new").unwrap();
+        let failed = verify(&pool, &ctx, &c, false, async {
+            panic!("failed checks must not commit")
+        })
+        .await
+        .unwrap();
+        assert!(!failed.0);
+        assert_eq!(git(&dir, &["rev-parse", "HEAD"]).await.unwrap(), original);
+        assert_eq!(
+            git(&dir, &["diff", "--cached", "--name-only"])
+                .await
+                .unwrap(),
+            ""
+        );
+        std::fs::write(dir.join("lib.rs"), "pub fn fixed() {}").unwrap();
+        let fixed = verify(&pool, &ctx, &c, true, async {
+            git(&dir, &["add", "-A"]).await.unwrap();
+            git(&dir, &commit).await.unwrap();
+            true
+        })
+        .await
+        .unwrap();
+        assert!(fixed.0, "{:?}", history(&pool, id).await.unwrap());
+        assert_ne!(git(&dir, &["rev-parse", "HEAD"]).await.unwrap(), original);
+        let outcome = verify(&pool, &ctx, &c, false, async { panic!("clean checkout") })
+            .await
+            .unwrap();
         let reports = history(&pool, id).await.unwrap();
         assert!(outcome.0, "{reports:?}");
         assert_eq!(reports[0]["state"], "passed");

@@ -2065,3 +2065,79 @@ mod recurrent_escalation_tests {
         ));
     }
 }
+
+/// Re-evaluate the current turn and live plan gate. A workspace may have
+/// started in PLAN and later run an approved implementation on the same branch.
+pub async fn auto_commit_allowed(
+    pool: &sqlx::SqlitePool,
+    workspace: &Workspace,
+    cfg: &ExecutorConfig,
+    enabled: bool,
+) -> Result<bool, sqlx::Error> {
+    if !enabled
+        || workspace.worktree_deleted
+        || workspace.kind.is_some()
+        || workspace.ephemeral
+        || workspace.archived
+        || cfg.permission_policy == Some(executors::model_selector::PermissionPolicy::Plan)
+        || cfg
+            .variant
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case("plan"))
+        || Workspace::captain_stage(pool, workspace.id)
+            .await?
+            .is_some_and(|s| s != "implementation")
+    {
+        return Ok(false);
+    }
+    let gate = super::remediation::boundary(pool, workspace.id).await?;
+    Ok(!gate.planning && !gate.held && !gate.scoped)
+}
+
+/// Preflight all linked checkouts before staging anything. Never fall back to
+/// the source checkout, a direct folder, or a different branch.
+pub fn commit_workspace(
+    git: &GitService,
+    workspace: &Workspace,
+    repos: &[Repo],
+    message: &str,
+) -> Result<bool, ContainerError> {
+    let root = Path::new(
+        workspace
+            .container_ref
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ContainerError::Other(anyhow!("Missing workspace root")))?,
+    );
+    let mut changed = Vec::new();
+    for repo in repos {
+        let path = root.join(&repo.name);
+        if path.is_symlink() || !repo.path.join(".git").exists() || !path.join(".git").is_file() {
+            continue;
+        }
+        if path.parent() != Some(root)
+            || path.canonicalize().ok() == repo.path.canonicalize().ok()
+            || git.get_current_branch(&path)? != workspace.branch
+        {
+            return Err(ContainerError::Other(anyhow!(
+                "Unexpected checkout for {}",
+                repo.name
+            )));
+        }
+        if !git.get_worktree_status(&path)?.entries.is_empty() {
+            changed.push(path);
+        }
+    }
+    let mut committed = false;
+    for path in changed {
+        match git.commit(&path, message) {
+            Ok(true) => {
+                tracing::info!("Committed changes in {}", path.display());
+                committed = true;
+            }
+            Ok(false) => {}
+            Err(err) => tracing::warn!("Failed to commit in {}: {}", path.display(), err),
+        }
+    }
+    Ok(committed)
+}

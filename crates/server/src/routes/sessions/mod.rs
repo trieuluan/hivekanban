@@ -708,6 +708,11 @@ pub(crate) async fn dispatch_follow_up(
         }
     }
 
+    // An implicit DEFAULT with no policy would inherit PLAN from the previous
+    // turn in start_execution_with_id, even on a fresh native conversation.
+    if matches!(mode, DispatchMode::Implement(_)) && executor_config.variant.is_none() {
+        executor_config.variant = Some("DEFAULT".into());
+    }
     let action_type = if let Some(info) = latest_session_info {
         let is_reset = retry_process_id.is_some();
         ExecutorActionType::CodingAgentFollowUpRequest(CodingAgentFollowUpRequest {
@@ -900,7 +905,10 @@ async fn session_permissions(
         .await?
         .ok_or(ApiError::Conflict("Missing workspace".into()))?;
     let plan = cfg.permission_policy == Some(PermissionPolicy::Plan)
-        || cfg.variant.as_deref() == Some("PLAN");
+        || cfg
+            .variant
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case("plan"));
     let sandbox = match ExecutorConfigs::get_cached().get_coding_agent(&cfg.profile_id()) {
         Some(CodingAgent::Codex(c)) => match c.sandbox {
             _ if stage.as_deref().is_some_and(|s| s != "implementation") => "read-only",
@@ -913,11 +921,9 @@ async fn session_permissions(
         }
         _ => "CLI / hooks",
     };
-    let commit = workspace.kind.is_none()
-        && stage.is_none()
-        && !plan
-        && std::env::var("HIVEKANBAN_AUTO_COMMIT").as_deref() == Ok("1")
-        && deployment.config().read().await.commit_reminder_enabled;
+    let enabled = deployment.config().read().await.auto_commit_enabled;
+    let commit =
+        services::services::container::auto_commit_allowed(pool, &workspace, &cfg, enabled).await?;
     Ok(ResponseJson(ApiResponse::success(serde_json::json!({
       "executor":cfg.executor,"variant":cfg.variant,"mode":cfg.permission_policy,"stage":stage,"sandbox":sandbox,"commit":commit,
       "hold":boundary.held||boundary.scoped,"planning":boundary.planning,

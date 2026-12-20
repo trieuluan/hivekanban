@@ -352,9 +352,13 @@
       "commits": {
         "title": "Commits",
         "description": "Configure commit behavior for workspaces",
+        "autoCommit": {
+          "label": "Auto Commit",
+          "helper": "Commit changes locally on the workspace branch after a successful Crew implementation, including after plan approval. No push or merge."
+        },
         "reminder": {
           "label": "Commit reminder",
-          "helper": "Prompt supported agents to commit changes before stopping."
+          "helper": "Legacy CLI reminder. Requires Auto Commit and HIVEKANBAN_AUTO_COMMIT=1. The agent may commit before verification."
         },
         "customPrompt": {
           "useCustom": "Use custom prompt",

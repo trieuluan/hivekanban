@@ -352,9 +352,13 @@
       "commits": {
         "title": "Commit",
         "description": "Cấu hình commit cho workspace",
+        "autoCommit": {
+          "label": "Auto Commit",
+          "helper": "Tự commit vào nhánh cục bộ của workspace khi Crew triển khai thành công, kể cả sau khi duyệt Plan. Không tự push hay merge."
+        },
         "reminder": {
           "label": "Nhắc commit",
-          "helper": "Nhắc các agent được hỗ trợ commit thay đổi trước khi dừng."
+          "helper": "Nhắc CLI theo cơ chế cũ. Cần bật Auto Commit và đặt HIVEKANBAN_AUTO_COMMIT=1. Agent có thể commit trước khi kiểm thử."
         },
         "customPrompt": {
           "useCustom": "Dùng prompt tuỳ chỉnh",

@@ -53,7 +53,7 @@ fn default_pr_auto_description_enabled() -> bool {
     true
 }
 
-fn default_commit_reminder_enabled() -> bool {
+fn default_true() -> bool {
     true
 }
 
@@ -125,7 +125,9 @@ pub struct Config {
     pub pr_auto_description_enabled: bool,
     #[serde(default)]
     pub pr_auto_description_prompt: Option<String>,
-    #[serde(default = "default_commit_reminder_enabled")]
+    #[serde(default = "default_true")]
+    pub auto_commit_enabled: bool,
+    #[serde(default = "default_true")]
     pub commit_reminder_enabled: bool,
     #[serde(default)]
     pub commit_reminder_prompt: Option<String>,
@@ -200,6 +202,7 @@ impl Config {
             showcases: old_config.showcases,
             pr_auto_description_enabled: old_config.pr_auto_description_enabled,
             pr_auto_description_prompt: old_config.pr_auto_description_prompt,
+            auto_commit_enabled: true,
             commit_reminder_enabled: old_config.commit_reminder_enabled,
             commit_reminder_prompt: old_config.commit_reminder_prompt,
             send_message_shortcut: old_config.send_message_shortcut,
@@ -268,6 +271,7 @@ impl Default for Config {
             showcases: ShowcaseState::default(),
             pr_auto_description_enabled: true,
             pr_auto_description_prompt: None,
+            auto_commit_enabled: true,
             commit_reminder_enabled: true,
             commit_reminder_prompt: None,
             send_message_shortcut: SendMessageShortcut::default(),
@@ -431,4 +435,22 @@ mod tests {
         assert_eq!(back.theme_variant, "default");
         assert_eq!(back.config_version, "v9");
     }
+}
+
+#[test]
+fn auto_commit_defaults_on_and_preserves_opt_out() {
+    let mut old = serde_json::to_value(Config::default()).unwrap();
+    assert_eq!(
+        old.as_object_mut().unwrap().remove("auto_commit_enabled"),
+        Some(true.into())
+    );
+    old["commit_reminder_enabled"] = false.into();
+    let mut config: Config = serde_json::from_value(old).unwrap();
+    assert!(config.auto_commit_enabled);
+    config.auto_commit_enabled = false;
+    assert!(
+        !serde_json::from_str::<Config>(&serde_json::to_string(&config).unwrap())
+            .unwrap()
+            .auto_commit_enabled
+    );
 }

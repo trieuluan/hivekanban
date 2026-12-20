@@ -1164,51 +1164,6 @@ impl LocalContainerService {
         }
     }
 
-    /// Check which repos have uncommitted changes. Fails if any repo is inaccessible.
-    fn check_repos_for_changes(
-        &self,
-        workspace_root: &Path,
-        repos: &[Repo],
-    ) -> Result<Vec<(Repo, PathBuf)>, ContainerError> {
-        let git = GitService::new();
-        let mut repos_with_changes = Vec::new();
-
-        for repo in repos {
-            let worktree_path = workspace_root.join(&repo.name);
-            let is_symlink = std::fs::symlink_metadata(&worktree_path)
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(false);
-            if is_symlink
-                || !repo.path.join(".git").exists()
-                || !worktree_path.join(".git").exists()
-            {
-                tracing::debug!(
-                    "Skipping git change check for direct folder '{}'",
-                    repo.name
-                );
-                continue;
-            }
-
-            match git.get_worktree_status(&worktree_path) {
-                Ok(ws) if !ws.entries.is_empty() => {
-                    repos_with_changes.push((repo.clone(), worktree_path));
-                }
-                Ok(_) => {
-                    tracing::debug!("No changes in repo '{}'", repo.name);
-                }
-                Err(e) => {
-                    return Err(ContainerError::Other(anyhow!(
-                        "Pre-flight check failed for repo '{}': {}",
-                        repo.name,
-                        e
-                    )));
-                }
-            }
-        }
-
-        Ok(repos_with_changes)
-    }
-
     async fn has_commits_from_execution(
         &self,
         ctx: &ExecutionContext,
@@ -1236,34 +1191,6 @@ impl LocalContainerService {
         }
 
         Ok(false)
-    }
-
-    /// Commit changes to each repo. Logs failures but continues with other repos.
-    fn commit_repos(&self, repos_with_changes: Vec<(Repo, PathBuf)>, message: &str) -> bool {
-        let mut any_committed = false;
-
-        for (repo, worktree_path) in repos_with_changes {
-            tracing::debug!(
-                "Committing changes for repo '{}' at {:?}",
-                repo.name,
-                &worktree_path
-            );
-
-            match self.git().commit(&worktree_path, message) {
-                Ok(true) => {
-                    any_committed = true;
-                    tracing::info!("Committed changes in repo '{}'", repo.name);
-                }
-                Ok(false) => {
-                    tracing::warn!("No changes committed in repo '{}' (unexpected)", repo.name);
-                }
-                Err(e) => {
-                    tracing::warn!("Failed to commit in repo '{}': {}", repo.name, e);
-                }
-            }
-        }
-
-        any_committed
     }
 
     /// Finalize an execution that has completed (process exited, or — for a
@@ -1319,11 +1246,12 @@ impl LocalContainerService {
                 .queued_message_service
                 .is_interrupt_steering(ctx.session.id)
             && !self.queued_message_service.has_queued(ctx.session.id)
+            && let Ok(action) = ctx.execution_process.executor_action()
+            && !captain_plan(&action)
             && let Ok(Some(config)) = verification::active(&db.pool, &ctx).await
         {
-            let action = ctx.execution_process.executor_action().ok();
             // A CLI without a resumable session falls back to an initial request.
-            let is_retry = action.as_ref().is_some_and(|a| match a.typ() {
+            let is_retry = match action.typ() {
                 ExecutorActionType::CodingAgentFollowUpRequest(r) => {
                     r.prompt.starts_with(verification::FIX_PREFIX)
                 }
@@ -1331,24 +1259,34 @@ impl LocalContainerService {
                     r.prompt.starts_with(verification::FIX_PREFIX)
                 }
                 _ => false,
-            });
-            verified_commit = Some(self.try_commit_changes(&ctx).await.unwrap_or(false));
+            };
+            verified_commit = Some(false);
             ran_verification = true;
-            let (passed, fix) = verification::verify(&db.pool, &ctx, &config, is_retry)
-                .await
-                .unwrap_or_else(|err| {
-                    tracing::error!(%err,"Crew verification failed");
-                    (false, None)
+            let (passed, fix) = verification::verify(&db.pool, &ctx, &config, is_retry, async {
+                if self
+                    .queued_message_service
+                    .is_interrupt_steering(ctx.session.id)
+                {
+                    return false;
+                }
+                let committed = self.try_commit_changes(&ctx).await.unwrap_or_else(|err| {
+                    tracing::error!(%err,"Failed to commit verified changes");
+                    false
                 });
+                verified_commit = Some(committed);
+                committed
+            })
+            .await
+            .unwrap_or_else(|err| {
+                tracing::error!(%err,"Crew verification failed");
+                (false, None)
+            });
             if !passed && !self.queued_message_service.has_queued(ctx.session.id) {
                 status = ExecutionProcessStatus::Failed;
                 exit_code = Some(1);
                 if let Some(message) = fix
-                    && !matches!(
-                        action.as_ref().map(|a| a.typ()),
-                        Some(ExecutorActionType::ReviewRequest(_))
-                    )
-                    && let Some(executor_config) = action.and_then(|a| a.executor_config().cloned())
+                    && !matches!(action.typ(), ExecutorActionType::ReviewRequest(_))
+                    && let Some(executor_config) = action.executor_config().cloned()
                     && verification::active(&db.pool, &ctx).await.ok().flatten() == Some(config)
                 {
                     repair = Some(DraftFollowUpData {
@@ -3855,8 +3793,15 @@ impl ContainerService for LocalContainerService {
                 _ => false,
             };
         let commit_reminder_enabled = config.commit_reminder_enabled
-            && auto_commit_enabled()
+            && config.auto_commit_enabled
+            && legacy_cli_reminders_enabled()
             && workspace.kind.is_none()
+            && !workspace.ephemeral
+            && matches!(
+                executor_action.typ(),
+                ExecutorActionType::CodingAgentInitialRequest(_)
+                    | ExecutorActionType::CodingAgentFollowUpRequest(_)
+            )
             && !captain_plan(executor_action);
         let commit_reminder_prompt = config
             .commit_reminder_prompt
@@ -5476,42 +5421,49 @@ impl ContainerService for LocalContainerService {
     }
 
     async fn try_commit_changes(&self, ctx: &ExecutionContext) -> Result<bool, ContainerError> {
+        if ctx.execution_process.run_reason != ExecutionProcessRunReason::CodingAgent {
+            return Ok(false);
+        }
+        let Ok(action) = ctx.execution_process.executor_action() else {
+            return Ok(false);
+        };
         if !matches!(
-            ctx.execution_process.run_reason,
-            ExecutionProcessRunReason::CodingAgent | ExecutionProcessRunReason::CleanupScript,
+            action.typ(),
+            ExecutorActionType::CodingAgentInitialRequest(_)
+                | ExecutorActionType::CodingAgentFollowUpRequest(_)
         ) {
             return Ok(false);
         }
-
-        if !auto_commit_enabled()
-            || ctx
-                .execution_process
-                .executor_action()
-                .map_or(true, captain_plan)
-            || ctx.workspace.kind.is_some()
-            || !self.config.read().await.commit_reminder_enabled
-            || Workspace::captain_stage(&self.db.pool, ctx.workspace.id)
+        let Some(cfg) = action.executor_config() else {
+            return Ok(false);
+        };
+        let enabled = self.config.read().await.auto_commit_enabled;
+        if !services::services::container::auto_commit_allowed(
+            &self.db.pool,
+            &ctx.workspace,
+            cfg,
+            enabled,
+        )
+        .await?
+        {
+            return Ok(false);
+        }
+        // A queued follow-up can defer verification. Leave the pending files for
+        // the verified turn, and fail closed if the verification lookup failed.
+        if ctx.execution_process.status == ExecutionProcessStatus::Completed
+            && services::services::verification::active(&self.db.pool, ctx)
                 .await?
                 .is_some()
         {
             return Ok(false);
         }
         let message = self.get_commit_message(ctx).await;
-
-        let container_ref = ctx
-            .workspace
-            .container_ref
-            .as_ref()
-            .ok_or_else(|| ContainerError::Other(anyhow!("Container reference not found")))?;
-        let workspace_root = PathBuf::from(container_ref);
-
-        let repos_with_changes = self.check_repos_for_changes(&workspace_root, &ctx.repos)?;
-        if repos_with_changes.is_empty() {
-            tracing::debug!("No changes to commit in any repository");
-            return Ok(false);
-        }
-
-        Ok(self.commit_repos(repos_with_changes, &message))
+        services::services::container::commit_workspace(
+            self.git(),
+            &ctx.workspace,
+            &ctx.repos,
+            &message,
+        )
     }
 
     /// Copy files from the original project directory to the worktree.
@@ -5665,8 +5617,8 @@ fn build_captain_on_demand_section() -> String {
     section
 }
 
-// Legacy reminder defaults to true, so it cannot be treated as consent.
-fn auto_commit_enabled() -> bool {
+// Legacy opt-in for asking a CLI to commit itself. Backend commits do not need it.
+fn legacy_cli_reminders_enabled() -> bool {
     std::env::var("HIVEKANBAN_AUTO_COMMIT").as_deref() == Ok("1")
 }
 
