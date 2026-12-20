@@ -178,13 +178,13 @@ async fn enforce_planning_executor_config(
 ) {
     let profiles = executors::profile::ExecutorConfigs::get_cached();
     let _ = pool;
+    executor_config.permission_policy = Some(executors::model_selector::PermissionPolicy::Plan);
     if matches!(
         executor_config.executor,
         executors::executors::BaseCodingAgent::ClaudeCode
             | executors::executors::BaseCodingAgent::ClaudeCodeHeaded
             | executors::executors::BaseCodingAgent::Codex
     ) {
-        executor_config.permission_policy = Some(executors::model_selector::PermissionPolicy::Plan);
         if executor_config.variant.as_deref() == Some("PLAN")
             && !profiles.has_variant(executor_config.executor, "PLAN")
         {

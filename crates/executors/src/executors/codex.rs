@@ -813,16 +813,23 @@ impl Codex {
             ];
         }
         if env.planning_crew {
-            let mut overrides = vec![
+            let mut servers = serde_json::json!({});
+            let tools = crate::plan_mcp::grants(&env.mcp_servers);
+            if !tools.is_empty()
+                && let [server] = env.mcp_servers.as_slice()
+            {
+                servers[crate::plan_mcp::NAME] = serde_json::json!({
+                    "command":server.command, "args":server.args, "enabled_tools":tools,
+                    "tools": tools.iter().map(|tool| (tool.to_string(),serde_json::json!({"approval_mode":"approve"}))).collect::<serde_json::Map<_,_>>()
+                });
+            }
+            return vec![
+                ("mcp_servers".into(), servers),
                 ("plugins".into(), serde_json::json!({})),
                 ("features.apps".into(), Value::Bool(false)),
                 ("features.computer_use".into(), Value::Bool(false)),
-                ("features.multi_agent".into(), Value::Bool(true)),
+                ("features.multi_agent".into(), Value::Bool(false)),
             ];
-            if env.mcp_servers.is_empty() {
-                overrides.insert(0, ("mcp_servers".into(), serde_json::json!({})));
-            }
-            return overrides;
         }
         crate::extensions::codex_config_overrides(&prefs)
     }
@@ -892,17 +899,10 @@ impl Codex {
             use serde_json::json;
             params.sandbox = Some(V2SandboxMode::ReadOnly);
             params.approval_policy = Some(V2AskForApproval::Never);
-            let writable_roots: Vec<String> = env
-                .vars
-                .get("HIVEKANBAN_ARTIFACTS_DIR")
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(|s| vec![s.to_string()])
-                .unwrap_or_default();
             let cfg = params.config.get_or_insert_with(HashMap::new);
             cfg.insert(
                 "sandbox_workspace_write".into(),
-                json!({"network_access":false,"writable_roots":writable_roots}),
+                json!({"network_access":false,"writable_roots":[]}),
             );
             cfg.insert("web_search".into(), json!("live"));
             cfg.insert("include_apply_patch_tool".into(), Value::Bool(false));
@@ -1070,7 +1070,16 @@ impl Codex {
         }
         let ext_args: Vec<String> = Self::codex_extension_overrides(env)
             .into_iter()
-            .flat_map(|(key, value)| ["-c".to_string(), format!("{key}={value}")])
+            .flat_map(|(key, value)| {
+                let rendered = if env.planning_crew && key == "mcp_servers" {
+                    toml::Value::try_from(&value)
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|_| "{}".into())
+                } else {
+                    value.to_string()
+                };
+                ["-c".to_string(), format!("{key}={rendered}")]
+            })
             .collect();
         if !ext_args.is_empty() {
             let at = args
@@ -1097,7 +1106,9 @@ impl Codex {
                 );
             }
         }
-        args.splice(at..at, crate::mcp_registry::codex_args(&env.mcp_servers));
+        if !env.planning_crew {
+            args.splice(at..at, crate::mcp_registry::codex_args(&env.mcp_servers));
+        }
         let at = args
             .iter()
             .position(|arg| arg == "app-server")
@@ -1498,7 +1509,7 @@ mod tests {
             plan_cfg.get("sandbox_workspace_write"),
             Some(&serde_json::json!({
                 "network_access": false,
-                "writable_roots": ["/tmp/hk-artifacts"]
+                "writable_roots": []
             }))
         );
 

@@ -14,7 +14,7 @@ describe('universalPlanPrompt', () => {
     expect(executorSupportsNativePlanPolicy('CLAUDE_CODE')).toBe(true);
     expect(executorSupportsNativePlanPolicy('CLAUDE_CODE_HEADED')).toBe(true);
     expect(executorSupportsNativePlanPolicy('CODEX')).toBe(true);
-    expect(executorSupportsNativePlanPolicy('ANTIGRAVITY')).toBe(false);
+    expect(executorSupportsNativePlanPolicy('ANTIGRAVITY')).toBe(true);
     expect(executorSupportsNativePlanPolicy('GEMINI')).toBe(false);
     expect(executorSupportsNativePlanPolicy(null)).toBe(false);
   });
@@ -33,7 +33,9 @@ describe('universalPlanPrompt', () => {
   it('formats plan approval follow-up messages for artifact and inline plans', () => {
     expect(
       buildPlanApprovalFollowUpPrompt({ planPath: 'plan.md', hasMockup: true })
-    ).toContain('`$HIVEKANBAN_ARTIFACTS_DIR/plan.md` (cùng mockup giao diện đi kèm)');
+    ).toContain(
+      '`$HIVEKANBAN_ARTIFACTS_DIR/plan.md` (cùng mockup giao diện đi kèm)'
+    );
     expect(buildPlanApprovalFollowUpPrompt({ isInlinePlan: true })).toContain(
       'Bản kế hoạch vừa trình bày đã được duyệt'
     );

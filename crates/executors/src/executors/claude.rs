@@ -1091,6 +1091,25 @@ impl ClaudeCode {
         env: &ExecutionEnv,
     ) -> Result<SpawnedChild, ExecutorError> {
         let (program_path, mut args) = command_parts.into_resolved().await?;
+        if env.planning_crew
+            && args.iter().any(|a| {
+                [
+                    "--mcp-config",
+                    "--allowedTools",
+                    "--allowed-tools",
+                    "--dangerously-skip-permissions",
+                    "--settings",
+                    "--plugin-dir",
+                ]
+                .iter()
+                .any(|flag| a.starts_with(flag))
+            })
+        {
+            return Err(ExecutorError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Conflicting Claude Plan override",
+            )));
+        }
         let mut captain = captain_args(env);
         if self.approvals.unwrap_or(false) || self.plan.unwrap_or(false) {
             captain.retain(|arg| !arg.starts_with("--allowedTools="));
@@ -1134,7 +1153,9 @@ impl ClaudeCode {
             .cloned();
         let model_overrides =
             crate::extensions::gateway_model_overrides(main_model.as_deref(), &env.vars);
-        let mcp_config = if env.mcp_servers.is_empty() {
+        let mcp_config = if env.planning_crew {
+            Some(crate::mcp_registry::claude_config(&env.mcp_servers, None))
+        } else if env.mcp_servers.is_empty() {
             env.vars.get(CAPTAIN_MCP_CONFIG_ENV).cloned()
         } else {
             Some(crate::mcp_registry::claude_config(
@@ -1148,10 +1169,12 @@ impl ClaudeCode {
             mcp_config.as_deref(),
             &model_overrides,
         ));
-        args.extend(crate::plugins::claude_tool_policy_args(
-            &workspace_utils::assets::asset_dir(),
-            &env.mcp_servers,
-        ));
+        if !env.planning_crew {
+            args.extend(crate::plugins::claude_tool_policy_args(
+                &workspace_utils::assets::asset_dir(),
+                &env.mcp_servers,
+            ));
+        }
         for dir in &env.skill_dirs {
             args.push(format!("--add-dir={}", dir.display()));
         }
@@ -1166,7 +1189,14 @@ impl ClaudeCode {
             });
             args.push("--permission-mode=plan".into());
             args.push("--strict-mcp-config".into());
-            args.push("--disallowedTools=NotebookEdit".into());
+            args.push("--disallowedTools=NotebookEdit,Edit,Write,MultiEdit,Bash,Agent,Task".into());
+            let allowed: Vec<_> = crate::plan_mcp::grants(&env.mcp_servers)
+                .iter()
+                .map(|tool| format!("mcp__{}__{tool}", crate::plan_mcp::NAME))
+                .collect();
+            if !allowed.is_empty() {
+                args.push(format!("--allowedTools={}", allowed.join(",")));
+            }
         }
         let combined_prompt = self.append_prompt.combine_prompt(prompt);
 
@@ -1249,6 +1279,9 @@ impl ClaudeCode {
         let commit_reminder_prompt = env.commit_reminder_prompt.clone();
         let cancel_for_task = cancel.clone();
         let (steer_handle, mut raw_steer_rx) = ExecutorSteerHandle::channel();
+        let plan_reads = env
+            .planning_crew
+            .then(|| crate::plan_mcp::grants(&env.mcp_servers));
         let (peer_steer_tx, peer_steer_rx) = tokio::sync::mpsc::channel(16);
         tokio::spawn(async move {
             let log_writer = LogWriter::new(new_stdout);
@@ -1262,6 +1295,9 @@ impl ClaudeCode {
                 commit_reminder_prompt,
                 cancel_for_task.clone(),
             );
+            if let Some(reads) = plan_reads {
+                client.bind_read_only_crew(reads);
+            }
             let protocol_peer = ProtocolPeer::spawn(
                 child_stdin,
                 child_stdout,

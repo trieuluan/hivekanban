@@ -157,9 +157,10 @@ impl StandardCodingAgentExecutor for Droid {
         if let Some(model_id) = &executor_config.model_id {
             self.model = Some(model_id.clone());
         }
-        if executor_config.permission_policy.is_some() {
-            // Droid runs one-shot with stdin closed (no approval channel), so keep
-            // SkipPermissionsUnsafe enabled regardless of carried-over permission_policy.
+        if executor_config.permission_policy == Some(crate::model_selector::PermissionPolicy::Plan)
+        {
+            self.autonomy = Autonomy::Normal;
+        } else if executor_config.permission_policy.is_some() {
             self.autonomy = Autonomy::SkipPermissionsUnsafe;
         }
     }
@@ -283,10 +284,7 @@ impl StandardCodingAgentExecutor for Droid {
                     reasoning_options: vec![],
                 })
                 .collect(),
-                permissions: vec![
-                    crate::model_selector::PermissionPolicy::Auto,
-                    crate::model_selector::PermissionPolicy::Plan,
-                ],
+                permissions: vec![crate::model_selector::PermissionPolicy::Auto],
                 ..Default::default()
             },
             ..Default::default()

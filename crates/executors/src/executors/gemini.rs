@@ -85,7 +85,6 @@ impl StandardCodingAgentExecutor for Gemini {
             self.yolo = Some(matches!(
                 permission_policy,
                 crate::model_selector::PermissionPolicy::Auto
-                    | crate::model_selector::PermissionPolicy::Plan
             ));
         }
     }
@@ -245,11 +244,7 @@ impl StandardCodingAgentExecutor for Gemini {
                     },
                 ],
                 default_model: Some("gemini-3-pro-preview".to_string()),
-                permissions: vec![
-                    PermissionPolicy::Auto,
-                    PermissionPolicy::Supervised,
-                    PermissionPolicy::Plan,
-                ],
+                permissions: vec![PermissionPolicy::Auto, PermissionPolicy::Supervised],
                 ..Default::default()
             },
             ..Default::default()

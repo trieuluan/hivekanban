@@ -181,9 +181,10 @@ impl StandardCodingAgentExecutor for CursorAgent {
         if let Some(reasoning_id) = &executor_config.reasoning_id {
             self.reasoning = Some(reasoning_id.clone());
         }
-        if executor_config.permission_policy.is_some() {
-            // CursorAgent runs one-shot with stdin closed (no approval channel),
-            // so keep --force enabled regardless of carried-over permission_policy.
+        if executor_config.permission_policy == Some(crate::model_selector::PermissionPolicy::Plan)
+        {
+            self.force = Some(false);
+        } else if executor_config.permission_policy.is_some() {
             self.force = Some(true);
         }
     }
@@ -701,7 +702,7 @@ impl StandardCodingAgentExecutor for CursorAgent {
         let options = ExecutorDiscoveredOptions {
             model_selector: ModelSelectorConfig {
                 models,
-                permissions: vec![PermissionPolicy::Auto, PermissionPolicy::Plan],
+                permissions: vec![PermissionPolicy::Auto],
                 ..Default::default()
             },
             ..Default::default()

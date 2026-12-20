@@ -185,10 +185,7 @@ impl StandardCodingAgentExecutor for Amp {
     ) -> Result<futures::stream::BoxStream<'static, json_patch::Patch>, ExecutorError> {
         let options = crate::executor_discovery::ExecutorDiscoveredOptions {
             model_selector: crate::model_selector::ModelSelectorConfig {
-                permissions: vec![
-                    crate::model_selector::PermissionPolicy::Auto,
-                    crate::model_selector::PermissionPolicy::Plan,
-                ],
+                permissions: vec![crate::model_selector::PermissionPolicy::Auto],
                 ..Default::default()
             },
             ..Default::default()

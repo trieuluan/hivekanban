@@ -77,7 +77,7 @@ pub fn crew_tools(env: &crate::env::ExecutionEnv) -> Vec<(&'static str, &'static
     .collect()
 }
 
-/// Captain v1 requires MCP on every turn. AGY Plan omits it and Supervised
+/// Captain v1 requires management MCP on every turn. AGY Plan omits it and Supervised
 /// cannot request interactive approval. Crew Plan remains independent.
 pub fn validate_captain(cfg: &ExecutorConfig) -> Result<(), &'static str> {
     if cfg.executor == Agent::Antigravity
@@ -95,6 +95,20 @@ pub fn validate_captain(cfg: &ExecutorConfig) -> Result<(), &'static str> {
         );
     }
     Ok(())
+}
+
+/// A prompt alone is never a permission boundary.
+pub fn require_plan_support(agent: Agent) -> Result<(), &'static str> {
+    #[cfg(feature = "qa-mode")]
+    if agent == Agent::QaMock {
+        return Ok(());
+    }
+    match agent {
+        Agent::ClaudeCode | Agent::ClaudeCodeHeaded | Agent::Codex | Agent::Antigravity => Ok(()),
+        _ => Err(
+            "Plan-First requires read-only enforcement. Choose Claude Code, Codex or Antigravity. No automatic fallback to Auto.",
+        ),
+    }
 }
 
 pub fn resolve(
@@ -123,10 +137,15 @@ pub fn resolve(
         }
     }
 
-    if !matches!(
-        cfg.executor,
-        Agent::Codex | Agent::ClaudeCode | Agent::ClaudeCodeHeaded | Agent::Antigravity
-    ) {
+    let plan = plan
+        || cfg
+            .variant
+            .as_deref()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("PLAN"));
+    if plan || cfg.permission_policy == Some(Mode::Plan) {
+        require_plan_support(cfg.executor)?;
+    }
+    if require_plan_support(cfg.executor).is_err() {
         return Ok(());
     }
     if let Some(v) = cfg.variant.as_deref()
@@ -159,6 +178,34 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unsupported_planners_never_fall_back_to_auto() {
+        let profiles = ExecutorConfigs::get_cached();
+        for agent in [
+            Agent::Gemini,
+            Agent::QwenCode,
+            Agent::Amp,
+            Agent::CursorAgent,
+            Agent::Droid,
+            Agent::Copilot,
+            Agent::Opencode,
+            Agent::OpencodeHeaded,
+            Agent::MimoCode,
+        ] {
+            let mut cfg = ExecutorConfig::new(agent);
+            cfg.permission_policy = Some(Mode::Auto);
+            assert!(resolve(&mut cfg, None, true, &profiles).is_err());
+            assert!(resolve(&mut cfg, None, false, &profiles).is_ok());
+            cfg.permission_policy = Some(Mode::Plan);
+            assert!(resolve(&mut cfg, None, false, &profiles).is_err());
+            cfg.permission_policy = None;
+            assert!(resolve(&mut cfg, None, false, &profiles).is_ok());
+            let mut last = cfg.clone();
+            last.variant = Some("PLAN".into());
+            assert!(resolve(&mut cfg, Some(&last), false, &profiles).is_err());
+        }
+    }
+
     #[test]
     fn agy_captain_only_accepts_auto() {
         let mut cfg = ExecutorConfig::new(Agent::Antigravity);

@@ -642,6 +642,7 @@ pub(crate) fn enable_plan_mode_for_kickoff(
     executor_config: &mut ExecutorConfig,
     prompt: &mut String,
 ) {
+    executor_config.permission_policy = Some(executors::model_selector::PermissionPolicy::Plan);
     if matches!(
         executor_config.executor,
         BaseCodingAgent::ClaudeCode
@@ -649,7 +650,6 @@ pub(crate) fn enable_plan_mode_for_kickoff(
             | BaseCodingAgent::Codex
             | BaseCodingAgent::Antigravity
     ) {
-        executor_config.permission_policy = Some(executors::model_selector::PermissionPolicy::Plan);
         // Native AGY Plan still needs the HiveDeck artifact contract.
         if executor_config.executor != BaseCodingAgent::Antigravity {
             return;

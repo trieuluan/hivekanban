@@ -19,6 +19,28 @@ pub(super) struct Review {
     checkpoint: String,
 }
 
+// A plan failure is a Crew receipt, never a plan ready for approval.
+// Only the current session's latest attempt can trigger recovery.
+async fn plan_denials(
+    conn: &mut sqlx::SqliteConnection,
+    item: &Review,
+) -> Result<usize, sqlx::Error> {
+    let attempts = sqlx::query_scalar::<_,bool>(
+        "SELECT e.status='failed' AND coalesce(e.exit_code,0)=?3
+         FROM execution_processes e JOIN sessions s ON s.id=e.session_id
+         JOIN issue_workspaces l ON l.workspace_id=s.workspace_id
+         JOIN issues i ON i.id=l.issue_id
+         WHERE s.id=?1 AND i.id=?2 AND s.executor='ANTIGRAVITY'
+           AND json_extract(CASE WHEN json_valid(i.extension_metadata) THEN i.extension_metadata END,
+                            '$.plan_workflow.status')='planning'
+           AND e.run_reason='codingagent' AND e.dropped=0
+         ORDER BY e.created_at DESC,e.rowid DESC LIMIT 2")
+        .bind(item.source).bind(item.issue)
+        .bind(executors::executors::antigravity::PERMISSION_EXIT)
+        .fetch_all(conn).await?;
+    Ok(attempts.into_iter().take_while(|denied| *denied).count())
+}
+
 pub(super) async fn due(pool: &SqlitePool, project: Uuid) -> Result<Vec<Review>, sqlx::Error> {
     let mut items: Vec<Review> = sqlx::query_as(
         "SELECT * FROM captain_review_state WHERE project_id=?1 AND due<=unixepoch()
@@ -120,11 +142,25 @@ pub(super) async fn claim(pool: &SqlitePool, items: &mut Vec<Review>) -> Result<
     }
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let mut accepted = Vec::new();
-    for item in items.drain(..) {
+    for mut item in items.drain(..) {
         let receipt = Uuid::new_v4();
         let result=sqlx::query("UPDATE captain_reviews SET receipt=?,due=unixepoch()+120 WHERE issue=? AND reason=? AND source=? AND receipt=? AND notices=? AND due<=unixepoch() AND EXISTS(SELECT 1 FROM captain_review_state a WHERE a.receipt=captain_reviews.receipt AND a.issue=captain_reviews.issue AND a.project_id=? AND a.progress IN ('queued','recheck','overdue'))")
         .bind(receipt).bind(item.issue).bind(&item.reason).bind(item.source).bind(item.receipt).bind(item.notices).bind(item.project_id).execute(&mut *tx).await?;
         if result.rows_affected() == 1 {
+            // Decide under the same lease as delivery. A superseded receipt
+            // cannot block a newer turn or authorize a second recovery.
+            if item.reason == "crew" {
+                let failures = plan_denials(&mut tx, &item).await?;
+                if failures >= 2 || (failures == 1 && item.notices > 0) {
+                    sqlx::query("UPDATE captain_reviews SET outcome='blocked',summary=? WHERE receipt=?")
+                        .bind("Antigravity bị chặn quyền khi chạy nền và chưa trả kế hoạch. Hãy kiểm tra lượt Crew rồi tiếp tục trong Plan-First chỉ đọc.")
+                        .bind(receipt).execute(&mut *tx).await?;
+                    continue;
+                }
+                if failures == 1 {
+                    item.checkpoint.push_str("\n[Plan-First] AGY headless permission denial. No plan was produced. If authorized and no hold or newer work exists, resume this same session once in read-only Plan-First with list_dir, find_by_name, grep_search and read_file only. No shell or permission changes. Otherwise acknowledge blocked and explain to the Owner.");
+                }
+            }
             accepted.push(Review { receipt, ..item });
         }
     }
@@ -251,6 +287,58 @@ mod tests {
                 .unwrap();
         }
         (pool, p, captain)
+    }
+
+    #[tokio::test]
+    async fn agy_plan_denial_recovery_is_scoped_to_the_latest_attempt() {
+        let (pool, p, _) = fixture().await;
+        sqlx::query("UPDATE sessions SET executor='ANTIGRAVITY' WHERE id=?")
+            .bind(p)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE issues SET extension_metadata=json_object('plan_workflow',json_object('status','planning'))").execute(&pool).await.unwrap();
+        for step in 0..3 {
+            let id = Uuid::new_v4();
+            sqlx::query("INSERT INTO execution_processes(id,session_id,status,run_reason) VALUES(?,?,'running','codingagent')").bind(id).bind(p).execute(&pool).await.unwrap();
+            sqlx::query("UPDATE execution_processes SET status='failed',exit_code=? WHERE id=?")
+                .bind(if step == 2 { 1 } else { 77 })
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let mut items = due(&pool, p).await.unwrap();
+            assert_eq!(items.len(), 1);
+            claim(&pool, &mut items).await.unwrap();
+            if step == 1 {
+                assert!(items.is_empty());
+                let (progress, summary): (String, String) = sqlx::query_as(
+                    "SELECT progress,summary FROM captain_review_state WHERE issue=?",
+                )
+                .bind(p)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(progress, "blocked");
+                assert!(summary.contains("Plan-First"));
+                assert!(due(&pool, p).await.unwrap().is_empty());
+                continue;
+            }
+            assert_eq!(items.len(), 1);
+            let mut message = String::new();
+            append(&mut message, &items);
+            assert_eq!(message.contains("resume this same session once"), step == 0);
+            if step == 0 {
+                sqlx::query("UPDATE captain_reviews SET notices=1,due=0")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                let mut replay = due(&pool, p).await.unwrap();
+                assert_eq!(replay.len(), 1);
+                claim(&pool, &mut replay).await.unwrap();
+                assert!(replay.is_empty());
+            }
+        }
     }
 
     #[tokio::test]

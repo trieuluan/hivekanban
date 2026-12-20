@@ -87,6 +87,29 @@ impl MsgStore {
         self.sender.subscribe()
     }
 
+    /// Read the end of each pipe independently, without cloning the full
+    /// history of tool outputs and normalized patches on process exit.
+    pub fn stdio_tail(&self, limit: usize) -> (String, String) {
+        let inner = self.inner.read().unwrap();
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        let (mut out_left, mut err_left) = (limit, limit);
+        for item in inner.history.iter().rev() {
+            let (buf, left, chunk) = match &item.msg {
+                LogMsg::Stderr(s) if err_left > 0 => (&mut stderr, &mut err_left, s),
+                LogMsg::Stdout(s) if out_left > 0 => (&mut stdout, &mut out_left, s),
+                _ => continue,
+            };
+            let start = chunk.ceil_char_boundary(chunk.len().saturating_sub(*left));
+            buf.insert_str(0, &chunk[start..]);
+            *left = left.saturating_sub(chunk.len());
+            if err_left == 0 && out_left == 0 {
+                break;
+            }
+        }
+        (stdout, stderr)
+    }
+
     pub fn get_history(&self) -> Vec<LogMsg> {
         self.inner
             .read()
@@ -170,5 +193,20 @@ impl MsgStore {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stdio_tail_keeps_pipes_separate_and_utf8_intact() {
+        let store = MsgStore::new();
+        store.push_stdout("earlier");
+        store.push(LogMsg::Stderr("one".into()));
+        store.push_stdout("đabc");
+        store.push(LogMsg::Stderr("two".into()));
+        assert_eq!(store.stdio_tail(4), ("abc".into(), "etwo".into()));
     }
 }

@@ -39,6 +39,7 @@ pub struct ClaudeAgentClient {
     artifacts_dir: Option<PathBuf>,
     last_claude_plan_file: Mutex<Option<PathBuf>>,
     approved_tools: Mutex<HashSet<String>>,
+    crew_reads: std::sync::OnceLock<Vec<String>>,
     repo_context: RepoContext,
     commit_reminder_prompt: String,
     cancel: CancellationToken,
@@ -72,10 +73,20 @@ impl ClaudeAgentClient {
             artifacts_dir,
             last_claude_plan_file: Mutex::new(None),
             approved_tools: Mutex::new(HashSet::new()),
+            crew_reads: Default::default(),
             repo_context,
             commit_reminder_prompt,
             cancel,
         })
+    }
+
+    pub(super) fn bind_read_only_crew(&self, reads: Vec<&str>) {
+        let _ = self.crew_reads.set(
+            reads
+                .into_iter()
+                .map(|tool| format!("mcp__{}__{tool}", crate::plan_mcp::NAME))
+                .collect(),
+        );
     }
 
     fn is_plan_mode_active(&self) -> bool {
@@ -332,6 +343,23 @@ impl ClaudeAgentClient {
         permission_suggestions: Option<Vec<PermissionUpdate>>,
         tool_use_id: Option<String>,
     ) -> Result<PermissionResult, ExecutorError> {
+        if let Some(reads) = self.crew_reads.get()
+            && tool_name != EXIT_PLAN_MODE_NAME
+            && tool_name != ASK_USER_QUESTION_NAME
+        {
+            if reads.contains(&tool_name)
+                || matches!(
+                    tool_name.as_str(),
+                    "Read" | "Glob" | "Grep" | "NotebookRead" | "ToolSearch"
+                )
+            {
+                return Ok(PermissionResult::Allow {
+                    updated_input: input,
+                    updated_permissions: None,
+                });
+            }
+            return Ok(PermissionResult::Deny {message:"Plan-First allows only native reads and verified MCP tools. Return the plan inline.".into(),interrupt:Some(false)});
+        }
         if tool_name.eq_ignore_ascii_case("bash") {
             let cmd = input
                 .get("command")
@@ -859,6 +887,42 @@ mod tests {
             "/repo/src/main.rs",
             Some(dir.path())
         ));
+    }
+
+    #[tokio::test]
+    async fn plan_crew_only_grants_verified_reads() {
+        let dir = TempDir::new().unwrap();
+        let client = ClaudeAgentClient::new(
+            LogWriter::new(tokio::io::sink()),
+            Some(Arc::new(crate::approvals::NoopExecutorApprovalService)),
+            false,
+            true,
+            Some(dir.path().to_path_buf()),
+            RepoContext::default(),
+            String::new(),
+            CancellationToken::new(),
+        );
+
+        client.bind_read_only_crew(vec!["get_file"]);
+        for tool in [
+            "Read",
+            "mcp__codemap_plan__get_file",
+            "mcp__codemap_plan__refresh_local_index",
+            "mcp__other__get_file",
+            "Write",
+            "Bash",
+            "Agent",
+        ] {
+            let res = client
+                .on_can_use_tool(tool.into(), serde_json::json!({}), None, None)
+                .await
+                .unwrap();
+            assert_eq!(
+                matches!(res, PermissionResult::Allow { .. }),
+                matches!(tool, "Read" | "mcp__codemap_plan__get_file"),
+                "{tool}"
+            );
+        }
     }
 
     #[tokio::test]

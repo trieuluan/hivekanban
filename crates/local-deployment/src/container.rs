@@ -324,6 +324,24 @@ async fn cleanup_crew_temp(id: Uuid) {
     }
 }
 
+async fn agy_completion(
+    logs: JoinHandle<()>,
+    store: &MsgStore,
+) -> (Option<i64>, ExecutionProcessStatus) {
+    use executors::executors::antigravity::{PERMISSION_EXIT, permission_failure};
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(2), logs).await,
+        Ok(Ok(()))
+    ) {
+        tracing::warn!("AGY log stream did not drain before completion");
+    }
+    if permission_failure(store) {
+        (Some(PERMISSION_EXIT), ExecutionProcessStatus::Failed)
+    } else {
+        (Some(0), ExecutionProcessStatus::Completed)
+    }
+}
+
 impl LocalContainerService {
     async fn image_input(
         &self,
@@ -1751,6 +1769,7 @@ impl LocalContainerService {
         exit_signal: Option<ExecutorExitSignal>,
         is_coding_agent: bool,
         generic_bg_idle_watchdog: bool,
+        agy_logs: Option<JoinHandle<()>>,
     ) -> JoinHandle<()> {
         let exec_id = *exec_id;
         let child_store = self.child_store.clone();
@@ -1934,6 +1953,16 @@ impl LocalContainerService {
                 Err(_) => (None, ExecutionProcessStatus::Failed),
             };
 
+            // OS exit can race the last stderr write. Only AGY needs this
+            // check. Never wait indefinitely for an inherited pipe.
+            let (exit_code, status) = if status == ExecutionProcessStatus::Completed
+                && let Some(logs) = agy_logs
+                && let Some(store) = container.get_msg_store_by_id(&exec_id).await
+            {
+                agy_completion(logs, &store).await
+            } else {
+                (exit_code, status)
+            };
             container
                 .finalize_completed_execution(exec_id, exit_code, status)
                 .await;
@@ -2010,7 +2039,7 @@ impl LocalContainerService {
         &self,
         id: Uuid,
         child: &mut AsyncGroupChild,
-    ) -> Result<(), ContainerError> {
+    ) -> Result<JoinHandle<()>, ContainerError> {
         let store = self
             .get_msg_store_by_id(&id)
             .await
@@ -2039,8 +2068,7 @@ impl LocalContainerService {
 
         // Merge and forward into the store
         let merged = select(out, err); // Stream<Item = Result<LogMsg, io::Error>>
-        store.clone().spawn_forwarder(merged);
-        Ok(())
+        Ok(store.spawn_forwarder(merged))
     }
 
     /// Create a live diff log stream for ongoing attempts for WebSocket
@@ -3899,7 +3927,16 @@ impl ContainerService for LocalContainerService {
                 )));
             }
 
-            env.planning_crew = b.planning;
+            env.planning_crew = b.planning
+                || executor_action.executor_config().is_some_and(|cfg| {
+                    cfg.permission_policy == Some(executors::model_selector::PermissionPolicy::Plan)
+                });
+            if env.planning_crew
+                && let Some(agent) = executor_action.base_executor()
+            {
+                executors::permissions::require_plan_support(agent)
+                    .map_err(|e| ContainerError::Other(anyhow!(e)))?;
+            }
         }
         let policy = if let Some((_, project)) = artifact_issue
             && !captain
@@ -3992,13 +4029,21 @@ impl ContainerService for LocalContainerService {
             .and_then(executors::plugins::plugin_cli_key);
         if let Some(cli) = registry_cli {
             let dir = utils::assets::asset_dir();
-            let plugins = executors::plugins::read_plugins(&dir)
+            let mut plugins = executors::plugins::read_plugins(&dir)
                 .map_err(|error| anyhow!("Invalid plugins registry: {error}"))?;
-            let plugin_secrets = executors::plugins::read_plugin_secrets(&dir)
-                .map_err(|error| anyhow!("Invalid plugin secrets: {error}"))?;
             let role = if captain { "captain" } else { "crew" };
             let board = memory_project_id.map(|id| id.to_string());
-            let _ = executors::mcp_oauth::ensure_fresh_tokens(&dir, &plugins).await;
+            let plugin_secrets = if env.planning_crew {
+                // Never launch, refresh OAuth or resolve secrets for unverified MCPs.
+                for plugin in &mut plugins {
+                    plugin.mcp.retain(executors::plan_mcp::eligible);
+                }
+                Default::default()
+            } else {
+                let _ = executors::mcp_oauth::ensure_fresh_tokens(&dir, &plugins).await;
+                executors::plugins::read_plugin_secrets(&dir)
+                    .map_err(|error| anyhow!("Invalid plugin secrets: {error}"))?
+            };
             let mut selected_on_demand =
                 Workspace::get_selected_mcp_servers(&self.db().pool, workspace.id)
                     .await
@@ -4100,6 +4145,7 @@ impl ContainerService for LocalContainerService {
                 });
             }
             if !captain
+                && !env.planning_crew
                 && !servers.iter().any(|s| s.name == "hivekanban-preview")
                 && let Ok(port) = utils::port_file::read_port_file("hivekanban").await
             {
@@ -4130,6 +4176,7 @@ impl ContainerService for LocalContainerService {
                     });
             }
             if !captain
+                && !env.planning_crew
                 && !servers.iter().any(|s| s.name == "hivekanban-memory")
                 && let Ok(port) = utils::port_file::read_port_file("hivekanban").await
             {
@@ -4173,12 +4220,28 @@ impl ContainerService for LocalContainerService {
                     });
             }
             if env.planning_crew {
-                servers.retain(|s| {
-                    matches!(
-                        s.name.as_str(),
-                        "codemap" | "hivekanban-preview" | "hivekanban-memory" | "context7"
-                    )
-                });
+                let entries: Vec<_> = plugins
+                    .iter()
+                    .filter(|p| p.enabled)
+                    .flat_map(|p| &p.mcp)
+                    .filter(|m| m.enabled && m.name == "codemap")
+                    .collect();
+                let root = match executor_action.typ() {
+                    ExecutorActionType::CodingAgentInitialRequest(req) => {
+                        req.effective_dir(&current_dir)
+                    }
+                    ExecutorActionType::CodingAgentFollowUpRequest(req) => {
+                        req.effective_dir(&current_dir)
+                    }
+                    _ => current_dir.clone(),
+                };
+                let verified = executors::plan_mcp::resolve(&dir, &root, &servers, &entries).await;
+                if verified.is_none() && servers.iter().any(|s| s.name == "codemap") {
+                    tracing::warn!(
+                        "Plan CodeMap unavailable or failed verification. Using native reads only."
+                    );
+                }
+                servers = verified.into_iter().collect();
             }
             #[cfg(unix)]
             if servers
@@ -4186,7 +4249,8 @@ impl ContainerService for LocalContainerService {
                 .any(|s| s.transport == "stdio" && s.command.is_some())
             {
                 // Detached tmux agents can outlive and be re-adopted by the backend.
-                let socket = if executor_action.interactive_config().is_some() {
+                let socket = if !env.planning_crew && executor_action.interactive_config().is_some()
+                {
                     PathBuf::from(utils::mcp_lifetime::DETACHED)
                 } else {
                     let path = utils::mcp_lifetime::listen(execution_process.id)
@@ -4198,7 +4262,12 @@ impl ContainerService for LocalContainerService {
                 supervise_stdio(&mut servers, &binary, &socket);
             }
             available_mcp = servers.iter().map(|s| s.name.clone()).collect();
-            executors::mcp_oauth::spawn_background_instruction_probe(dir.clone(), plugins.clone());
+            if !env.planning_crew {
+                executors::mcp_oauth::spawn_background_instruction_probe(
+                    dir.clone(),
+                    plugins.clone(),
+                );
+            }
             if matches!(cli, "gemini" | "qwen_code") && !servers.is_empty() {
                 let qwen = cli == "qwen_code";
                 let settings = executors::plugins::write_run_settings(
@@ -4254,7 +4323,9 @@ impl ContainerService for LocalContainerService {
                 );
             }
             env.mcp_servers = servers;
-            env.merge(&secrets);
+            if !env.planning_crew {
+                env.merge(&secrets);
+            }
         }
 
         // Telegram channel: hand Claude Code agents their per-branch channel
@@ -4364,7 +4435,7 @@ impl ContainerService for LocalContainerService {
             }
         }
         let has_crew_output = is_coding_agent_request && (!captain || artifact_issue.is_some());
-        if has_crew_output {
+        if has_crew_output && !env.planning_crew {
             let is_follow_up = matches!(
                 artifact_action.typ,
                 ExecutorActionType::CodingAgentFollowUpRequest(_)
@@ -4380,7 +4451,6 @@ impl ContainerService for LocalContainerService {
                 && !prompt.trim_start().starts_with('/')
             {
                 if !captain
-                    && !env.planning_crew
                     && let (Some((issue, project)), Some(contract)) =
                         (artifact_issue, assignment.as_deref())
                 {
@@ -4610,6 +4680,13 @@ impl ContainerService for LocalContainerService {
                 request.prompt.push_str(&delta);
             }
         }
+        if env.planning_crew
+            && let Some(cfg) = artifact_action.executor_config_mut()
+        {
+            executors::permissions::require_plan_support(cfg.executor)
+                .map_err(|e| ContainerError::Other(anyhow!(e)))?;
+            cfg.permission_policy = Some(executors::model_selector::PermissionPolicy::Plan);
+        }
         let executor_action = &artifact_action;
 
         // Chain every CLI through HiveKanban's local LLM inspector proxy (preserving
@@ -4695,23 +4772,24 @@ impl ContainerService for LocalContainerService {
         }
         // Keep runtime CLI excludes (.claude/worktrees/, .cursor/worktrees/, .codemap/, etc.)
         // synced across all active repos, worktrees, and non-git wrapper dirs before agent spawn.
-        let mut sync_repo_roots: Vec<PathBuf> = repos
-            .iter()
-            .flat_map(|r| [r.path.clone(), current_dir.join(&r.name)])
-            .collect();
+        if !env.planning_crew {
+            let mut sync_repo_roots: Vec<PathBuf> = repos
+                .iter()
+                .flat_map(|r| [r.path.clone(), current_dir.join(&r.name)])
+                .collect();
 
-        if workspace.kind == Some(WorkspaceKind::Orchestrator) {
-            sync_repo_roots.extend(env.additional_dirs.iter().cloned());
-        }
-        let sync_current_dir = current_dir.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            executors::runtime_ignore::sync_container_ignore_file(&sync_current_dir);
-            for root in sync_repo_roots {
-                executors::runtime_ignore::sync_git_info_exclude(&root);
+            if workspace.kind == Some(WorkspaceKind::Orchestrator) {
+                sync_repo_roots.extend(env.additional_dirs.iter().cloned());
             }
-        })
-        .await;
-
+            let sync_current_dir = current_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                executors::runtime_ignore::sync_container_ignore_file(&sync_current_dir);
+                for root in sync_repo_roots {
+                    executors::runtime_ignore::sync_git_info_exclude(&root);
+                }
+            })
+            .await;
+        }
         if has_crew_output {
             services::services::crew_resources::record(&self.db.pool, execution_process.id, false)
                 .await;
@@ -4732,7 +4810,9 @@ impl ContainerService for LocalContainerService {
                 ExecutorActionType::CodingAgentFollowUpRequest(_)
             ),
         );
-        if let Some(cfg) = executor_action.interactive_config() {
+        if !env.planning_crew
+            && let Some(cfg) = executor_action.interactive_config()
+        {
             let effective_dir = match executor_action.typ() {
                 ExecutorActionType::CodingAgentInitialRequest(req) => {
                     req.effective_dir(&current_dir)
@@ -4801,14 +4881,17 @@ impl ContainerService for LocalContainerService {
             }
         };
 
-        if let Err(e) = self
+        let logs = match self
             .track_child_msgs_in_store(execution_process.id, &mut spawned.child)
             .await
         {
-            let _ = command::kill_process_group(&mut spawned.child).await;
-            cleanup_crew_temp(execution_process.id).await;
-            return Err(e);
-        }
+            Ok(logs) => logs,
+            Err(e) => {
+                let _ = command::kill_process_group(&mut spawned.child).await;
+                cleanup_crew_temp(execution_process.id).await;
+                return Err(e);
+            }
+        };
 
         self.add_child_to_store(execution_process.id, spawned.child)
             .await;
@@ -4834,6 +4917,11 @@ impl ContainerService for LocalContainerService {
             spawned.exit_signal,
             is_coding_agent,
             generic_bg_idle_watchdog,
+            matches!(
+                executor_action.base_executor(),
+                Some(BaseCodingAgent::Antigravity)
+            )
+            .then_some(logs),
         );
         self.add_exit_monitor_handle(execution_process.id, hn).await;
 
@@ -6171,5 +6259,32 @@ fn stdio_supervision_preserves_transport_across_agent_adapters() {
         ] {
             assert!(config.contains(expected), "{config}");
         }
+    }
+}
+
+#[cfg(test)]
+mod agy_completion_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn agy_waits_for_final_stderr_before_recording_success() {
+        let store = Arc::new(MsgStore::new());
+        store.push(LogMsg::Stdout(
+            r#"{"event":"result","result":{"status":"SUCCESS","response":""}}"#.into(),
+        ));
+        let output = store.clone();
+        let logs = tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            output.push(LogMsg::Stderr("jetski: no output produced — a tool required permission in headless mode and was auto-denied.".into()));
+        });
+        assert_eq!(
+            agy_completion(logs, &store).await,
+            (Some(77), ExecutionProcessStatus::Failed)
+        );
+        let clean = MsgStore::new();
+        assert_eq!(
+            agy_completion(tokio::spawn(async {}), &clean).await,
+            (Some(0), ExecutionProcessStatus::Completed)
+        );
     }
 }

@@ -15,6 +15,7 @@ pub mod mcp_oauth;
 pub mod mcp_registry;
 pub mod model_selector;
 pub mod permissions;
+pub mod plan_mcp;
 pub mod plugins;
 pub mod profile;
 pub mod runtime_ignore;

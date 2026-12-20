@@ -67,9 +67,24 @@ impl Executable for CodingAgentInitialRequest {
         {
             let configs = ExecutorConfigs::get_cached();
             let mut effective_config = self.executor_config.clone();
+            let plan_variant = effective_config
+                .variant
+                .as_deref()
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("PLAN"));
             if configs.normalize_config_variant(&mut effective_config)
-                && effective_config.permission_policy.is_none()
+                || plan_variant
+                || env.planning_crew
+                || effective_config.permission_policy
+                    == Some(crate::model_selector::PermissionPolicy::Plan)
             {
+                crate::permissions::require_plan_support(effective_config.executor).map_err(
+                    |msg| {
+                        ExecutorError::Io(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            msg,
+                        ))
+                    },
+                )?;
                 effective_config.permission_policy =
                     Some(crate::model_selector::PermissionPolicy::Plan);
             }

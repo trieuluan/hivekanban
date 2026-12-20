@@ -43,10 +43,8 @@ export function UniversalPlanToggle({
   const setPlanMode = useUniversalPlanStore((s) => s.setPlanMode);
 
   const supportsNative = executorSupportsNativePlanPolicy(executor);
-  const supportsPlanVariant =
-    !supportsNative && Boolean(variantOptions?.includes('PLAN'));
+
   const isNativePlan =
-    supportsNative &&
     executorConfig?.permission_policy === PermissionPolicy.PLAN;
   const isVariantPlan = !supportsNative && executorConfig?.variant === 'PLAN';
   const isActive =
@@ -59,8 +57,9 @@ export function UniversalPlanToggle({
     issuePlanStatus === 'captain_review' ||
     issuePlanStatus === 'awaiting_approval';
 
+  const unsupported = !supportsNative && !isActive && !isReviewPending;
   const handleToggle = () => {
-    if (disabled) return;
+    if (disabled || unsupported) return;
     if (isReviewPending && onIssuePlanFirstChange) {
       onIssuePlanFirstChange(false);
       return;
@@ -68,7 +67,7 @@ export function UniversalPlanToggle({
     const currentPolicy = executorConfig?.permission_policy;
     if (isActive) {
       setPlanMode(workspaceId, false);
-      if (supportsNative) {
+      if (supportsNative || isNativePlan) {
         const restored =
           previousPolicy === PermissionPolicy.SUPERVISED
             ? PermissionPolicy.SUPERVISED
@@ -90,8 +89,6 @@ export function UniversalPlanToggle({
       );
       if (supportsNative) {
         onOverrideChange({ permission_policy: PermissionPolicy.PLAN });
-      } else if (supportsPlanVariant) {
-        onVariantChange?.('PLAN');
       }
       onIssuePlanFirstChange?.(true);
     }
@@ -100,16 +97,18 @@ export function UniversalPlanToggle({
   return (
     <button
       type="button"
-      disabled={disabled}
+      disabled={disabled || unsupported}
       onClick={handleToggle}
       title={
-        issuePlanStatus === 'captain_review'
-          ? 'Captain đang rà soát Plan-First. Nhấn để mở hộp kiểm tra Plan.'
-          : issuePlanStatus === 'awaiting_approval'
-            ? 'Plan đã sẵn sàng chờ bạn duyệt. Nhấn để mở hộp duyệt Plan.'
-            : isActive
-              ? 'Đang bật Chế độ Lên Plan (chỉ khảo sát & xuất plan.md). Nhấn để tắt.'
-              : 'Bật Chế độ Lên Plan (Agent chỉ đọc codebase & xuất plan.md chờ duyệt trước khi code)'
+        unsupported
+          ? 'Agent này chưa hỗ trợ Plan chỉ đọc'
+          : issuePlanStatus === 'captain_review'
+            ? 'Captain đang rà soát Plan-First. Nhấn để mở hộp kiểm tra Plan.'
+            : issuePlanStatus === 'awaiting_approval'
+              ? 'Plan đã sẵn sàng chờ bạn duyệt. Nhấn để mở hộp duyệt Plan.'
+              : isActive
+                ? 'Đang bật Chế độ Lên Plan (chỉ khảo sát & xuất plan.md). Nhấn để tắt.'
+                : 'Bật Chế độ Lên Plan (Agent chỉ đọc codebase & xuất plan.md chờ duyệt trước khi code)'
       }
       className={cn(
         'inline-flex h-6 items-center gap-1 rounded-sm border px-2 text-[11px] font-medium transition-colors shrink-0 disabled:opacity-50 disabled:cursor-not-allowed',

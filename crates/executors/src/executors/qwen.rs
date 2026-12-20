@@ -81,7 +81,6 @@ impl StandardCodingAgentExecutor for QwenCode {
             self.yolo = Some(matches!(
                 permission_policy,
                 crate::model_selector::PermissionPolicy::Auto
-                    | crate::model_selector::PermissionPolicy::Plan
             ));
         }
     }
@@ -218,11 +217,7 @@ impl StandardCodingAgentExecutor for QwenCode {
     ) -> Result<futures::stream::BoxStream<'static, json_patch::Patch>, ExecutorError> {
         let options = ExecutorDiscoveredOptions {
             model_selector: ModelSelectorConfig {
-                permissions: vec![
-                    PermissionPolicy::Auto,
-                    PermissionPolicy::Supervised,
-                    PermissionPolicy::Plan,
-                ],
+                permissions: vec![PermissionPolicy::Auto, PermissionPolicy::Supervised],
                 ..Default::default()
             },
             ..Default::default()

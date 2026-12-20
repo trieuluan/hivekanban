@@ -948,7 +948,8 @@ export function ModelSelectorContainer({
             const meta = permissionMetaByPolicy[policy];
             const IconComp = meta.icon;
             const disabled =
-              policy === PermissionPolicy.SUPERVISED && !supportsSupervised;
+              (policy === PermissionPolicy.SUPERVISED && !supportsSupervised) ||
+              (policy === PermissionPolicy.PLAN && !supportsNativePlan);
             const selected = effectiveMode === policy;
             return (
               <button
@@ -956,7 +957,11 @@ export function ModelSelectorContainer({
                 type="button"
                 disabled={disabled}
                 title={
-                  disabled ? t('modelSelector.askUnsupportedHint') : meta.label
+                  disabled && policy === PermissionPolicy.PLAN
+                    ? 'Agent này chưa hỗ trợ Plan chỉ đọc'
+                    : disabled
+                      ? t('modelSelector.askUnsupportedHint')
+                      : meta.label
                 }
                 onClick={() => handlePermissionPolicyChange(policy)}
                 className={cn(

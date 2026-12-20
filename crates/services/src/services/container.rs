@@ -1683,6 +1683,17 @@ pub trait ContainerService {
     ) -> Result<ExecutionProcess, ContainerError> {
         // Resolve after checkpoint seeding so stored and launched actions agree.
         let mut stored_action = executor_action.clone();
+        // Older clients sent a Plan marker without an explicit policy.
+        let plan_marker = match stored_action.typ() {
+            ExecutorActionType::CodingAgentInitialRequest(r) => {
+                r.prompt.contains("<!-- vk:plan-mode:start -->")
+            }
+            ExecutorActionType::CodingAgentFollowUpRequest(r) => {
+                r.prompt.contains("<!-- vk:plan-mode:start -->")
+            }
+            _ => false,
+        };
+        let review = matches!(stored_action.typ(), ExecutorActionType::ReviewRequest(_));
         if let Some(cfg) = stored_action.executor_config_mut() {
             let previous = if cfg.permission_policy.is_none() && cfg.variant.is_none() {
                 ExecutionProcess::latest_config(&self.db().pool, session.id).await?
@@ -1693,10 +1704,17 @@ pub trait ContainerService {
             executors::permissions::resolve(
                 cfg,
                 previous.as_ref(),
-                boundary.planning,
+                boundary.planning || plan_marker,
                 &executors::profile::ExecutorConfigs::get_cached(),
             )
             .map_err(|e| ContainerError::Other(anyhow!(e)))?;
+            if review
+                && cfg.permission_policy == Some(executors::model_selector::PermissionPolicy::Plan)
+            {
+                return Err(ContainerError::Other(anyhow!(
+                    "Review runs are unavailable during Plan-First"
+                )));
+            }
             if workspace.kind == Some(WorkspaceKind::Orchestrator) {
                 executors::permissions::validate_captain(cfg)
                     .map_err(|e| ContainerError::Other(anyhow!(e)))?;

@@ -5,6 +5,7 @@ const NATIVE_PLAN_EXECUTORS = new Set([
   'CLAUDE_CODE',
   'CLAUDE_CODE_HEADED',
   'CODEX',
+  'ANTIGRAVITY',
 ]);
 
 export function executorSupportsNativePlanPolicy(
