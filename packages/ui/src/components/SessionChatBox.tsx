@@ -1033,6 +1033,7 @@ export function SessionChatBox<TExecutor extends string = string>({
           />
           {(supportsContextUsage || onContextAction) && (
             <ContextUsageGauge
+              isRunning={isRunning}
               tokenUsageInfo={tokenUsageInfo}
               sessionId={selectedSessionId}
               fallbackModel={fallbackModel}

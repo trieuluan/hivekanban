@@ -2,6 +2,7 @@ import {
   ExecutionProcess,
   ExecutorAction,
   PatchType,
+  TokenUsageInfo,
   Workspace,
 } from 'shared/types';
 
@@ -120,7 +121,16 @@ export function isAggregatedWorkGroup(
 
 export type AddEntryType = 'initial' | 'running' | 'historic' | 'plan';
 
+export type PromptUsage = Pick<
+  TokenUsageInfo,
+  | 'input_tokens'
+  | 'output_tokens'
+  | 'cache_read_tokens'
+  | 'cache_creation_tokens'
+> & { execution_id: string };
+
 export interface ConversationTimelineSource {
+  promptUsage?: PromptUsage[];
   executionProcessState: ExecutionProcessStateStore;
   liveExecutionProcesses: ExecutionProcess[];
 }
@@ -138,6 +148,7 @@ export type OnTimelineUpdated = (
 ) => void;
 
 export type ExecutionProcessStaticInfo = {
+  session_id: string;
   id: string;
   created_at: string;
   updated_at: string;

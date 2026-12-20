@@ -1,4 +1,5 @@
 import {
+  BaseCodingAgent,
   ExecutionProcess,
   ExecutionProcessStatus,
   PatchType,
@@ -11,6 +12,7 @@ import type {
   ConversationTimelineSource,
   ExecutionProcessStateStore,
   PatchTypeWithKey,
+  PromptUsage,
   UseConversationHistoryParams,
 } from '@/shared/hooks/useConversationHistory/types';
 
@@ -38,6 +40,7 @@ export const useConversationHistory = ({
     useExecutionProcessesContext();
   const executionProcesses = useRef<ExecutionProcess[]>(executionProcessesRaw);
   const displayedExecutionProcesses = useRef<ExecutionProcessStateStore>({});
+  const promptUsage = useRef<PromptUsage[]>([]);
   const loadedInitialEntries = useRef(false);
   const emittedEmptyInitialRef = useRef(false);
   const streams = useRef(new Map<string, AbortController>());
@@ -85,6 +88,7 @@ export const useConversationHistory = ({
     ): ConversationTimelineSource => ({
       executionProcessState,
       liveExecutionProcesses: executionProcesses.current,
+      promptUsage: promptUsage.current,
     }),
     []
   );
@@ -364,6 +368,36 @@ export const useConversationHistory = ({
     [executionProcesses]
   );
 
+  // Only fetch the lightweight ledger if the timeline omits older AGY turns.
+  const usageSession = hasMoreHistoryState
+    ? executionProcessesRaw.findLast((p) => {
+        const action = p.executor_action.typ;
+        return (
+          action.type !== 'ScriptRequest' &&
+          action.executor_config?.executor === BaseCodingAgent.ANTIGRAVITY
+        );
+      })?.session_id
+    : undefined;
+  useEffect(() => {
+    if (!usageSession) return;
+    const controller = new AbortController();
+    void fetch(
+      `/api/sessions/${encodeURIComponent(usageSession)}/prompt-usage`,
+      { signal: controller.signal }
+    )
+      .then(async (response) => {
+        if (!response.ok) return;
+        const result: { data?: PromptUsage[] } = await response.json();
+        if (controller.signal.aborted || !Array.isArray(result.data)) return;
+        promptUsage.current = result.data;
+        emitEntries(displayedExecutionProcesses.current, 'historic', false);
+      })
+      .catch(() => {
+        /* Loaded snapshots remain available during reconnect. */
+      });
+    return () => controller.abort();
+  }, [usageSession, emitEntries]);
+
   const loadMoreHistory = useCallback(async () => {
     if (loadingMoreRef.current || !loadedInitialEntries.current) return;
     if (!computeHasMoreHistory()) {
@@ -396,6 +430,7 @@ export const useConversationHistory = ({
         state[p.id] = {
           executionProcess: {
             id: p.id,
+            session_id: p.session_id,
             created_at: p.created_at,
             updated_at: p.updated_at,
             executor_action: p.executor_action,
@@ -437,6 +472,7 @@ export const useConversationHistory = ({
 
   useEffect(() => {
     displayedExecutionProcesses.current = {};
+    promptUsage.current = [];
     loadedInitialEntries.current = false;
     emittedEmptyInitialRef.current = false;
     loadingMoreRef.current = false;

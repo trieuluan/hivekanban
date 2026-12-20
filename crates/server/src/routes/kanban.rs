@@ -421,7 +421,21 @@ async fn get_issue(
     let issue = DbIssue::find_by_id(&deployment.db().pool, id)
         .await?
         .ok_or_else(|| ApiError::BadRequest("issue not found".into()))?;
-    Ok(ok(to_api_issue(issue)))
+    let mut issue = to_api_issue(issue);
+    add_plan_review_ref(id, &mut issue.extension_metadata);
+    Ok(ok(issue))
+}
+
+// Only decorate the GET response. Never accept a persisted display key.
+fn add_plan_review_ref(id: Uuid, metadata: &mut serde_json::Value) {
+    if let Some(workflow) = metadata.get_mut("plan_workflow")
+        && let Some(fields) = workflow.as_object_mut()
+    {
+        fields.remove("review_ref");
+        if let Some(reference) = services::services::plan_first::captain_review_ref(id, workflow) {
+            workflow["review_ref"] = reference.into();
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -650,8 +664,8 @@ enum CaptainPlanDecisionAction {
 struct CaptainPlanDecision {
     workspace: Uuid,
     action: CaptainPlanDecisionAction,
-    #[serde(default)]
-    revision: Option<String>,
+    #[serde(alias = "review_ref")]
+    revision: String,
     note: String,
 }
 
@@ -1088,14 +1102,14 @@ async fn captain_decide_plan(
         .map_err(|_| ApiError::Conflict("Plan action in progress".into()))?;
     let conflict = |e: anyhow::Error| ApiError::Conflict(e.to_string());
 
+    let revision = req.revision.trim();
+    if revision.is_empty() {
+        return Err(ApiError::BadRequest(
+            "Missing review_ref or revision".into(),
+        ));
+    }
     match req.action {
         CaptainPlanDecisionAction::Endorse => {
-            let revision = req
-                .revision
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| ApiError::BadRequest("Missing plan revision".into()))?;
             let endorsed = plan_first::endorse(pool, id, revision, &trimmed_note)
                 .await
                 .map_err(conflict)?;
@@ -1105,20 +1119,7 @@ async fn captain_decide_plan(
         }
         CaptainPlanDecisionAction::RequestRevision => {
             let current = plan_first::review(pool, id).await.map_err(conflict)?;
-            if current.status != "captain_review" {
-                return Err(ApiError::Conflict(
-                    "Plan is not in captain_review stage".into(),
-                ));
-            }
-            if let Some(exp) = req
-                .revision
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                && current.snapshot.revision != exp
-            {
-                return Err(ApiError::Conflict("Plan revision is stale".into()));
-            }
+            current.check_captain_key(id, revision).map_err(conflict)?;
             let session = Session::find_by_id(pool, current.session)
                 .await?
                 .ok_or_else(|| ApiError::BadRequest("Missing session".into()))?;
@@ -1158,15 +1159,10 @@ async fn captain_decide_plan(
                     .stop_execution(&process, ExecutionProcessStatus::Killed)
                     .await?;
             }
-            let replan = plan_first::begin_replan(
-                pool,
-                id,
-                req.revision.as_deref(),
-                true,
-                Some(&trimmed_note),
-            )
-            .await
-            .map_err(conflict)?;
+            let replan =
+                plan_first::begin_replan(pool, id, Some(revision), true, Some(&trimmed_note))
+                    .await
+                    .map_err(conflict)?;
             config.permission_policy = Some(PermissionPolicy::Plan);
             let prompt = format!(
                 "Captain plan review feedback (revise the plan in native Plan mode; do not implement codebase files):\n{trimmed_note}\n\nPrior plan (reference only):\n{}",
@@ -1883,6 +1879,35 @@ mod tests {
     use uuid::Uuid;
 
     use super::super::local_kanban::derive_key_chain;
+
+    #[test]
+    fn captain_plan_wire_keys_and_get_issue_lifecycle() {
+        let id = Uuid::new_v4();
+        let mut meta = serde_json::json!({"plan_workflow":{"status":"captain_review",
+            "snapshot":{"workspace":Uuid::new_v4(),"execution":Uuid::new_v4(),"revision":"a".repeat(64)}}});
+        super::add_plan_review_ref(id, &mut meta);
+        let key = meta["plan_workflow"]["review_ref"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(key.starts_with("pr_"));
+        for action in ["endorse", "request_revision"] {
+            let mut req = serde_json::json!({"action":action,"workspace":id,"note":"checked"});
+            let decode = |req: &serde_json::Value| {
+                serde_json::from_value::<super::CaptainPlanDecision>(req.clone())
+            };
+            assert!(decode(&req).is_err());
+            req["review_ref"] = serde_json::json!(key);
+            assert_eq!(decode(&req).unwrap().revision, key);
+            req["revision"] = serde_json::json!("a".repeat(64));
+            assert!(decode(&req).is_err());
+            req.as_object_mut().unwrap().remove("review_ref");
+            assert_eq!(decode(&req).unwrap().revision, "a".repeat(64));
+        }
+        meta["plan_workflow"]["status"] = serde_json::json!("awaiting_approval");
+        super::add_plan_review_ref(id, &mut meta);
+        assert!(meta["plan_workflow"].get("review_ref").is_none());
+    }
 
     async fn pool() -> SqlitePool {
         let pool = SqlitePoolOptions::new()

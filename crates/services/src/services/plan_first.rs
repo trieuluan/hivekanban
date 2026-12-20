@@ -405,6 +405,71 @@ pub struct Review {
     pub decision: Option<Uuid>,
 }
 
+/// Stable across notice retries. A new planning execution or review round
+/// must invalidate an earlier decision even if the markdown is identical.
+pub fn captain_review_ref(issue: Uuid, workflow: &Value) -> Option<String> {
+    let snapshot = &workflow["snapshot"];
+    let revision = snapshot["revision"].as_str()?;
+    if workflow["status"] != "captain_review"
+        || revision.len() != 64
+        || !revision.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let binding = json!([
+        "captain-plan-v1",
+        issue,
+        snapshot["workspace"].as_str()?,
+        snapshot["execution"].as_str()?,
+        revision,
+        snapshot["bases"],
+        workflow["captain_rounds"],
+        workflow["decision_id"]
+    ]);
+    Some(format!("pr_{}", &digest(&binding.to_string())[..16]))
+}
+
+impl Review {
+    pub fn captain_ref(&self, issue: Uuid) -> Option<String> {
+        if self.snapshot.revision.is_empty() {
+            return None;
+        }
+        captain_review_ref(issue, &self.prior)
+    }
+
+    pub fn check_captain_key(&self, issue: Uuid, key: &str) -> Result<()> {
+        ensure!(
+            self.status == "captain_review",
+            "Captain review already handled or no longer pending. Check get_issue and do not retry this decision."
+        );
+        ensure!(
+            !self.snapshot.revision.is_empty(),
+            "Plan missing or changed. Inspect the artifacts again."
+        );
+        let key = key.trim();
+        if let Some(code) = key.strip_prefix("pr_") {
+            ensure!(
+                code.len() == 16 && code.bytes().all(|c| c.is_ascii_hexdigit()),
+                "Invalid review_ref format. Copy plan_workflow.review_ref from get_issue."
+            );
+            ensure!(
+                self.captain_ref(issue).as_deref() == Some(key),
+                "Stale or mismatched review_ref. Read get_issue and review the current plan before deciding."
+            );
+        } else {
+            ensure!(
+                key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit()),
+                "Invalid plan revision. Use review_ref from get_issue or the full 64-character revision."
+            );
+            ensure!(
+                key == self.snapshot.revision,
+                "Plan revision is stale. Review the current plan before deciding."
+            );
+        }
+        Ok(())
+    }
+}
+
 fn missing_base_checkout(msg: &str) -> CheckoutInspection {
     CheckoutInspection {
         state: CheckoutState::MissingBase,
@@ -934,7 +999,12 @@ pub async fn begin_replan_with_root(
         matches!(r.status.as_str(), "captain_review" | "awaiting_approval"),
         "Plan is not awaiting review"
     );
-    if let Some(exp_rev) = expected_revision {
+    if count_captain_round && (expected_revision.is_some() || captain_feedback_note.is_some()) {
+        r.check_captain_key(
+            issue,
+            expected_revision.context("Missing Captain plan reference")?,
+        )?;
+    } else if let Some(exp_rev) = expected_revision {
         ensure!(
             !exp_rev.trim().is_empty() && r.snapshot.revision == exp_rev.trim(),
             "Plan is stale or already handled"
@@ -1016,19 +1086,24 @@ pub async fn endorse(
     expected_revision: &str,
     note: &str,
 ) -> Result<Review> {
+    endorse_with_root(pool, issue, expected_revision, note, None).await
+}
+
+async fn endorse_with_root(
+    pool: &SqlitePool,
+    issue: Uuid,
+    expected_revision: &str,
+    note: &str,
+    root: Option<&std::path::Path>,
+) -> Result<Review> {
     let trimmed = note.trim();
     ensure!(
         !trimmed.is_empty() && trimmed.chars().count() <= 1000,
         "Captain assessment note must be 1..=1000 characters"
     );
-    let r = review(pool, issue).await?;
+    let r = review_with_root(pool, issue, root).await?;
+    r.check_captain_key(issue, expected_revision)?;
     design_evidence(pool, issue, &r).await?;
-    ensure!(
-        r.status == "captain_review"
-            && !expected_revision.trim().is_empty()
-            && r.snapshot.revision == expected_revision.trim(),
-        "Plan is not in captain_review or revision is stale"
-    );
     let boundary = remediation::admission(pool, r.snapshot.workspace, true).await?;
     ensure!(!boundary.held && !boundary.scoped, "Owner hold");
     let patch = json!({
@@ -1055,7 +1130,7 @@ pub async fn endorse(
         "Plan state changed concurrently"
     );
     remediation::changed_card(issue);
-    review(pool, issue).await
+    review_with_root(pool, issue, root).await
 }
 
 /// A timeout is diagnostic only. Keep the exact review pending for the
@@ -1285,6 +1360,107 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn captain_ref_binds_the_review_but_not_reminder_metadata() {
+        let id = Uuid::new_v4();
+        let mut wf = json!({"status":"captain_review","captain_rounds":0,
+            "snapshot":{"revision":digest("same plan"),"workspace":Uuid::new_v4(),"execution":Uuid::new_v4(),"bases":[]}});
+        let key = captain_review_ref(id, &wf).unwrap();
+        assert_eq!(key.len(), 19);
+        assert_ne!(Some(&key), captain_review_ref(Uuid::new_v4(), &wf).as_ref());
+        wf["captain_note_kind"] = json!("review_delayed");
+        assert_eq!(Some(&key), captain_review_ref(id, &wf).as_ref());
+        for field in ["workspace", "execution", "revision", "bases"] {
+            let mut changed = wf.clone();
+            changed["snapshot"][field] = match field {
+                "revision" => json!(digest("edited plan")),
+                "bases" => json!([[id, "head"]]),
+                _ => json!(Uuid::new_v4()),
+            };
+            assert_ne!(key, captain_review_ref(id, &changed).unwrap());
+        }
+        wf["decision_id"] = json!(Uuid::new_v4());
+        assert_ne!(key, captain_review_ref(id, &wf).unwrap());
+        wf["status"] = json!("awaiting_approval");
+        assert!(captain_review_ref(id, &wf).is_none());
+    }
+
+    #[tokio::test]
+    async fn captain_retry_after_rollback_and_duplicate_endorsement() -> Result<()> {
+        let (pool, id) = super::super::remediation::tests::fixture().await;
+        let tmp = tempfile::tempdir()?;
+        let root = Some(tmp.path());
+        sqlx::query("UPDATE issues SET extension_metadata=?")
+            .bind(
+                json!({"plan_workflow":{"enabled":true,"status":"planning","captain_rounds":1}})
+                    .to_string(),
+            )
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO execution_processes(id,session_id,run_reason,status) VALUES(?1,?1,'codingagent','completed')")
+            .bind(id).execute(&pool).await?;
+        publish(&pool, id, id, "# Same plan", root).await?;
+        let initial = review_with_root(&pool, id, root).await?;
+        let key = initial.captain_ref(id).unwrap();
+        let bad = "793cd5b259039e9a0c67f451787a612ef053d3bb5f91b3f9566f14fd";
+        for invalid in [bad, "pr_1234", "", &digest("wrong"), "pr_0000000000000000"] {
+            assert!(
+                endorse_with_root(&pool, id, invalid, "invalid", root)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                begin_replan_with_root(&pool, id, Some(invalid), true, Some("fix"), root)
+                    .await
+                    .is_err()
+            );
+        }
+        let pending =
+            begin_replan_with_root(&pool, id, Some(&key), true, Some("fix"), root).await?;
+        assert!(
+            begin_replan_with_root(&pool, id, Some(&key), true, Some("retry"), root)
+                .await
+                .is_err()
+        );
+        restore_failed_dispatch(&pool, id, &pending).await?;
+        let restored = review_with_root(&pool, id, root).await?;
+        assert_eq!(restored.captain_ref(id).as_ref(), Some(&key));
+        assert_eq!(restored.captain_rounds, 1);
+        begin_replan_with_root(&pool, id, Some(&key), true, Some("fix"), root).await?;
+        publish(&pool, id, id, "# Same plan", root).await?;
+        let next = review_with_root(&pool, id, root).await?;
+        assert_eq!(next.snapshot.revision, initial.snapshot.revision);
+        let new_key = next.captain_ref(id).unwrap();
+        assert_ne!(new_key, key);
+        assert!(
+            endorse_with_root(&pool, id, &key, "old", root)
+                .await
+                .is_err()
+        );
+        assert!(
+            begin_replan_with_root(&pool, id, Some(&new_key), true, Some("third"), root)
+                .await
+                .is_err()
+        );
+        let endorsed = endorse_with_root(&pool, id, &new_key, "verified", root).await?;
+        assert_eq!(endorsed.status, "awaiting_approval");
+        assert!(endorsed.captain_ref(id).is_none());
+        assert!(
+            endorse_with_root(&pool, id, &new_key, "duplicate", root)
+                .await
+                .is_err()
+        );
+        assert!(
+            begin_replan_with_root(&pool, id, Some(&new_key), true, Some("retry"), root)
+                .await
+                .is_err()
+        );
+        let saved = review_with_root(&pool, id, root).await?;
+        assert_eq!(saved.captain_note.as_deref(), Some("verified"));
+        assert_eq!(saved.captain_rounds, 2);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn captain_review_routing_round_cap_and_watchdog() -> Result<()> {
         let (pool, id) = super::super::remediation::tests::fixture().await;
@@ -1323,6 +1499,11 @@ mod tests {
         assert_eq!(r1b.status, "captain_review");
         assert_ne!(r1b.snapshot.revision, r1.snapshot.revision);
 
+        assert!(
+            r1b.check_captain_key(id, &r1.captain_ref(id).unwrap())
+                .is_err()
+        );
+        r1b.check_captain_key(id, &r1b.snapshot.revision)?;
         // Complete turn so begin_replan can transition cleanly.
         sqlx::query("UPDATE execution_processes SET status='completed' WHERE id=?")
             .bind(id)
@@ -1385,6 +1566,16 @@ mod tests {
         let r_wd = review_with_root(&pool, id, Some(tmp.path())).await?;
         assert_eq!(r_wd.status, "captain_review");
         assert_eq!(r_wd.captain_note_kind.as_deref(), Some("review_delayed"));
+        assert_eq!(r4.captain_ref(id), r_wd.captain_ref(id));
+        let endorsed = endorse_with_root(
+            &pool,
+            id,
+            &r_wd.snapshot.revision,
+            "legacy",
+            Some(tmp.path()),
+        )
+        .await?;
+        assert_eq!(endorsed.status, "awaiting_approval");
         Ok(())
     }
 

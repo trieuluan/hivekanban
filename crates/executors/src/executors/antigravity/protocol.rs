@@ -110,8 +110,7 @@ pub(super) async fn spawn(
         model: agent.model.clone(),
         effort: agent.effort.clone(),
         captain: env.agy_captain_mcp,
-        used: 0,
-        size: 0,
+        usage: TurnUsage::default(),
     };
     let cwd = cwd.to_owned();
     tokio::spawn(async move {
@@ -173,8 +172,59 @@ struct Connection {
     model: Option<String>,
     effort: Option<String>,
     captain: bool,
+    usage: TurnUsage,
+}
+
+// AGY 1.6.1 reports cumulative counters for this prompt, including in
+// intermediate notifications. The used context is a separate gauge.
+#[derive(Default)]
+struct TurnUsage {
     used: u32,
     size: u32,
+    input: Option<u32>,
+    output: Option<u32>,
+    read: Option<u32>,
+    write: Option<u32>,
+}
+
+impl TurnUsage {
+    fn update(
+        &mut self,
+        update: &Value,
+        final_usage: &Value,
+        model: Option<String>,
+    ) -> crate::logs::TokenUsageInfo {
+        let count = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok());
+        self.used = count(&update["used"]).unwrap_or(self.used);
+        self.size = count(&update["size"]).unwrap_or(self.size);
+        let counters = update
+            .pointer("/_meta/antigravity/turnUsage")
+            .unwrap_or(final_usage);
+        self.input = count(&counters["inputTokens"]).or(self.input);
+        self.output = count(&counters["outputTokens"]).or(self.output);
+        self.read = count(&counters["cachedReadTokens"]).or(self.read);
+        self.write = count(&counters["cachedWriteTokens"]).or(self.write);
+
+        // inputTokens excludes cache reads and writes. thoughtTokens is
+        // already part of outputTokens. Never add totalTokens to either.
+        let fallback = [self.input, self.read, self.write, self.output]
+            .into_iter()
+            .flatten()
+            .fold(0, u32::saturating_add);
+        crate::logs::TokenUsageInfo {
+            total_tokens: if self.used == 0 && final_usage.is_object() {
+                fallback
+            } else {
+                self.used
+            },
+            model_context_window: if self.size > 0 { self.size } else { 1_000_000 },
+            input_tokens: self.input,
+            output_tokens: self.output,
+            cache_read_tokens: self.read,
+            cache_creation_tokens: self.write,
+            model,
+        }
+    }
 }
 
 fn internal_permission(call: &Value, plan: bool) -> bool {
@@ -199,15 +249,12 @@ impl Connection {
                 json!({"sessionId":session,"prompt":blocks}),
             )
             .await?;
-        let u = &result["usage"];
-        let number = |field: &str| u[field].as_u64().unwrap_or_default() as u32;
-        let input = number("inputTokens");
-        let cached = number("cachedReadTokens");
-        let output = number("outputTokens");
-        if self.used == 0 {
-            self.used = input.saturating_add(cached).saturating_add(output);
+        if result["usage"].is_object() {
+            let info = self
+                .usage
+                .update(&Value::Null, &result["usage"], self.model.clone());
+            self.emit(AcpEvent::Usage(info));
         }
-        self.usage(Some(input), Some(output), Some(cached));
         match result["stopReason"].as_str() {
             Some("end_turn") => Ok(()),
             other => Err(io::Error::other(format!(
@@ -258,22 +305,6 @@ impl Connection {
         Ok(session)
     }
 
-    fn usage(
-        &self,
-        input_tokens: Option<u32>,
-        output_tokens: Option<u32>,
-        cache_read_tokens: Option<u32>,
-    ) {
-        self.emit(AcpEvent::Usage(crate::logs::TokenUsageInfo {
-            total_tokens: self.used,
-            model_context_window: if self.size > 0 { self.size } else { 1_000_000 },
-            input_tokens,
-            output_tokens,
-            cache_read_tokens,
-            cache_creation_tokens: None,
-            model: self.model.clone(),
-        }));
-    }
     fn emit(&self, event: AcpEvent) {
         let _ = self.tx.send(event);
     }
@@ -359,9 +390,8 @@ impl Connection {
         let u = &params["update"];
         match u["sessionUpdate"].as_str() {
             Some("usage_update") => {
-                self.used = u["used"].as_u64().unwrap_or_default() as u32;
-                self.size = u["size"].as_u64().unwrap_or_default() as u32;
-                self.usage(None, None, None);
+                let info = self.usage.update(u, &Value::Null, self.model.clone());
+                self.emit(AcpEvent::Usage(info));
             }
             Some("config_option_update") => {
                 if let Some(opts) = u["configOptions"].as_array() {
@@ -405,6 +435,41 @@ mod tests {
     use crate::executors::StandardCodingAgentExecutor;
     use std::sync::Arc;
     use workspace_utils::{log_msg::LogMsg, msg_store::MsgStore};
+
+    #[test]
+    fn live_usage_replaces_cumulative_snapshots_and_survives_replay() {
+        let mut state = TurnUsage::default();
+        let context = json!({"used":21277,"size":1048576});
+        let initial = state.update(&context, &Value::Null, None);
+        assert_eq!(initial.cache_read_tokens, None);
+        let first = json!({"used":21277,"_meta":{"antigravity":{"turnUsage":{"inputTokens":13293,"outputTokens":7984,"cachedReadTokens":0}}}});
+        assert_eq!(
+            state.update(&first, &Value::Null, None).cache_read_tokens,
+            Some(0)
+        );
+        let counters = json!({"inputTokens":35929,"outputTokens":11467,"cachedReadTokens":13294,"cachedWriteTokens":0,"thoughtTokens":11283,"totalTokens":60690});
+        let live = json!({"used":39413,"_meta":{"antigravity":{"turnUsage":counters}}});
+        for info in [
+            state.update(&live, &Value::Null, None),
+            state.update(&live, &Value::Null, None),
+            state.update(&json!({"used":39413}), &Value::Null, None),
+            state.update(&Value::Null, &counters, None),
+            state.update(&Value::Null, &json!({}), None),
+        ] {
+            assert_eq!(info.total_tokens, 39413);
+            assert_eq!(info.model_context_window, 1048576);
+            assert_eq!(info.input_tokens, Some(35929));
+            assert_eq!(info.output_tokens, Some(11467));
+            assert_eq!(info.cache_read_tokens, Some(13294));
+            assert_eq!(info.cache_creation_tokens, Some(0));
+        }
+        let final_only = TurnUsage::default().update(
+            &Value::Null,
+            &json!({"inputTokens":12,"outputTokens":3,"cachedReadTokens":80,"cachedWriteTokens":5}),
+            None,
+        );
+        assert_eq!(final_only.total_tokens, 100);
+    }
 
     #[test]
     fn captain_only_grants_verified_internal_operations() {

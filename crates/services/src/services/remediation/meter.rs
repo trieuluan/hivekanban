@@ -101,13 +101,7 @@ impl Reading {
 }
 
 pub fn response(u: &ResponseUsageSnapshot) -> Meter {
-    let input = if u.cache_in_input {
-        u.input_tokens
-            .saturating_sub(u.cache_read_tokens)
-            .saturating_sub(u.cache_creation_tokens)
-    } else {
-        u.input_tokens
-    };
+    let input = u.uncached_input();
     Meter {
         input: Some(input.into()),
         output: Some(u.output_tokens.into()),
@@ -284,6 +278,7 @@ pub fn decode(history: &[LogMsg]) -> Vec<Reading> {
         for line in raw.lines() {
             if ![
                 "usage",
+                "\"Usage\"",
                 "tokenUsage",
                 "token_usage",
                 "thread/started",
@@ -299,6 +294,26 @@ pub fn decode(history: &[LogMsg]) -> Vec<Reading> {
             let Ok(v) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
+            // Stored ACP stdout can be replayed without normalized patches.
+            // Each Usage replaces the preceding snapshot for this execution.
+            if let Some(u) = v.get("Usage")
+                && let (Some(input), Some(output)) =
+                    (count(&u["input_tokens"]), count(&u["output_tokens"]))
+            {
+                fallback = Some(vec![Reading {
+                    usage: Meter {
+                        input: Some(input),
+                        output: Some(output),
+                        cache_read: count(&u["cache_read_tokens"]),
+                        cache_write: count(&u["cache_creation_tokens"]),
+                        model: text(&u["model"]),
+                        ..Default::default()
+                    },
+                    route: "unknown",
+                    ..Default::default()
+                }]);
+                continue;
+            }
             if v["method"] == "thread/started"
                 || v["method"] == "turn/started"
                 || v["type"] == "init"
@@ -517,6 +532,24 @@ mod tests {
     fn stdout(v: Value) -> LogMsg {
         LogMsg::Stdout(v.to_string())
     }
+    #[test]
+    fn acp_replay_counts_only_last_complete_snapshot() {
+        let snapshot = |read| {
+            stdout(json!({"Usage":{"input_tokens":15,"output_tokens":5,
+            "cache_read_tokens":read,"cache_creation_tokens":1,"model":"agy"}}))
+        };
+        let rows = decode(&[
+            snapshot(3),
+            snapshot(10),
+            snapshot(10),
+            stdout(json!({"Usage":{"total_tokens":31}})),
+        ]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage.input, Some(15));
+        assert_eq!(rows[0].usage.cache_read, Some(10));
+        assert_eq!(rows[0].usage.cache_write, Some(1));
+    }
+
     #[test]
     fn native_shapes() {
         let result = stdout(

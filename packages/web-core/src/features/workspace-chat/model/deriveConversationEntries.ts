@@ -1,10 +1,19 @@
-import { NormalizedEntry, PatchType, TokenUsageInfo } from 'shared/types';
+import {
+  BaseCodingAgent,
+  NormalizedEntry,
+  PatchType,
+  TokenUsageInfo,
+} from 'shared/types';
 
 import {
   makeLoadingPatch,
   nextActionPatch,
 } from '@/shared/hooks/useConversationHistory/constants';
-import type { PatchTypeWithKey } from '@/shared/hooks/useConversationHistory/types';
+import type {
+  PatchTypeWithKey,
+  ConversationTimelineSource,
+  PromptUsage,
+} from '@/shared/hooks/useConversationHistory/types';
 import {
   deriveConversationTurns,
   type ConversationAgentTurn,
@@ -251,8 +260,69 @@ function extractRunningAgentActivity(
   };
 }
 
-// This stage serializes already-derived turn meaning into visible conversation entries.
+// AGY reports counters per prompt. Read only the latest snapshot of each
+// execution, so reconnecting or replaying the timeline cannot add it twice.
+// Other executors (e.g. Codex) can already report session-wide totals.
+export function sessionUsage(
+  turns: readonly ConversationTurn[],
+  source?: ConversationTimelineSource
+): TokenUsageInfo | null {
+  let latest: TokenUsageInfo | null = null;
+  let session: string | undefined;
+  let agy = false;
+  const snapshots = new Map<string, Omit<PromptUsage, 'execution_id'>>();
+  for (const turn of turns) {
+    if (!isAgentTurn(turn)) continue;
+    const process = turn.process.executionProcess;
+    if (session !== process.session_id) {
+      session = process.session_id;
+      snapshots.clear();
+      latest = null;
+    }
+    const action = process.executor_action.typ;
+    const usage = turn.latestTokenUsageInfo;
+    if (!usage) continue;
+    latest = usage;
+    agy =
+      action.type !== 'ScriptRequest' &&
+      action.executor_config?.executor === BaseCodingAgent.ANTIGRAVITY;
+    if (agy && usage.input_tokens != null) snapshots.set(process.id, usage);
+  }
+  if (!latest || !agy) return latest;
+  if (source?.promptUsage?.length) {
+    const visible = new Set(
+      source.liveExecutionProcesses
+        .filter((p) => p.session_id === session)
+        .map((p) => p.id)
+    );
+    for (const row of source.promptUsage) {
+      if (visible.has(row.execution_id) && !snapshots.has(row.execution_id))
+        snapshots.set(row.execution_id, row);
+    }
+  }
+  if (!snapshots.size) return latest;
+  const totals = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_tokens: 0,
+    cache_creation_tokens: 0,
+  };
+  let cacheKnown = true;
+  for (const usage of snapshots.values()) {
+    totals.input_tokens += usage.input_tokens ?? 0;
+    totals.output_tokens += usage.output_tokens ?? 0;
+    totals.cache_read_tokens += usage.cache_read_tokens ?? 0;
+    totals.cache_creation_tokens += usage.cache_creation_tokens ?? 0;
+    cacheKnown &&= usage.cache_read_tokens != null;
+  }
+  return {
+    ...latest,
+    ...totals,
+    cache_read_tokens: cacheKnown ? totals.cache_read_tokens : null,
+  };
+}
 
+// This stage serializes already-derived turn meaning into visible conversation entries.
 export function deriveConversationEntries({
   source,
   scriptOutputCache,
@@ -265,7 +335,7 @@ export function deriveConversationEntries({
   let lastProcessFailedOrKilled = false;
   let needsSetup = false;
   let setupHelpText: string | undefined;
-  let latestTokenUsageInfo: TokenUsageInfo | null = null;
+  const latestTokenUsageInfo = sessionUsage(conversationTurns.turns, source);
   let hasSetupScriptRun = false;
   let hasCleanupScriptRun = false;
   let runningActivity: {
@@ -278,10 +348,6 @@ export function deriveConversationEntries({
     const turnEntries: PatchTypeWithKey[] = [];
 
     if (isAgentTurn(turn)) {
-      if (turn.latestTokenUsageInfo) {
-        latestTokenUsageInfo = turn.latestTokenUsageInfo;
-      }
-
       if (turn.kind === 'agent_pending_approval') {
         hasPendingApproval = true;
       }

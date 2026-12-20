@@ -31,6 +31,29 @@ pub struct ResponseUsageSnapshot {
     pub one_hour: u32,
 }
 
+impl ResponseUsageSnapshot {
+    // OpenAI and Gemini include cache in input. Anthropic reports it separately.
+    pub(crate) fn uncached_input(&self) -> u32 {
+        if self.cache_in_input {
+            self.input_tokens
+                .saturating_sub(self.cache_read_tokens)
+                .saturating_sub(self.cache_creation_tokens)
+        } else {
+            self.input_tokens
+        }
+    }
+
+    fn prompt_tokens(&self) -> u32 {
+        if self.cache_in_input {
+            self.input_tokens
+        } else {
+            self.input_tokens
+                .saturating_add(self.cache_read_tokens)
+                .saturating_add(self.cache_creation_tokens)
+        }
+    }
+}
+
 /// Stateful incremental extractor for SSE / JSON responses across Anthropic,
 /// OpenAI (Chat Completions & Responses), and Gemini formats.
 #[derive(Debug, Default)]
@@ -466,22 +489,12 @@ impl LlmInspector {
             .or_insert(breakdown);
     }
 
-    fn actual_prompt_tokens(usage: &ResponseUsageSnapshot) -> u32 {
-        if usage.cache_creation_tokens > 0 || usage.cache_read_tokens > usage.input_tokens {
-            usage
-                .input_tokens
-                .saturating_add(usage.cache_read_tokens)
-                .saturating_add(usage.cache_creation_tokens)
-        } else {
-            usage.input_tokens
-        }
-    }
-
     /// Accumulate response usage metrics (tokens & model) for the session.
     pub fn record_response_usage(&self, session_id: Uuid, usage: ResponseUsageSnapshot) {
         if !usage.has_usage && usage.model.is_none() {
             return;
         }
+        let uncached = usage.uncached_input();
         self.telemetry
             .entry(session_id)
             .and_modify(|existing| {
@@ -501,16 +514,12 @@ impl LlmInspector {
                     );
                 }
                 if usage.has_usage {
-                    let prompt_tokens = Self::actual_prompt_tokens(&usage);
+                    let prompt_tokens = usage.prompt_tokens();
                     if prompt_tokens > 0 {
                         existing.payload_tokens = prompt_tokens;
                     }
-                    existing.input_tokens = Some(
-                        existing
-                            .input_tokens
-                            .unwrap_or(0)
-                            .saturating_add(usage.input_tokens),
-                    );
+                    existing.input_tokens =
+                        Some(existing.input_tokens.unwrap_or(0).saturating_add(uncached));
                     existing.output_tokens = Some(
                         existing
                             .output_tokens
@@ -537,14 +546,14 @@ impl LlmInspector {
                 source: "proxy".to_string(),
                 categories: Vec::new(),
                 payload_tokens: if usage.has_usage {
-                    Self::actual_prompt_tokens(&usage)
+                    usage.prompt_tokens()
                 } else {
                     0
                 },
                 model_context_window: usage.model.as_deref().map(infer_context_window),
                 model: usage.model,
                 upstream: None,
-                input_tokens: usage.has_usage.then_some(usage.input_tokens),
+                input_tokens: usage.has_usage.then_some(uncached),
                 output_tokens: usage.has_usage.then_some(usage.output_tokens),
                 cache_read_tokens: usage.has_usage.then_some(usage.cache_read_tokens),
                 cache_creation_tokens: (usage.has_usage && usage.cache_creation_tokens > 0)
@@ -1125,6 +1134,32 @@ mod tests {
         assert_eq!(get("mcp_tools").and_then(|c| c.count), Some(1));
         assert!(get("system_prompt").is_some_and(|c| c.tokens > 0));
         assert!(get("messages").is_some_and(|c| c.tokens > 0));
+    }
+
+    #[test]
+    fn cache_is_counted_once_for_both_input_conventions() {
+        let inspector = LlmInspector::new();
+        let id = Uuid::new_v4();
+        // Read counts are smaller than input for both conventions.
+        for (inclusive, input, expected_new) in [(true, 100, 70), (false, 70, 140)] {
+            inspector.record_response_usage(
+                id,
+                ResponseUsageSnapshot {
+                    input_tokens: input,
+                    cache_read_tokens: 30,
+                    cache_in_input: inclusive,
+                    has_usage: true,
+                    ..Default::default()
+                },
+            );
+            let data = inspector.get_session_telemetry(id).unwrap();
+            assert_eq!(data.payload_tokens, 100);
+            assert_eq!(data.input_tokens, Some(expected_new));
+            assert_eq!(
+                data.cache_read_tokens,
+                Some(if inclusive { 30 } else { 60 })
+            );
+        }
     }
 
     #[test]

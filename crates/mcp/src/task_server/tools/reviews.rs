@@ -28,8 +28,10 @@ struct ResolveReview {
 struct RequestPlanRevision {
     /// Card UUID whose plan is in `captain_review`.
     issue: Uuid,
-    /// Exact snapshot revision SHA from get_issue (`plan_workflow.snapshot.revision`) or the plan review notice.
-    revision: String,
+    /// Preferred. Copy plan_workflow.review_ref from get_issue or the review notice. Omit revision.
+    review_ref: Option<String>,
+    /// Legacy alternative only. Full 64-character plan_workflow.snapshot.revision. Omit review_ref.
+    revision: Option<String>,
     /// Specific actionable gaps/fixes for Crew in native Plan Mode (1–2000 characters).
     feedback: String,
 }
@@ -38,10 +40,29 @@ struct RequestPlanRevision {
 struct EndorsePlanForOwner {
     /// Card UUID whose plan is ready to surface to the Owner.
     issue: Uuid,
-    /// Exact snapshot revision SHA from get_issue (`plan_workflow.snapshot.revision`) or the plan review notice.
-    revision: String,
+    /// Preferred. Copy plan_workflow.review_ref from get_issue or the review notice. Omit revision.
+    review_ref: Option<String>,
+    /// Legacy alternative only. Full 64-character plan_workflow.snapshot.revision. Omit review_ref.
+    revision: Option<String>,
     /// Concise 1–1000 character Captain assessment note shown above the plan for the Owner (mention any remaining caveats if round cap reached).
     note: String,
+}
+
+// Keep the wire key "revision" so an older server rejects an unknown
+// short reference instead of treating a replan as an unversioned request.
+fn plan_key(reference: Option<&str>, revision: Option<&str>) -> Result<String, ToolError> {
+    let key = match (reference, revision) {
+        (Some(value), None) if value.trim().starts_with("pr_") => value,
+        (None, Some(value)) if !value.trim().is_empty() && !value.trim().starts_with("pr_") => {
+            value
+        }
+        _ => {
+            return Err(ToolError::message(
+                "Supply exactly one review_ref (pr_…) or legacy revision from get_issue.",
+            ));
+        }
+    };
+    Ok(key.trim().to_owned())
 }
 
 #[tool_router(router = receipt_router, vis = "pub")]
@@ -100,11 +121,15 @@ impl McpServer {
                 "A project Captain workspace is required",
             )));
         };
+        let revision = match plan_key(req.review_ref.as_deref(), req.revision.as_deref()) {
+            Ok(key) => key,
+            Err(e) => return Ok(Self::tool_error(e)),
+        };
         let url = self.url(&format!("/api/issues/{}/captain-plan-review", req.issue));
         let body = serde_json::json!({
             "workspace": workspace,
             "action": "request_revision",
-            "revision": req.revision,
+            "revision": revision,
             "note": req.feedback,
         });
         match self
@@ -131,11 +156,15 @@ impl McpServer {
                 "A project Captain workspace is required",
             )));
         };
+        let revision = match plan_key(req.review_ref.as_deref(), req.revision.as_deref()) {
+            Ok(key) => key,
+            Err(e) => return Ok(Self::tool_error(e)),
+        };
         let url = self.url(&format!("/api/issues/{}/captain-plan-review", req.issue));
         let body = serde_json::json!({
             "workspace": workspace,
             "action": "endorse",
-            "revision": req.revision,
+            "revision": revision,
             "note": req.note,
         });
         match self
@@ -152,8 +181,76 @@ impl McpServer {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn both_plan_tools_forward_the_exact_key_and_workspace() {
+        use axum::{Json, Router, routing::post};
+        use serde_json::{Value, json};
+        crate::task_server::tools::tests::install_rustls_provider();
+        let issue = Uuid::new_v4();
+        let workspace = Uuid::new_v4();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let app = Router::new().route(
+            &format!("/api/issues/{issue}/captain-plan-review"),
+            post(
+                move |headers: axum::http::HeaderMap, Json(body): Json<Value>| async move {
+                    tx.send((headers, body)).unwrap();
+                    Json(json!({"success":true,"data":{"ok":true}}))
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut server = McpServer::new_orchestrator(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            false,
+        );
+        server.default_workspace_id = Some(workspace);
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let sha = "a".repeat(64);
+        let short = "pr_1234567890abcdef";
+        for (field, value) in [("revision", sha.as_str()), ("review_ref", short)] {
+            let a =
+                serde_json::from_value(json!({"issue":issue,(field):value,"note":"ok"})).unwrap();
+            let b = serde_json::from_value(json!({"issue":issue,(field):value,"feedback":"fix"}))
+                .unwrap();
+            let endorsed = server.endorse_plan_for_owner(Parameters(a)).await.unwrap();
+            let revised = server.request_plan_revision(Parameters(b)).await.unwrap();
+            assert_ne!(endorsed.is_error, Some(true));
+            assert_ne!(revised.is_error, Some(true));
+            for (action, note) in [("endorse", "ok"), ("request_revision", "fix")] {
+                let (headers, body) = rx.try_recv().unwrap();
+                assert_eq!(headers["x-hivekanban-mcp-workspace"], workspace.to_string());
+                assert_eq!(
+                    body,
+                    json!({"workspace":workspace,"action":action,"revision":value,"note":note})
+                );
+            }
+        }
+        task.abort();
+        assert!(plan_key(None, None).is_err());
+        assert!(plan_key(Some(short), Some(&sha)).is_err());
+        assert!(plan_key(Some(&sha), None).is_err());
+        assert!(plan_key(None, Some(" ")).is_err());
+    }
+
     #[test]
     fn review_router_exposes_captain_plan_review_tools() {
+        for tool in McpServer::review_tools_router().list_all() {
+            if matches!(
+                tool.name.as_ref(),
+                "endorse_plan_for_owner" | "request_plan_revision"
+            ) {
+                let schema = serde_json::to_value(&tool.input_schema).unwrap();
+                for key in ["revision", "review_ref"] {
+                    assert!(schema["properties"].get(key).is_some());
+                    assert!(
+                        !schema["required"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&serde_json::json!(key))
+                    );
+                }
+            }
+        }
         let names: Vec<String> = McpServer::review_tools_router()
             .list_all()
             .into_iter()

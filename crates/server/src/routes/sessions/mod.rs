@@ -835,6 +835,33 @@ pub async fn run_setup_script(
     Ok(ResponseJson(ApiResponse::success(execution_process)))
 }
 
+// Restore per-prompt counts without opening every historic log stream.
+#[derive(Serialize, sqlx::FromRow)]
+struct PromptUsage {
+    execution_id: Uuid,
+    input_tokens: i64,
+    output_tokens: i64,
+    cache_read_tokens: Option<i64>,
+    cache_creation_tokens: Option<i64>,
+}
+
+async fn prompt_usage(
+    Extension(session): Extension<Session>,
+    State(deployment): State<DeploymentImpl>,
+) -> Result<ResponseJson<ApiResponse<Vec<PromptUsage>>>, ApiError> {
+    let rows = sqlx::query_as::<_, PromptUsage>(
+        "SELECT e.id AS execution_id, u.input AS input_tokens, u.output AS output_tokens,
+                u.cache_read AS cache_read_tokens, u.cache_write AS cache_creation_tokens
+         FROM execution_processes e JOIN remediation_usage u ON u.execution=e.id
+         WHERE e.session_id=? AND e.dropped=0 AND u.source='cli'
+           AND json_extract(e.executor_action,'$.typ.executor_config.executor')='ANTIGRAVITY'",
+    )
+    .bind(session.id)
+    .fetch_all(&deployment.db().pool)
+    .await?;
+    Ok(ResponseJson(ApiResponse::success(rows)))
+}
+
 pub async fn get_session_context_breakdown(
     Extension(session): Extension<Session>,
     State(deployment): State<DeploymentImpl>,
@@ -908,6 +935,7 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
         .route("/remediation/events", get(context::activity_events))
         .route("/remediation/inbox", get(context::inbox))
         .route("/execution-holds/release", post(context::release))
+        .route("/prompt-usage", get(prompt_usage))
         .route("/context-breakdown", get(get_session_context_breakdown))
         .route("/follow-up", post(follow_up))
         .route("/handoff", post(handoff::send))

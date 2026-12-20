@@ -65,6 +65,7 @@ const formatTokens = (n: number) => {
 };
 
 export interface ContextUsageGaugeProps {
+  isRunning?: boolean;
   tokenUsageInfo?: ContextUsageInfo | null;
   sessionId?: string | null;
   fallbackModel?: string | null;
@@ -73,6 +74,7 @@ export interface ContextUsageGaugeProps {
 }
 
 export function ContextUsageGauge({
+  isRunning = false,
   tokenUsageInfo,
   sessionId,
   fallbackModel,
@@ -81,7 +83,11 @@ export function ContextUsageGauge({
 }: ContextUsageGaugeProps) {
   const { t } = useTranslation('common');
   const [open, setOpen] = useState(false);
-  const [breakdown, setBreakdown] = useState<ContextBreakdown | null>(null);
+  const [saved, setSaved] = useState<{
+    sessionId: string;
+    data: ContextBreakdown | null;
+  } | null>(null);
+  const breakdown = saved && saved.sessionId === sessionId ? saved.data : null;
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const [coords, setCoords] = useState<{ left: number; top: number } | null>(
@@ -90,7 +96,7 @@ export function ContextUsageGauge({
 
   useEffect(() => {
     if (!sessionId) {
-      setBreakdown(null);
+      setSaved(null);
       return;
     }
     let cancelled = false;
@@ -105,7 +111,7 @@ export function ContextUsageGauge({
           data?: ContextBreakdown | null;
         };
         if (!cancelled && json?.success) {
-          setBreakdown(json.data ?? null);
+          setSaved({ sessionId, data: json.data ?? null });
         }
       } catch {
         // Ignore transient network errors while backend restarts
@@ -149,14 +155,18 @@ export function ContextUsageGauge({
           breakdown?.model_context_window ||
           0;
 
-    const rIn = tokenUsageInfo?.input_tokens ?? breakdown?.input_tokens ?? 0;
-    const cRead =
-      tokenUsageInfo?.cache_read_tokens ?? breakdown?.cache_read_tokens ?? 0;
-    const cCreate =
-      tokenUsageInfo?.cache_creation_tokens ??
-      breakdown?.cache_creation_tokens ??
-      0;
-    const sOut = tokenUsageInfo?.output_tokens ?? breakdown?.output_tokens ?? 0;
+    // Use one source for the whole ratio. Mixing a live numerator with
+    // persisted input (or vice versa) combines different turns.
+    const counters =
+      tokenUsageInfo?.input_tokens != null ||
+      tokenUsageInfo?.cache_read_tokens != null ||
+      tokenUsageInfo?.output_tokens != null
+        ? tokenUsageInfo
+        : breakdown;
+    const rIn = counters?.input_tokens ?? 0;
+    const cRead = counters?.cache_read_tokens ?? 0;
+    const cCreate = counters?.cache_creation_tokens ?? 0;
+    const sOut = counters?.output_tokens ?? 0;
 
     const usedTokens =
       tokenUsageInfo && tokenUsageInfo.total_tokens > 0
@@ -195,7 +205,12 @@ export function ContextUsageGauge({
     else statusValue = 'critical';
 
     const totalIn = rIn + cRead + cCreate;
-    const hitPct = totalIn > 0 ? Math.round((cRead / totalIn) * 100) : null;
+    const hitPct =
+      totalIn > 0 &&
+      counters?.cache_read_tokens != null &&
+      counters.input_tokens != null
+        ? Math.round((cRead / totalIn) * 100)
+        : null;
     const freeTokens = Math.max(0, effectiveWindow - usedTokens);
 
     const rawCats = breakdown?.categories ?? [];
@@ -444,12 +459,18 @@ export function ContextUsageGauge({
                   <div className="mt-0.5 truncate text-xs font-semibold tabular-nums text-high">
                     {sessionIn > 0 || sessionOut > 0
                       ? `${formatTokens(sessionIn)} in · ${formatTokens(sessionOut)} out`
-                      : 'Chưa có dữ liệu'}
+                      : isRunning
+                        ? 'Đang cập nhật…'
+                        : 'Chưa có dữ liệu'}
                   </div>
                   <div className="text-2xs text-low">
                     Cache hit{' '}
                     <span className="font-medium text-emerald-400">
-                      {cacheHitPct !== null ? `${cacheHitPct}%` : '—'}
+                      {cacheHitPct !== null
+                        ? `${cacheHitPct}%`
+                        : isRunning && sessionIn > 0
+                          ? 'Đang cập nhật…'
+                          : '—'}
                     </span>
                   </div>
                 </div>
