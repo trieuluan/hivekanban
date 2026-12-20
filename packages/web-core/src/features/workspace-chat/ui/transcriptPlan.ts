@@ -45,6 +45,9 @@ export function transcriptPlan(text: string) {
       const tag = line.trim();
       if (
         markers.includes(tag) ||
+        (tag.startsWith('<!-- hivekanban:choices ') &&
+          (tag.endsWith('-->') ||
+            (end === text.length && !line.endsWith('\n')))) ||
         /^<!--\s*\/?hivekanban:plan\s*-->$/.test(tag) ||
         /^<!-- hive-preview-sha256:[a-f0-9]{64}:[a-f0-9]{64} -->$/i.test(tag) ||
         (end === text.length &&

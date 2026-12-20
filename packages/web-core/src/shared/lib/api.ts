@@ -2290,6 +2290,13 @@ export interface PlanCheckoutInspection {
 }
 
 export interface PlanReviewResponse {
+  choices?: {
+    label: string;
+    options: string[];
+    multiple: boolean;
+    required: boolean;
+    recommended?: string | null;
+  }[];
   planner?: BaseCodingAgent | null;
   planner_model?: string | null;
   snapshot: PlanSnapshot;
@@ -2311,6 +2318,7 @@ export interface PlanReviewResponse {
 export type PlanDecisionAction = 'approve' | 'replan' | 'disable';
 
 export interface PlanDecisionPayload {
+  selections?: number[][];
   execution_agent?: BaseCodingAgent | null;
   snapshot?: PlanSnapshot | null;
   action: PlanDecisionAction;
@@ -2340,6 +2348,9 @@ export const kanbanApi = {
             ? { approve: decision.action === 'approve' }
             : {}),
           action: decision.action,
+          ...(decision.selections?.length
+            ? { selections: decision.selections }
+            : {}),
           ...(trimmedNote ? { note: trimmedNote } : {}),
           ...(decision.clear_queue ? { clear_queue: true } : {}),
           ...(decision.action === 'approve' && decision.execution_agent

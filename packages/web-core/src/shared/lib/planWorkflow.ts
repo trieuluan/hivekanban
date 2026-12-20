@@ -17,6 +17,7 @@ export interface PlanWorkflowMeta {
   plan_path?: string;
   approved_at?: string;
   revision?: string;
+  execution?: string;
   workspace?: string;
   captain_rounds?: number;
   captain_note?: string | null;
@@ -83,6 +84,9 @@ export function getPlanWorkflowMeta(
       ? { revision: snapshot.revision, workspace: snapshot.workspace }
       : {}),
     status,
+    ...(typeof snapshot?.execution === 'string'
+      ? { execution: snapshot.execution }
+      : {}),
     plan_path: typeof obj.plan_path === 'string' ? obj.plan_path : undefined,
     approved_at:
       typeof obj.approved_at === 'string' ? obj.approved_at : undefined,
@@ -207,7 +211,12 @@ export function parsePlanTransitionMessage(
   if (!trimmed) return null;
 
   let kind: PlanTransitionKind | null = null;
-  if (trimmed.startsWith(APPROVED_TRANSITION_PREFIX)) {
+  if (
+    trimmed.startsWith(APPROVED_TRANSITION_PREFIX) ||
+    trimmed.startsWith(
+      'Owner approved local implementation. The design phase is over.'
+    )
+  ) {
     kind = 'approved';
   } else if (trimmed.startsWith(OWNER_REPLAN_TRANSITION_PREFIX)) {
     kind = 'owner_replan';
@@ -227,7 +236,9 @@ export function parsePlanTransitionMessage(
   let note: string | null = null;
 
   if (kind === 'approved') {
-    const m = head.match(OWNER_DECISION_NOTE_RE);
+    const ownerHead = head.split('\n\nReviewed task (reference only) — ', 1)[0];
+    instruction = ownerHead.trim();
+    const m = ownerHead.match(OWNER_DECISION_NOTE_RE);
     if (m) {
       note = m[1]?.trim() || null;
       instruction = head.slice(0, m.index).trim();

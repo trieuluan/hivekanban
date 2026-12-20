@@ -1,4 +1,5 @@
 //! Revision-bound Plan-First handoff. Only the host writes the artifact.
+pub mod choices;
 use super::{pipeline_stage::resolve_workspace_artifacts_dir, remediation};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,9 @@ pub const CAPTAIN_REVIEW_WATCHDOG_SECS: i64 = 120;
 pub const INSTRUCTION: &str = "\n\nPlan-First: prepare a plan for review. Wait for Owner approval before implementation or committing changes. Use the host output format for design artifacts. Return the complete proposed plan in the final assistant message between <!-- hivekanban:plan --> and <!-- /hivekanban:plan --> (or call ExitPlanMode with the full design). Include the implementation scope, source files and verification. Keep temporary planning restrictions outside the plan. If the tool only returns a preview, include the complete framed plan in the final response. The host saves plan.md. If blocked, explain without these markers.";
 
 pub const DESIGN_INSTRUCTION: &str = r#"
+If the Owner needs to choose among alternatives, put a single JSON comment on the FIRST line of the plan body, e.g.
+<!-- hivekanban:choices [{"label":"Palette","options":["A. Neutral","B. Warm"],"required":true,"multiple":false,"recommended":"A. Neutral"}] -->
+Use the Owner's language. Use 1-8 distinct groups, 2-12 unique options each, short labels (max 160 characters), multiple=true for independent checkboxes. Only mark essential decisions required. Omit recommended unless it exactly matches an option. Explain choices in the visible plan too. On revision, update or remove obsolete choices. Omit the comment when no decision is needed.
 For UI design or a requested mockup, produce the standalone offline mockup now. Within the full plan body (inside <proposed_plan> for Codex native mode, otherwise inside the plan markers), after the plan include exactly these two fenced blocks with real contents:
 ```hive-mockup
 <!doctype html>...complete HTML including inline CSS and JS...
@@ -385,6 +389,7 @@ pub struct Review {
     pub planner_model: Option<String>,
     pub snapshot: Snapshot,
     pub markdown: String,
+    pub choices: Vec<choices::ChoiceGroup>,
     pub session: Uuid,
     pub status: String,
     pub issue_simple_id: String,
@@ -592,6 +597,7 @@ pub(crate) async fn review_with_root(
                 captain_note,
                 captain_note_kind,
                 captain_review_started_at,
+                choices: vec![],
                 queued_count: 0,
             });
         }
@@ -625,6 +631,7 @@ pub(crate) async fn review_with_root(
             captain_note,
             captain_note_kind,
             captain_review_started_at,
+            choices: vec![],
             queued_count: 0,
         });
     }
@@ -680,6 +687,7 @@ pub(crate) async fn review_with_root(
         prior: wf.clone(),
         decision: None,
         snapshot,
+        choices: choices::groups(&markdown),
         markdown,
         session,
         status: wf_status,
@@ -1265,6 +1273,40 @@ pub async fn restore_failed_dispatch(pool: &SqlitePool, issue: Uuid, r: &Review)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn replan_with_same_choices_rejects_previous_execution() -> Result<()> {
+        let (pool, id) = super::super::remediation::tests::fixture().await;
+        let tmp = tempfile::tempdir()?;
+        let root = Some(tmp.path());
+        sqlx::query("UPDATE issues SET extension_metadata=?")
+            .bind(json!({"plan_workflow":{"enabled":true,"status":"planning"}}).to_string())
+            .execute(&pool)
+            .await?;
+        let plan = "| Token | Hướng A — Neutral | Hướng B — Warm |\n|---|---|---|";
+        let mut previous = None;
+        for exec in [id, Uuid::new_v4()] {
+            sqlx::query("INSERT INTO execution_processes(id,session_id,run_reason,status) VALUES(?,?,'codingagent','completed')")
+                .bind(exec).bind(id).execute(&pool).await?;
+            publish(&pool, id, exec, plan, root).await?;
+            let review = review_with_root(&pool, id, root).await?;
+            assert_eq!(review.choices.len(), 1);
+            assert_eq!(review.snapshot.execution, exec);
+            assert_eq!(review.snapshot.revision, digest(plan));
+            if let Some(old) = previous {
+                assert!(decide_with_root(&pool, id, &old, None, root).await.is_err());
+            }
+            let attempted = decide_with_root(&pool, id, &review.snapshot, None, root).await?;
+            assert!(
+                decide_with_root(&pool, id, &review.snapshot, None, root)
+                    .await
+                    .is_err()
+            );
+            restore_failed_dispatch(&pool, id, &attempted).await?;
+            decide_with_root(&pool, id, &review.snapshot, None, root).await?;
+            previous = Some(review.snapshot);
+        }
+        Ok(())
+    }
     #[tokio::test]
     async fn publication_is_once_per_planning_turn() -> Result<()> {
         let (pool, id) = super::super::remediation::tests::fixture().await;

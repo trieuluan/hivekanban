@@ -10,6 +10,12 @@ describe('Captain and Crew transcripts', () => {
     ).toBe('Nội dung');
     expect(crewMessage('<!-- hivekanban:plan -->')).toBe('');
   });
+  it('hides plan choices while streaming and on replay outside fences', () => {
+    const meta = '<!-- hivekanban:choices [{"label":"A"}] -->';
+    expect(crewMessage(meta.slice(0, -4))).toBe('');
+    expect(crewMessage(meta + '\n# Plan')).toBe('# Plan');
+    expect(crewMessage('~~~md\n' + meta + '\n~~~')).toContain(meta);
+  });
   it('preserves examples and unrelated comments', () => {
     const message =
       '~~~html\n<!-- hivekanban:plan -->\n~~~\nCú pháp <!-- hivekanban:plan -->\n<!-- note -->';

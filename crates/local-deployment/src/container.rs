@@ -1247,7 +1247,7 @@ impl LocalContainerService {
                 .is_interrupt_steering(ctx.session.id)
             && !self.queued_message_service.has_queued(ctx.session.id)
             && let Ok(action) = ctx.execution_process.executor_action()
-            && !captain_plan(&action)
+            && !captain_plan(action)
             && let Ok(Some(config)) = verification::active(&db.pool, &ctx).await
         {
             // A CLI without a resumable session falls back to an initial request.

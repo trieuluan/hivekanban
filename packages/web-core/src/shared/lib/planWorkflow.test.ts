@@ -126,6 +126,14 @@ describe('planWorkflow', () => {
     expect(extractPlanOptionChips('')).toEqual([]);
   });
 
+  it('keeps option labels and the owner note separate from Captain context', () => {
+    const approval = parsePlanTransitionMessage(
+      'Owner approved local implementation. The design phase is over.\n\nOwner decision note (reviewed only):\nPalette: A\nKeep SVG\n\nReviewed task (reference only) — X\nCaptain review (reference only) — ok\n\nPrior plan (reference only):\n# Plan'
+    );
+    expect(approval?.note).toBe('Palette: A\nKeep SVG');
+    expect(approval?.kind).toBe('approved');
+  });
+
   it('parses host-generated plan transition prompts for approved, owner_replan, and captain_replan', () => {
     const approved = parsePlanTransitionMessage(
       'Implement only the reviewed local changes. No external effects.\n\nOwner decision note (authorizes choices):\nUse sha256 hex32.\n\nPrior plan (reference only):\n# Plan body\nStep 1'

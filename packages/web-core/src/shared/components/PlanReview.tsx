@@ -22,7 +22,7 @@ import {
 import { MarkdownPreview } from '@/shared/components/MarkdownPreview';
 import { useTheme } from '@/shared/hooks/useTheme';
 import { getActualTheme } from '@/shared/lib/theme';
-import { extractPlanOptionChips } from '@/shared/lib/planWorkflow';
+import { PlanChoices, usePlanChoices } from './PlanChoices';
 import { useUniversalPlanStore } from '@/shared/stores/useUniversalPlanStore';
 import { cn } from '@/shared/lib/utils';
 
@@ -166,7 +166,8 @@ export function PlanReview({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [viewMode, setViewMode] = useState<'rendered' | 'raw'>('rendered');
-  const [note, setNote] = useState('');
+  const decision = usePlanChoices(issue, review);
+  const { note, setNote } = decision;
   const [clearQueue, setClearQueue] = useState(true);
   const [confirmDisable, setConfirmDisable] = useState(false);
   const locked = useRef(false);
@@ -202,11 +203,6 @@ export function PlanReview({
     }, 50);
     return () => window.clearTimeout(timer);
   }, [focusMode, open, review]);
-
-  const optionChips = useMemo(
-    () => (review?.markdown ? extractPlanOptionChips(review.markdown) : []),
-    [review?.markdown]
-  );
 
   const checkoutInfo = useMemo(
     () => resolveCheckoutPresentation(review?.checkout, vi),
@@ -270,15 +266,18 @@ export function PlanReview({
   }
 
   function appendToNote(snippet: string) {
-    setNote((prev) => {
-      const trimmed = prev.trimEnd();
-      return trimmed ? `${trimmed} ${snippet}` : snippet;
-    });
+    setNote([note.trimEnd(), snippet].filter(Boolean).join(' ').slice(0, 4000));
     noteInputRef.current?.focus();
   }
 
   async function decide(action: PlanDecisionAction) {
-    if (readOnly || !review || locked.current) return;
+    if (
+      readOnly ||
+      !review ||
+      locked.current ||
+      (action === 'approve' && (!canApprove || decision.missing))
+    )
+      return;
     if (action !== 'disable' && !review.snapshot.workspace) return;
     locked.current = true;
     setBusy(true);
@@ -288,6 +287,7 @@ export function PlanReview({
         snapshot: review.snapshot.workspace ? review.snapshot : undefined,
         action,
         note: action === 'disable' ? undefined : note,
+        selections: action === 'disable' ? undefined : decision.selections,
         ...(action === 'approve'
           ? { execution_policy: executionPolicy, execution_agent: agent }
           : {}),
@@ -314,7 +314,7 @@ export function PlanReview({
         dialog.current.close();
       }
       setOpen(false);
-      setNote('');
+      decision.clear();
       setConfirmDisable(false);
       onClose?.();
     } catch (e) {
@@ -326,6 +326,7 @@ export function PlanReview({
         ['issue', issue],
         ['issues'],
         ['plan-runs'],
+        ['plan-review', issue],
         ['artifacts', issue],
         ['workbench-artifact-text', issue],
       ]) {
@@ -442,58 +443,52 @@ export function PlanReview({
         >
           <div className="flex max-h-[86vh] flex-col">
             {/* Modal Header */}
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3.5">
-              <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded border border-border bg-secondary px-2 py-0.5 font-ibm-plex-mono text-xs font-semibold text-high">
-                    {resolvedLabel}
-                  </span>
-                  <span
-                    className={cn(
-                      'rounded-full border px-2.5 py-0.5 text-xs font-semibold',
-                      review?.status === 'approved'
-                        ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
-                        : review?.status === 'planning'
-                          ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
-                          : review?.status === 'captain_review'
-                            ? 'border-indigo-500/45 bg-indigo-500/15 text-indigo-200'
-                            : 'border-amber-500/45 bg-amber-500/15 text-amber-200'
-                    )}
-                  >
-                    {review?.status === 'approved'
-                      ? vi
-                        ? '🟢 Plan đã duyệt'
-                        : '🟢 Approved'
+            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-b border-border px-4 py-3">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="rounded border border-border bg-secondary px-2 py-0.5 font-ibm-plex-mono text-xs font-semibold text-high">
+                  {resolvedLabel}
+                </span>
+                <span
+                  className={cn(
+                    'rounded-full border px-2.5 py-0.5 text-xs font-semibold',
+                    review?.status === 'approved'
+                      ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
                       : review?.status === 'planning'
-                        ? vi
-                          ? '🔵 Đang lập Plan'
-                          : '🔵 Planning'
+                        ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
                         : review?.status === 'captain_review'
-                          ? vi
-                            ? '🟣 Captain đang rà Plan'
-                            : '🟣 Captain reviewing'
-                          : vi
-                            ? '🟡 Chờ bạn duyệt Plan'
-                            : '🟡 Awaiting approval'}
-                  </span>
-                  {shortRevision && (
-                    <span className="rounded-full border border-brand/35 bg-brand/10 px-2.5 py-0.5 font-ibm-plex-mono text-xs text-brand">
-                      rev {shortRevision}
-                    </span>
+                          ? 'border-indigo-500/45 bg-indigo-500/15 text-indigo-200'
+                          : 'border-amber-500/45 bg-amber-500/15 text-amber-200'
                   )}
-                </div>
-                {resolvedTitle && (
-                  <h2 className="text-sm sm:text-base font-semibold text-high leading-snug">
-                    {resolvedTitle}
-                  </h2>
+                >
+                  {review?.status === 'approved'
+                    ? vi
+                      ? '🟢 Plan đã duyệt'
+                      : '🟢 Approved'
+                    : review?.status === 'planning'
+                      ? vi
+                        ? '🔵 Đang lập Plan'
+                        : '🔵 Planning'
+                      : review?.status === 'captain_review'
+                        ? vi
+                          ? '🟣 Captain đang rà Plan'
+                          : '🟣 Captain reviewing'
+                        : vi
+                          ? '🟡 Chờ bạn duyệt Plan'
+                          : '🟡 Awaiting approval'}
+                </span>
+                {shortRevision && (
+                  <span className="rounded-full border border-brand/35 bg-brand/10 px-2.5 py-0.5 font-ibm-plex-mono text-xs text-brand">
+                    rev {shortRevision}
+                  </span>
                 )}
               </div>
-
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0 self-start">
                 {onOpenWorkbench && resolvedWorkspaceId && (
                   <button
                     type="button"
                     disabled={busy}
+                    aria-label={vi ? 'Mở Right Workbench' : 'Open Workbench'}
+                    title={vi ? 'Mở Right Workbench' : 'Open Workbench'}
                     onClick={() => {
                       close();
                       onOpenWorkbench(resolvedWorkspaceId, issue);
@@ -501,7 +496,9 @@ export function PlanReview({
                     className="inline-flex items-center gap-1 rounded-lg border border-border bg-secondary px-2.5 py-1.5 text-xs font-medium text-normal hover:text-high transition-colors"
                   >
                     <ArrowSquareOutIcon className="size-3.5" />
-                    <span>{vi ? 'Mở Right Workbench' : 'Open Workbench'}</span>
+                    <span className="hidden sm:inline">
+                      {vi ? 'Mở Right Workbench' : 'Open Workbench'}
+                    </span>
                   </button>
                 )}
                 <button
@@ -514,6 +511,11 @@ export function PlanReview({
                   <XIcon className="size-4" />
                 </button>
               </div>
+              {resolvedTitle && (
+                <h2 className="col-span-2 break-words text-sm font-semibold leading-snug text-high sm:text-base">
+                  {resolvedTitle}
+                </h2>
+              )}
             </div>
 
             {/* Body */}
@@ -775,6 +777,11 @@ export function PlanReview({
                           </span>
                         </label>
                       )}
+                      <PlanChoices
+                        decision={decision}
+                        vi={vi}
+                        disabled={busy}
+                      />
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label
                           htmlFor={`plan-owner-note-${issue}`}
@@ -784,25 +791,6 @@ export function PlanReview({
                             ? 'Chỉ đạo thực thi hoặc góp ý lập lại Plan (tuỳ chọn · gửi kèm vào lượt Crew)'
                             : 'Implementation choice or revision note (optional · passed to Crew)'}
                         </label>
-                        {optionChips.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {optionChips.map((chip) => (
-                              <button
-                                key={chip}
-                                type="button"
-                                disabled={busy}
-                                onClick={() =>
-                                  appendToNote(
-                                    vi ? `Duyệt ${chip}.` : `Approve ${chip}.`
-                                  )
-                                }
-                                className="rounded-full border border-brand/40 bg-brand/10 px-2.5 py-0.5 text-xs font-medium text-brand hover:bg-brand/20 transition-colors"
-                              >
-                                + {chip}
-                              </button>
-                            ))}
-                          </div>
-                        )}
                       </div>
                       <textarea
                         id={`plan-owner-note-${issue}`}
@@ -818,8 +806,8 @@ export function PlanReview({
                               ? 'Nhập điểm cần Crew chỉnh sửa lại trong Plan...'
                               : 'Describe what Crew should revise in the plan...'
                             : vi
-                              ? 'Ví dụ: Duyệt Phương án B, giữ nguyên schema DB cũ và chạy pytest trước khi báo cáo...'
-                              : 'Example: Approve Option B, keep existing DB schema and run tests before reporting...'
+                              ? 'Ví dụ: Giữ nguyên schema DB và chạy kiểm thử trước khi báo cáo...'
+                              : 'Example: Keep existing DB schema and run tests before reporting...'
                         }
                         className="w-full rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs text-high placeholder:text-low focus:border-brand focus:outline-none"
                       />
@@ -883,14 +871,6 @@ export function PlanReview({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={close}
-                  className="rounded-lg border border-border bg-secondary px-3 py-1.5 text-xs font-medium text-normal hover:text-high transition-colors disabled:opacity-50"
-                >
-                  {vi ? 'Đóng' : 'Close'}
-                </button>
                 {isOwnerDecisionStage && (
                   <>
                     <button
@@ -922,7 +902,7 @@ export function PlanReview({
                     {hasRevision && !waitingForCaptain && (
                       <button
                         type="button"
-                        disabled={busy || !canApprove}
+                        disabled={busy || !canApprove || decision.missing}
                         onClick={() => void decide('approve')}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3.5 py-1.5 text-xs font-semibold text-on-brand hover:bg-brand-hover transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                       >

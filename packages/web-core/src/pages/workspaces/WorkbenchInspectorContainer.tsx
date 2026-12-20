@@ -89,7 +89,6 @@ import {
 } from '@/shared/stores/useUniversalPlanStore';
 import { useApprovals } from '@/shared/hooks/useApprovals';
 import {
-  extractPlanOptionChips,
   getPlanWorkflowMeta,
   isPlanArtifactPath,
 } from '@/shared/lib/planWorkflow';
@@ -98,6 +97,7 @@ import { getLatestConfigFromProcesses } from '@/shared/lib/executor';
 import { useWorkspaceExecution } from '@/shared/hooks/useWorkspaceExecution';
 import { kanbanApi } from '@/shared/lib/api';
 import { useOpenInEditor } from '@/shared/hooks/useOpenInEditor';
+import { PlanChoices, usePlanChoices } from '@/shared/components/PlanChoices';
 import { PlanReview } from '@/shared/components/PlanReview';
 import { useWorkspaceRepo } from '@/shared/hooks/useWorkspaceRepo';
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
@@ -411,12 +411,10 @@ function InlineArtifactDocViewer({
   const [copied, setCopied] = useState(false);
   const [isStartingExecution, setIsStartingExecution] = useState(false);
   const [showInlineReplanBar, setShowInlineReplanBar] = useState(false);
-  const [replanDraft, setReplanDraft] = useState('');
   const [isSubmittingReplan, setIsSubmittingReplan] = useState(false);
   const [replanError, setReplanError] = useState<string | null>(null);
   const [showPlanApproveModal, setShowPlanApproveModal] = useState(false);
   const [showApproveOptions, setShowApproveOptions] = useState(false);
-  const [approveNote, setApproveNote] = useState('');
   const [clearApproveQueue, setClearApproveQueue] = useState(true);
   const [isApprovingInline, setIsApprovingInline] = useState(false);
   const [approveInlineError, setApproveInlineError] = useState<string | null>(
@@ -467,22 +465,40 @@ function InlineArtifactDocViewer({
     enabled: isPlanTab && Boolean(linkedIssueId),
   });
 
-  const issuePlanWorkflowStatus = useMemo(
-    () => getPlanWorkflowMeta(linkedIssue?.extension_metadata)?.status ?? null,
+  const planWorkflow = useMemo(
+    () => getPlanWorkflowMeta(linkedIssue?.extension_metadata),
     [linkedIssue?.extension_metadata]
   );
 
   const { data: planReviewPreflight } = useQuery({
-    queryKey: ['plan-review', linkedIssueId],
+    queryKey: [
+      'plan-review',
+      linkedIssueId,
+      planWorkflow?.workspace,
+      planWorkflow?.execution,
+      planWorkflow?.revision,
+    ],
     queryFn: () => kanbanApi.planReview(linkedIssueId!),
     enabled:
       isPlanTab &&
       Boolean(linkedIssueId) &&
-      (issuePlanWorkflowStatus === 'awaiting_approval' ||
-        issuePlanWorkflowStatus === 'captain_review'),
+      (planWorkflow?.status === 'awaiting_approval' ||
+        planWorkflow?.status === 'captain_review'),
     refetchInterval: 5000,
   });
 
+  useEffect(() => {
+    setShowApproveOptions(false);
+    setShowInlineReplanBar(false);
+    setApproveInlineError(null);
+    setReplanError(null);
+  }, [linkedIssueId, planWorkflow?.execution, planWorkflow?.revision]);
+  const decision = usePlanChoices(linkedIssueId, planReviewPreflight);
+  const needsOptions = Boolean(
+    decision.groups?.length ||
+      decision.note.trim() ||
+      (planReviewPreflight?.queued_count ?? 0) > 0
+  );
   const htmlMockup = useMemo(
     () => artifactFiles.find((f) => /\.html?$/i.test(f.name)) ?? null,
     [artifactFiles]
@@ -593,7 +609,7 @@ function InlineArtifactDocViewer({
     policy: selectedExecutionPolicy,
     policySelector,
   } = usePlanAgent(planReviewPreflight);
-  const planWorkflow = getPlanWorkflowMeta(linkedIssue?.extension_metadata);
+
   const effectiveSemanticKind = activeMilestone?.semanticKind;
   const isInternalHandoff =
     effectiveSemanticKind != null
@@ -649,8 +665,10 @@ function InlineArtifactDocViewer({
           planWorkflow.status === 'captain_review') &&
         linkedIssueId
       ) {
+        setShowApproveOptions(false);
         setShowInlineReplanBar(true);
-        setReplanDraft((prev) =>
+        const prev = decision.note;
+        decision.setNote(
           prev.trim()
             ? `${prev.trimEnd()}\n- Mục "${heading}": `
             : `Mục "${heading}": `
@@ -666,7 +684,13 @@ function InlineArtifactDocViewer({
         })
       );
     },
-    [linkedIssueId, planWorkflow?.enabled, planWorkflow?.status, workspaceId]
+    [
+      decision,
+      linkedIssueId,
+      planWorkflow?.enabled,
+      planWorkflow?.status,
+      workspaceId,
+    ]
   );
 
   const handleRequestRevision = useCallback(() => {
@@ -677,6 +701,7 @@ function InlineArtifactDocViewer({
       linkedIssueId
     ) {
       setReplanError(null);
+      setShowApproveOptions(false);
       setShowInlineReplanBar((prev) => !prev);
       return;
     }
@@ -691,15 +716,16 @@ function InlineArtifactDocViewer({
   }, [linkedIssueId, planWorkflow?.enabled, planWorkflow?.status, workspaceId]);
 
   const handleSubmitInlineReplan = useCallback(async () => {
-    if (!linkedIssueId || isSubmittingReplan) return;
+    if (!linkedIssueId || isSubmittingReplan || !planReviewPreflight) return;
     setIsSubmittingReplan(true);
     setReplanError(null);
     try {
-      const currentReview = await kanbanApi.planReview(linkedIssueId);
+      const currentReview = planReviewPreflight;
       await kanbanApi.decidePlan(linkedIssueId, {
         snapshot: currentReview.snapshot,
         action: 'replan',
-        note: replanDraft,
+        note: decision.note,
+        selections: decision.selections,
       });
       if (currentReview.snapshot.workspace) {
         useUniversalPlanStore
@@ -707,11 +733,12 @@ function InlineArtifactDocViewer({
           .setPlanMode(currentReview.snapshot.workspace, true);
       }
       setShowInlineReplanBar(false);
-      setReplanDraft('');
+      decision.clear();
       for (const key of [
         ['issue', linkedIssueId],
         ['issues'],
         ['plan-runs'],
+        ['plan-review', linkedIssueId],
         ['artifacts', linkedIssueId],
         ['workbench-artifact-text', linkedIssueId],
       ]) {
@@ -722,12 +749,13 @@ function InlineArtifactDocViewer({
     } finally {
       setIsSubmittingReplan(false);
     }
-  }, [isSubmittingReplan, linkedIssueId, queryClient, replanDraft]);
-
-  const optionChips = useMemo(
-    () => (content ? extractPlanOptionChips(content) : []),
-    [content]
-  );
+  }, [
+    isSubmittingReplan,
+    linkedIssueId,
+    queryClient,
+    decision,
+    planReviewPreflight,
+  ]);
 
   const handleApproveAndExecute = useCallback(async () => {
     if (
@@ -745,7 +773,8 @@ function InlineArtifactDocViewer({
         setShowPlanApproveModal(true);
         return;
       }
-      if ((preflight.queued_count ?? 0) > 0 && !showApproveOptions) {
+      if ((needsOptions && !showApproveOptions) || decision.missing) {
+        setShowInlineReplanBar(false);
         setShowApproveOptions(true);
         return;
       }
@@ -757,7 +786,8 @@ function InlineArtifactDocViewer({
         await kanbanApi.decidePlan(linkedIssueId, {
           snapshot: preflight.snapshot,
           action: 'approve',
-          note: approveNote,
+          note: decision.note,
+          selections: decision.selections,
           execution_policy: selectedExecutionPolicy,
           execution_agent: agent,
           ...(clearApproveQueue && (preflight.queued_count ?? 0) > 0
@@ -778,7 +808,7 @@ function InlineArtifactDocViewer({
           );
         }
         setShowApproveOptions(false);
-        setApproveNote('');
+        decision.clear();
         for (const key of [
           ['issue', linkedIssueId],
           ['issues'],
@@ -813,7 +843,8 @@ function InlineArtifactDocViewer({
       })
     );
   }, [
-    approveNote,
+    decision,
+    needsOptions,
     clearApproveQueue,
     effectiveArtifactPath,
     hasDiskFile,
@@ -1114,6 +1145,7 @@ function InlineArtifactDocViewer({
                 <>
                   <button
                     type="button"
+                    disabled={isSubmittingReplan || isApprovingInline}
                     onClick={handleRequestRevision}
                     className="inline-flex h-7 items-center gap-1 rounded border border-border bg-primary px-2.5 text-[11px] font-medium text-normal hover:text-high transition-colors"
                   >
@@ -1130,7 +1162,9 @@ function InlineArtifactDocViewer({
                           disabled={
                             isFinishingPlanTurn ||
                             isStartingExecution ||
-                            isApprovingInline
+                            isApprovingInline ||
+                            isSubmittingReplan ||
+                            (showApproveOptions && decision.missing)
                           }
                           onClick={() => void handleApproveAndExecute()}
                           className={cn(
@@ -1144,23 +1178,30 @@ function InlineArtifactDocViewer({
                           <span>
                             {isFinishingPlanTurn || isApprovingInline
                               ? 'Đang duyệt & chạy…'
-                              : planWorkflow?.enabled
-                                ? !selectedExecutionPolicy
-                                  ? `Duyệt & Chạy ${agentLabel ?? ''} (DEFAULT)`
-                                  : selectedExecutionPolicy ===
-                                      PermissionPolicy.AUTO
-                                    ? `Duyệt & Chạy ${agentLabel ?? ''} (Auto)`
-                                    : `Duyệt & Chạy ${agentLabel ?? ''} (Hỏi quyền)`
-                                : '✅ Duyệt & Thực thi ngay'}
+                              : needsOptions &&
+                                  !showApproveOptions &&
+                                  planWorkflow?.enabled
+                                ? isVi
+                                  ? 'Xem lựa chọn & duyệt'
+                                  : 'Review options'
+                                : planWorkflow?.enabled
+                                  ? !selectedExecutionPolicy
+                                    ? `Duyệt & Chạy ${agentLabel ?? ''} (DEFAULT)`
+                                    : selectedExecutionPolicy ===
+                                        PermissionPolicy.AUTO
+                                      ? `Duyệt & Chạy ${agentLabel ?? ''} (Auto)`
+                                      : `Duyệt & Chạy ${agentLabel ?? ''} (Hỏi quyền)`
+                                  : '✅ Duyệt & Thực thi ngay'}
                           </span>
                         </button>
                         {planWorkflow?.enabled && linkedIssueId && (
                           <button
                             type="button"
-                            disabled={isApprovingInline}
-                            onClick={() =>
-                              setShowApproveOptions((prev) => !prev)
-                            }
+                            disabled={isApprovingInline || isSubmittingReplan}
+                            onClick={() => {
+                              setShowInlineReplanBar(false);
+                              setShowApproveOptions((prev) => !prev);
+                            }}
                             title="Tuỳ chọn chế độ chạy & ghi chú khi duyệt"
                             className="inline-flex h-7 items-center justify-center rounded-r border border-emerald-500/50 bg-emerald-500/15 px-1.5 text-[11px] text-emerald-200 hover:bg-emerald-500/30 transition-colors"
                           >
@@ -1298,7 +1339,7 @@ function InlineArtifactDocViewer({
             lifecycleStage === 'awaiting_approval' &&
             planWorkflow?.enabled &&
             linkedIssueId && (
-              <div className="border-t border-border/70 bg-background/60 px-3 py-2.5 space-y-2 text-xs">
+              <div className="max-h-[40vh] overflow-y-auto border-t border-border/70 bg-background/60 px-3 py-2.5 space-y-2 text-xs">
                 {selector(isVi)}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold text-high">
@@ -1322,31 +1363,18 @@ function InlineArtifactDocViewer({
                     </span>
                   </label>
                 )}
-                {optionChips.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {optionChips.map((chip) => (
-                      <button
-                        key={chip}
-                        type="button"
-                        onClick={() =>
-                          setApproveNote((prev) =>
-                            prev.trim()
-                              ? `${prev.trimEnd()} Duyệt ${chip}.`
-                              : `Duyệt ${chip}.`
-                          )
-                        }
-                        className="rounded-full border border-brand/40 bg-brand/10 px-2 py-0.5 text-[11px] font-medium text-brand hover:bg-brand/20"
-                      >
-                        + {chip}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                <PlanChoices
+                  decision={decision}
+                  vi={isVi}
+                  disabled={isApprovingInline}
+                />
                 <div className="flex flex-col sm:flex-row sm:items-end gap-2">
                   <textarea
                     rows={2}
-                    value={approveNote}
-                    onChange={(e) => setApproveNote(e.target.value)}
+                    disabled={isApprovingInline || !planReviewPreflight}
+                    maxLength={4000}
+                    value={decision.note}
+                    onChange={(e) => decision.setNote(e.target.value)}
                     placeholder={
                       isVi
                         ? 'Ghi chú chỉ đạo thực thi (tuỳ chọn)...'
@@ -1364,7 +1392,11 @@ function InlineArtifactDocViewer({
                     </button>
                     <button
                       type="button"
-                      disabled={isApprovingInline}
+                      disabled={
+                        isApprovingInline ||
+                        decision.missing ||
+                        !planReviewPreflight
+                      }
                       onClick={() => void handleApproveAndExecute()}
                       className="rounded bg-brand px-3 py-1.5 text-[11px] font-semibold text-on-brand hover:bg-brand-hover disabled:opacity-50"
                     >
@@ -1444,7 +1476,7 @@ function InlineArtifactDocViewer({
               lifecycleStage === 'captain_review') &&
             planWorkflow?.enabled &&
             linkedIssueId && (
-              <div className="border-t border-border/70 bg-background/50 px-3 py-2.5 space-y-2">
+              <div className="max-h-[40vh] overflow-y-auto border-t border-border/70 bg-background/50 px-3 py-2.5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-semibold text-amber-200">
                     {isVi
@@ -1460,12 +1492,19 @@ function InlineArtifactDocViewer({
                     {isVi ? 'Đóng' : 'Close'}
                   </button>
                 </div>
+                <PlanChoices
+                  decision={decision}
+                  vi={isVi}
+                  disabled={isSubmittingReplan}
+                  revisionOnly
+                />
                 <div className="flex flex-col sm:flex-row sm:items-end gap-2">
                   <textarea
                     rows={2}
-                    disabled={isSubmittingReplan}
-                    value={replanDraft}
-                    onChange={(e) => setReplanDraft(e.target.value)}
+                    maxLength={4000}
+                    disabled={isSubmittingReplan || !planReviewPreflight}
+                    value={decision.note}
+                    onChange={(e) => decision.setNote(e.target.value)}
                     placeholder={
                       isVi
                         ? 'Nhập điểm cần Crew chỉnh sửa lại trong Plan...'
@@ -1475,7 +1514,7 @@ function InlineArtifactDocViewer({
                   />
                   <button
                     type="button"
-                    disabled={isSubmittingReplan}
+                    disabled={isSubmittingReplan || !planReviewPreflight}
                     onClick={() => void handleSubmitInlineReplan()}
                     className="inline-flex items-center justify-center rounded bg-brand px-3 py-1.5 text-xs font-semibold text-on-brand hover:bg-brand-hover transition-colors disabled:opacity-50 shrink-0"
                   >

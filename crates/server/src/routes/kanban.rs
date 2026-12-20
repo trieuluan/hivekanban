@@ -639,6 +639,8 @@ enum PlanDecisionAction {
 #[derive(Deserialize)]
 struct PlanDecision {
     #[serde(default)]
+    selections: Vec<Vec<usize>>,
+    #[serde(default)]
     snapshot: Option<services::services::plan_first::Snapshot>,
     #[serde(default)]
     approve: Option<bool>,
@@ -936,6 +938,9 @@ async fn decide_plan(
     {
         return Err(ApiError::Conflict("Review is out of date".into()));
     }
+    let note =
+        plan_first::choices::decision_note(&current.choices, &req.selections, note, is_approve)
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let session = Session::find_by_id(pool, current.session)
         .await?
         .ok_or_else(|| ApiError::BadRequest("Missing session".into()))?;
