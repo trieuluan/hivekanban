@@ -1,11 +1,15 @@
-import { isValidElement, useMemo, type ComponentPropsWithoutRef, type ReactNode } from 'react';
+import {
+  isValidElement,
+  useMemo,
+  type ComponentPropsWithoutRef,
+  type ReactNode,
+} from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import rehypeHighlight from 'rehype-highlight';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import { cn } from '@/shared/lib/utils';
-import { MermaidDiagram } from './MermaidDiagram';
+import { MarkdownPre } from './MarkdownBlock';
 
 export interface MarkdownResolvedCodeFile {
   path: string;
@@ -36,12 +40,9 @@ function extractHeadingText(node: ReactNode): string {
 }
 
 const remarkPlugins = [remarkGfm];
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const rehypePlugins: any[] = [
-  rehypeRaw,
-  [rehypeSanitize, defaultSchema],
-  rehypeHighlight,
-];
+const rehypePlugins: ComponentPropsWithoutRef<
+  typeof ReactMarkdown
+>['rehypePlugins'] = [rehypeRaw, [rehypeSanitize, defaultSchema]];
 
 export function MarkdownPreview({
   content,
@@ -107,7 +108,10 @@ export function MarkdownPreview({
           );
         }
         return (
-          <h3 className="text-base font-semibold text-high mb-2 mt-4" {...props}>
+          <h3
+            className="text-base font-semibold text-high mb-2 mt-4"
+            {...props}
+          >
             {children}
           </h3>
         );
@@ -203,46 +207,17 @@ export function MarkdownPreview({
         <hr className="border-border my-4" {...props} />
       ),
       img: (props: ComponentPropsWithoutRef<'img'>) => (
-        // eslint-disable-next-line jsx-a11y/alt-text
-        <img className="max-w-full rounded-sm" {...props} />
+        <img alt="" className="max-w-full rounded-sm" {...props} />
       ),
-      pre: ({ children, ...props }: ComponentPropsWithoutRef<'pre'>) => {
-        // When a mermaid code block is rendered, the code component returns
-        // <MermaidDiagram> but react-markdown still wraps it in <pre>.
-        // Detect this and render a plain wrapper instead.
-        const child = Array.isArray(children) ? children[0] : children;
-        if (
-          child &&
-          typeof child === 'object' &&
-          'props' in child &&
-          child.props?.className &&
-          /language-mermaid/.test(child.props.className)
-        ) {
-          return <>{children}</>;
-        }
-        return (
-          <pre
-            className="text-xs p-base rounded-sm bg-panel overflow-auto mb-3 font-ibm-plex-mono"
-            {...props}
-          >
-            {children}
-          </pre>
-        );
-      },
+      pre: ({ children }: ComponentPropsWithoutRef<'pre'>) => (
+        <MarkdownPre theme={theme}>{children}</MarkdownPre>
+      ),
       code: ({
         className: codeClassName,
         children,
         ...props
       }: ComponentPropsWithoutRef<'code'>) => {
-        const match = /language-(\w+)/.exec(codeClassName || '');
-        const language = match?.[1];
         const codeString = String(children).replace(/\n$/, '');
-
-        // Mermaid diagrams
-        if (language === 'mermaid') {
-          return <MermaidDiagram chart={codeString} theme={theme} />;
-        }
-
         // Clickable workspace file chips inside inline code spans
         if (!codeClassName && resolveCodeFile && onOpenCodeFile) {
           const resolved = resolveCodeFile(codeString);

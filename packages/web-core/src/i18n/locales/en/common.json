@@ -981,6 +981,8 @@
     }
   },
   "chatCode": {
+    "source": "Source",
+    "diagram": "Diagram",
     "idle": "Copy code",
     "copied": "Copied",
     "error": "Could not copy. Select the code and copy manually."

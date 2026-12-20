@@ -976,6 +976,8 @@
     }
   },
   "chatCode": {
+    "source": "Mã nguồn",
+    "diagram": "Sơ đồ",
     "idle": "Sao chép mã",
     "copied": "Đã sao chép",
     "error": "Không thể sao chép. Chọn mã rồi sao chép thủ công."

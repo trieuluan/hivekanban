@@ -5,7 +5,8 @@ import {
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import ReactMarkdown from 'react-markdown';
+import { MarkdownPre } from '@/shared/components/MarkdownBlock';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { EXTENSION_TO_FILE_FORMAT } from '@pierre/diffs';
 import { File as CodeFileViewer } from '@pierre/diffs/react';
@@ -36,6 +37,12 @@ export type Artifact = ArtifactSummary & {
   created_at: string;
 };
 
+// Stable renderers keep source/expanded state when the lightbox toolbar updates.
+const lightboxMarkdown: Components = {
+  pre: ({ children }) => <MarkdownPre theme="dark">{children}</MarkdownPre>,
+  a: ({ children }) => <span>{children}</span>,
+  img: ({ alt }) => <span>{alt}</span>,
+};
 const artifactPageSize = 60;
 const previewLimit = 2 * 1024 * 1024;
 
@@ -1207,16 +1214,14 @@ export function ArtifactLightbox({
                 )}
                 {kind === 'markdown' && content !== null && (
                   <article
+                    key={current.path}
                     tabIndex={0}
-                    className="min-h-0 max-w-none space-y-3 [&_h1]:text-2xl [&_h1]:font-semibold [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:text-lg [&_h3]:font-medium [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_code]:rounded [&_code]:bg-white/10 [&_code]:px-1 [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:bg-black/40 [&_pre]:p-3 [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-white/15 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_td]:border [&_td]:border-white/15 [&_td]:px-2 [&_td]:py-1 [&_blockquote]:border-l-2 [&_blockquote]:border-white/20 [&_blockquote]:pl-3 [&_blockquote]:text-zinc-300 flex-1 overflow-auto break-words rounded-lg border border-white/10 bg-zinc-900 p-4 text-zinc-100"
+                    className="min-h-0 max-w-none space-y-3 [&_h1]:text-2xl [&_h1]:font-semibold [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:text-lg [&_h3]:font-medium [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-white/10 [&_:not(pre)>code]:px-1 [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-white/15 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_td]:border [&_td]:border-white/15 [&_td]:px-2 [&_td]:py-1 [&_blockquote]:border-l-2 [&_blockquote]:border-white/20 [&_blockquote]:pl-3 [&_blockquote]:text-zinc-300 flex-1 overflow-auto break-words rounded-lg border border-white/10 bg-zinc-900 p-4 text-zinc-100"
                   >
                     <ReactMarkdown
                       skipHtml
                       remarkPlugins={[remarkGfm]}
-                      components={{
-                        a: ({ children }) => <span>{children}</span>,
-                        img: ({ alt }) => <span>{alt}</span>,
-                      }}
+                      components={lightboxMarkdown}
                     >
                       {content}
                     </ReactMarkdown>
