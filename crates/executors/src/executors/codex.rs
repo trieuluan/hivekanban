@@ -814,11 +814,12 @@ impl Codex {
         }
         if env.planning_crew {
             let mut servers = serde_json::json!({});
-            let tools = crate::plan_mcp::grants(&env.mcp_servers);
-            if !tools.is_empty()
-                && let [server] = env.mcp_servers.as_slice()
-            {
-                servers[crate::plan_mcp::NAME] = serde_json::json!({
+            for server in &env.mcp_servers {
+                let tools = crate::plan_mcp::tools(server);
+                if tools.is_empty() {
+                    continue;
+                }
+                servers[server.name.as_str()] = serde_json::json!({
                     "command":server.command, "args":server.args, "enabled_tools":tools,
                     "tools": tools.iter().map(|tool| (tool.to_string(),serde_json::json!({"approval_mode":"approve"}))).collect::<serde_json::Map<_,_>>()
                 });
@@ -1469,6 +1470,26 @@ mod tests {
         codex.sandbox = Some(super::SandboxMode::ReadOnly);
         let params = codex.build_captain_aware_thread_start_params(std::path::Path::new("."), &env);
         assert_eq!(params.sandbox, Some(super::V2SandboxMode::ReadOnly));
+    }
+
+    #[test]
+    fn plan_mcp_separates_tools_by_server() {
+        let mut env = crate::env::ExecutionEnv::new(Default::default(), false, String::new());
+        env.planning_crew = true;
+        env.mcp_servers = crate::plan_mcp::plan_fixture().into();
+        let (_, servers) = super::Codex::codex_extension_overrides(&env)
+            .into_iter()
+            .find(|(key, _)| key == "mcp_servers")
+            .unwrap();
+        assert_eq!(
+            servers["codemap_plan"]["enabled_tools"],
+            serde_json::json!(["get_file"])
+        );
+        assert_eq!(
+            servers["plan_docs"]["enabled_tools"],
+            serde_json::json!(["query-docs"])
+        );
+        assert!(servers["plan_docs"]["tools"].get("get_file").is_none());
     }
 
     #[test]

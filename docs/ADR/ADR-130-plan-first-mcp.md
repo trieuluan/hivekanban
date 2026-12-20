@@ -11,7 +11,7 @@ A planning prompt and MCP annotations cannot enforce read-only access. A server 
 
 HiveDeck checks executor support before launching a planning turn. Codex uses the read-only sandbox. Claude Code and Claude Code Headed use the headless permission path with restricted tools. Antigravity uses sandboxed Plan in a separate launch directory and rejects active global MCP servers. Other executors reject Plan until their integration can enforce it. The host saves the returned artifacts.
 
-For each turn, respect plugin selection and scope. Launch only a known local CodeMap entry with a pinned SHA-256, a clean environment, and Node filesystem permissions. Never execute plugin commands to discover whether they are safe. Check the live tool manifest against the expected local reads, excluding tools set to Ask or Block. An absent runtime or a failed check leaves native reads available. Other MCP servers require a reviewed integration before they can participate. A user does not need to approve each tool.
+For each turn, respect plugin selection and scope. For CodeMap, launch a known local entry with a pinned SHA-256, a clean environment, and Node filesystem permissions. Never execute plugin commands to discover whether they are safe. Check the live tool manifest against the expected local reads, excluding tools set to Ask or Block. An absent runtime or a failed check leaves native reads available. ADR-131 extends this policy to additional MCP servers. A user does not need to approve each tool.
 
 ## Installation and verification
 

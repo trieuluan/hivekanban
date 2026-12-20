@@ -80,13 +80,8 @@ impl ClaudeAgentClient {
         })
     }
 
-    pub(super) fn bind_read_only_crew(&self, reads: Vec<&str>) {
-        let _ = self.crew_reads.set(
-            reads
-                .into_iter()
-                .map(|tool| format!("mcp__{}__{tool}", crate::plan_mcp::NAME))
-                .collect(),
-        );
+    pub(super) fn bind_read_only_crew(&self, reads: Vec<String>) {
+        let _ = self.crew_reads.set(reads);
     }
 
     fn is_plan_mode_active(&self) -> bool {
@@ -903,10 +898,14 @@ mod tests {
             CancellationToken::new(),
         );
 
-        client.bind_read_only_crew(vec!["get_file"]);
+        client.bind_read_only_crew(crate::plan_mcp::claude_grants(
+            &crate::plan_mcp::plan_fixture(),
+        ));
         for tool in [
             "Read",
             "mcp__codemap_plan__get_file",
+            "mcp__plan_docs__query-docs",
+            "mcp__plan_docs__get_file",
             "mcp__codemap_plan__refresh_local_index",
             "mcp__other__get_file",
             "Write",
@@ -919,7 +918,10 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 matches!(res, PermissionResult::Allow { .. }),
-                matches!(tool, "Read" | "mcp__codemap_plan__get_file"),
+                matches!(
+                    tool,
+                    "Read" | "mcp__codemap_plan__get_file" | "mcp__plan_docs__query-docs"
+                ),
                 "{tool}"
             );
         }

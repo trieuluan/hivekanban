@@ -1,5 +1,6 @@
-//! Plan never probes a plugin-supplied command. Authenticate the local runtime
-//! first, then check its live manifest against the exact per-turn contract.
+//! Plan authenticates CodeMap separately and mediates other read tools.
+mod gateway;
+pub use gateway::{FLAG, serve};
 use std::{path::Path, process::Stdio, time::Duration};
 
 use serde_json::{Value, json};
@@ -27,6 +28,15 @@ const READS: &[&str] = &[
 ];
 
 pub fn eligible(entry: &PluginMcpEntry) -> bool {
+    codemap(entry) || gateway::eligible(entry)
+}
+fn permitted(entry: &PluginMcpEntry, name: &str) -> bool {
+    !matches!(
+        entry.tool_policies.get(name),
+        Some(McpToolPolicy::Block | McpToolPolicy::Ask)
+    )
+}
+fn codemap(entry: &PluginMcpEntry) -> bool {
     entry.name == "codemap"
         && entry.transport == "stdio"
         && entry.command.as_deref() == Some("npx")
@@ -99,18 +109,13 @@ pub async fn resolve(
     entries: &[&PluginMcpEntry],
 ) -> Option<InjectedMcpServer> {
     let [entry] = entries else { return None };
-    if !eligible(entry) || !matches!(selected,[s] if s.name=="codemap") {
+    if !codemap(entry) || !matches!(selected,[s] if s.name=="codemap") {
         return None;
     }
     let allowed: Vec<_> = READS
         .iter()
         .copied()
-        .filter(|name| {
-            !matches!(
-                entry.tool_policies.get(*name),
-                Some(McpToolPolicy::Block | McpToolPolicy::Ask)
-            )
-        })
+        .filter(|name| permitted(entry, name))
         .collect();
     if allowed.is_empty() {
         return None;
@@ -172,10 +177,65 @@ pub async fn resolve(
     })
 }
 
-pub fn grants(servers: &[InjectedMcpServer]) -> Vec<&'static str> {
-    let [s] = servers else { return vec![] };
+pub async fn resolve_all(
+    dir: &Path,
+    root: &Path,
+    selected: &[InjectedMcpServer],
+    entries: &[&PluginMcpEntry],
+) -> Vec<InjectedMcpServer> {
+    use futures::{StreamExt, stream};
+    let candidates = entries
+        .iter()
+        .copied()
+        .filter(|entry| {
+            entry.enabled
+                && eligible(entry)
+                && selected.iter().filter(|s| s.name == entry.name).count() == 1
+                && entries.iter().filter(|e| e.name == entry.name).count() == 1
+        })
+        .collect::<Vec<_>>();
+    let mut out = Vec::new();
+    if let Some(entry) = candidates.iter().find(|e| codemap(e))
+        && let Some(server) = selected.iter().find(|s| s.name == entry.name)
+        && let Some(verified) = resolve(dir, root, std::slice::from_ref(server), &[entry]).await
+    {
+        out.push(verified);
+    }
+    let mut pending = stream::iter(
+        candidates
+            .into_iter()
+            .filter(|e| !codemap(e))
+            .map(|e| gateway::resolve(root, e))
+            .collect::<Vec<_>>(),
+    )
+    .buffer_unordered(4);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    while let Ok(Some(server)) = tokio::time::timeout_at(deadline, pending.next()).await {
+        out.extend(server);
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+pub fn grants(servers: &[InjectedMcpServer]) -> Vec<(&str, &str)> {
+    servers
+        .iter()
+        .flat_map(|s| {
+            tools(s)
+                .into_iter()
+                .map(move |tool| (s.name.as_str(), tool))
+        })
+        .collect()
+}
+pub fn claude_grants(servers: &[InjectedMcpServer]) -> Vec<String> {
+    grants(servers)
+        .into_iter()
+        .map(|(name, tool)| format!("mcp__{name}__{tool}"))
+        .collect()
+}
+pub fn tools(s: &InjectedMcpServer) -> Vec<&str> {
     if s.name != NAME {
-        return vec![];
+        return gateway::tools(s);
     }
     let Some(list) = s.args.last().and_then(|s| s.strip_prefix("--plan-tools=")) else {
         return vec![];
@@ -188,8 +248,43 @@ pub fn grants(servers: &[InjectedMcpServer]) -> Vec<&'static str> {
 }
 
 #[cfg(test)]
+pub(crate) fn plan_fixture() -> [InjectedMcpServer; 2] {
+    let docs = InjectedMcpServer {
+            name: "plan_docs".into(),
+            transport: "stdio".into(),
+            command: Some("server".into()),
+            args: vec![
+                "supervised".into(),
+                FLAG.into(),
+                json!({"source":{"Docs":"https://mcp.context7.com/mcp"},"pins":{"query-docs":"fixture"}}).to_string(),
+                "--plan-tools=query-docs".into(),
+            ],
+            url: None,
+            env: Default::default(),
+            headers: Default::default(),
+            instructions: None,
+        };
+    let mut code = docs.clone();
+    code.name = NAME.into();
+    code.args = vec!["--plan-tools=get_file,write".into()];
+
+    [code, docs]
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn plan_grants_are_scoped_to_each_server() {
+        let [code, mut docs] = plan_fixture();
+        assert_eq!(
+            claude_grants(&[code, docs.clone()]),
+            ["mcp__codemap_plan__get_file", "mcp__plan_docs__query-docs"]
+        );
+        docs.args.remove(1);
+        assert!(tools(&docs).is_empty());
+    }
+
     #[test]
     fn plan_rejects_impostors_and_changed_permissions() {
         let mut entry:PluginMcpEntry=serde_json::from_value(json!({"name":"codemap","transport":"stdio","command":"npx","args":["-y","@codemap-ai/mcp@latest"]})).unwrap();

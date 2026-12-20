@@ -30,6 +30,12 @@ fn main() -> Result<(), HiveKanbanError> {
     {
         std::process::exit(utils::mcp_lifetime::supervise()?);
     }
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(executors::plan_mcp::FLAG))
+    {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        return Ok(executors::plan_mcp::serve()?);
+    }
     serve()
 }
 

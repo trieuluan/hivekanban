@@ -1190,10 +1190,7 @@ impl ClaudeCode {
             args.push("--permission-mode=plan".into());
             args.push("--strict-mcp-config".into());
             args.push("--disallowedTools=NotebookEdit,Edit,Write,MultiEdit,Bash,Agent,Task".into());
-            let allowed: Vec<_> = crate::plan_mcp::grants(&env.mcp_servers)
-                .iter()
-                .map(|tool| format!("mcp__{}__{tool}", crate::plan_mcp::NAME))
-                .collect();
+            let allowed = crate::plan_mcp::claude_grants(&env.mcp_servers);
             if !allowed.is_empty() {
                 args.push(format!("--allowedTools={}", allowed.join(",")));
             }
@@ -1281,7 +1278,7 @@ impl ClaudeCode {
         let (steer_handle, mut raw_steer_rx) = ExecutorSteerHandle::channel();
         let plan_reads = env
             .planning_crew
-            .then(|| crate::plan_mcp::grants(&env.mcp_servers));
+            .then(|| crate::plan_mcp::claude_grants(&env.mcp_servers));
         let (peer_steer_tx, peer_steer_rx) = tokio::sync::mpsc::channel(16);
         tokio::spawn(async move {
             let log_writer = LogWriter::new(new_stdout);

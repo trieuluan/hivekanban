@@ -198,7 +198,7 @@ impl Antigravity {
                 ))?;
                 let allow: Vec<_> = reads
                     .iter()
-                    .map(|tool| format!("mcp({}/{tool})", crate::plan_mcp::NAME))
+                    .map(|(name, tool)| format!("mcp({name}/{tool})"))
                     .collect();
                 args.extend([
                     "--settings".into(),
@@ -976,7 +976,7 @@ fn build_agy_tool_action(
 
 // Native read tools stay inside the existing sandbox. Shell allow rules for
 // even a simple "ls" can include compound commands and redirections.
-const PLAN_INSPECTION: &str = "\n\nRead-only headless planning. Use verified codemap_plan tools when available. Inspect the workspace with list_dir, find_by_name, grep_search and read_file. Use list_dir for directory listings. Do not use run_command, launch a browser, write files or request permissions. Return the plan and any requested mockup inline for the host. If a required read is unavailable, report the blocker in text.";
+const PLAN_INSPECTION: &str = "\n\nRead-only headless planning. Use verified read-only MCP tools when available. Inspect the workspace with list_dir, find_by_name, grep_search and read_file. Use list_dir for directory listings. Do not use run_command, launch a browser, write files or request permissions. Return the plan and any requested mockup inline for the host. If a required read is unavailable, report the blocker in text.";
 
 // EX_NOPERM distinguishes a silent headless denial from an ordinary CLI failure.
 pub const PERMISSION_EXIT: i64 = 77;
@@ -1377,6 +1377,28 @@ mod tests {
         assert!(out.contains("--sandbox --mode plan"));
         assert!(out.contains("list_dir"));
         assert!(!out.contains("--settings"));
+        let fresh = tempfile::tempdir().unwrap();
+        env.insert("HIVEKANBAN_TEMP_DIR", fresh.path().to_string_lossy());
+        env.mcp_servers = crate::plan_mcp::plan_fixture().into();
+        let mut child = agent
+            .spawn_with_args(dir.path(), "/bin/echo".into(), args.clone(), "test", &env)
+            .await
+            .unwrap();
+        out.clear();
+        child
+            .child
+            .inner()
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut out)
+            .await
+            .unwrap();
+        child.child.wait().await.unwrap();
+        assert!(out.contains("mcp(codemap_plan/get_file)"));
+        assert!(out.contains("mcp(plan_docs/query-docs)"));
+        assert!(!out.contains("mcp(plan_docs/get_file)"));
+        assert!(!dir.path().join(".agents").exists());
         for arg in [
             "--settings={}",
             "--dangerously-skip-permissions",

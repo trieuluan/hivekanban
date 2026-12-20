@@ -679,7 +679,7 @@ pub async fn ensure_fresh_tokens(dir: &Path, plugins: &[InstalledPlugin]) -> Plu
     tokens
 }
 
-fn parse_mcp_jsonrpc_body(body: &str, target_id: i64) -> Option<Value> {
+pub(crate) fn parse_mcp_jsonrpc_body(body: &str, target_id: i64) -> Option<Value> {
     if let Ok(val) = serde_json::from_str::<Value>(body)
         && (val.get("id").and_then(Value::as_i64) == Some(target_id)
             || val.get("result").is_some()

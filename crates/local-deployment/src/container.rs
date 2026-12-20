@@ -4224,7 +4224,7 @@ impl ContainerService for LocalContainerService {
                     .iter()
                     .filter(|p| p.enabled)
                     .flat_map(|p| &p.mcp)
-                    .filter(|m| m.enabled && m.name == "codemap")
+                    .filter(|m| m.enabled)
                     .collect();
                 let root = match executor_action.typ() {
                     ExecutorActionType::CodingAgentInitialRequest(req) => {
@@ -4235,13 +4235,14 @@ impl ContainerService for LocalContainerService {
                     }
                     _ => current_dir.clone(),
                 };
-                let verified = executors::plan_mcp::resolve(&dir, &root, &servers, &entries).await;
-                if verified.is_none() && servers.iter().any(|s| s.name == "codemap") {
+                let verified =
+                    executors::plan_mcp::resolve_all(&dir, &root, &servers, &entries).await;
+                if verified.len() < servers.len() {
                     tracing::warn!(
-                        "Plan CodeMap unavailable or failed verification. Using native reads only."
+                        "Omitted unverified Plan MCP servers. Native reads remain available."
                     );
                 }
-                servers = verified.into_iter().collect();
+                servers = verified;
             }
             #[cfg(unix)]
             if servers
