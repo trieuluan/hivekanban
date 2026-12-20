@@ -482,7 +482,6 @@ function InlineArtifactDocViewer({
     agent,
     selector,
     label: agentLabel,
-    unsupported,
     policy: selectedExecutionPolicy,
     policySelector,
   } = usePlanAgent(planReviewPreflight);
@@ -1021,7 +1020,6 @@ function InlineArtifactDocViewer({
                         <button
                           type="button"
                           disabled={
-                            Boolean(planWorkflow?.enabled && unsupported) ||
                             isFinishingPlanTurn ||
                             isStartingExecution ||
                             isApprovingInline

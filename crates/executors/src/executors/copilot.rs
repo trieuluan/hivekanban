@@ -22,8 +22,6 @@ use crate::{
     profile::ExecutorConfig,
 };
 
-pub const CAPTAIN_DENIED_TOOLS: &[&str] = &["write", "shell"];
-
 #[derive(Derivative, Clone, Serialize, Deserialize, TS, JsonSchema)]
 #[derivative(Debug, PartialEq)]
 pub struct Copilot {
@@ -71,12 +69,6 @@ impl Copilot {
 
         if let Some(tool) = &self.deny_tool {
             builder = builder.extend_params(["--deny-tool", tool]);
-        }
-
-        if env.captain_read_only {
-            for tool in CAPTAIN_DENIED_TOOLS {
-                builder = builder.extend_params(["--deny-tool", tool]);
-            }
         }
 
         if let Some(dirs) = &self.add_dir {
@@ -184,7 +176,7 @@ impl StandardCodingAgentExecutor for Copilot {
         {
             vars.remove("COPILOT_SKILLS_DIRS");
         }
-        let approvals = if self.allow_all_tools.unwrap_or(false) || env.captain_read_only {
+        let approvals = if self.allow_all_tools.unwrap_or(false) {
             None
         } else {
             self.approvals.clone()
@@ -219,7 +211,7 @@ impl StandardCodingAgentExecutor for Copilot {
         {
             vars.remove("COPILOT_SKILLS_DIRS");
         }
-        let approvals = if self.allow_all_tools.unwrap_or(false) || env.captain_read_only {
+        let approvals = if self.allow_all_tools.unwrap_or(false) {
             None
         } else {
             self.approvals.clone()
@@ -329,7 +321,7 @@ mod tests {
     use crate::env::RepoContext;
 
     #[test]
-    fn captain_denies_write_and_shell_and_adds_additional_dirs() {
+    fn captain_keeps_tool_profile_and_adds_additional_dirs() {
         let copilot = Copilot {
             append_prompt: AppendPrompt::default(),
             model: None,
@@ -342,7 +334,7 @@ mod tests {
             approvals: None,
         };
         let mut env = ExecutionEnv::new(RepoContext::default(), false, String::new());
-        env.captain_read_only = true;
+        env.captain_plan = true;
         env.additional_dirs
             .push(std::path::PathBuf::from("/tmp/repo"));
         let args = copilot
@@ -353,8 +345,7 @@ mod tests {
             .args()
             .to_vec();
         assert!(args.iter().any(|a| a == "--allow-all-tools"));
-        assert!(args.windows(2).any(|w| w == ["--deny-tool", "write"]));
-        assert!(args.windows(2).any(|w| w == ["--deny-tool", "shell"]));
+        assert!(!args.iter().any(|a| a == "--deny-tool"));
         assert!(args.windows(2).any(|w| w == ["--add-dir", "/tmp/repo"]));
     }
 

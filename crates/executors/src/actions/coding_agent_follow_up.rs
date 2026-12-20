@@ -110,7 +110,7 @@ impl Executable for CodingAgentFollowUpRequest {
 
             if env.approved_resume {
                 if env.planning_crew
-                    || env.captain_read_only
+                    || env.captain_plan
                     || effective_config.permission_policy
                         == Some(crate::model_selector::PermissionPolicy::Plan)
                 {

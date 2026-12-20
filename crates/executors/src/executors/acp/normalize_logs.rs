@@ -39,9 +39,20 @@ pub fn normalize_logs_with_suppressed_stderr_patterns(
     worktree_path: &Path,
     suppressed_stderr_patterns: &[&str],
 ) -> Vec<tokio::task::JoinHandle<()>> {
+    normalize_stream(msg_store, worktree_path, suppressed_stderr_patterns, false)
+}
+
+pub(crate) fn normalize_stream(
+    msg_store: Arc<MsgStore>,
+    worktree_path: &Path,
+    suppressed_stderr_patterns: &[&str],
+    agy: bool,
+) -> Vec<tokio::task::JoinHandle<()>> {
     // stderr normalization
     let entry_index = EntryIndexProvider::start_from(&msg_store);
-    let h1 = if suppressed_stderr_patterns.is_empty() {
+    let h1 = if agy {
+        super::super::antigravity::normalize_agy_stderr_logs(msg_store.clone(), entry_index.clone())
+    } else if suppressed_stderr_patterns.is_empty() {
         normalize_stderr_logs(msg_store.clone(), entry_index.clone())
     } else {
         normalize_acp_stderr_logs(
@@ -67,9 +78,26 @@ pub fn normalize_logs_with_suppressed_stderr_patterns(
         let mut tool_states: ToolStates = HashMap::new();
         let mut heartbeat = HeartbeatTracker::default();
 
+        let mut legacy = agy.then(super::super::antigravity::AgyLogState::default);
         let mut stdout_lines = msg_store.stdout_lines_stream();
         while let Some(Ok(line)) = stdout_lines.next().await {
-            if let Some(parsed) = AcpEventParser::parse_line(&line) {
+            // Pre-ACP executions store AGY's native --print events. Match by
+            // schema, independent of whitespace or JSON property order.
+            let parsed = if let Some(state) = legacy.as_mut() {
+                let Ok(event) = serde_json::from_str::<AcpEvent>(line.trim()) else {
+                    state.process_line(
+                        &line,
+                        &msg_store,
+                        &entry_index,
+                        &worktree_path.to_string_lossy(),
+                    );
+                    continue;
+                };
+                Some(event)
+            } else {
+                AcpEventParser::parse_line(&line)
+            };
+            if let Some(parsed) = parsed {
                 tracing::trace!("Parsed ACP line: {:?}", parsed);
                 match parsed {
                     AcpEvent::SessionStart(id) => {
@@ -328,6 +356,21 @@ pub fn normalize_logs_with_suppressed_stderr_patterns(
                                 .push_patch(ConversationPatch::add_normalized_entry(idx, entry));
                         }
                     }
+                    AcpEvent::Usage(info) => {
+                        let content = format!(
+                            "Tokens used: {} / Context window: {}",
+                            info.total_tokens, info.model_context_window
+                        );
+                        msg_store.push_patch(ConversationPatch::add_normalized_entry(
+                            entry_index.next(),
+                            NormalizedEntry {
+                                timestamp: None,
+                                entry_type: NormalizedEntryType::TokenUsageInfo(info),
+                                content,
+                                metadata: None,
+                            },
+                        ));
+                    }
                     AcpEvent::User(_) => (),
                     AcpEvent::Other(_) => {
                         heartbeat.emit(&msg_store, &entry_index);
@@ -390,6 +433,21 @@ pub fn normalize_logs_with_suppressed_stderr_patterns(
         }
 
         fn map_to_action_type(tc: &PartialToolCallData) -> ActionType {
+            // AGY identifies MCP calls as Execute. Retain the server, tool,
+            // arguments and result instead of rendering a terminal command.
+            if tc.title.starts_with("MCP Tool ")
+                && let Some(args) = tc.raw_input.as_ref()
+                && args["ServerName"].is_string()
+                && args["ToolName"].is_string()
+            {
+                return super::super::antigravity::build_agy_tool_action(
+                    "call_mcp_tool",
+                    Some(args.clone()),
+                    collect_text_content(&tc.content),
+                    "",
+                )
+                .0;
+            }
             match tc.kind {
                 agent_client_protocol::ToolKind::Read => {
                     // Special-case: read_many_files style titles parsed via helper
@@ -934,9 +992,11 @@ impl AcpEventParser {
     /// Parse command from tool title (for execute tools)
     fn parse_execute_command(tc: &PartialToolCallData) -> String {
         if let Some(command) = tc.raw_input.as_ref().and_then(|value| {
-            value
-                .as_object()
-                .and_then(|o| o.get("command").and_then(|v| v.as_str()))
+            value.as_object().and_then(|o| {
+                o.get("command")
+                    .or_else(|| o.get("CommandLine"))
+                    .and_then(|v| v.as_str())
+            })
         }) {
             return command.to_string();
         }

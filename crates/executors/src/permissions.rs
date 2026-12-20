@@ -37,15 +37,14 @@ pub const CAPTAIN_FLOW: &[&str] = &[
     "advance_card_flow",
     "handoff_workspace",
     "acknowledge_review",
+    "schedule_wakeup",
+    "cancel_wakeup",
 ];
 
 /// These two endpoints bind requests to their workspace on the server.
 /// A registry alias or a same-named external server is not a capability.
 pub fn crew_tools(env: &crate::env::ExecutionEnv) -> Vec<(&'static str, &'static str)> {
-    if env.planning_crew
-        || env.captain_read_only
-        || env.vars.contains_key("HIVEKANBAN_MANAGED_STAGE")
-    {
+    if env.planning_crew || env.captain_plan || env.vars.contains_key("HIVEKANBAN_MANAGED_STAGE") {
         return vec![];
     }
     let Some(workspace) = env
@@ -77,24 +76,25 @@ pub fn crew_tools(env: &crate::env::ExecutionEnv) -> Vec<(&'static str, &'static
     .collect()
 }
 
-/// Captain v1 requires management MCP on every turn. AGY Plan cannot guarantee it and Supervised
-/// cannot request interactive approval. Crew Plan remains independent.
+/// Only the local board gets role-based grants. Owner decisions remain interactive.
+pub fn captain_tools(plan: bool) -> impl Iterator<Item = &'static str> {
+    CAPTAIN_READ
+        .iter()
+        .chain(CAPTAIN_FLOW.iter().filter(move |_| !plan))
+        .copied()
+}
+
 pub fn validate_captain(cfg: &ExecutorConfig) -> Result<(), &'static str> {
-    if cfg.executor == Agent::Antigravity
-        && (cfg
-            .permission_policy
-            .as_ref()
-            .is_some_and(|p| *p != Mode::Auto)
-            || cfg
-                .variant
-                .as_deref()
-                .is_some_and(|v| v.eq_ignore_ascii_case("plan")))
-    {
-        return Err(
-            "AGY Captain supports Auto only. Select Auto or another Captain for Plan or Supervised.",
-        );
+    if !cfg.executor.supports_captain() {
+        return Err("Executor does not support Captain.");
     }
     Ok(())
+}
+
+pub(crate) fn is_captain_endpoint(url: &str) -> bool {
+    url.strip_prefix("http://127.0.0.1:")
+        .and_then(|s| s.split_once("/mcp/captain/"))
+        .is_some_and(|(port, id)| port.parse::<u16>().is_ok() && uuid::Uuid::parse_str(id).is_ok())
 }
 
 /// Never silently substitute execution mode for a native plan.
@@ -187,11 +187,6 @@ pub fn resolve(
     } else if cfg.permission_policy.is_none() {
         cfg.permission_policy = preset;
     }
-    if cfg.executor == Agent::Antigravity && cfg.permission_policy == Some(Mode::Supervised) {
-        return Err(
-            "AGY cannot request interactive approvals. Select Plan or a supervised executor.",
-        );
-    }
     Ok(())
 }
 
@@ -241,18 +236,14 @@ mod tests {
     }
 
     #[test]
-    fn agy_captain_only_accepts_auto() {
+    fn captain_plan_grants_only_board_reads() {
         let mut cfg = ExecutorConfig::new(Agent::Antigravity);
+        cfg.permission_policy = Some(Mode::Plan);
         assert!(validate_captain(&cfg).is_ok());
-        for mode in [Mode::Plan, Mode::Supervised] {
-            cfg.permission_policy = Some(mode);
-            assert!(validate_captain(&cfg).is_err());
-        }
-        cfg.permission_policy = Some(Mode::Auto);
-        assert!(validate_captain(&cfg).is_ok());
-        cfg.variant = Some("plan".into());
-        assert!(validate_captain(&cfg).is_err());
-        cfg.executor = Agent::Codex;
+        assert!(captain_tools(true).all(|t| CAPTAIN_READ.contains(&t)));
+        assert!(captain_tools(false).any(|t| t == "start_workspace"));
+        assert!(!captain_tools(false).any(|t| t == "respond_to_approval"));
+        cfg.permission_policy = Some(Mode::Supervised);
         assert!(validate_captain(&cfg).is_ok());
     }
 
@@ -283,11 +274,11 @@ mod tests {
         assert!(crew_tools(&env).is_empty());
     }
     #[test]
-    fn unsupported_modes_and_unknown_profiles_do_not_fall_back_to_auto() {
+    fn agy_supports_supervised_and_rejects_unknown_profiles() {
         let profiles = ExecutorConfigs::get_cached();
         let mut cfg = ExecutorConfig::new(Agent::Antigravity);
         cfg.permission_policy = Some(Mode::Supervised);
-        assert!(resolve(&mut cfg, None, false, &profiles).is_err());
+        assert!(resolve(&mut cfg, None, false, &profiles).is_ok());
         cfg.variant = Some("STALE_PROFILE_XYZ".into());
         assert!(resolve(&mut cfg, None, false, &profiles).is_err());
     }

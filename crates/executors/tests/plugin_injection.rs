@@ -196,6 +196,41 @@ async fn plugin_injection_across_clis_hash_stability_and_uninstall() {
     let empty_registry: Vec<mcp_registry::RegistryEntry> = Vec::new();
     let empty_secrets: BTreeMap<String, String> = BTreeMap::new();
 
+    // A Captain receives the same scoped plugin assets independently of CLI grants.
+    let mut scoped = plugins_list.clone();
+    scoped[0].mcp[0].roles.push("captain".into());
+    scoped[0].mcp[0].injection_mode = plugins::McpInjectionMode::OnDemand;
+    let selected = ["fixture-tool".to_string()];
+    for cli in ["claude_code", "codex", "antigravity"] {
+        let (servers, _) = plugins::select_mcp_for_run_with_on_demand(
+            asset_dir.path(),
+            vec![],
+            &empty_secrets,
+            &scoped,
+            &plugin_secrets,
+            cli,
+            "captain",
+            Some("board-1"),
+            &selected,
+        )
+        .unwrap();
+        assert!(servers.iter().any(|s| s.name == "fixture-tool"));
+        let skills = plugins::select_skills_for_run_with_on_demand(
+            asset_dir.path(),
+            &scoped,
+            cli,
+            "captain",
+            Some("board-1"),
+            &selected,
+            &[],
+        );
+        assert!(!skills.is_empty());
+        let run = format!("captain-{cli}");
+        let dirs = materialize_run_skills(asset_dir.path(), &run, cli, &skills).unwrap();
+        assert!(!dirs.is_empty());
+        plugins::cleanup_run_skills(asset_dir.path(), &run);
+    }
+
     // 1. Claude Code selection & materialization.
     let (claude_servers, claude_vars) = select_mcp_for_run(
         asset_dir.path(),

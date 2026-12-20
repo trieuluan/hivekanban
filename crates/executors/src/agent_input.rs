@@ -38,6 +38,10 @@ impl std::fmt::Debug for AgentInput {
 }
 
 impl NativeImage {
+    pub(crate) fn acp_block(&self) -> Value {
+        serde_json::json!({"type":"image","mimeType":self.mime,"data":STANDARD.encode(&self.bytes)})
+    }
+
     fn read(path: &Path) -> Option<Self> {
         let metadata = path.symlink_metadata().ok()?;
         if !metadata.is_file() || metadata.len() > MAX_FILE {

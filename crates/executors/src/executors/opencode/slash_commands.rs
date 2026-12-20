@@ -457,7 +457,6 @@ pub(super) async fn execute(
             log_writer: log_writer.clone(),
             approvals: config.approvals.clone(),
             auto_approve: config.auto_approve,
-            captain_read_only: config.captain_read_only,
             control_tx,
             pending_approvals: pending_approvals.clone(),
             models_cache_key: config.models_cache_key.clone(),

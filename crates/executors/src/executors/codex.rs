@@ -584,19 +584,11 @@ pub fn captain_mcp_args(url: &str) -> Vec<String> {
 
 // Scope to the injected local Captain endpoint. Codex applies these per tool,
 // before elicitation. Never infer authority from an MCP display name or message.
-fn captain_tool_policy(url: &str) -> Vec<String> {
-    let Some((port, id)) = url
-        .strip_prefix("http://127.0.0.1:")
-        .and_then(|s| s.split_once("/mcp/captain/"))
-    else {
-        return vec![];
-    };
-    if port.parse::<u16>().is_err() || uuid::Uuid::parse_str(id).is_err() {
+fn captain_tool_policy(url: &str, plan: bool) -> Vec<String> {
+    if !crate::permissions::is_captain_endpoint(url) {
         return vec![];
     }
-    crate::permissions::CAPTAIN_READ
-        .iter()
-        .chain(crate::permissions::CAPTAIN_FLOW)
+    crate::permissions::captain_tools(plan)
         .flat_map(|tool| {
             [
                 "-c".into(),
@@ -608,15 +600,9 @@ fn captain_tool_policy(url: &str) -> Vec<String> {
 
 /// Whether this Codex run is acting as the HiveKanban captain.
 fn is_captain_env(env: &ExecutionEnv) -> bool {
-    env.captain_read_only
+    env.captain_plan
         || env.vars.contains_key(CAPTAIN_INSTRUCTIONS_ENV)
         || env.vars.contains_key(CAPTAIN_MCP_URL_ENV)
-}
-
-/// Root-level `-c` overrides for a Codex captain run: ensure live web search
-/// is enabled without affecting `captain_mcp_args`.
-pub fn captain_codex_restriction_args() -> Vec<String> {
-    vec!["-c".to_string(), "web_search=\"live\"".to_string()]
 }
 
 /// Prepend the captain's manual to any profile-level developer instructions.
@@ -930,13 +916,6 @@ impl Codex {
             );
             cfg.insert("web_search".into(), serde_json::json!("disabled"));
         }
-        if env.captain_read_only {
-            params.sandbox = Some(V2SandboxMode::ReadOnly);
-            params.approval_policy = Some(V2AskForApproval::Never);
-            let cfg = params.config.get_or_insert_with(HashMap::new);
-            cfg.insert("include_apply_patch_tool".to_string(), Value::Bool(false));
-            cfg.insert("web_search".to_string(), Value::String("live".to_string()));
-        }
         params
     }
 
@@ -1143,20 +1122,9 @@ impl Codex {
                 .position(|a| a == "app-server")
                 .unwrap_or(args.len());
             args.splice(at..at, captain_mcp_args(url));
-            if !self.plan
-                && matches!(self.ask_for_approval, Some(AskForApproval::Never))
-                && !env.captain_read_only
-                && env.vars.contains_key(CAPTAIN_INSTRUCTIONS_ENV)
-            {
-                args.splice(at..at, captain_tool_policy(url));
+            if env.vars.contains_key(CAPTAIN_INSTRUCTIONS_ENV) {
+                args.splice(at..at, captain_tool_policy(url, self.plan));
             }
-        }
-        if is_captain_env(env) {
-            let at = args
-                .iter()
-                .position(|a| a == "app-server")
-                .unwrap_or(args.len());
-            args.splice(at..at, captain_codex_restriction_args());
         }
         let ext_args: Vec<String> = Self::codex_extension_overrides(env)
             .into_iter()
@@ -1242,11 +1210,9 @@ impl Codex {
 
         // Never is also used by Plan. Resolve the mode before answering callbacks.
         let auto_approve = !self.plan
-            && !env.captain_read_only
             && !env.planning_crew
             && !env.vars.contains_key("HIVEKANBAN_MANAGED_STAGE")
             && matches!(self.ask_for_approval, None | Some(AskForApproval::Never));
-        let captain_mode = env.captain_read_only;
         let plan_mode = self.plan;
         let reasoning_effort = self
             .model_reasoning_effort
@@ -1271,7 +1237,6 @@ impl Codex {
                 log_writer.clone(),
                 approvals,
                 auto_approve,
-                captain_mode,
                 plan_mode,
                 reasoning_effort,
                 artifacts_dir,
@@ -1431,9 +1396,13 @@ mod tests {
             "http://127.0.0.1:3172/mcp",
             &url.replace("127.0.0.1", "example.org"),
         ] {
-            assert!(super::captain_tool_policy(other).is_empty());
+            assert!(super::captain_tool_policy(other, false).is_empty());
         }
-        let policy = super::captain_tool_policy(url).join(" ");
+        let policy = super::captain_tool_policy(url, false).join(" ");
+        let plan = super::captain_tool_policy(url, true).join(" ");
+        assert!(plan.contains(".list_issues.approval_mode"));
+        assert!(!plan.contains(".schedule_wakeup.approval_mode"));
+        assert!(policy.contains(".schedule_wakeup.approval_mode"));
         assert!(policy.contains(".handoff_workspace.approval_mode"));
         assert!(policy.contains(".begin_card_flow.approval_mode"));
         assert!(policy.contains(".advance_card_flow.approval_mode"));
@@ -1574,14 +1543,6 @@ mod tests {
     }
 
     #[test]
-    fn captain_codex_restriction_args_enables_live_web_search() {
-        assert_eq!(
-            super::captain_codex_restriction_args(),
-            vec!["-c".to_string(), "web_search=\"live\"".to_string()]
-        );
-    }
-
-    #[test]
     fn captain_offline_stages_only_narrow_permissions() {
         let mut env =
             crate::env::ExecutionEnv::new(crate::env::RepoContext::default(), false, String::new());
@@ -1645,23 +1606,11 @@ mod tests {
             codex.build_captain_aware_thread_start_params(std::path::Path::new("."), &env);
         assert_eq!(normal.sandbox, captain.sandbox);
         assert_eq!(normal.approval_policy, captain.approval_policy);
-        env.captain_read_only = true;
-        assert!(super::is_captain_env(&env));
-
+        env.captain_plan = true;
         let params = codex.build_captain_aware_thread_start_params(std::path::Path::new("."), &env);
-        assert_eq!(params.sandbox, Some(super::V2SandboxMode::ReadOnly));
-        assert_eq!(params.approval_policy, Some(super::V2AskForApproval::Never));
-        let cfg = params
-            .config
-            .expect("captain config overrides should be present");
-        assert_eq!(
-            cfg.get("include_apply_patch_tool"),
-            Some(&serde_json::Value::Bool(false))
-        );
-        assert_eq!(
-            cfg.get("web_search"),
-            Some(&serde_json::Value::String("live".to_string()))
-        );
+        assert_eq!(params.sandbox, normal.sandbox);
+        assert_eq!(params.approval_policy, normal.approval_policy);
+        assert_eq!(params.config, captain.config);
     }
 
     #[test]

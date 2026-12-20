@@ -756,13 +756,6 @@ fn implementation_config(
         )));
     }
     config.permission_policy = policy.or_else(|| agent.get_preset_options().permission_policy);
-    if config.executor == BaseCodingAgent::Antigravity
-        && config.permission_policy != Some(PermissionPolicy::Auto)
-    {
-        return Err(ApiError::BadRequest(
-            "Antigravity cannot run supervised. Select an agent with interactive approval.".into(),
-        ));
-    }
     Ok(config)
 }
 
@@ -2992,7 +2985,9 @@ mod tests {
         let approve = |agent, policy| {
             super::implementation_config(Agent::Antigravity, agent, Some(policy), &profiles)
         };
-        assert!(approve(None, Policy::Supervised).is_err());
+        let agy = approve(None, Policy::Supervised).unwrap();
+        assert_eq!(agy.executor, Agent::Antigravity);
+        assert_eq!(agy.permission_policy, Some(Policy::Supervised));
         assert!(approve(None, Policy::Plan).is_err());
         let switched = approve(Some(Agent::Codex), Policy::Supervised).unwrap();
         assert_eq!(switched.executor, Agent::Codex);

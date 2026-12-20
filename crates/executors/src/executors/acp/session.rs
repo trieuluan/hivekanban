@@ -77,6 +77,7 @@ impl SessionManager {
             AcpEvent::SessionStart(..)
             | AcpEvent::Error(..)
             | AcpEvent::Done(..)
+            | AcpEvent::Usage(_)
             | AcpEvent::Other(..) => return None,
 
             AcpEvent::User(..)

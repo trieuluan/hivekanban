@@ -231,7 +231,6 @@ export function PlanReview({
   const {
     agent,
     selector,
-    unsupported,
     policy: executionPolicy,
     policySelector,
   } = usePlanAgent(review);
@@ -240,11 +239,7 @@ export function PlanReview({
     review?.captain_note_kind === 'watchdog_fallback' ||
     review?.captain_note_kind === 'max_rounds_reached';
   const canApprove =
-    !waitingForCaptain &&
-    !unsupported &&
-    isOwnerDecisionStage &&
-    hasRevision &&
-    checkoutReady;
+    !waitingForCaptain && isOwnerDecisionStage && hasRevision && checkoutReady;
   const resolvedWorkspaceId =
     review?.snapshot.workspace || workspaceId || undefined;
   const shortWs = resolvedWorkspaceId ? resolvedWorkspaceId.slice(0, 8) : null;

@@ -5,7 +5,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CaptainProfileFields } from './CaptainProfileFields';
 import {
   captainProfile,
-  captainVariants,
   getLaunchPolicy,
   launchPolicyKey,
 } from './captainProfile';
@@ -144,7 +143,7 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
       : (fallback?.executor ?? preferred);
     const profile = choice ?? captainProfile(saved, initial);
     const agent = profile.executor;
-    const variants = captainVariants(agent, policy?.profiles[agent]);
+    const variants = policy?.profiles[agent] ?? [];
     const missing =
       !!profile.variant &&
       profile.variant !== 'DEFAULT' &&

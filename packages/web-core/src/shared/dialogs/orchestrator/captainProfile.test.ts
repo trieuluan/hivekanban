@@ -1,18 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { BaseCodingAgent, type ExecutorProfile } from 'shared/types';
-import {
-  captainProfile,
-  profileModel,
-  captainVariants,
-} from './captainProfile';
+import { captainProfile, profileModel } from './captainProfile';
 
 describe('Captain launch settings', () => {
-  it('excludes PLAN for AGY Captain only', () => {
-    expect(
-      captainVariants(BaseCodingAgent.ANTIGRAVITY, ['PLAN', 'FAST'])
-    ).toEqual(['FAST']);
-    expect(captainVariants(BaseCodingAgent.CODEX, ['PLAN'])).toEqual(['PLAN']);
-  });
   const saved = { executor: BaseCodingAgent.CLAUDE_CODE, variant: 'CAPTAIN' };
   it('keeps one-time choices separate from the stored profile', () => {
     expect(captainProfile(saved, BaseCodingAgent.CODEX)).toEqual({

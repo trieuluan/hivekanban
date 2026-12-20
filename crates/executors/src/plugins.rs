@@ -343,7 +343,7 @@ pub fn executor_compatibility_for(agent: BaseCodingAgent) -> ExecutorCompatibili
             executor: agent,
             cli,
             mcp: InjectionSupport::Supported,
-            mcp_mechanism: "AGY Auto uses workspace .agents/mcp_config.json".into(),
+            mcp_mechanism: "AGY ACP session/new and session/load (mcpServers)".into(),
             skills: InjectionSupport::Supported,
             skills_mechanism: "--add-dir".into(),
         },

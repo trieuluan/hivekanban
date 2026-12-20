@@ -15,6 +15,7 @@ use workspace_utils::approvals::ApprovalStatus;
 /// Parsed event types for internal processing
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum AcpEvent {
+    Usage(crate::logs::TokenUsageInfo),
     User(String),
     SessionStart(String),
     Message(agent_client_protocol::ContentBlock),

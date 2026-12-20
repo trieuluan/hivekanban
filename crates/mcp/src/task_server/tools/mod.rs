@@ -555,6 +555,13 @@ mod tests {
                 .contains("status_name")
         );
         assert_eq!(tool_names(captain.tool_router), expected);
+        for tool in executors::permissions::captain_tools(false) {
+            assert!(expected.contains(tool), "unavailable Captain grant {tool}");
+            assert!(!matches!(
+                tool,
+                "respond_to_approval" | "confirm_revision_approval"
+            ));
+        }
         let plan = make().captain_scope(true, scope);
         assert_eq!(
             tool_names(plan.tool_router),

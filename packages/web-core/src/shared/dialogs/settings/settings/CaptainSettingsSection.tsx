@@ -10,10 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { isEqual } from 'lodash';
 import { CaptainProfileFields } from '../../orchestrator/CaptainProfileFields';
-import {
-  launchPolicyKey,
-  captainVariants,
-} from '../../orchestrator/captainProfile';
+import { launchPolicyKey } from '../../orchestrator/captainProfile';
 import {
   SpawnOrchestratorDialog,
   orchestratorExecutorsKey,
@@ -307,10 +304,7 @@ export function CaptainSettingsSection({
             agents={executors
               .filter((e) => e.supports_captain)
               .map((e) => e.executor)}
-            variants={captainVariants(
-              launch.executor,
-              variants[launch.executor]
-            )}
+            variants={variants[launch.executor] ?? []}
             fallback={!form.launch ? t('legacy') : undefined}
             onChange={(profile) => change({ launch: profile })}
             onEdit={

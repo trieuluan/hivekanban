@@ -307,10 +307,10 @@ impl ClaudeCode {
         }
     }
 
-    pub fn get_hooks(&self, commit_reminder: bool) -> Option<serde_json::Value> {
+    fn get_hooks(&self, env: &ExecutionEnv) -> Option<serde_json::Value> {
         let mut hooks = serde_json::Map::new();
 
-        if commit_reminder {
+        if env.commit_reminder {
             hooks.insert(
                 "Stop".to_string(),
                 serde_json::json!([{
@@ -335,6 +335,13 @@ impl ClaudeCode {
                 ]),
             );
         } else if self.approvals.unwrap_or(false) {
+            // Let the CLI evaluate MCP rules before prompting over stdio.
+            // A blanket PreToolUse ask would also intercept the board grant.
+            let matcher = if bound_captain_mcp(env) {
+                "^(?!mcp__)(?!(Bash|Glob|Grep|NotebookRead|Read|Task|TodoWrite)$).*"
+            } else {
+                "^(?!(Bash|Glob|Grep|NotebookRead|Read|Task|TodoWrite)$).*"
+            };
             hooks.insert(
                 "PreToolUse".to_string(),
                 serde_json::json!([
@@ -343,7 +350,7 @@ impl ClaudeCode {
                         "hookCallbackIds": [BASH_GUARD_CALLBACK_ID],
                     },
                     {
-                        "matcher": "^(?!(Bash|Glob|Grep|NotebookRead|Read|Task|TodoWrite)$).*",
+                        "matcher": matcher,
                         "hookCallbackIds": ["tool_approval"],
                     }
                 ]),
@@ -887,13 +894,27 @@ pub struct ClaudeCodeHeaded {
 pub const CAPTAIN_AGENTS_ENV: &str = "HIVEKANBAN_CLAUDE_CAPTAIN_AGENTS";
 pub const CAPTAIN_MCP_CONFIG_ENV: &str = "HIVEKANBAN_CLAUDE_CAPTAIN_MCP_CONFIG";
 
-/// Tools a captain may use without asking: HiveKanban's MCP tools,
-/// read-only codebase tools, web search/fetch tools, and lightweight
-/// planning/skill helpers. Mutating file tools and shell execution remain
-/// disabled in explicit Captain planning mode only.
-pub const CAPTAIN_ALLOWED_TOOLS: &str =
-    "Read,Glob,Grep,NotebookRead,WebFetch,WebSearch,TodoWrite,Skill,ToolSearch";
-pub const CAPTAIN_DISALLOWED_TOOLS: &str = "Bash,Edit,Write,MultiEdit,NotebookEdit";
+fn bound_captain_mcp(env: &ExecutionEnv) -> bool {
+    env.vars
+        .get(CAPTAIN_MCP_CONFIG_ENV)
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .is_some_and(|config| {
+            let server = &config["mcpServers"]["hivekanban"];
+            server["type"] == "http"
+                && server.get("command").is_none()
+                && server["url"]
+                    .as_str()
+                    .is_some_and(crate::permissions::is_captain_endpoint)
+        })
+}
+
+pub fn captain_mcp_grant(plan: bool) -> String {
+    let allowed = crate::permissions::captain_tools(plan)
+        .map(|t| format!("mcp__hivekanban__{t}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("--allowedTools={allowed}")
+}
 
 fn should_request_prediction(args: &[String], prompt: &str, managed: bool) -> bool {
     // Only the standard, current Claude CLI supports this flag reliably.
@@ -929,21 +950,8 @@ fn captain_args(env: &ExecutionEnv) -> Vec<String> {
         args.push("--agents".to_string());
         args.push(agents.clone());
     }
-    if env.vars.contains_key(CAPTAIN_MCP_CONFIG_ENV) || env.captain_read_only {
-        let mut allowed = vec![CAPTAIN_ALLOWED_TOOLS.to_string()];
-        if env.vars.contains_key(CAPTAIN_MCP_CONFIG_ENV) {
-            for tool in crate::permissions::CAPTAIN_READ.iter().chain(
-                crate::permissions::CAPTAIN_FLOW
-                    .iter()
-                    .filter(|_| !env.captain_read_only),
-            ) {
-                allowed.push(format!("mcp__hivekanban__{tool}"));
-            }
-        }
-        args.push(format!("--allowedTools={}", allowed.join(",")));
-        if env.captain_read_only {
-            args.push(format!("--disallowedTools={CAPTAIN_DISALLOWED_TOOLS}"));
-        }
+    if bound_captain_mcp(env) {
+        args.push(captain_mcp_grant(env.captain_plan));
     }
     args
 }
@@ -1095,13 +1103,10 @@ impl ClaudeCode {
         env: &ExecutionEnv,
     ) -> Result<SpawnedChild, ExecutorError> {
         let (program_path, mut args) = command_parts.into_resolved().await?;
-        let mut captain = captain_args(env);
-        if self.approvals.unwrap_or(false) || self.plan.unwrap_or(false) {
-            captain.retain(|arg| !arg.starts_with("--allowedTools="));
-        }
+        let captain = captain_args(env);
         let request_prediction = env.native_prompt_suggestions
             && !env.planning_crew
-            && !env.captain_read_only
+            && !env.captain_plan
             && !self.plan.unwrap_or(false)
             && should_request_prediction(
                 &args,
@@ -1112,7 +1117,6 @@ impl ClaudeCode {
             args.extend(["--prompt-suggestions".into(), "true".into()]);
         }
         let skip = self.dangerously_skip_permissions.unwrap_or(false)
-            && !env.captain_read_only
             && env.get("HIVEKANBAN_MANAGED_STAGE").is_none()
             && !self.plan.unwrap_or(false)
             && !self.approvals.unwrap_or(false);
@@ -1201,8 +1205,9 @@ impl ClaudeCode {
 
         let new_stdout = create_stdout_pipe_writer(&mut child)?;
         let permission_mode = self.permission_mode();
-        let mut hooks = self.get_hooks(env.commit_reminder);
-        if !self.plan.unwrap_or(false)
+        let mut hooks = self.get_hooks(env);
+        if !bound_captain_mcp(env)
+            && !self.plan.unwrap_or(false)
             && !self.approvals.unwrap_or(false)
             && let Some(pre) = hooks.as_mut().and_then(|h| h["PreToolUse"].as_array_mut())
         {
@@ -1227,7 +1232,7 @@ impl ClaudeCode {
         // Create cancellation token for graceful shutdown
         let cancel = CancellationToken::new();
         let (exit_signal_tx, exit_signal_rx) = tokio::sync::oneshot::channel();
-        let plan_mode = self.plan.unwrap_or(false) || env.planning_crew || env.captain_read_only;
+        let plan_mode = self.plan.unwrap_or(false) || env.planning_crew || env.captain_plan;
         let bash_requires_approval = !plan_mode && !skip;
         let artifacts_dir = env
             .get("HIVEKANBAN_ARTIFACTS_DIR")
@@ -6010,11 +6015,20 @@ mod tests {
 
 #[cfg(test)]
 mod captain_args_tests {
-    use super::{
-        CAPTAIN_AGENTS_ENV, CAPTAIN_ALLOWED_TOOLS, CAPTAIN_DISALLOWED_TOOLS,
-        CAPTAIN_MCP_CONFIG_ENV, captain_args,
-    };
+    use super::{CAPTAIN_AGENTS_ENV, CAPTAIN_MCP_CONFIG_ENV, captain_args};
     use crate::env::{ExecutionEnv, RepoContext};
+
+    #[test]
+    fn unbound_server_gets_no_grants() {
+        let mut env = ExecutionEnv::new(RepoContext::default(), false, String::new());
+        env.insert(
+            CAPTAIN_MCP_CONFIG_ENV,
+            r#"{"mcpServers":{"hivekanban":{"type":"http","url":"https://example.org"}}}"#,
+        );
+        assert!(captain_args(&env).is_empty());
+    }
+
+    const BOARD: &str = r#"{"mcpServers":{"hivekanban":{"type":"http","url":"http://127.0.0.1:3002/mcp/captain/00000000-0000-0000-0000-000000000001"}}}"#;
 
     #[test]
     fn no_captain_env_adds_nothing() {
@@ -6026,7 +6040,7 @@ mod captain_args_tests {
     fn captain_env_adds_agents_and_allowlist() {
         let mut env = ExecutionEnv::new(RepoContext::default(), false, String::new());
         env.insert(CAPTAIN_AGENTS_ENV, "{\"a\":1}");
-        env.insert(CAPTAIN_MCP_CONFIG_ENV, "{\"m\":1}");
+        env.insert(CAPTAIN_MCP_CONFIG_ENV, BOARD);
         let args = captain_args(&env);
         assert_eq!(&args[..2], &["--agents", r#"{"a":1}"#]);
         assert!(args[2].contains("mcp__hivekanban__get_issue"));
@@ -6039,7 +6053,7 @@ mod captain_args_tests {
     fn captain_env_allows_injected_mcp_servers() {
         let mut env = ExecutionEnv::new(RepoContext::default(), false, String::new());
         env.insert(CAPTAIN_AGENTS_ENV, "{\"a\":1}");
-        env.insert(CAPTAIN_MCP_CONFIG_ENV, "{\"m\":1}");
+        env.insert(CAPTAIN_MCP_CONFIG_ENV, BOARD);
         env.mcp_servers
             .push(crate::mcp_registry::InjectedMcpServer {
                 name: "codemap".to_string(),
@@ -6060,21 +6074,36 @@ mod captain_args_tests {
     }
 
     #[test]
-    fn captain_planning_restricts_mutations_without_mcp_env() {
+    fn supervised_board_grant_is_not_overridden_by_blanket_mcp_hooks() {
         let mut env = ExecutionEnv::new(RepoContext::default(), false, String::new());
-        env.captain_read_only = true;
+        env.insert(CAPTAIN_MCP_CONFIG_ENV, BOARD);
+        let agent: super::ClaudeCode = serde_json::from_str(r#"{"approvals":true}"#).unwrap();
+        let hooks = agent.get_hooks(&env).unwrap();
+        assert!(
+            hooks["PreToolUse"][1]["matcher"]
+                .as_str()
+                .unwrap()
+                .starts_with("^(?!mcp__)")
+        );
+        assert!(captain_args(&env)[0].contains("mcp__hivekanban__advance_card_flow"));
+    }
+
+    #[test]
+    fn captain_plan_grants_only_bound_board_reads() {
+        let mut env = ExecutionEnv::new(RepoContext::default(), false, String::new());
+        env.captain_plan = true;
+        assert!(captain_args(&env).is_empty());
+        env.insert(CAPTAIN_MCP_CONFIG_ENV, BOARD);
         let args = captain_args(&env);
+        assert_eq!(args.len(), 1);
+        assert!(args[0].contains("mcp__hivekanban__get_issue"));
+        assert!(!args[0].contains("start_workspace"));
         assert!(
-            args.iter()
-                .any(|a| a == &format!("--allowedTools={CAPTAIN_ALLOWED_TOOLS}"))
+            args[0]
+                .strip_prefix("--allowedTools=")
+                .unwrap()
+                .split(',')
+                .all(|t| t.starts_with("mcp__hivekanban__"))
         );
-        assert!(
-            args.iter()
-                .any(|a| a == &format!("--disallowedTools={CAPTAIN_DISALLOWED_TOOLS}"))
-        );
-        assert!(CAPTAIN_ALLOWED_TOOLS.contains("WebFetch"));
-        assert!(CAPTAIN_ALLOWED_TOOLS.contains("WebSearch"));
-        assert!(CAPTAIN_DISALLOWED_TOOLS.contains("Bash"));
-        assert!(CAPTAIN_DISALLOWED_TOOLS.contains("Edit"));
     }
 }

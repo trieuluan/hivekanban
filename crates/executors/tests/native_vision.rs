@@ -68,17 +68,17 @@ async fn agy_staged_image() {
     let mut run=agent.spawn(tmp.path(),"Name the colours and shapes from left to right. Use the image viewer only. Four English words. ![sample](.vibe-attachments/sample.png)",&env).await.unwrap();
     let mut lines = BufReader::new(run.child.inner().stdout.take().unwrap()).lines();
     let answer = tokio::time::timeout(Duration::from_secs(90), async {
+        let mut text = String::new();
         while let Some(line) = lines.next_line().await.unwrap() {
             if let Ok(event) = serde_json::from_str::<Value>(&line)
-                && let Some(reply) = event.pointer("/result/response").and_then(Value::as_str)
+                && let Some(reply) = event.pointer("/Message/text").and_then(Value::as_str)
             {
-                return reply
-                    .to_lowercase()
-                    .replace(',', "")
-                    .contains("blue circle red square");
+                text.push_str(reply);
             }
         }
-        false
+        text.to_lowercase()
+            .replace(',', "")
+            .contains("blue circle red square")
     })
     .await;
     let _ = run.child.kill().await;

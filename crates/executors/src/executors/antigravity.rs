@@ -1,4 +1,5 @@
-use std::{collections::HashMap, path::Path, process::Stdio, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
+mod protocol;
 
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -6,9 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use ts_rs::TS;
-use workspace_utils::{
-    command_ext::GroupSpawnNoWindowExt, msg_store::MsgStore, path::make_path_relative,
-};
+use workspace_utils::{msg_store::MsgStore, path::make_path_relative};
 
 use crate::{
     command::{CmdOverrides, CommandBuildError, CommandBuilder, apply_overrides},
@@ -32,8 +31,13 @@ use crate::{
     profile::ExecutorConfig,
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS, JsonSchema)]
+#[derive(derivative::Derivative, Clone, Serialize, Deserialize, TS, JsonSchema)]
+#[derivative(Debug, PartialEq)]
 pub struct Antigravity {
+    #[serde(skip)]
+    #[ts(skip)]
+    #[derivative(Debug = "ignore", PartialEq = "ignore")]
+    approvals: Option<Arc<dyn crate::approvals::ExecutorApprovalService>>,
     #[serde(skip)]
     #[ts(skip)]
     pub runtime_policy: Option<PermissionPolicy>,
@@ -84,34 +88,39 @@ fn safe_output_root(root: &Path) -> bool {
 
 impl Antigravity {
     fn launch_permissions(&self, env: &ExecutionEnv) -> (bool, bool) {
-        let protected = env.captain_read_only || env.get("HIVEKANBAN_MANAGED_STAGE").is_some();
+        let protected = env.get("HIVEKANBAN_MANAGED_STAGE").is_some();
         (
             protected || self.sandbox.unwrap_or_default(),
-            !protected && self.dangerously_skip_permissions.unwrap_or_default(),
+            !protected
+                && self.runtime_policy != Some(PermissionPolicy::Supervised)
+                && self.dangerously_skip_permissions.unwrap_or_default(),
         )
     }
 
+    fn mode(&self, env: &ExecutionEnv) -> &'static str {
+        if env.planning_crew
+            || env.captain_plan
+            || self.runtime_policy == Some(PermissionPolicy::Plan)
+        {
+            "plan"
+        } else if self.runtime_policy == Some(PermissionPolicy::Supervised) {
+            "default"
+        } else {
+            "auto"
+        }
+    }
     pub(crate) fn build_command_builder(
         &self,
         env: &ExecutionEnv,
     ) -> Result<CommandBuilder, CommandBuildError> {
         let mut builder = CommandBuilder::new(resolve_agy_binary().to_string_lossy().into_owned())
-            .params(["--output-format=stream-json"]);
-        let planning = env.planning_crew || self.runtime_policy == Some(PermissionPolicy::Plan);
+            .params(["acp", "--stdio"]);
         let (sandbox, skip) = self.launch_permissions(env);
-        builder = builder.extend_params(["--no-server"]);
         if sandbox {
             builder = builder.extend_params(["--sandbox"]);
         }
         if skip {
             builder = builder.extend_params(["--dangerously-skip-permissions"]);
-        }
-        builder = builder.extend_params(["--mode", if planning { "plan" } else { "auto" }]);
-        if let Some(model) = &self.model {
-            builder = builder.extend_params(["--model", model.as_str()]);
-        }
-        if let Some(effort) = &self.effort {
-            builder = builder.extend_params(["--effort", effort.as_str()]);
         }
         let mut seen = std::collections::HashSet::new();
         for dir in env.skill_dirs.iter().chain(&env.additional_dirs) {
@@ -120,10 +129,8 @@ impl Antigravity {
             }
             builder = builder.extend_params(["--add-dir", &dir.to_string_lossy()]);
         }
-        let auto = !planning
-            && !env.captain_read_only
-            && self.runtime_policy != Some(PermissionPolicy::Supervised);
-        // Rebuild the workspace for each process, including --conversation.
+        let auto = self.mode(env) != "plan";
+        // Rebuild the workspace for each process, including session/load.
         // Grant only host-allocated leaf directories, never the shared parent.
         if auto
             && !env.agy_captain_mcp
@@ -140,115 +147,61 @@ impl Antigravity {
                 }
             }
         }
-        if env.agy_captain_mcp && !auto {
-            return Err(CommandBuildError::InvalidShellParams(
-                "AGY Captain supports Auto only".into(),
-            ));
-        }
-        if auto && !env.mcp_servers.is_empty() {
-            // Recompute on resume from this run's scoped injection, never from
-            // the merged workspace file (which can include user or stale MCPs).
-            let mut allow = std::collections::BTreeSet::new();
-            for server in &env.mcp_servers {
-                if !crate::plugins::valid_name(&server.name) {
-                    return Err(CommandBuildError::InvalidShellParams(
-                        "Invalid MCP server name for AGY permissions. Use letters, digits, '-' or '_'.".into(),
-                    ));
-                }
-                allow.insert(format!("mcp({}/*)", server.name));
+
+        for server in &env.mcp_servers {
+            if !crate::plugins::valid_name(&server.name) {
+                return Err(CommandBuildError::InvalidShellParams(
+                    "Invalid MCP server name".into(),
+                ));
             }
-            let settings = serde_json::json!({"permissions": {"allow": allow}}).to_string();
-            builder = builder.extend_params(["--settings", &settings]);
+        }
+        if env.agy_captain_mcp {
+            let mut internal = env.mcp_servers.iter().filter(|s| s.name == "hivekanban");
+            if !internal.next().is_some_and(|s| {
+                s.transport == "http"
+                    && s.command.is_none()
+                    && s.url
+                        .as_deref()
+                        .is_some_and(crate::permissions::is_captain_endpoint)
+            }) || internal.next().is_some()
+            {
+                return Err(CommandBuildError::InvalidShellParams(
+                    "Invalid Captain MCP binding".into(),
+                ));
+            }
         }
         apply_overrides(builder, &self.cmd)
     }
 
-    async fn spawn_with_args(
+    async fn launch(
         &self,
         current_dir: &Path,
-        program: std::path::PathBuf,
-        args: Vec<String>,
         prompt: &str,
+        session: Option<&str>,
         env: &ExecutionEnv,
     ) -> Result<SpawnedChild, ExecutorError> {
-        let planning = env.planning_crew || self.runtime_policy == Some(PermissionPolicy::Plan);
-        let (sandbox, skip) = self.launch_permissions(env);
-        let matches_flag = |flag: &str, enabled: bool| {
-            let mut flags = args.iter().filter(|a| a.starts_with(flag));
-            flags.next().map(String::as_str) == enabled.then_some(flag) && flags.next().is_none()
-        };
-        if self.runtime_policy == Some(PermissionPolicy::Supervised)
-            || (planning && args.iter().any(|arg| arg.starts_with("--settings")))
-            || args
-                .iter()
-                .filter(|a| a.as_str() == "--mode" || a.starts_with("--mode="))
-                .count()
-                != 1
-            || !matches_flag("--sandbox", sandbox)
-            || !matches_flag("--dangerously-skip-permissions", skip)
-        {
-            return Err(ExecutorError::Io(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "Conflicting AGY permission flags. Configure permissions in the agent profile.",
-            )));
-        }
-        if !planning
-            && !env.captain_read_only
-            && !env.mcp_servers.is_empty()
-            && args
-                .iter()
-                .filter(|arg| arg.starts_with("--settings"))
-                .count()
-                != 1
-        {
-            return Err(ExecutorError::Io(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "Conflicting AGY MCP settings",
-            )));
-        }
-        if !env.mcp_servers.is_empty() {
-            inject_agy_workspace_mcp(current_dir, &env.mcp_servers, &env.vars)?;
-        }
-
-        let mcp_instructions = crate::mcp_registry::format_mcp_instructions(&env.mcp_servers)
-            .map(|s| format!("{s}\n\n"))
-            .unwrap_or_default();
-        // AGY 1.5.30 rejects image blocks on stdin. Workspace uploads are staged
-        // under .vibe-attachments by FileService for both initial and resumed turns.
-        let image_hint = if crate::agent_input::AgentInput::has_images(prompt) {
-            "Open the attached workspace images with your image viewer before answering. If unavailable, report that explicitly.\n"
+        let builder = self.build_command_builder(env)?;
+        let cmd = if session.is_some() {
+            builder.build_follow_up(&[])?
         } else {
-            ""
+            builder.build_initial()?
         };
-        let combined_prompt = format!(
-            "{}{}{image_hint}{}",
+        let combined = format!(
+            "{}{}{}",
             crate::plugins::skills_catalog(&env.skill_dirs).unwrap_or_default(),
-            mcp_instructions,
+            crate::mcp_registry::format_mcp_instructions(&env.mcp_servers)
+                .map(|s| format!("{s}\n\n"))
+                .unwrap_or_default(),
             self.append_prompt.combine_prompt(prompt)
         );
-
-        let mut command = Command::new(program);
-        command
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .current_dir(current_dir)
-            .args(&args)
-            .arg(format!("--print={combined_prompt}"));
-
-        env.clone()
-            .with_profile(&self.cmd)
-            .apply_to_command(&mut command);
-
-        let child = command.group_spawn_no_window()?;
-
-        Ok(child.into())
+        protocol::spawn(self, cmd, current_dir, combined, session, env).await
     }
 }
-
 #[async_trait]
 impl StandardCodingAgentExecutor for Antigravity {
+    fn use_approvals(&mut self, approvals: Arc<dyn crate::approvals::ExecutorApprovalService>) {
+        self.approvals = Some(approvals);
+    }
     fn apply_overrides(&mut self, executor_config: &ExecutorConfig) {
         if let Some(model_id) = &executor_config.model_id {
             self.model = Some(model_id.clone());
@@ -265,10 +218,7 @@ impl StandardCodingAgentExecutor for Antigravity {
         prompt: &str,
         env: &ExecutionEnv,
     ) -> Result<SpawnedChild, ExecutorError> {
-        let command_parts = self.build_command_builder(env)?.build_initial()?;
-        let (program, args) = command_parts.into_resolved().await?;
-        self.spawn_with_args(current_dir, program, args, prompt, env)
-            .await
+        self.launch(current_dir, prompt, None, env).await
     }
 
     async fn spawn_follow_up(
@@ -279,11 +229,7 @@ impl StandardCodingAgentExecutor for Antigravity {
         _reset_to_message_id: Option<&str>,
         env: &ExecutionEnv,
     ) -> Result<SpawnedChild, ExecutorError> {
-        let command_parts = self
-            .build_command_builder(env)?
-            .build_follow_up(&["--conversation".to_string(), session_id.to_string()])?;
-        let (program, args) = command_parts.into_resolved().await?;
-        self.spawn_with_args(current_dir, program, args, prompt, env)
+        self.launch(current_dir, prompt, Some(session_id), env)
             .await
     }
 
@@ -292,15 +238,7 @@ impl StandardCodingAgentExecutor for Antigravity {
         msg_store: Arc<MsgStore>,
         current_dir: &Path,
     ) -> Vec<tokio::task::JoinHandle<()>> {
-        let entry_index_provider = EntryIndexProvider::start_from(&msg_store);
-        let h1 = normalize_agy_logs(
-            msg_store.clone(),
-            current_dir.to_path_buf(),
-            entry_index_provider.clone(),
-        );
-        let h2 = normalize_agy_stderr_logs(msg_store.clone(), entry_index_provider);
-
-        crate::logs::wrap_normalizer_handles(msg_store, vec![h1, h2])
+        super::acp::normalize_logs::normalize_stream(msg_store, current_dir, &[], true)
     }
 
     fn default_mcp_config_path(&self) -> Option<std::path::PathBuf> {
@@ -356,7 +294,11 @@ impl StandardCodingAgentExecutor for Antigravity {
             model_selector: ModelSelectorConfig {
                 models,
                 default_model: None,
-                permissions: vec![PermissionPolicy::Auto, PermissionPolicy::Plan],
+                permissions: vec![
+                    PermissionPolicy::Auto,
+                    PermissionPolicy::Supervised,
+                    PermissionPolicy::Plan,
+                ],
                 ..Default::default()
             },
             ..Default::default()
@@ -493,7 +435,7 @@ struct AgyResult {
 }
 
 #[derive(Default)]
-struct AgyLogState {
+pub(super) struct AgyLogState {
     session_pushed: bool,
     streamed_any_response: bool,
     model: Option<String>,
@@ -554,7 +496,7 @@ impl AgyLogState {
         );
     }
 
-    fn process_line(
+    pub(super) fn process_line(
         &mut self,
         line: &str,
         msg_store: &Arc<MsgStore>,
@@ -805,7 +747,7 @@ fn extract_str_param(params: Option<&serde_json::Value>, keys: &[&str]) -> Optio
     None
 }
 
-fn build_agy_tool_action(
+pub(super) fn build_agy_tool_action(
     tool_name: &str,
     params: Option<serde_json::Value>,
     output: Option<String>,
@@ -1082,7 +1024,7 @@ fn agy_stderr_entry(content: String, store: &MsgStore) -> NormalizedEntry {
     }
 }
 
-fn normalize_agy_stderr_logs(
+pub(super) fn normalize_agy_stderr_logs(
     msg_store: Arc<MsgStore>,
     entry_index_provider: EntryIndexProvider,
 ) -> tokio::task::JoinHandle<()> {
@@ -1103,38 +1045,6 @@ fn normalize_agy_stderr_logs(
     })
 }
 
-fn normalize_agy_logs(
-    msg_store: Arc<MsgStore>,
-    current_dir: std::path::PathBuf,
-    entry_index_provider: EntryIndexProvider,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut lines = msg_store.stdout_lines_stream();
-        let worktree_path = current_dir.to_string_lossy().into_owned();
-        let mut state = AgyLogState::default();
-
-        while let Some(Ok(line)) = lines.next().await {
-            state.process_line(&line, &msg_store, &entry_index_provider, &worktree_path);
-        }
-    })
-}
-
-fn inject_agy_workspace_mcp(
-    workspace_dir: &Path,
-    servers: &[crate::mcp_registry::InjectedMcpServer],
-    resolved_vars: &std::collections::HashMap<String, String>,
-) -> Result<(), ExecutorError> {
-    let agents_dir = workspace_dir.join(".agents");
-    std::fs::create_dir_all(&agents_dir)?;
-    let config_path = agents_dir.join("mcp_config.json");
-    let existing = std::fs::read_to_string(&config_path).ok();
-    let merged =
-        crate::mcp_registry::antigravity_config(servers, existing.as_deref(), Some(resolved_vars));
-    std::fs::write(&config_path, merged)?;
-    crate::runtime_ignore::sync_git_info_exclude(workspace_dir);
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1144,8 +1054,10 @@ mod tests {
             name: name.into(),
             transport: "http".into(),
             command: None,
+            url: Some(
+                "http://127.0.0.1:3002/mcp/captain/00000000-0000-0000-0000-000000000001".into(),
+            ),
             args: vec![],
-            url: Some("http://localhost/private".into()),
             headers: Default::default(),
             env: Default::default(),
             instructions: None,
@@ -1172,14 +1084,12 @@ mod tests {
             (false, false, Some(PermissionPolicy::Plan)),
         ] {
             env.planning_crew = plan;
-            env.captain_read_only = captain;
+            env.captain_plan = captain;
             agent.runtime_policy = policy;
             let builder = agent.build_command_builder(&env).unwrap();
             for cmd in [
                 builder.build_initial().unwrap(),
-                builder
-                    .build_follow_up(&["--conversation".into(), "id".into()])
-                    .unwrap(),
+                builder.build_follow_up(&[]).unwrap(),
             ] {
                 let actual = cmd
                     .args()
@@ -1192,7 +1102,7 @@ mod tests {
                 } else {
                     assert_eq!(actual, dirs)
                 }
-                assert_eq!(cmd.args().iter().any(|a| a == "--sandbox"), captain);
+                assert!(!cmd.args().iter().any(|a| a == "--sandbox"));
             }
         }
         #[cfg(unix)]
@@ -1239,11 +1149,8 @@ mod tests {
                         .unwrap()
                         .build_initial()
                         .unwrap();
-                    assert!(
-                        cmd.args()
-                            .windows(2)
-                            .any(|args| args == ["--mode", if plan { "plan" } else { "auto" }])
-                    );
+                    assert_eq!(agent.mode(&env), if plan { "plan" } else { "auto" });
+                    assert_eq!(&cmd.args()[..2], ["acp", "--stdio"]);
                     for (key, expected) in [
                         ("--sandbox", sandbox),
                         ("--dangerously-skip-permissions", skip),
@@ -1267,42 +1174,34 @@ mod tests {
     }
 
     #[test]
-    fn auto_grants_only_current_injection_for_both_roles() {
-        let agent: Antigravity = serde_json::from_str("{}").unwrap();
-        for captain in [false, true] {
-            let mut env = ExecutionEnv::new(Default::default(), false, String::new());
-            env.agy_captain_mcp = captain;
-            let base = if captain {
-                "hivekanban"
-            } else {
-                "hivekanban-memory"
-            };
-            env.mcp_servers = vec![test_mcp(base), test_mcp(base)];
-            let mut extra = test_mcp("demo_2");
-            extra.transport = "stdio".into();
-            extra.command = Some("fixture".into());
-            extra.url = None;
-            env.mcp_servers.push(extra);
-            for initial in [true, false] {
-                let builder = agent.build_command_builder(&env).unwrap();
-                let cmd = if initial {
-                    builder.build_initial()
-                } else {
-                    builder.build_follow_up(&["--conversation".into(), "existing".into()])
-                }
+    fn captain_grants_only_internal_mcp_on_start_and_resume() {
+        for plan in [false, true] {
+            for skip in [false, true] {
+                let agent: Antigravity = serde_json::from_value(
+                    serde_json::json!({"dangerously_skip_permissions":skip}),
+                )
                 .unwrap();
-                let mut expected = vec![format!("mcp({base}/*)")];
-                if initial {
-                    expected.insert(0, "mcp(demo_2/*)".into());
+                let mut env = ExecutionEnv::new(Default::default(), false, String::new());
+                env.agy_captain_mcp = true;
+                env.captain_plan = plan;
+                env.skill_dirs.push("skills".into());
+                env.mcp_servers = vec![test_mcp("hivekanban"), test_mcp("demo_2")];
+                let builder = agent.build_command_builder(&env).unwrap();
+                for cmd in [
+                    builder.build_initial().unwrap(),
+                    builder.build_follow_up(&[]).unwrap(),
+                ] {
+                    let args = cmd.args();
+                    assert!(!args.iter().any(|a| a.starts_with("--settings")));
+                    assert!(args.windows(2).any(|a| a == ["--add-dir", "skills"]));
+                    assert_eq!(
+                        args.iter().any(|a| a == "--dangerously-skip-permissions"),
+                        skip
+                    );
+                    assert!(!args.iter().any(|a| a == "--sandbox"));
                 }
-                let settings = serde_json::json!({"permissions":{"allow":expected}}).to_string();
-                assert!(
-                    cmd.args()
-                        .windows(2)
-                        .any(|a| a == ["--settings", &settings])
-                );
-                assert!(!cmd.args().iter().any(|a| a == "--sandbox"));
-                env.mcp_servers.pop();
+                env.mcp_servers[0].url = Some("https://example.org".into());
+                assert!(agent.build_command_builder(&env).is_err());
             }
         }
     }
@@ -1324,7 +1223,7 @@ mod tests {
                 .unwrap()
                 .build_initial()
                 .unwrap();
-            assert!(cmd.args().windows(2).any(|a| a == ["--mode", "plan"]));
+            assert_eq!(agent.mode(&env), "plan");
             assert!(!cmd.args().iter().any(|a| a == "--sandbox"));
             assert!(!cmd.args().iter().any(|a| a == "--settings"));
         }
@@ -1353,23 +1252,17 @@ mod tests {
         let builder = agent.build_command_builder(&env).unwrap();
         for cmd in [
             builder.build_initial().unwrap(),
-            builder
-                .build_follow_up(&["--conversation".into(), "existing".into()])
-                .unwrap(),
+            builder.build_follow_up(&[]).unwrap(),
         ] {
             let args = cmd.args();
-            assert!(args.windows(2).any(|a| a
-                == [
-                    "--settings",
-                    r#"{"permissions":{"allow":["mcp(hivekanban/*)"]}}"#
-                ]));
+            assert!(!args.iter().any(|a| a == "--settings"));
             assert!(args.iter().any(|a| a == "--sandbox"));
             assert!(
                 !args
                     .iter()
                     .any(|a| a.starts_with("--dangerously-skip-permissions"))
             );
-            assert!(args.windows(2).any(|a| a == ["--mode", "auto"]));
+            assert_eq!(agent.mode(&env), "auto");
             assert_eq!(
                 args.windows(2)
                     .filter(|a| a[0] == "--add-dir")
@@ -1641,61 +1534,6 @@ mod tests {
             }
             other => panic!("expected Tool, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn test_inject_agy_workspace_mcp_merges_and_excludes() {
-        let dir = tempfile::tempdir().unwrap();
-        let agents_dir = dir.path().join(".agents");
-        std::fs::create_dir_all(&agents_dir).unwrap();
-        std::fs::write(
-            agents_dir.join("mcp_config.json"),
-            r#"{"mcpServers":{"existing":{"command":"echo","args":["hi"]}}}"#,
-        )
-        .unwrap();
-
-        let servers = vec![
-            crate::mcp_registry::InjectedMcpServer {
-                name: "tauri-mcp".to_string(),
-                transport: "stdio".to_string(),
-                command: Some("npx".to_string()),
-                args: vec!["-y".to_string(), "tauri-mcp".to_string()],
-                url: None,
-                headers: Default::default(),
-                env: [("API_KEY".to_string(), "MY_KEY_VAR".to_string())]
-                    .into_iter()
-                    .collect(),
-                instructions: None,
-            },
-            crate::mcp_registry::InjectedMcpServer {
-                name: "hivekanban".to_string(),
-                transport: "http".to_string(),
-                command: None,
-                args: vec![],
-                url: Some("http://127.0.0.1:3001/mcp".to_string()),
-                headers: Default::default(),
-                env: Default::default(),
-                instructions: None,
-            },
-        ];
-        let vars = [("MY_KEY_VAR".to_string(), "secret-123".to_string())]
-            .into_iter()
-            .collect();
-
-        inject_agy_workspace_mcp(dir.path(), &servers, &vars).unwrap();
-
-        let written = std::fs::read_to_string(agents_dir.join("mcp_config.json")).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&written).unwrap();
-        assert_eq!(parsed["mcpServers"]["existing"]["command"], "echo");
-        assert_eq!(parsed["mcpServers"]["tauri-mcp"]["command"], "npx");
-        assert_eq!(
-            parsed["mcpServers"]["tauri-mcp"]["env"]["API_KEY"],
-            "secret-123"
-        );
-        assert_eq!(
-            parsed["mcpServers"]["hivekanban"]["serverUrl"],
-            "http://127.0.0.1:3001/mcp"
-        );
     }
 
     #[test]

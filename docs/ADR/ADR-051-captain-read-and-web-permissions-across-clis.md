@@ -1,6 +1,6 @@
 # ADR-051: Unified Captain & Crew Tool Permissions Across All CLIs
 
-**Status**: Accepted  
+**Status** Superseded by ADR-134
 **Date**: 2026-12-09  
 **Relates to**: ADR-030 (in-repo captain), ADR-031 (backend-driven loop), ADR-033 (headless Claude captain), ADR-038 (per-CLI extension controls)
 

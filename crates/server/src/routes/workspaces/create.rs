@@ -1596,7 +1596,7 @@ mod captain_executor_tests {
         assert!(
             super::captain_config(
                 Some(BaseCodingAgent::Antigravity),
-                Some("PLAN".into()),
+                Some("UNCONFIGURED_TEST".into()),
                 None
             )
             .is_err()

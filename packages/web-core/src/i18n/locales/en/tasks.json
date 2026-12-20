@@ -580,7 +580,7 @@
         "DROID": "Factory Droid; custom models accept dedicated model and base URL.",
         "AMP": "Amp Code; server-side requests do not support HiveKanban local loopback captain mode.",
         "CURSOR_AGENT": "Cursor Agent CLI; standalone agent that does not support captain mode.",
-        "ANTIGRAVITY": "AGY Captain runs in Auto mode only, with sandboxing and Crew orchestration via MCP."
+        "ANTIGRAVITY": "AGY uses the selected profile and requests approval through HiveDeck when needed."
       },
       "fallbackSupported": "Runs in the background and supports HiveKanban captain mode.",
       "fallbackHeaded": "Supports captain mode without background wake-ups."

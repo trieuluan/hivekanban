@@ -206,7 +206,6 @@ impl Opencode {
         let model_variant = self.variant.clone();
         let agent = self.agent.clone();
         let auto_approve = self.auto_approve;
-        let captain_read_only = env.captain_read_only;
         let resume_session_id = resume_session.map(|s| s.to_string());
         let models_cache_key = self.compute_models_cache_key();
         let cancel_for_task = cancel.clone();
@@ -238,7 +237,6 @@ impl Opencode {
                 agent,
                 approvals,
                 auto_approve,
-                captain_read_only,
                 server_password,
                 models_cache_key,
                 commit_reminder,
@@ -812,19 +810,12 @@ impl StandardCodingAgentExecutor for Opencode {
     }
 }
 
-pub(crate) const CAPTAIN_OPENCODE_PERMISSION: &str = r#"{"read":"allow","glob":"allow","grep":"allow","list":"allow","codesearch":"allow","webfetch":"allow","websearch":"allow","question":"allow","todowrite":"allow","todoread":"allow","external_directory":"allow","doom_loop":"deny","edit":"deny","bash":"deny"}"#;
-
 fn default_to_true() -> bool {
     true
 }
 
 fn setup_permissions_env(auto_approve: bool, env: &ExecutionEnv) -> ExecutionEnv {
     let mut env = env.clone();
-
-    if env.captain_read_only {
-        env.insert("OPENCODE_PERMISSION", CAPTAIN_OPENCODE_PERMISSION);
-        return env;
-    }
 
     if env.planning_crew {
         return env;
@@ -1081,28 +1072,23 @@ mod tests {
             false,
             String::new(),
         );
-        env.captain_read_only = is_captain;
+        env.captain_plan = is_captain;
         env
     }
 
     #[test]
-    fn captain_env_sets_read_and_web_only_opencode_permission() {
+    fn captain_preserves_explicit_permissions() {
         let mut env = empty_env(true);
         env.insert("OPENCODE_PERMISSION", r#"{"edit":"allow","bash":"allow"}"#);
-        let prepared = setup_permissions_env(true, &env);
-        let raw = prepared
-            .get("OPENCODE_PERMISSION")
-            .expect("captain must set OPENCODE_PERMISSION");
-        let parsed: Value = serde_json::from_str(raw).unwrap();
-        assert_eq!(parsed["webfetch"], "allow");
-        assert_eq!(parsed["websearch"], "allow");
-        assert_eq!(parsed["external_directory"], "allow");
-        assert_eq!(parsed["edit"], "deny");
-        assert_eq!(parsed["bash"], "deny");
+        let prepared = setup_permissions_env(false, &env);
+        assert_eq!(
+            prepared.get("OPENCODE_PERMISSION"),
+            env.get("OPENCODE_PERMISSION")
+        );
     }
 
     #[test]
-    fn headed_captain_env_inherits_read_and_web_only_permission() {
+    fn headed_captain_does_not_force_permissions() {
         let headed = OpencodeHeaded {
             inner: Opencode {
                 append_prompt: AppendPrompt::default(),
@@ -1118,10 +1104,7 @@ mod tests {
             open_terminal: true,
         };
         let prepared = headed.prepare_headed_env(&empty_env(true));
-        assert_eq!(
-            prepared.get("OPENCODE_PERMISSION").map(String::as_str),
-            Some(CAPTAIN_OPENCODE_PERMISSION)
-        );
+        assert!(prepared.get("OPENCODE_PERMISSION").is_none());
     }
 
     #[test]

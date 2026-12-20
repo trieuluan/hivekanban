@@ -2769,15 +2769,12 @@ impl LocalContainerService {
                         ))
                     })?;
                 let pos = argv.len().saturating_sub(1);
-                if env.captain_read_only {
-                    argv.insert(
-                        pos,
-                        format!(
-                            "--disallowedTools={}",
-                            executors::executors::claude::CAPTAIN_DISALLOWED_TOOLS
-                        ),
-                    );
-                }
+                argv.insert(
+                    pos,
+                    executors::executors::claude::captain_mcp_grant(
+                        plan_enabled || env.captain_plan,
+                    ),
+                );
                 for arg in [
                     "--agents".to_string(),
                     services::services::captain::agents_json_with_prompt(&build_captain_prompt()),
@@ -2810,27 +2807,14 @@ impl LocalContainerService {
                 let position = argv.len().saturating_sub(1);
                 argv.insert(position, format!("--mcp-config={config}"));
 
-                if plan_enabled && !argv.iter().any(|arg| arg.starts_with("--allowedTools=")) {
-                    let mut allowed: Vec<String> = [
-                        "Read",
-                        "Glob",
-                        "Grep",
-                        "NotebookRead",
-                        "WebFetch",
-                        "WebSearch",
-                    ]
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect();
-                    for server in &env.mcp_servers {
-                        let prefix = format!("mcp__{}", server.name);
-                        if !allowed.iter().any(|item| item == &prefix) {
-                            allowed.push(prefix);
-                        }
-                    }
-                    let pos = argv.len().saturating_sub(1);
-                    argv.insert(pos, format!("--allowedTools={}", allowed.join(",")));
-                }
+                let pos = argv.len().saturating_sub(1);
+                argv.splice(
+                    pos..pos,
+                    executors::plugins::claude_tool_policy_args(
+                        &utils::assets::asset_dir(),
+                        &env.mcp_servers,
+                    ),
+                );
             }
 
             for dir in &env.skill_dirs {
@@ -3990,7 +3974,7 @@ impl ContainerService for LocalContainerService {
             ExecutorActionType::ScriptRequest(_) => "",
         };
         let prompt_mentions = executors::plugins::extract_prompt_mentions(raw_prompt);
-        env.captain_read_only = captain && captain_plan(executor_action);
+        env.captain_plan = captain && captain_plan(executor_action);
         let memory_project_id = if captain {
             Workspace::captain_project_id(&self.db.pool, workspace.id).await?
         } else {
@@ -4243,7 +4227,7 @@ impl ContainerService for LocalContainerService {
                 );
             }
             if (matches!(cli, "gemini" | "qwen_code") && !servers.is_empty())
-                || (cli == "gemini" && env.planning_crew)
+                || (cli == "gemini" && (env.planning_crew || env.captain_plan))
             {
                 let qwen = cli == "qwen_code";
                 let settings = executors::plugins::write_run_settings(
@@ -4251,7 +4235,7 @@ impl ContainerService for LocalContainerService {
                     &execution_process.id.to_string(),
                     &servers,
                     qwen,
-                    env.planning_crew,
+                    env.planning_crew || env.captain_plan,
                 )
                 .map_err(|error| anyhow!("Failed to write run settings: {error}"))?;
                 env.insert(
@@ -5146,26 +5130,19 @@ impl ContainerService for LocalContainerService {
             .map_err(ContainerError::ExecutorError)?;
         let mut argv = vec![program.to_string_lossy().into_owned()];
         argv.extend(args);
-        if workspace.kind == Some(WorkspaceKind::Orchestrator) {
-            if captain_plan(executor_action) {
-                argv.push(format!(
-                    "--disallowedTools={}",
-                    executors::executors::claude::CAPTAIN_DISALLOWED_TOOLS
-                ));
-            }
-            if let Some(project_id) =
+        if workspace.kind == Some(WorkspaceKind::Orchestrator)
+            && let Some(project_id) =
                 Workspace::captain_project_id(&self.db.pool, workspace.id).await?
-            {
-                let repo_ids =
-                    db::models::project_repo::ProjectRepo::list_repo_ids(&self.db.pool, project_id)
-                        .await?;
-                if !repo_ids.is_empty() {
-                    let project_repos =
-                        db::models::repo::Repo::find_by_ids(&self.db.pool, &repo_ids).await?;
-                    for repo in project_repos {
-                        if repo.path.exists() {
-                            argv.push(format!("--add-dir={}", repo.path.display()));
-                        }
+        {
+            let repo_ids =
+                db::models::project_repo::ProjectRepo::list_repo_ids(&self.db.pool, project_id)
+                    .await?;
+            if !repo_ids.is_empty() {
+                let project_repos =
+                    db::models::repo::Repo::find_by_ids(&self.db.pool, &repo_ids).await?;
+                for repo in project_repos {
+                    if repo.path.exists() {
+                        argv.push(format!("--add-dir={}", repo.path.display()));
                     }
                 }
             }
@@ -5178,7 +5155,7 @@ impl ContainerService for LocalContainerService {
         let repo_names: Vec<String> = repos.iter().map(|r| r.name.clone()).collect();
         let repo_context = RepoContext::new(current_dir.clone(), repo_names);
         let mut env = ExecutionEnv::new(repo_context, false, String::new());
-        env.captain_read_only =
+        env.captain_plan =
             workspace.kind == Some(WorkspaceKind::Orchestrator) && captain_plan(executor_action);
         env.insert("VK_WORKSPACE_ID", workspace.id.to_string());
         env.insert("VK_WORKSPACE_BRANCH", &workspace.branch);

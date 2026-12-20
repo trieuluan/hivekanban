@@ -26,7 +26,6 @@ pub struct AcpClient {
     approved_tools: Arc<Mutex<HashSet<String>>>,
     feedback_queue: Arc<Mutex<Vec<String>>>,
     replaying: Arc<AtomicBool>,
-    captain_read_only: bool,
     cancel: CancellationToken,
 }
 
@@ -43,18 +42,12 @@ impl AcpClient {
             approved_tools: Arc::new(Mutex::new(HashSet::new())),
             feedback_queue: Arc::new(Mutex::new(Vec::new())),
             replaying: Arc::default(),
-            captain_read_only: false,
             cancel,
         }
     }
 
     pub(super) fn set_replaying(&self, replaying: bool) {
         self.replaying.store(replaying, Ordering::Relaxed);
-    }
-
-    pub fn with_captain_read_only(mut self, captain_read_only: bool) -> Self {
-        self.captain_read_only = captain_read_only;
-        self
     }
 
     async fn deny_permission_request(
@@ -110,9 +103,8 @@ impl AcpClient {
     }
 }
 
-#[async_trait(?Send)]
-impl acp::Client for AcpClient {
-    async fn request_permission(
+impl AcpClient {
+    pub(crate) async fn resolve_permission(
         &self,
         args: acp::RequestPermissionRequest,
     ) -> Result<acp::RequestPermissionResponse, acp::Error> {
@@ -126,6 +118,7 @@ impl acp::Client for AcpClient {
             .and_then(|v| {
                 v.as_str()
                     .or_else(|| v.get("command").and_then(|c| c.as_str()))
+                    .or_else(|| v.get("CommandLine").and_then(|c| c.as_str()))
                     .or_else(|| v.get("cmd").and_then(|c| c.as_str()))
             })
             .or(args.tool_call.fields.title.as_deref());
@@ -135,15 +128,6 @@ impl acp::Client for AcpClient {
         }) {
             let tool_call_id = args.tool_call.tool_call_id.0.to_string();
             warn!("Blocked dangerous ACP command tool_call_id={tool_call_id}: {reason}");
-            return Ok(self.deny_permission_request(&args, reason).await);
-        }
-
-        if self.captain_read_only
-            && is_captain_blocked_acp_tool_kind(args.tool_call.fields.kind.as_ref())
-        {
-            let tool_call_id = args.tool_call.tool_call_id.0.to_string();
-            let reason = "Captain mode is read-only: file edits and shell commands are disabled. Dispatch a card to a Crew workspace instead.".to_string();
-            warn!("Blocked mutating/shell ACP tool in captain mode tool_call_id={tool_call_id}");
             return Ok(self.deny_permission_request(&args, reason).await);
         }
 
@@ -298,7 +282,16 @@ impl acp::Client for AcpClient {
 
         Ok(acp::RequestPermissionResponse::new(outcome))
     }
+}
 
+#[async_trait(?Send)]
+impl acp::Client for AcpClient {
+    async fn request_permission(
+        &self,
+        args: acp::RequestPermissionRequest,
+    ) -> Result<acp::RequestPermissionResponse, acp::Error> {
+        self.resolve_permission(args).await
+    }
     async fn session_notification(&self, args: acp::SessionNotification) -> Result<(), acp::Error> {
         // session/load replays the whole transcript. Drop it at ingress rather
         // than buffering it again in the live log and local history.
@@ -405,51 +398,5 @@ impl AcpClient {
             }));
             Err(acp::Error::internal_error())
         }
-    }
-}
-
-pub(crate) fn is_captain_blocked_acp_tool_kind(kind: Option<&acp::ToolKind>) -> bool {
-    matches!(
-        kind,
-        Some(
-            acp::ToolKind::Edit
-                | acp::ToolKind::Delete
-                | acp::ToolKind::Move
-                | acp::ToolKind::Execute
-        )
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn captain_blocks_only_mutating_and_execute_acp_tool_kinds() {
-        assert!(is_captain_blocked_acp_tool_kind(Some(&acp::ToolKind::Edit)));
-        assert!(is_captain_blocked_acp_tool_kind(Some(
-            &acp::ToolKind::Delete
-        )));
-        assert!(is_captain_blocked_acp_tool_kind(Some(&acp::ToolKind::Move)));
-        assert!(is_captain_blocked_acp_tool_kind(Some(
-            &acp::ToolKind::Execute
-        )));
-
-        assert!(!is_captain_blocked_acp_tool_kind(Some(
-            &acp::ToolKind::Read
-        )));
-        assert!(!is_captain_blocked_acp_tool_kind(Some(
-            &acp::ToolKind::Search
-        )));
-        assert!(!is_captain_blocked_acp_tool_kind(Some(
-            &acp::ToolKind::Fetch
-        )));
-        assert!(!is_captain_blocked_acp_tool_kind(Some(
-            &acp::ToolKind::Think
-        )));
-        assert!(!is_captain_blocked_acp_tool_kind(Some(
-            &acp::ToolKind::Other
-        )));
-        assert!(!is_captain_blocked_acp_tool_kind(None));
     }
 }

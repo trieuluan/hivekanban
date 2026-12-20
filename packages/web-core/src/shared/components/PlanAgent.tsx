@@ -23,13 +23,9 @@ export function usePlanAgent(review?: PlanReviewResponse) {
   const policyKey = key + '@' + agent;
   const policy = choice?.key === policyKey ? choice.policy : undefined;
   const label = agent && (labels[agent] ?? agent);
-  const unsupported =
-    agent === BaseCodingAgent.ANTIGRAVITY &&
-    policy === PermissionPolicy.SUPERVISED;
   return {
     agent,
     label,
-    unsupported,
     policy,
     policySelector: (vi: boolean, disabled = false) => (
       <div className="inline-flex rounded-lg border border-border bg-secondary p-0.5">
@@ -79,13 +75,6 @@ export function usePlanAgent(review?: PlanReviewResponse) {
               ))}
             </select>
           </label>
-          {unsupported && (
-            <p role="alert" className="text-error">
-              {vi
-                ? 'AGY không hỗ trợ hỏi quyền. Chọn agent khác hoặc Auto.'
-                : 'AGY cannot request permissions. Select another agent or Auto.'}
-            </p>
-          )}
         </div>
       ),
   };

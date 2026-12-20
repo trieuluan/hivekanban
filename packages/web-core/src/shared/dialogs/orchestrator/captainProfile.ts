@@ -36,13 +36,3 @@ export async function getLaunchPolicy(): Promise<{
   if (!response.ok || !result.success) throw new Error(result.message);
   return result.data;
 }
-
-// AGY Plan omits the MCP tools required by Captain. Crew may still use PLAN.
-export function captainVariants(
-  agent: BaseCodingAgent,
-  variants: string[] = []
-) {
-  return agent === 'ANTIGRAVITY'
-    ? variants.filter((v) => v !== 'PLAN')
-    : variants;
-}

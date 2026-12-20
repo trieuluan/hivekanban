@@ -579,7 +579,7 @@
         "DROID": "Factory Droid; custom model nhận model và base URL riêng.",
         "AMP": "Amp Code; server-side request không chạy trong loopback cục bộ của HiveKanban.",
         "CURSOR_AGENT": "Cursor Agent CLI; agent riêng, không hỗ trợ chế độ captain.",
-        "ANTIGRAVITY": "AGY Captain chỉ chạy ở chế độ Auto, giữ sandbox và điều phối Crew qua MCP."
+        "ANTIGRAVITY": "AGY dùng cấu hình đã chọn và yêu cầu duyệt qua HiveDeck khi cần."
       },
       "fallbackSupported": "Chạy nền và hỗ trợ chế độ captain của HiveKanban.",
       "fallbackHeaded": "Hỗ trợ captain nhưng không tự chạy nền."

@@ -56,9 +56,9 @@ impl Gemini {
             builder = builder.extend_params(["--model", model.as_str()]);
         }
 
-        if env.planning_crew {
+        if env.planning_crew || env.captain_plan {
             builder = builder.extend_params(["--approval-mode", "plan"]);
-        } else if self.yolo.unwrap_or(false) && !env.captain_read_only {
+        } else if self.yolo.unwrap_or(false) {
             builder = builder.extend_params(["--yolo"]);
             builder = builder.extend_params(["--allowed-tools", "run_shell_command"]);
         }
@@ -108,7 +108,7 @@ impl StandardCodingAgentExecutor for Gemini {
             self.append_prompt.combine_prompt(prompt)
         );
         let gemini_command = self.build_command_builder(env)?.build_initial()?;
-        let approvals = if self.yolo.unwrap_or(false) || env.captain_read_only {
+        let approvals = if self.yolo.unwrap_or(false) {
             None
         } else {
             self.approvals.clone()
@@ -140,7 +140,7 @@ impl StandardCodingAgentExecutor for Gemini {
             self.append_prompt.combine_prompt(prompt)
         );
         let gemini_command = self.build_command_builder(env)?.build_follow_up(&[])?;
-        let approvals = if self.yolo.unwrap_or(false) || env.captain_read_only {
+        let approvals = if self.yolo.unwrap_or(false) {
             None
         } else {
             self.approvals.clone()
@@ -287,7 +287,7 @@ mod tests {
         }
     }
     #[test]
-    fn captain_omits_yolo_and_includes_additional_dirs() {
+    fn native_captain_plan_uses_profile_dirs_without_yolo() {
         let gemini = Gemini {
             append_prompt: AppendPrompt::default(),
             model: None,
@@ -296,7 +296,7 @@ mod tests {
             approvals: None,
         };
         let mut env = ExecutionEnv::new(RepoContext::default(), false, String::new());
-        env.captain_read_only = true;
+        env.captain_plan = true;
         env.additional_dirs
             .push(std::path::PathBuf::from("/tmp/repo"));
         let args = gemini
