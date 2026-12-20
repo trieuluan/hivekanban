@@ -6,11 +6,7 @@ import {
   Activity as RadioPulse,
   Terminal as RadioTerminal,
 } from 'lucide-react';
-import {
-  RadioPlanWorkspace,
-  CrewTranscript,
-  crewMessage,
-} from './crewTranscript';
+import { RadioPlanWorkspace, CrewTranscript } from './crewTranscript';
 import { stripOwnerReceipt } from '../model/ownerReceipt';
 import {
   useContext,
@@ -95,7 +91,7 @@ import {
 } from '@vibe/ui/components/ChatFileEntry';
 import { ChatApprovalCard } from '@vibe/ui/components/ChatApprovalCard';
 import { ChatUserMessage } from '@vibe/ui/components/ChatUserMessage';
-import { ChatAssistantMessage } from '@vibe/ui/components/ChatAssistantMessage';
+import { TranscriptAnswer } from './TranscriptAnswer';
 import { ChatSystemMessage } from '@vibe/ui/components/ChatSystemMessage';
 import { ChatThinkingMessage } from '@vibe/ui/components/ChatThinkingMessage';
 import { ChatErrorMessage } from '@vibe/ui/components/ChatErrorMessage';
@@ -608,8 +604,6 @@ function DisplayConversationEntry(props: Props) {
     }
 
     case 'assistant_message': {
-      const message = crew ? crewMessage(entry.content) : entry.content;
-      if (crew && !message.trim()) return null;
       // Claude Code reports provider failures as plain answer text.
       if (isAgentErrorText(entry.content)) {
         return (
@@ -619,33 +613,30 @@ function DisplayConversationEntry(props: Props) {
           />
         );
       }
-      const answer = (
+      const Icon = crew === 'Captain' ? RadioCrown : RadioBot;
+      const stamp = crew ? Date.parse(entry.timestamp ?? '') : NaN;
+      return (
         <AssistantMessageEntry
-          content={message}
-          timestamp={entry.timestamp}
+          content={entry.content}
           workspaceId={workspaceWithSession?.id}
           sessionId={sessionId}
+          author={
+            crew && (
+              <div className="hd-author">
+                <Icon size={15} />
+                {crew}
+                {Number.isFinite(stamp) && (
+                  <time
+                    dateTime={entry.timestamp ?? undefined}
+                    title={new Date(stamp).toLocaleString('vi-VN')}
+                  >
+                    {radioClock.format(stamp)}
+                  </time>
+                )}
+              </div>
+            )
+          }
         />
-      );
-      if (!crew) return answer;
-      const Icon = crew === 'Captain' ? RadioCrown : RadioBot;
-      const stamp = Date.parse(entry.timestamp ?? '');
-      return (
-        <div className="hd-answer">
-          <div className="hd-author">
-            <Icon size={15} />
-            {crew}
-            {Number.isFinite(stamp) && (
-              <time
-                dateTime={entry.timestamp ?? undefined}
-                title={new Date(stamp).toLocaleString('vi-VN')}
-              >
-                {radioClock.format(stamp)}
-              </time>
-            )}
-          </div>
-          {answer}
-        </div>
       );
     }
     case 'system_message': {
@@ -797,12 +788,14 @@ function FileEntryDiffBody({
 
 function AppChatMarkdown({
   content,
+  copyValue,
   workspaceId,
   sessionId,
   className,
   maxWidth,
 }: {
   content: string;
+  copyValue?: string;
   workspaceId: string | undefined;
   sessionId: string | undefined;
   className: string | undefined;
@@ -850,6 +843,7 @@ function AppChatMarkdown({
       renderContent={({ content, className, workspaceId }) => (
         <WYSIWYGEditor
           value={content}
+          copyValue={copyValue}
           disabled
           className={className}
           workspaceId={workspaceId}
@@ -1249,12 +1243,10 @@ function PlanEntry({
           </div>
           {expanded && (
             <div className="mt-2 border-t border-border/70 pt-2">
-              <AppChatMarkdown
+              <AssistantMessageEntry
                 content={plan}
                 workspaceId={workspaceId}
                 sessionId={sessionId}
-                className={undefined}
-                maxWidth={undefined}
               />
             </div>
           )}
@@ -1298,12 +1290,10 @@ function PlanEntry({
           </div>
           {expanded && (
             <div className="mt-2 border-t border-emerald-500/20 pt-2">
-              <AppChatMarkdown
+              <AssistantMessageEntry
                 content={plan}
                 workspaceId={workspaceId}
                 sessionId={sessionId}
-                className={undefined}
-                maxWidth={undefined}
               />
             </div>
           )}
@@ -1329,12 +1319,10 @@ function PlanEntry({
             <RadioChevron size={15} />
           </summary>
           {previewOpen && (
-            <AppChatMarkdown
+            <AssistantMessageEntry
               content={plan}
               workspaceId={workspaceId}
               sessionId={sessionId}
-              className={undefined}
-              maxWidth={undefined}
             />
           )}
           <button type="button" onClick={handleOpenInWorkbench}>
@@ -1422,12 +1410,10 @@ function PlanEntry({
         </div>
         {expanded && (
           <div className="mt-2 border-t border-border pt-2">
-            <AppChatMarkdown
+            <AssistantMessageEntry
               content={plan}
               workspaceId={workspaceId}
               sessionId={sessionId}
-              className={undefined}
-              maxWidth={undefined}
             />
           </div>
         )}
@@ -1455,12 +1441,10 @@ function PlanEntry({
       workspaceId={workspaceId}
       status={status}
       renderMarkdown={({ content, workspaceId }) => (
-        <AppChatMarkdown
+        <AssistantMessageEntry
           content={content}
           workspaceId={workspaceId}
           sessionId={sessionId}
-          className={undefined}
-          maxWidth={undefined}
         />
       )}
     />
@@ -1726,9 +1710,19 @@ function UserMessageEntry({
     );
   }
 
+  // A card's pipeline block and universal plan-mode block ride along in the
+  // prompt for the agent; show them as compact chips so the user's own
+  // request stays clean and readable.
+  const hasPlanBlock = extractPlanModeBlock(content) !== null;
+  const showPlanBadge = hasPlanBlock || isNativePlanProcess;
+  const withoutPlan = hasPlanBlock ? stripPlanModeBlock(content) : content;
+  const block = extractPipelineBlock(withoutPlan);
+  const withoutPipeline = block ? stripPipelineBlock(withoutPlan) : withoutPlan;
+  const { blocks: browserBlocks, body } = splitBrowserContext(withoutPipeline);
+
   return (
     <ChatUserMessage
-      content={content}
+      content={body}
       expanded={expanded}
       onToggle={toggle}
       workspaceId={workspaceId}
@@ -1737,20 +1731,6 @@ function UserMessageEntry({
       isGreyed={isGreyed}
       timestamp={timestamp}
       renderMarkdown={({ content, workspaceId }) => {
-        // A card's pipeline block and universal plan-mode block ride along in the
-        // prompt for the agent; show them as compact chips so the user's own
-        // request stays clean and readable.
-        const hasPlanBlock = extractPlanModeBlock(content) !== null;
-        const showPlanBadge = hasPlanBlock || isNativePlanProcess;
-        const withoutPlan = hasPlanBlock
-          ? stripPlanModeBlock(content)
-          : content;
-        const block = extractPipelineBlock(withoutPlan);
-        const withoutPipeline = block
-          ? stripPipelineBlock(withoutPlan)
-          : withoutPlan;
-        const { blocks: browserBlocks, body } =
-          splitBrowserContext(withoutPipeline);
         return (
           <>
             {isSteeredMidTurn && (
@@ -1770,7 +1750,8 @@ function UserMessageEntry({
             )}
             {body.trim() && (
               <AppChatMarkdown
-                content={body}
+                content={content}
+                copyValue={body}
                 workspaceId={workspaceId}
                 sessionId={sessionId}
                 className={undefined}
@@ -2221,24 +2202,24 @@ function BackgroundTaskEntry({
  * Assistant message entry with expandable content
  */
 function AssistantMessageEntry({
+  author,
   content,
-  timestamp,
   workspaceId,
   sessionId,
 }: {
+  author?: React.ReactNode;
   content: string;
-  timestamp: string | null;
   workspaceId: string | undefined;
   sessionId: string | undefined;
 }) {
   return (
-    <ChatAssistantMessage
+    <TranscriptAnswer
+      author={author}
       content={content}
-      timestamp={timestamp}
-      workspaceId={workspaceId}
-      renderMarkdown={({ content, workspaceId }) => (
+      renderMarkdown={(visible, fullText) => (
         <AppChatMarkdown
-          content={content}
+          content={visible}
+          copyValue={fullText}
           workspaceId={workspaceId}
           sessionId={sessionId}
           className={undefined}

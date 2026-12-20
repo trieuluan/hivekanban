@@ -824,19 +824,23 @@ export function lightboxViewportClassName(
 }
 
 export function ArtifactLightbox({
-  issueId,
+  issueId = '',
+  inlineText,
   selected,
   setSelected,
   navigableFiles,
   returnFocus,
-}: {
-  issueId: string;
+}: (
+  | { issueId: string; inlineText?: never }
+  | { inlineText: string; issueId?: never }
+) & {
   selected: Artifact | null;
   setSelected: (file: Artifact | null) => void;
   navigableFiles: Artifact[];
   returnFocus: RefObject<HTMLElement>;
 }) {
-  const [content, setContent] = useState<string | null>(null);
+  const [remoteContent, setContent] = useState<string | null>(null);
+  const content = inlineText ?? remoteContent;
   const [previewError, setPreviewError] = useState('');
   const [prettyJson, setPrettyJson] = useState(true);
   const [copied, setCopied] = useState(false);
@@ -872,6 +876,7 @@ export function ArtifactLightbox({
     setContent(null);
     setPreviewError('');
     if (
+      inlineText !== undefined ||
       !currentPath ||
       (kind !== 'markdown' && kind !== 'html' && kind !== 'text') ||
       currentSize > previewLimit
@@ -896,7 +901,7 @@ export function ArtifactLightbox({
           setPreviewError('Không thể tải bản xem trước.');
       });
     return () => controller.abort();
-  }, [issueId, currentPath, currentSize, kind]);
+  }, [inlineText, issueId, currentPath, currentSize, kind]);
 
   const open = current !== null;
   useEffect(() => {
@@ -1065,7 +1070,7 @@ export function ArtifactLightbox({
                   )}
                 </button>
               )}
-            {kind !== 'image' && (
+            {inlineText === undefined && kind !== 'image' && (
               <>
                 <a
                   href={fileUrl(issueId, current.path)}
@@ -1265,7 +1270,10 @@ export function ArtifactLightbox({
           {(kind === 'markdown' || kind === 'html' || kind === 'text') &&
             current.size > previewLimit && (
               <p className="text-sm text-zinc-300">
-                Tệp quá lớn để xem trước. Dùng nút Tải xuống.
+                Tệp quá lớn để xem trước.
+                {inlineText === undefined
+                  ? ' Dùng nút Tải xuống.'
+                  : ' Dùng nút Copy.'}
               </p>
             )}
           {kind === 'unsupported' && (

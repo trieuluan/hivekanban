@@ -126,6 +126,8 @@ type WysiwygProps = {
   placeholder?: string;
   /** Markdown string representing the editor content */
   value: SerializedEditorState;
+  /** Full source when rendering a collapsed transcript preview. */
+  copyValue?: string;
   onChange?: (state: SerializedEditorState) => void;
   onEditorStateChange?: (s: EditorState) => void;
   disabled?: boolean;
@@ -284,6 +286,7 @@ const WYSIWYGEditor = forwardRef<WYSIWYGEditorRef, WysiwygProps>(
     {
       placeholder = '',
       value,
+      copyValue = value,
       onChange,
       onEditorStateChange,
       disabled = false,
@@ -556,17 +559,17 @@ const WYSIWYGEditor = forwardRef<WYSIWYGEditorRef, WysiwygProps>(
       };
     }, [installedPlugins, pluginRole]);
     const handleCopy = useCallback(async () => {
-      if (!value) return;
+      if (!copyValue) return;
       try {
         // Unescape markdown-escaped underscores for cleaner clipboard output
-        const unescaped = value.replace(/\\_/g, '_');
+        const unescaped = copyValue.replace(/\\_/g, '_');
         await writeClipboardViaBridge(unescaped);
         setCopied(true);
         window.setTimeout(() => setCopied(false), 400);
       } catch {
         // noop – bridge handles fallback
       }
-    }, [value]);
+    }, [copyValue]);
     const imageNodeDefinition = useMemo(
       () =>
         createImageNode({
