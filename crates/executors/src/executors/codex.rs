@@ -57,6 +57,64 @@ pub(crate) fn resolve_model(model: Option<&str>) -> (Option<&str>, bool) {
     }
 }
 
+fn implementation_matches(
+    request: &ThreadStartParams,
+    model: &str,
+    cwd: &Path,
+    sandbox: &codex_app_server_protocol::SandboxPolicy,
+    approvals: &V2AskForApproval,
+) -> bool {
+    use codex_app_server_protocol::SandboxPolicy;
+    request.model.as_deref().is_none_or(|m| m == model)
+        && request.cwd.as_deref().is_some_and(|dir| {
+            Path::new(dir) == cwd || Path::new(dir).canonicalize().is_ok_and(|p| p == cwd)
+        })
+        && request
+            .approval_policy
+            .as_ref()
+            .is_none_or(|a| a == approvals)
+        && matches!(
+            (&request.sandbox, sandbox),
+            (
+                Some(V2SandboxMode::WorkspaceWrite),
+                SandboxPolicy::WorkspaceWrite { .. }
+            ) | (
+                Some(V2SandboxMode::DangerFullAccess),
+                SandboxPolicy::DangerFullAccess
+            )
+        )
+}
+
+async fn current_mcp_servers(client: &AppServerClient, id: &str, expected: &[String]) -> bool {
+    use codex_app_server_protocol::McpServerConnectionStatus;
+    let check = async {
+        let mut remaining = expected.iter().collect::<std::collections::HashSet<_>>();
+        let mut cursor = None;
+        loop {
+            let Ok(page) = client.thread_mcp_status(cursor, Some(id.into())).await else {
+                return false;
+            };
+            for server in page.data {
+                if server.name == crate::plan_mcp::NAME
+                    || (server.name.starts_with("plan_") && !expected.contains(&server.name))
+                {
+                    return false;
+                }
+                if server.runtime_status == Some(McpServerConnectionStatus::Connected) {
+                    remaining.remove(&server.name);
+                }
+            }
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                return remaining.is_empty();
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(8), check)
+        .await
+        .unwrap_or(false)
+}
+
 fn missing_thread(message: &str, id: &str) -> bool {
     message.ends_with(&format!(
         "thread/resume request failed: no rollout found for thread id {id}"
@@ -933,6 +991,12 @@ impl Codex {
         );
         let images = env.images.clone();
         let resume_session = resume_session.map(|s| s.to_string());
+        let implementation_servers = env.approved_resume.then(|| {
+            env.mcp_servers
+                .iter()
+                .map(|s| s.name.clone())
+                .collect::<Vec<_>>()
+        });
 
         self.spawn_app_server(
             current_dir,
@@ -947,9 +1011,14 @@ impl Codex {
                             images,
                         };
 
-                        let result =
-                            Self::launch_codex_agent(params, resume_session, input, client.clone())
-                                .await;
+                        let result = Self::launch_codex_agent(
+                            params,
+                            resume_session,
+                            input,
+                            client.clone(),
+                            implementation_servers,
+                        )
+                        .await;
                         if let Some(line) = delivery.line(result.is_ok()) {
                             let _ = client.log_writer().log_raw(&line).await;
                         }
@@ -964,11 +1033,57 @@ impl Codex {
         .await
     }
 
+    /// Check the effective native thread before sending any user input.
+    /// A failed preflight is safe to abandon. Never retry a started turn.
+    async fn checked_implementation_thread(
+        client: &AppServerClient,
+        mut params: ThreadStartParams,
+        id: String,
+        servers: &[String],
+    ) -> Result<(String, String), ExecutorError> {
+        if params.model.is_none() {
+            params.model = client.default_model(params.cwd.clone()).await;
+        }
+        if params.model.is_some() {
+            let result = client
+                .thread_resume(resume_params_from(id.clone(), params.clone()))
+                .await;
+            if let Ok(r) = result
+                && r.thread.id == id
+                && implementation_matches(
+                    &params,
+                    &r.model,
+                    r.cwd.as_path(),
+                    &r.sandbox,
+                    &r.approval_policy,
+                )
+                && current_mcp_servers(client, &id, servers).await
+            {
+                return Ok((id, r.model));
+            }
+        }
+        tracing::warn!("Codex approval resume unverified; starting fresh with reviewed handoff");
+        let fresh = client.thread_start(params.clone()).await?;
+        if !implementation_matches(
+            &params,
+            &fresh.model,
+            fresh.cwd.as_path(),
+            &fresh.sandbox,
+            &fresh.approval_policy,
+        ) {
+            return Err(ExecutorError::Io(std::io::Error::other(
+                "Codex implementation settings do not match approved profile",
+            )));
+        }
+        Ok((fresh.thread.id, fresh.model))
+    }
+
     async fn launch_codex_agent(
         thread_start_params: ThreadStartParams,
         resume_session: Option<String>,
         input: crate::agent_input::AgentInput,
         client: Arc<AppServerClient>,
+        implementation_servers: Option<Vec<String>>,
     ) -> Result<(), ExecutorError> {
         let account = client.get_account().await?;
         if account.requires_openai_auth && account.account.is_none() {
@@ -977,12 +1092,21 @@ impl Codex {
             ));
         }
 
-        let (thread_id, resolved_model) = match resume_session {
-            None => {
+        let (thread_id, resolved_model) = match (resume_session, implementation_servers) {
+            (None, _) => {
                 let response = client.thread_start(thread_start_params).await?;
                 (response.thread.id, response.model)
             }
-            Some(session_id) => {
+            (Some(session_id), Some(servers)) => {
+                Self::checked_implementation_thread(
+                    &client,
+                    thread_start_params,
+                    session_id,
+                    &servers,
+                )
+                .await?
+            }
+            (Some(session_id), None) => {
                 match client
                     .thread_resume(resume_params_from(
                         session_id.clone(),
@@ -1274,6 +1398,65 @@ impl Codex {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn approval_requires_current_model_sandbox_directory_and_approvals() {
+        use super::*;
+        use codex_app_server_protocol::SandboxPolicy;
+        let requested = ThreadStartParams {
+            model: Some("implementation".into()),
+            cwd: Some("/repo".into()),
+            sandbox: Some(V2SandboxMode::WorkspaceWrite),
+            approval_policy: Some(V2AskForApproval::OnRequest),
+            ..Default::default()
+        };
+        let write = SandboxPolicy::WorkspaceWrite {
+            writable_roots: vec![],
+            network_access: false,
+            exclude_tmpdir_env_var: true,
+            exclude_slash_tmp: true,
+        };
+        let check = |model: &str, path: &str, sandbox: &SandboxPolicy, policy: V2AskForApproval| {
+            implementation_matches(&requested, model, Path::new(path), sandbox, &policy)
+        };
+        assert!(check(
+            "implementation",
+            "/repo",
+            &write,
+            V2AskForApproval::OnRequest
+        ));
+        assert!(!check(
+            "planner",
+            "/repo",
+            &write,
+            V2AskForApproval::OnRequest
+        ));
+        assert!(!check(
+            "implementation",
+            "/old-plan",
+            &write,
+            V2AskForApproval::OnRequest
+        ));
+        assert!(!check(
+            "implementation",
+            "/repo",
+            &write,
+            V2AskForApproval::Never
+        ));
+        for sandbox in [
+            SandboxPolicy::ReadOnly {
+                network_access: false,
+            },
+            SandboxPolicy::DangerFullAccess,
+        ] {
+            assert!(!check(
+                "implementation",
+                "/repo",
+                &sandbox,
+                V2AskForApproval::OnRequest
+            ));
+        }
+    }
+
     #[test]
     fn router_args_declare_and_select_provider() {
         let args = super::router_config_args("http://127.0.0.1:20128/v1");

@@ -524,6 +524,11 @@ impl StandardCodingAgentExecutor for ClaudeCode {
         let command_builder = self.build_command_builder().await?;
 
         let mut args = vec!["--resume".to_string(), session_id.to_string()];
+        // Explicitly leave native plan mode. The stdio permission handler
+        // still governs every tool according to the approved policy.
+        if env.approved_resume && !self.approvals.unwrap_or(false) {
+            args.push("--permission-mode=default".to_string());
+        }
 
         // --resume-session-at truncates Claude's conversation history to the specified
         // message and continues from there.

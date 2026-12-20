@@ -3927,6 +3927,7 @@ impl ContainerService for LocalContainerService {
                 )));
             }
 
+            env.approved_resume = executor_action.approved_resume;
             env.planning_crew = b.planning
                 || executor_action.executor_config().is_some_and(|cfg| {
                     cfg.permission_policy == Some(executors::model_selector::PermissionPolicy::Plan)

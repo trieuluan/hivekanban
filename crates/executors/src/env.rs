@@ -94,6 +94,7 @@ pub struct ExecutionEnv {
     pub agy_captain_mcp: bool,
     // Internal flags only. Never sourced from profile variables.
     pub planning_crew: bool,
+    pub approved_resume: bool,
     /// Opt in to the executor’s own next-prompt event for interactive owner requests.
     pub native_prompt_suggestions: bool,
 }
@@ -139,6 +140,7 @@ impl ExecutionEnv {
             agy_captain_mcp: false,
 
             planning_crew: false,
+            approved_resume: false,
             native_prompt_suggestions: false,
         }
     }

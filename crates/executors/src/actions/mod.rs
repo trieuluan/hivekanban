@@ -36,13 +36,21 @@ pub enum ExecutorActionType {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ExecutorAction {
+    /// Launch-only verification request. Never accepted from a persisted action or client.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub approved_resume: bool,
     pub typ: ExecutorActionType,
     pub next_action: Option<Box<ExecutorAction>>,
 }
 
 impl ExecutorAction {
     pub fn new(typ: ExecutorActionType, next_action: Option<Box<ExecutorAction>>) -> Self {
-        Self { typ, next_action }
+        Self {
+            typ,
+            next_action,
+            approved_resume: false,
+        }
     }
     pub fn append_action(mut self, action: ExecutorAction) -> Self {
         if let Some(next) = self.next_action {

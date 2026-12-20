@@ -466,7 +466,56 @@ pub(crate) async fn run_follow_up(
 pub(crate) enum DispatchMode {
     Chat,
     Revise,
-    Implement,
+    /// Only the reviewed execution may supply a native conversation.
+    Implement(Uuid),
+}
+
+// A session can have multiple native threads. Never select an arbitrary
+// previous thread, even if the planning process failed to report its ID.
+async fn reviewed_thread(
+    pool: &sqlx::SqlitePool,
+    session: Uuid,
+    execution: Uuid,
+    agent: executors::executors::BaseCodingAgent,
+) -> Result<Option<db::models::coding_agent_turn::CodingAgentResumeInfo>, sqlx::Error> {
+    use executors::executors::BaseCodingAgent::{Antigravity, ClaudeCode, Codex};
+    // Headed terminals and other CLIs without a verified cross-mode
+    // handshake receive the complete handoff in a fresh process.
+    if !matches!(agent, Antigravity | ClaudeCode | Codex) {
+        return Ok(None);
+    }
+    let id: Option<String> = sqlx::query_scalar(
+        r#"SELECT t.agent_session_id
+           FROM execution_processes e JOIN coding_agent_turns t ON t.execution_process_id=e.id
+           WHERE e.id=?1 AND e.session_id=?2 AND e.dropped=0 AND e.status='completed'
+             AND e.run_reason='codingagent' AND t.agent_session_id IS NOT NULL
+             AND json_extract(e.executor_action,'$.typ.executor_config.executor')=?3
+             AND json_extract(e.executor_action,'$.typ.executor_config.permission_policy')='PLAN'
+             AND NOT EXISTS (
+                SELECT 1 FROM execution_processes later
+                WHERE later.session_id=e.session_id AND later.run_reason='codingagent'
+                  AND later.dropped=0 AND later.rowid>e.rowid)
+             AND NOT EXISTS (
+                SELECT 1 FROM coding_agent_turns other
+                JOIN execution_processes prev ON prev.id=other.execution_process_id
+                WHERE other.agent_session_id=t.agent_session_id
+                  AND (prev.dropped=1 OR prev.session_id<>e.session_id))"#,
+    )
+    .bind(execution)
+    .bind(session)
+    .bind(agent.to_string())
+    .fetch_optional(pool)
+    .await?;
+    Ok(id
+        .filter(|id| {
+            Uuid::parse_str(id).is_ok_and(|uuid| !uuid.is_nil() && uuid.to_string() == *id)
+        })
+        .map(
+            |session_id| db::models::coding_agent_turn::CodingAgentResumeInfo {
+                session_id,
+                message_id: None,
+            },
+        ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -543,8 +592,11 @@ pub(crate) async fn dispatch_follow_up(
 
     // A new OS process can still --resume the old read-only design conversation.
     let force_new_process = mode != DispatchMode::Chat;
-    let latest_session_info = if mode == DispatchMode::Implement {
-        None
+    let latest_session_info = if let DispatchMode::Implement(execution) = mode {
+        let verified =
+            reviewed_thread(pool, session.id, execution, executor_profile_id.executor).await?;
+        tracing::info!(%execution, resume=verified.is_some(), "Plan approval conversation selection");
+        verified
     } else {
         CodingAgentTurn::find_latest_session_info(
             pool,
@@ -658,7 +710,12 @@ pub(crate) async fn dispatch_follow_up(
         )
     };
 
-    let action = ExecutorAction::new(action_type, cleanup_action.map(Box::new));
+    let mut action = ExecutorAction::new(action_type, cleanup_action.map(Box::new));
+    action.approved_resume = matches!(mode, DispatchMode::Implement(_))
+        && matches!(
+            action.typ(),
+            ExecutorActionType::CodingAgentFollowUpRequest(_)
+        );
 
     let execution_process = deployment
         .container()
@@ -866,6 +923,96 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+
+    #[tokio::test]
+    async fn approval_only_resumes_the_reviewed_native_thread() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql("CREATE TABLE execution_processes(id BLOB PRIMARY KEY,session_id BLOB,dropped BOOLEAN DEFAULT 0,status TEXT DEFAULT 'completed',run_reason TEXT DEFAULT 'codingagent',executor_action TEXT);
+            CREATE TABLE coding_agent_turns(execution_process_id BLOB,agent_session_id TEXT);").execute(&pool).await.unwrap();
+        for agent in [
+            BaseCodingAgent::Codex,
+            BaseCodingAgent::Antigravity,
+            BaseCodingAgent::ClaudeCode,
+        ] {
+            let session = Uuid::new_v4();
+            let execution = Uuid::new_v4();
+            let native = Uuid::new_v4().to_string();
+            let action = serde_json::json!({"typ":{"executor_config":{"executor":agent,"permission_policy":"PLAN"}}});
+            sqlx::query(
+                "INSERT INTO execution_processes(id,session_id,executor_action) VALUES(?,?,?)",
+            )
+            .bind(execution)
+            .bind(session)
+            .bind(action.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+            let resume = || reviewed_thread(&pool, session, execution, agent);
+            assert!(resume().await.unwrap().is_none());
+            sqlx::query("INSERT INTO coding_agent_turns VALUES(?,?)")
+                .bind(execution)
+                .bind(&native)
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(resume().await.unwrap().unwrap().session_id, native);
+            assert!(
+                reviewed_thread(&pool, Uuid::new_v4(), execution, agent)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                reviewed_thread(&pool, session, execution, BaseCodingAgent::Gemini)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                reviewed_thread(
+                    &pool,
+                    session,
+                    execution,
+                    if agent == BaseCodingAgent::Codex {
+                        BaseCodingAgent::Antigravity
+                    } else {
+                        BaseCodingAgent::Codex
+                    }
+                )
+                .await
+                .unwrap()
+                .is_none()
+            );
+            let later = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO execution_processes(id,session_id,executor_action) VALUES(?,?,?)",
+            )
+            .bind(later)
+            .bind(session)
+            .bind(action.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert!(resume().await.unwrap().is_none());
+            sqlx::query("UPDATE execution_processes SET dropped=1 WHERE id=?")
+                .bind(later)
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert!(resume().await.unwrap().is_some());
+            sqlx::query("INSERT INTO coding_agent_turns VALUES(?,?)")
+                .bind(later)
+                .bind(native)
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert!(resume().await.unwrap().is_none());
+        }
+    }
 
     fn follow_up_action(interactive: bool) -> ExecutorAction {
         let interactive = interactive.then(|| InteractiveTmuxConfig {

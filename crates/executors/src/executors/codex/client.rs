@@ -356,9 +356,34 @@ impl AppServerClient {
         self.send_request(request, "reviewStart").await
     }
 
+    pub(super) async fn default_model(&self, cwd: Option<String>) -> Option<String> {
+        if let Some(model) = self.config_read(cwd).await.ok()?.config.model {
+            return Some(model);
+        }
+        let request = ClientRequest::ModelList {
+            request_id: self.next_request_id(),
+            params: Default::default(),
+        };
+        let response: codex_app_server_protocol::ModelListResponse =
+            self.send_request(request, "model/list").await.ok()?;
+        response
+            .data
+            .into_iter()
+            .find(|m| m.is_default)
+            .map(|m| m.model)
+    }
+
     pub async fn list_mcp_server_status(
         &self,
         cursor: Option<String>,
+    ) -> Result<ListMcpServerStatusResponse, ExecutorError> {
+        self.thread_mcp_status(cursor, None).await
+    }
+
+    pub(super) async fn thread_mcp_status(
+        &self,
+        cursor: Option<String>,
+        thread_id: Option<String>,
     ) -> Result<ListMcpServerStatusResponse, ExecutorError> {
         let request = ClientRequest::McpServerStatusList {
             request_id: self.next_request_id(),
@@ -366,7 +391,7 @@ impl AppServerClient {
                 cursor,
                 limit: None,
                 detail: Some(McpServerStatusDetail::ToolsAndAuthOnly),
-                thread_id: None,
+                thread_id,
             },
         };
         self.send_request(request, "mcpServerStatus/list").await

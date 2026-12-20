@@ -802,7 +802,7 @@ fn plan_decision_prompt(
     markdown: &str,
 ) -> String {
     let instruction = if is_approve {
-        "Owner approved local implementation. The design phase is over. Its temporary instructions to wait for design approval or write only artifacts no longer apply to the approved local source changes. Implement and test only the approved deliverables. For an offline artifact-only task, keep all changes in the artifact directory and do not edit or run project code. Read the reviewed design below and consult existing mockup.html and mockup-notes.md in $HIVEKANBAN_ARTIFACTS_DIR when present. Preserve the plan and mockups. Report changed source files and checks or a blocker. Respect all other constraints, sandbox, permissions and unresolved choices. No push, merge, deploy, remote access or external effects."
+        "Owner approved local implementation. The design phase is over. Use the current workspace, permissions and live tools. Historical plan-only MCP names, sandbox paths and tool lists are obsolete. Never bypass current restrictions. Its temporary instructions to wait for design approval or write only artifacts no longer apply to the approved local source changes. Implement and test only the approved deliverables. For an offline artifact-only task, keep all changes in the artifact directory and do not edit or run project code. Read the reviewed design below and consult existing mockup.html and mockup-notes.md in $HIVEKANBAN_ARTIFACTS_DIR when present. Preserve the plan and mockups. Report changed source files and checks or a blocker. Respect all other constraints, sandbox, permissions and unresolved choices. No push, merge, deploy, remote access or external effects."
     } else {
         "Review and revise the prior plan against the current checkout. Do not implement."
     };
@@ -815,7 +815,7 @@ fn plan_decision_prompt(
         ),
         (None, _) => String::new(),
     };
-    // Start a clean native conversation without replaying read-only directives.
+    // The same handoff also stands on its own when native resume is unavailable.
     // Carry the reviewed task and its evidence across the process boundary.
     let context = if is_approve {
         format!(
@@ -1037,7 +1037,7 @@ async fn decide_plan(
             None,
             None,
             if is_approve {
-                super::sessions::DispatchMode::Implement
+                super::sessions::DispatchMode::Implement(reviewed.snapshot.execution)
             } else {
                 super::sessions::DispatchMode::Revise
             },
