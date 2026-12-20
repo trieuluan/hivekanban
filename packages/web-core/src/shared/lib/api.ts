@@ -2362,6 +2362,7 @@ export const kanbanApi = {
           detail: {
             workspace: decision.snapshot.workspace,
             session: result.session_id,
+            action: result.executor_action,
           },
         })
       );

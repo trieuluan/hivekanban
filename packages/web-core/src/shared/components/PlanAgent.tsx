@@ -47,11 +47,8 @@ export function usePlanAgent(
               ].map((a) => (
                 <option value={a} key={a}>
                   {labels[a] ?? a}
-                  {a === planner
-                    ? ' · ' +
-                      (vi ? 'đã lập plan' : 'planner') +
-                      (review.planner_model ? ' · ' + review.planner_model : '')
-                    : ''}
+                  {' · DEFAULT'}
+                  {a === planner ? (vi ? ' · đã lập plan' : ' · planner') : ''}
                 </option>
               ))}
             </select>

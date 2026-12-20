@@ -655,17 +655,25 @@ struct CaptainPlanDecision {
 
 // AGY resolves a PLAN preset to a concrete Gemini model. Removing the
 // preset alone would silently switch back to the DEFAULT model.
-async fn retain_planner_model(
+// Historical model metadata is for display only.
+async fn planner_model(
     pool: &sqlx::SqlitePool,
     execution: Uuid,
-    cfg: &mut ExecutorConfig,
-) -> Result<(), ApiError> {
-    if cfg.executor == BaseCodingAgent::Antigravity && cfg.model_id.is_none() {
-        use executors::executors::StandardCodingAgentExecutor;
-        cfg.model_id=sqlx::query_scalar::<_,String>("SELECT model FROM remediation_usage WHERE execution=? AND model IS NOT NULL AND trim(model)<>''").bind(execution).fetch_optional(pool).await?
-        .or_else(||executors::profile::ExecutorConfigs::get_cached().get_coding_agent(&cfg.profile_id())?.get_preset_options().model_id);
+    cfg: &ExecutorConfig,
+) -> Result<Option<String>, ApiError> {
+    use executors::executors::StandardCodingAgentExecutor;
+    if cfg.model_id.is_some() || cfg.executor != BaseCodingAgent::Antigravity {
+        return Ok(cfg.model_id.clone());
     }
-    Ok(())
+    let recorded = sqlx::query_scalar::<_, String>(
+        "SELECT model FROM remediation_usage WHERE execution=? AND model IS NOT NULL AND trim(model)<>''"
+    ).bind(execution).fetch_optional(pool).await?;
+    Ok(recorded.or_else(|| {
+        executors::profile::ExecutorConfigs::get_cached()
+            .get_coding_agent(&cfg.profile_id())?
+            .get_preset_options()
+            .model_id
+    }))
 }
 
 async fn plan_review(
@@ -682,9 +690,7 @@ async fn plan_review(
         && let Some(cfg) = action.executor_config()
     {
         review.planner = Some(cfg.executor);
-        let mut effective = cfg.clone();
-        retain_planner_model(pool, review.snapshot.execution, &mut effective).await?;
-        review.planner_model = effective.model_id;
+        review.planner_model = planner_model(pool, review.snapshot.execution, cfg).await?;
     }
     review.queued_count = deployment
         .queued_message_service()
@@ -731,80 +737,100 @@ fn resolve_post_approval_execution_policy(
     Ok(policy)
 }
 
-// Owner approval is the only transition allowed to replace the implicit
-// read-only planner profile. AUTO controls elicitation, not filesystem access.
-fn check_implementation_profile(
-    config: &mut ExecutorConfig,
-    profiles: &executors::profile::ExecutorConfigs,
-) -> Result<(), ApiError> {
-    use executors::executors::{CodingAgent, codex::SandboxMode};
-    if config.executor != BaseCodingAgent::Codex {
-        return Ok(());
-    }
-    let blocked = || {
-        ApiError::Conflict(
-        "Codex implementation requires a writable profile. Configure CAPTAIN_DEV with sandbox workspace-write and plan disabled, or select a writable implementation agent. The plan has not been approved.".into()
-    )
-    };
-    let Some(CodingAgent::Codex(current)) = profiles.get_coding_agent(&config.profile_id()) else {
-        return Err(blocked());
-    };
-    if !current.plan && current.sandbox != Some(SandboxMode::ReadOnly) {
-        return Ok(());
-    }
-    if config
-        .variant
-        .as_deref()
-        .is_some_and(|v| !v.eq_ignore_ascii_case("DEFAULT"))
-    {
-        return Err(blocked());
-    }
-    let mut target = config.profile_id();
-    target.variant = Some("CAPTAIN_DEV".into());
-    let Some(CodingAgent::Codex(dev)) = profiles.get_coding_agent(&target) else {
-        return Err(blocked());
-    };
-    if dev.plan || dev.sandbox != Some(SandboxMode::WorkspaceWrite) {
-        return Err(blocked());
-    }
-    config.variant = target.variant;
-    Ok(())
-}
-
+// Only the executor identity crosses the approval boundary. None is the
+// canonical DEFAULT variant. Explicit policy prevents follow-up inheritance.
 fn implementation_config(
-    mut config: ExecutorConfig,
+    planner: BaseCodingAgent,
     selected: Option<BaseCodingAgent>,
-    policy: executors::model_selector::PermissionPolicy,
+    policy: Option<executors::model_selector::PermissionPolicy>,
+    profiles: &executors::profile::ExecutorConfigs,
 ) -> Result<ExecutorConfig, ApiError> {
-    use executors::{model_selector::PermissionPolicy, profile::ExecutorConfigs};
-    if let Some(agent) = selected
-        && agent != config.executor
+    use executors::{
+        executors::{CodingAgent, StandardCodingAgentExecutor, codex::SandboxMode},
+        model_selector::PermissionPolicy,
+    };
+    let mut config = ExecutorConfig::new(selected.unwrap_or(planner));
+    config.permission_policy = Some(resolve_post_approval_execution_policy(policy)?);
+    if config.executor == BaseCodingAgent::Antigravity
+        && config.permission_policy != Some(PermissionPolicy::Auto)
     {
-        config = ExecutorConfig::new(agent);
-        if ExecutorConfigs::get_cached()
-            .get_coding_agent(&config.profile_id())
-            .is_none()
-        {
-            return Err(ApiError::BadRequest(
-                "No configured profile for the selected agent".into(),
-            ));
-        }
-    }
-    if config.executor == BaseCodingAgent::Antigravity && policy != PermissionPolicy::Auto {
         return Err(ApiError::BadRequest(
             "Antigravity cannot run supervised. Select an agent with interactive approval.".into(),
         ));
     }
-    if config
-        .variant
-        .as_deref()
-        .is_some_and(|v| v.eq_ignore_ascii_case("PLAN"))
+    let agent = profiles
+        .get_coding_agent(&config.profile_id())
+        .ok_or_else(|| ApiError::BadRequest("No DEFAULT profile for the selected agent".into()))?;
+    if agent.get_preset_options().permission_policy == Some(PermissionPolicy::Plan)
+        || matches!(agent, CodingAgent::Codex(ref c) if c.sandbox == Some(SandboxMode::ReadOnly))
     {
-        config.variant = None;
+        return Err(ApiError::Conflict(format!(
+            "{} DEFAULT is read-only. Configure a writable DEFAULT with plan disabled or select another agent. The plan has not been approved.",
+            config.executor
+        )));
     }
-    config.permission_policy = Some(policy);
-    check_implementation_profile(&mut config, &ExecutorConfigs::get_cached())?;
     Ok(config)
+}
+
+// Approval can come from another view with no mounted chat. Update just
+// the draft config atomically, preserving unsent text and other sessions.
+async fn update_implementation_draft(
+    pool: &sqlx::SqlitePool,
+    session: Uuid,
+    config: &ExecutorConfig,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE scratch SET payload=json_set(
+           json_remove(payload,'$.data.executor_profile_id','$.data.config'),
+           '$.data.executor_config', json(?1)), updated_at=datetime('now','subsec')
+         WHERE id=?2 AND scratch_type=?3",
+    )
+    .bind(sqlx::types::Json(config))
+    .bind(session)
+    .bind(db::models::scratch::ScratchType::DraftFollowUp.to_string())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+fn plan_decision_prompt(
+    is_approve: bool,
+    note: Option<&str>,
+    issue_id: &str,
+    title: &str,
+    captain_note: Option<&str>,
+    markdown: &str,
+) -> String {
+    let instruction = if is_approve {
+        "Owner approved local implementation. The design phase is over. Its temporary instructions to wait for design approval or write only artifacts no longer apply to the approved local source changes. Implement and test only the approved deliverables. For an offline artifact-only task, keep all changes in the artifact directory and do not edit or run project code. Read the reviewed design below and consult existing mockup.html and mockup-notes.md in $HIVEKANBAN_ARTIFACTS_DIR when present. Preserve the plan and mockups. Report changed source files and checks or a blocker. Respect all other constraints, sandbox, permissions and unresolved choices. No push, merge, deploy, remote access or external effects."
+    } else {
+        "Review and revise the prior plan against the current checkout. Do not implement."
+    };
+    let note_section = match (note, is_approve) {
+        (Some(n), true) => format!(
+            "\n\nOwner decision note (authorizes choices among the reviewed local plan options only; still no push, deploy, remote access or external effects):\n{n}"
+        ),
+        (Some(n), false) => format!(
+            "\n\nOwner revision feedback (incorporate into the revised read-only plan; do not implement):\n{n}"
+        ),
+        (None, _) => String::new(),
+    };
+    // Start a clean native conversation without replaying read-only directives.
+    // Carry the reviewed task and its evidence across the process boundary.
+    let context = if is_approve {
+        format!(
+            "\n\nReviewed task (reference only) — {} {}\nCaptain review (reference only) — {}",
+            issue_id,
+            title,
+            captain_note.unwrap_or("n/a")
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "{instruction}{note_section}{context}\n\nPrior plan (reference only):\n{}",
+        markdown
+    )
 }
 
 // Owner UI only. No MCP tool accepts a free-form agent assertion of approval.
@@ -849,14 +875,6 @@ async fn decide_plan(
             }
         }
         None => None,
-    };
-
-    let target_execution_policy = if action == PlanDecisionAction::Approve {
-        Some(resolve_post_approval_execution_policy(
-            req.execution_policy,
-        )?)
-    } else {
-        None
     };
 
     let _lock = services::services::context_handoff::lock(id)
@@ -933,9 +951,13 @@ async fn decide_plan(
         .cloned()
         .ok_or_else(|| ApiError::BadRequest("No planning executor".into()))?;
     let planner = config.executor;
-    if let Some(policy) = target_execution_policy {
-        retain_planner_model(pool, process.id, &mut config).await?;
-        config = implementation_config(config, req.execution_agent, policy)?;
+    if is_approve {
+        config = implementation_config(
+            planner,
+            req.execution_agent,
+            req.execution_policy,
+            &executors::profile::ExecutorConfigs::get_cached(),
+        )?;
     }
     if req.clear_queue.unwrap_or(false) {
         deployment
@@ -976,24 +998,16 @@ async fn decide_plan(
     )
     .await
     .map_err(conflict)?;
-    let instruction = if is_approve {
-        "Owner approved local implementation. The design phase is over. Its temporary instructions to wait for design approval or write only artifacts no longer apply to the approved local source changes. Implement and test only the approved deliverables. For an offline artifact-only task, keep all changes in the artifact directory and do not edit or run project code. Read the reviewed design below and consult existing mockup.html and mockup-notes.md in $HIVEKANBAN_ARTIFACTS_DIR when present. Preserve the plan and mockups. Report changed source files and checks or a blocker. Respect all other constraints, sandbox, permissions and unresolved choices. No push, merge, deploy, remote access or external effects."
-    } else {
+    if !is_approve {
         config.permission_policy = Some(PermissionPolicy::Plan);
-        "Review and revise the prior plan against the current checkout. Do not implement."
-    };
-    let note_section = match (&note, is_approve) {
-        (Some(n), true) => format!(
-            "\n\nOwner decision note (authorizes choices among the reviewed local plan options only; still no push, deploy, remote access or external effects):\n{n}"
-        ),
-        (Some(n), false) => format!(
-            "\n\nOwner revision feedback (incorporate into the revised read-only plan; do not implement):\n{n}"
-        ),
-        (None, _) => String::new(),
-    };
-    let prompt = format!(
-        "{instruction}{note_section}\n\nPrior plan (reference only):\n{}",
-        reviewed.markdown
+    }
+    let prompt = plan_decision_prompt(
+        is_approve,
+        note.as_deref(),
+        &reviewed.issue_simple_id,
+        &reviewed.issue_title,
+        reviewed.captain_note.as_deref(),
+        &reviewed.markdown,
     );
     let result = async {
         // Session executor identity is immutable. An explicit switch gets a
@@ -1012,12 +1026,13 @@ async fn decide_plan(
         } else {
             session
         };
-        super::sessions::dispatch_follow_up(
+        let session_id = session.id;
+        let response = super::sessions::dispatch_follow_up(
             &deployment,
             session,
             workspace,
             prompt,
-            config,
+            config.clone(),
             None,
             None,
             None,
@@ -1027,7 +1042,13 @@ async fn decide_plan(
                 super::sessions::DispatchMode::Revise
             },
         )
-        .await
+        .await?;
+        if is_approve
+            && let Err(error) = update_implementation_draft(pool, session_id, &config).await
+        {
+            tracing::warn!(%error, "Could not sync draft after plan approval");
+        }
+        Ok::<_, ApiError>(response)
     }
     .await;
     if result.is_err() {
@@ -2837,66 +2858,151 @@ mod tests {
     }
 
     #[test]
-    fn bott172_approved_codex_requires_a_bounded_implementation_profile() {
+    fn approval_hands_off_full_plan_and_review_without_truncation() {
+        let plan = "Mẫu giao diện 🐝".repeat(12000);
+        let prompt = super::plan_decision_prompt(
+            true,
+            Some("Chọn A"),
+            "BOTT-177",
+            "Bot Brain",
+            Some("Đã kiểm tra"),
+            &plan,
+        );
+        for part in [
+            "BOTT-177",
+            "Bot Brain",
+            "Chọn A",
+            "Đã kiểm tra",
+            "mockup.html",
+            "mockup-notes.md",
+        ] {
+            assert!(prompt.contains(part));
+        }
+        assert!(prompt.ends_with(&plan));
+        let replan =
+            super::plan_decision_prompt(false, Some("Sửa A"), "BOTT-177", "Bot Brain", None, &plan);
+        assert!(
+            replan.contains("Do not implement")
+                && replan.contains("Sửa A")
+                && replan.ends_with(&plan)
+        );
+    }
+
+    #[tokio::test]
+    async fn approval_preserves_draft_text_and_only_updates_target_session() {
+        use db::models::scratch::{
+            CreateScratch, DraftFollowUpData, Scratch, ScratchPayload, ScratchType,
+        };
         use executors::{
-            executors::BaseCodingAgent,
-            model_selector::PermissionPolicy,
-            profile::{ExecutorConfig, ExecutorConfigs},
+            executors::BaseCodingAgent::Antigravity, model_selector::PermissionPolicy,
+            profile::ExecutorConfig,
+        };
+        let pool = pool().await;
+        let session = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let mut plan = ExecutorConfig::new(Antigravity);
+        plan.variant = Some("PLAN".into());
+        plan.model_id = Some("gemini-pro-orchestrator".into());
+        let mut implementation = ExecutorConfig::new(Antigravity);
+        implementation.permission_policy = Some(PermissionPolicy::Auto);
+        for id in [session, other] {
+            Scratch::create(
+                &pool,
+                id,
+                &CreateScratch {
+                    payload: ScratchPayload::DraftFollowUp(DraftFollowUpData {
+                        message: "Bản nháp".into(),
+                        executor_config: plan.clone(),
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        super::update_implementation_draft(&pool, session, &implementation)
+            .await
+            .unwrap();
+        for (id, expected) in [(session, implementation), (other, plan)] {
+            let scratch = Scratch::find_by_id(&pool, id, &ScratchType::DraftFollowUp)
+                .await
+                .unwrap()
+                .unwrap();
+            let ScratchPayload::DraftFollowUp(draft) = scratch.payload else {
+                panic!()
+            };
+            assert_eq!(draft.message, "Bản nháp");
+            assert_eq!(draft.executor_config, expected);
+        }
+    }
+
+    #[test]
+    fn approval_uses_only_default_and_never_silently_switches_to_captain_dev() {
+        use executors::{
+            executors::BaseCodingAgent::Codex, model_selector::PermissionPolicy::Auto,
+            profile::ExecutorConfigs,
         };
         for (sandbox, plan, allowed) in [
             ("workspace-write", false, true),
             ("workspace-write", true, false),
             ("read-only", false, false),
-            ("danger-full-access", false, false),
         ] {
             let mut profiles: ExecutorConfigs =
                 serde_json::from_value(serde_json::json!({"executors":{"CODEX":{
-                    "DEFAULT":{"CODEX":{"sandbox":"read-only"}},
-                    "CAPTAIN_QA":{"CODEX":{"sandbox":"read-only"}},
-                    "CAPTAIN_DEV":{"CODEX":{"sandbox":sandbox,"plan":plan}}
+                    "DEFAULT":{"CODEX":{"sandbox":sandbox,"plan":plan}},
+                    "CAPTAIN_DEV":{"CODEX":{"sandbox":"workspace-write"}}
                 }}}))
                 .unwrap();
-            let mut cfg = ExecutorConfig::new(BaseCodingAgent::Codex);
-            cfg.model_id = Some("planner-model".into());
-            cfg.permission_policy = Some(PermissionPolicy::Auto);
             assert_eq!(
-                super::check_implementation_profile(&mut cfg, &profiles).is_ok(),
+                super::implementation_config(Codex, None, Some(Auto), &profiles).is_ok(),
                 allowed
             );
-            assert_eq!(cfg.variant.as_deref(), allowed.then_some("CAPTAIN_DEV"));
-            assert_eq!(cfg.model_id.as_deref(), Some("planner-model"));
-            assert_eq!(cfg.permission_policy, Some(PermissionPolicy::Auto));
-            cfg.variant = Some("CAPTAIN_QA".into());
-            assert!(super::check_implementation_profile(&mut cfg, &profiles).is_err());
-            profiles
-                .executors
-                .get_mut(&BaseCodingAgent::Codex)
-                .unwrap()
-                .configurations
-                .remove("CAPTAIN_DEV");
-            cfg.variant = None;
-            assert!(super::check_implementation_profile(&mut cfg, &profiles).is_err());
+            profiles.executors.clear();
+            assert!(super::implementation_config(Codex, None, Some(Auto), &profiles).is_err());
         }
     }
 
     #[test]
-    fn bott164_approval_retains_planner_unless_owner_switches() {
+    fn approval_resets_planning_overrides_for_every_executor() {
+        use executors::{
+            model_selector::PermissionPolicy as Policy,
+            profile::{ExecutorConfig, ExecutorConfigs},
+        };
+        let profiles = ExecutorConfigs::from_defaults();
+        for &agent in profiles.executors.keys() {
+            let mut planner = ExecutorConfig::new(agent);
+            planner.variant = Some("PLAN".into());
+            planner.model_id = Some("planner-model".into());
+            planner.agent_id = Some("planner-mode".into());
+            planner.reasoning_id = Some("high".into());
+            planner.permission_policy = Some(Policy::Plan);
+            for selected in [None, Some(agent)] {
+                let mut cfg =
+                    super::implementation_config(planner.executor, selected, None, &profiles)
+                        .unwrap();
+                executors::permissions::resolve(&mut cfg, Some(&planner), false, &profiles)
+                    .unwrap();
+                let mut expected = ExecutorConfig::new(agent);
+                expected.permission_policy = Some(Policy::Auto);
+                assert_eq!(cfg, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn approval_respects_explicit_switch_and_permission_policy() {
         use executors::{
             executors::BaseCodingAgent as Agent, model_selector::PermissionPolicy as Policy,
-            profile::ExecutorConfig,
+            profile::ExecutorConfigs,
         };
-        let mut cfg = ExecutorConfig::new(Agent::Antigravity);
-        cfg.variant = Some("PLAN".into());
-        cfg.model_id = Some("gemini-pro-orchestrator".into());
-        let selected = super::implementation_config(cfg.clone(), None, Policy::Auto).unwrap();
-        assert_eq!(selected.executor, Agent::Antigravity);
-        assert_eq!(selected.model_id, cfg.model_id);
-        assert_eq!(selected.variant, None);
-        assert_eq!(selected.permission_policy, Some(Policy::Auto));
-        assert!(super::implementation_config(cfg.clone(), None, Policy::Supervised).is_err());
-        let switched =
-            super::implementation_config(cfg, Some(Agent::Codex), Policy::Supervised).unwrap();
+        let profiles = ExecutorConfigs::from_defaults();
+        let approve = |agent, policy| {
+            super::implementation_config(Agent::Antigravity, agent, Some(policy), &profiles)
+        };
+        assert!(approve(None, Policy::Supervised).is_err());
+        assert!(approve(None, Policy::Plan).is_err());
+        let switched = approve(Some(Agent::Codex), Policy::Supervised).unwrap();
         assert_eq!(switched.executor, Agent::Codex);
+        assert_eq!(switched.variant, None);
         assert_eq!(switched.model_id, None);
         assert_eq!(switched.permission_policy, Some(Policy::Supervised));
     }

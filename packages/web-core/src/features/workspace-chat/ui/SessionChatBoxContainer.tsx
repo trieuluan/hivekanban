@@ -31,7 +31,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDropzone } from 'react-dropzone';
 import {
   BaseAgentCapability,
-  type ExecutorConfig,
+  type ExecutorAction,
   type Session,
   BaseCodingAgent,
   ExecutionProcessStatus,
@@ -54,7 +54,11 @@ import { useExecutionProcesses } from '@/shared/hooks/useExecutionProcesses';
 import { useReviewOptional } from '@/shared/hooks/useReview';
 import { useActions } from '@/shared/hooks/useActions';
 import { useTodos } from '../model/hooks/useTodos';
-import { getLatestConfigFromProcesses } from '@/shared/lib/executor';
+import {
+  executorConfigFromAction,
+  getLatestConfigFromProcesses,
+  implementationDefaults,
+} from '@/shared/lib/executor';
 import { WorkspaceMcpSelector } from './WorkspaceMcpSelector';
 import { UniversalPlanToggle } from './UniversalPlanToggle';
 import { usePlanWorkbenchSync } from '../model/hooks/usePlanWorkbenchSync';
@@ -823,6 +827,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     setExecutor: handleExecutorChange,
     setVariant: setSelectedVariant,
     setOverrides: setExecutorOverrides,
+    applyImplementation,
   } = useExecutorConfig({
     profiles,
     lastUsedConfig: latestConfig,
@@ -1894,39 +1899,17 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         }
       }
 
-      const nextPermissionPolicy =
-        executorConfig?.permission_policy === PermissionPolicy.PLAN
-          ? PermissionPolicy.AUTO
-          : executorConfig?.permission_policy;
+      const nextExecutorConfig =
+        executorConfig && detail.mode !== 'continue_interrupted'
+          ? implementationDefaults(executorConfig)
+          : executorConfig;
 
-      const shouldRestoreVariant =
-        Boolean(executorConfig) &&
-        !executorSupportsNativePlanPolicy(effectiveExecutor) &&
-        executorConfig?.variant === 'PLAN';
-
-      const restoredVariant = shouldRestoreVariant
-        ? (store.previousVariantByWorkspace[workspaceId] ??
-          (variantOptions.includes('DEFAULT') ? 'DEFAULT' : null))
-        : executorConfig?.variant;
-
-      const nextExecutorConfig: ExecutorConfig | null = executorConfig
-        ? shouldRestoreVariant
-          ? {
-              executor: executorConfig.executor,
-              variant: restoredVariant,
-              permission_policy: nextPermissionPolicy,
-            }
-          : {
-              ...executorConfig,
-              permission_policy: nextPermissionPolicy,
-            }
-        : null;
-
-      if (shouldRestoreVariant) {
-        setSelectedVariant(restoredVariant ?? null);
-      } else if (executorConfig?.permission_policy === PermissionPolicy.PLAN) {
-        setExecutorOverrides({ permission_policy: PermissionPolicy.AUTO });
-      }
+      const syncImplementation = () => {
+        if (nextExecutorConfig && detail.mode !== 'continue_interrupted') {
+          cancelDebouncedSave();
+          applyImplementation(nextExecutorConfig);
+        }
+      };
 
       void (async () => {
         const liveApprovalId = detail.approvalId ?? pendingApproval?.approvalId;
@@ -1938,6 +1921,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
               approvalId: liveApprovalId,
               executionProcessId: liveExecId,
             });
+            syncImplementation();
             void queryClient.invalidateQueries({
               queryKey: workspaceSummaryKeys.all,
             });
@@ -1965,6 +1949,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
             headedLiveProcess.id,
             followUpPrompt
           );
+          syncImplementation();
           onScrollToBottom('auto');
           return;
         }
@@ -1977,9 +1962,11 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
             force_when_dirty: null,
             perform_git_reset: null,
           });
+          syncImplementation();
           onScrollToBottom('auto');
         } else if (isAttemptRunning && nextExecutorConfig) {
           await queueMessage(followUpPrompt, nextExecutorConfig);
+          syncImplementation();
           onScrollToBottom('auto');
         }
       })().catch((e: Error) => setContextNotice(e.message));
@@ -1989,20 +1976,31 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       'hivekanban:approve-and-execute-plan',
       onApproveAndExecute
     );
-    const onPlanDecisionApplied = (event: Event) => {
+    const onImplementation = (event: Event) => {
       const detail = (
         event as CustomEvent<{
-          workspaceId?: string;
-          action?: string;
-          executionPolicy?: PermissionPolicy;
+          workspace: string;
+          session: string;
+          action: ExecutorAction;
         }>
       ).detail;
-      if (!detail || detail.workspaceId !== workspaceId) return;
-      if (detail.action === 'approve') {
-        setExecutorOverrides({
-          permission_policy: detail.executionPolicy ?? PermissionPolicy.AUTO,
-        });
-      } else if (detail.action === 'replan') {
+      if (detail.workspace !== workspaceId || detail.session !== sessionId)
+        return;
+      const config = executorConfigFromAction(detail.action);
+      if (config) {
+        cancelDebouncedSave();
+        applyImplementation(config);
+      }
+    };
+    window.addEventListener(
+      'hivekanban:implementation-session',
+      onImplementation
+    );
+    const onPlanDecisionApplied = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ workspaceId?: string; action?: string }>
+      ).detail;
+      if (detail?.workspaceId === workspaceId && detail.action === 'replan') {
         setExecutorOverrides({ permission_policy: PermissionPolicy.PLAN });
       }
     };
@@ -2014,6 +2012,10 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       window.removeEventListener(
         'hivekanban:approve-and-execute-plan',
         onApproveAndExecute
+      );
+      window.removeEventListener(
+        'hivekanban:implementation-session',
+        onImplementation
       );
       window.removeEventListener(
         'hivekanban:plan-decision-applied',
@@ -2037,8 +2039,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     queueMessage,
     sessionId,
     setExecutorOverrides,
-    setSelectedVariant,
-    variantOptions,
+    cancelDebouncedSave,
+    applyImplementation,
     workspaceId,
   ]);
 

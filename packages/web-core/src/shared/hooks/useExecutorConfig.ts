@@ -194,6 +194,7 @@ interface UseExecutorConfigResult {
   presetOptions: ExecutorConfig | null | undefined;
   setExecutor: (executor: BaseCodingAgent) => void;
   setVariant: (variant: string | null) => void;
+  applyImplementation: (config: ExecutorConfig) => void;
   setOverrides: (partial: Partial<ExecutorConfig>) => void;
 }
 
@@ -231,12 +232,15 @@ export function useExecutorConfig({
     variant.resolved
   );
 
+  // A planner can use the base profile with only a policy override.
+  // Ignore stale drafts and process data until a new profile is selected.
+  const [implementation, setImplementation] = useState(false);
   const executorConfig = useEffectiveOverrides(
     executor.effective,
     variant.resolved,
     userSelections,
-    scratchConfig,
-    lastUsedConfig,
+    implementation ? undefined : scratchConfig,
+    implementation ? null : lastUsedConfig,
     presetOptions
   );
 
@@ -261,10 +265,23 @@ export function useExecutorConfig({
     if (config) onPersistRef.current?.(config);
   }, []);
 
+  const applyImplementation = useCallback(
+    (config: ExecutorConfig) => {
+      // Commit the profile and the owner's policy together, including scratch.
+      const next = { ...config, variant: config.variant ?? 'DEFAULT' };
+      setImplementation(true);
+      prevProfileKeyRef.current = getProfileKey(next.executor, next.variant);
+      setUserSelections(next);
+      persist(next);
+    },
+    [persist]
+  );
+
   // Setting executor → replaces entire selections with just { executor }.
   // Clears variant + all override fields.
   const setExecutor = useCallback(
     (exec: BaseCodingAgent) => {
+      setImplementation(false);
       setUserSelections({ executor: exec });
       // Persist with auto-resolved variant (no overrides)
       const newVariants = getVariantOptions(exec, profiles);
@@ -279,6 +296,7 @@ export function useExecutorConfig({
   // → override fields fall through to preset options for the new variant.
   const setVariant = useCallback(
     (v: string | null) => {
+      setImplementation(false);
       setUserSelections((prev) => ({ executor: prev.executor, variant: v }));
       if (executor.effective) {
         persist({ executor: executor.effective, variant: v });
@@ -323,5 +341,6 @@ export function useExecutorConfig({
     setExecutor,
     setVariant,
     setOverrides,
+    applyImplementation,
   };
 }

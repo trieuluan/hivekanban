@@ -1,3 +1,4 @@
+import { PermissionPolicy } from 'shared/types';
 import type {
   BaseCodingAgent,
   ExecutorConfig,
@@ -103,4 +104,18 @@ export function getLatestConfigFromProcesses(
       .map((p) => executorConfigFromAction(p.executor_action ?? null))
       .find((c) => c !== null) ?? null
   );
+}
+
+/** Manual plan approval outside the revision-bound Plan-First route. */
+export function implementationDefaults(
+  planner: ExecutorConfig
+): ExecutorConfig {
+  return {
+    executor: planner.executor,
+    variant: 'DEFAULT',
+    permission_policy:
+      planner.permission_policy === PermissionPolicy.PLAN
+        ? PermissionPolicy.AUTO
+        : planner.permission_policy,
+  };
 }
