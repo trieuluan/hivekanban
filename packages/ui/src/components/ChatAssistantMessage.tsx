@@ -22,8 +22,8 @@ export function ChatAssistantMessage({
 }: ChatAssistantMessageProps) {
   return (
     <article className="ship-message ship-message--assistant group/msg min-w-0 max-w-full text-high">
-      <ChatMessageBody>
-        {renderMarkdown({ content, workspaceId })}
+      <ChatMessageBody content={content}>
+        {(visible) => renderMarkdown({ content: visible, workspaceId })}
       </ChatMessageBody>
     </article>
   );

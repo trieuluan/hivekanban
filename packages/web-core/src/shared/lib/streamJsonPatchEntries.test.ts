@@ -221,6 +221,16 @@ describe('normalized log replay', () => {
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line));
+      // ACP archives normalized Message deltas without a --print result.
+      const messages = events.filter(
+        (event) => typeof event.Message?.text === 'string'
+      );
+      if (messages.length) {
+        const content = messages.map((event) => event.Message.text).join('');
+        expect(content.length).toBeGreaterThan(128000);
+        await replay(content);
+        return;
+      }
       const answer = events
         .map((e) => e.step_update?.text_delta ?? '')
         .join('');

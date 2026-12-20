@@ -11,6 +11,26 @@ import { cn } from "../lib/cn";
 
 const MAX_COLLAPSED_HEIGHT = 320;
 
+// Limit both dense single lines and tall logs before mounting Lexical.
+export function messagePreview(text: string) {
+  const limit = 1800;
+  const head = text.slice(0, limit);
+  let end = 0;
+  for (let line = 0; line < 32; line++) {
+    const next = head.indexOf("\n", end);
+    if (next < 0) {
+      if (text.length <= limit) return text;
+      const boundary = Math.max(head.lastIndexOf("\n"), head.lastIndexOf(" "));
+      end = boundary > limit / 2 ? boundary : limit;
+      break;
+    }
+    end = next + 1;
+  }
+  if (end >= text.length) return text;
+  if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+  return text.slice(0, end) + "…";
+}
+
 /** Relative send time ("2 min ago"); the full date is in the tooltip. */
 export function ChatTimestamp({
   timestamp,
@@ -51,11 +71,13 @@ export function ChatTimestamp({
 }
 
 export function ChatMessageBody({
+  content,
   children,
   timestamp,
   timestampAlign = "end",
 }: {
-  children: ReactNode;
+  content: string;
+  children: (visible: string) => ReactNode;
   /** Shown under the body on hover (inside a `group/msg`). */
   timestamp?: string | null;
   timestampAlign?: "start" | "end";
@@ -67,6 +89,8 @@ export function ChatMessageBody({
   const toggleButtonRef = useRef<HTMLButtonElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
+  const preview = messagePreview(content);
+  const deferred = preview !== content;
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
 
@@ -80,7 +104,7 @@ export function ChatMessageBody({
     const measure = () => {
       const rectHeight = element.getBoundingClientRect().height;
       const measuredHeight = rectHeight > 0 ? rectHeight : element.scrollHeight;
-      const nextOverflows = measuredHeight > MAX_COLLAPSED_HEIGHT;
+      const nextOverflows = deferred || measuredHeight > MAX_COLLAPSED_HEIGHT;
 
       const buttonEl = toggleButtonRef.current;
       if (buttonEl) {
@@ -103,7 +127,7 @@ export function ChatMessageBody({
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [deferred]);
 
   const collapsed = overflows && !expanded;
   return (
@@ -122,7 +146,7 @@ export function ChatMessageBody({
           ref={contentRef}
           className="ship-message-body flow-root min-w-0 max-w-full font-ibm-plex-sans text-[14px] leading-[1.55] [overflow-wrap:anywhere] [&>div]:text-[length:inherit] [&_.wysiwyg]:text-[length:inherit] [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_table]:text-[length:inherit] [&_a]:text-inherit [&_a]:underline [&_a]:underline-offset-2 [&_blockquote]:text-inherit"
         >
-          {children}
+          {children(expanded ? content : preview)}
         </div>
       </div>
       <button
