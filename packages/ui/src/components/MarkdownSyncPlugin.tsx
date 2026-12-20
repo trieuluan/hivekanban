@@ -87,6 +87,12 @@ export function MarkdownSyncPlugin({
   useLayoutEffect(() => {
     if (value === lastSerializedRef.current) return;
 
+    // Lexical's decorator listener uses React flushSync. Let read-only
+    // fences commit in the next microtask, outside this layout effect.
+    const discrete =
+      editable ||
+      (!/^[ \t]*(?:```|~~~)/m.test(value) &&
+        Object.keys(editor.getDecorators()).length === 0);
     cancelPendingSync();
     isSyncingFromValueRef.current = true;
     lastSerializedRef.current = value;
@@ -110,14 +116,14 @@ export function MarkdownSyncPlugin({
             }
           }
         },
-        { discrete: true },
+        discrete ? { discrete: true } : undefined,
       );
     } catch (err) {
       console.error("Failed to parse markdown", err);
     } finally {
       isSyncingFromValueRef.current = false;
     }
-  }, [editor, value, transformers, cancelPendingSync]);
+  }, [editor, value, transformers, cancelPendingSync, editable]);
 
   // Handle editor changes (editor → external)
   useEffect(() => {

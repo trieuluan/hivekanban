@@ -1,0 +1,39 @@
+[data-md-block] {
+  white-space: normal;
+  overflow-wrap: normal;
+}
+[data-md-block] button {
+  border-radius: 4px;
+  padding: 5px 8px;
+}
+[data-md-block] button:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+[data-md-block] pre > code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+}
+[data-md-block] :is(.hljs-keyword, .hljs-selector-tag, .hljs-tag) {
+  color: var(--syntax-keyword);
+}
+[data-md-block] :is(.hljs-title, .hljs-function, .hljs-built_in) {
+  color: var(--syntax-function);
+}
+[data-md-block] :is(.hljs-number, .hljs-literal, .hljs-attr, .hljs-type) {
+  color: var(--syntax-constant);
+}
+[data-md-block] :is(.hljs-string, .hljs-regexp) {
+  color: var(--syntax-string);
+}
+[data-md-block] .hljs-comment {
+  color: var(--syntax-comment);
+}
+[data-md-block][data-theme='dark'] {
+  --syntax-keyword: #ff7b72;
+  --syntax-function: #d2a8ff;
+  --syntax-constant: #79c0ff;
+  --syntax-string: #a5d6ff;
+  --syntax-comment: #8b949e;
+}

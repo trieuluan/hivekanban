@@ -84,6 +84,7 @@ import { ListPlugin } from '@lexical/react/LexicalListPlugin';
 import { CodeNode, CodeHighlightNode } from '@lexical/code';
 import { CodeHighlightPlugin } from '@vibe/ui/components/CodeHighlightPlugin';
 import { CODE_HIGHLIGHT_CLASSES } from '@vibe/ui/lib/code-highlight-theme';
+import { ReadOnlyCodeNode, readOnlyCode } from './ReadOnlyCodeNode';
 import { CodeCopyPlugin } from './CodeCopyPlugin';
 import { LinkNode } from '@lexical/link';
 import { TableNode, TableRowNode, TableCellNode } from '@lexical/table';
@@ -671,9 +672,10 @@ const WYSIWYGEditor = forwardRef<WYSIWYGEditorRef, WysiwygProps>(
         COMPONENT_INFO_EXPORT_TRANSFORMER,
         COMPONENT_INFO_TRANSFORMER,
         MENTION_PILL_TRANSFORMER,
+        ...(disabled ? [readOnlyCode] : []),
         ...TRANSFORMERS,
       ],
-      [ATTACHMENT_TRANSFORMER, IMAGE_TRANSFORMER]
+      [ATTACHMENT_TRANSFORMER, IMAGE_TRANSFORMER, disabled]
     );
 
     const initialValue = value && value.trim() !== '' ? value : undefined;
@@ -746,6 +748,7 @@ const WYSIWYGEditor = forwardRef<WYSIWYGEditorRef, WysiwygProps>(
           ListNode,
           ListItemNode,
           CodeNode,
+          ReadOnlyCodeNode,
           CodeHighlightNode,
           LinkNode,
           ImageNode,

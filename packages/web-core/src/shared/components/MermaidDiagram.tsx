@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState } from 'react';
 
 interface MermaidDiagramProps {
   chart: string;
@@ -8,23 +8,24 @@ interface MermaidDiagramProps {
 
 // Serialize all mermaid operations to avoid concurrent render/initialize races
 let mermaidQueue: Promise<void> = Promise.resolve();
+let renderSequence = 0;
 let initializedTheme: string | null = null;
 
 export function MermaidDiagram({ chart, theme }: MermaidDiagramProps) {
   const { t } = useTranslation();
   const [svg, setSvg] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
-  const renderCountRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
-    const renderId = ++renderCountRef.current;
+    const renderId = ++renderSequence;
 
     mermaidQueue = mermaidQueue.then(async () => {
       if (cancelled) return;
 
       try {
         const { default: mermaid } = await import('mermaid');
+        if (cancelled) return;
         const mermaidTheme = theme === 'dark' ? 'dark' : 'default';
 
         if (initializedTheme !== mermaidTheme) {
@@ -32,6 +33,7 @@ export function MermaidDiagram({ chart, theme }: MermaidDiagramProps) {
             startOnLoad: false,
             theme: mermaidTheme,
             securityLevel: 'strict',
+            suppressErrorRendering: true,
           });
           initializedTheme = mermaidTheme;
         }
@@ -39,7 +41,15 @@ export function MermaidDiagram({ chart, theme }: MermaidDiagramProps) {
         // Use renderId to ensure each render call gets a unique DOM element ID
         const { svg: renderedSvg } = await mermaid.render(
           `mermaid-${renderId}-${Date.now()}`,
-          chart
+          // Quoted path placeholders such as <id> are text, not HTML tags.
+          /^\s*(?:flowchart|graph)\s/.test(chart)
+            ? chart.replace(/"[^"\n]*"/g, (label) =>
+                label.replace(
+                  /<((?!br\b|b\b|i\b|strong\b)[\w.-]+)>/gi,
+                  '#60;$1#62;'
+                )
+              )
+            : chart
         );
 
         if (!cancelled) {
