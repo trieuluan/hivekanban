@@ -30,7 +30,7 @@ import {
 } from '@phosphor-icons/react';
 import type { AuxiliaryGitPillState } from '@vibe/ui/components/AuxiliaryPaneHeader';
 import type { Workspace, RepoWithTargetBranch } from 'shared/types';
-import type { Artifact } from '@/pages/kanban/IssueArtifacts';
+import type { Artifact } from '@/shared/components/IssueArtifacts';
 import { sourceHighlights } from './sourceHighlights';
 import { useDiffs, useDiffStats } from '@/shared/stores/useWorkspaceDiffStore';
 import { useWorkspacePanelState } from '@/shared/stores/useUiPreferencesStore';

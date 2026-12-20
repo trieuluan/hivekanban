@@ -11,7 +11,8 @@ import { ChatAssistantMessage } from '@vibe/ui/components/ChatAssistantMessage';
 import { transcriptPlan, type TranscriptFile } from './transcriptPlan';
 
 const Preview = lazy(async () => ({
-  default: (await import('@/pages/kanban/IssueArtifacts')).ArtifactLightbox,
+  default: (await import('@/shared/components/IssueArtifacts'))
+    .ArtifactLightbox,
 }));
 
 function TranscriptFiles({ files }: { files: TranscriptFile[] }) {

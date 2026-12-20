@@ -6,7 +6,7 @@ import {
   outputs,
   previewKind,
   size,
-} from './IssueArtifacts';
+} from '@/shared/components/IssueArtifacts';
 
 describe('artifacts', () => {
   it('compares declared outputs with file extensions', () => {
@@ -52,6 +52,19 @@ describe('artifacts', () => {
       'unsupported'
     );
     expect(previewKind({ name: 'movie.mp4', mime: 'video/mp4' })).toBe('video');
+    expect(
+      previewKind({
+        name: 'qa-ytcl141-verification.mp4',
+        mime: 'application/octet-stream',
+      })
+    ).toBe('video');
+    expect(previewKind({ name: 'test.ts', mime: 'video/mp2t' })).toBe('text');
+    expect(
+      previewKind({ name: 'sample.PDF', mime: 'application/octet-stream' })
+    ).toBe('pdf');
+    expect(
+      previewKind({ name: 'data.bin', mime: 'application/octet-stream' })
+    ).toBe('unsupported');
     expect(
       previewKind({ name: 'analysis.jsonl', mime: 'application/octet-stream' })
     ).toBe('text');

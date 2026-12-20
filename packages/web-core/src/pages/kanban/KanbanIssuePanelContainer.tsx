@@ -27,7 +27,7 @@ import { IssueSubIssuesSectionContainer } from './IssueSubIssuesSectionContainer
 import { IssueRelationshipsSectionContainer } from './IssueRelationshipsSectionContainer';
 import { IssueWorkspacesSectionContainer } from './IssueWorkspacesSectionContainer';
 import { IssueDocumentsSection } from './IssueDocumentsSection';
-import { IssueArtifacts } from './IssueArtifacts';
+import { IssueArtifacts } from '@/shared/components/IssueArtifacts';
 import { useArtifacts } from '@/shared/hooks/useArtifacts';
 import { IssueIntakeSection } from './IssueIntakeSection';
 import {

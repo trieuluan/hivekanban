@@ -1,3 +1,5 @@
+import { MediaPreview, type MediaKind } from '@/shared/components/MediaPreview';
+import { mediaKind, previewText } from '@/shared/lib/mediaPreview';
 import { usePlanAgent } from '@/shared/components/PlanAgent';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -40,10 +42,12 @@ import {
 import { PermissionPolicy, type Diff } from 'shared/types';
 import {
   fileUrl,
+  previewKind,
+  ArtifactLightbox,
   formatJsonContent,
   size as formatBytes,
   type Artifact,
-} from '@/pages/kanban/IssueArtifacts';
+} from '@/shared/components/IssueArtifacts';
 import { ArtifactPreviewDialog } from '@/shared/dialogs/wysiwyg/ArtifactPreviewDialog';
 import { ImagePreviewDialog } from '@/shared/dialogs/wysiwyg/ImagePreviewDialog';
 import {
@@ -277,6 +281,110 @@ function InlineImageViewer({
 
 const DISK_PLAN_CHIP_KEY = 'disk:plan.md';
 
+function inspectorMediaKind(tab: WorkbenchInspectorTab) {
+  if (tab.isPlanDoc || tab.inlineContent !== undefined) return null;
+  if (tab.kind === 'file') return mediaKind(tab.path, tab.mime);
+  if (tab.kind !== 'artifact') return null;
+  const kind = previewKind({
+    name: tab.path,
+    mime: tab.mime || 'application/octet-stream',
+  });
+  if (kind === 'unsupported' && /\.(?:html?|svg|mdx)$/i.test(tab.path))
+    return null;
+  return kind === 'video' ||
+    kind === 'audio' ||
+    kind === 'pdf' ||
+    kind === 'unsupported'
+    ? kind
+    : null;
+}
+
+function InlineMediaViewer({
+  tab,
+  workspaceId,
+  kind,
+}: {
+  tab: WorkbenchInspectorTab;
+  workspaceId: string;
+  kind: MediaKind | 'unsupported';
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const issueId = tab.kind === 'artifact' ? tab.issueId : undefined;
+  const src = issueId
+    ? fileUrl(issueId, tab.path)
+    : workspaceFileImageUrl(workspaceId, tab.path, tab.sessionId);
+  const name = tab.path.split(/[\\/]/).pop() || tab.title;
+  const file: Artifact = {
+    path: tab.path,
+    name,
+    mime: tab.mime ?? 'application/octet-stream',
+    size: tab.sizeBytes ?? 0,
+    execution_id: '',
+    created_at: '',
+  };
+  const expand = () => {
+    panel.current?.querySelector<HTMLMediaElement>('video,audio')?.pause();
+    if (issueId) void ArtifactPreviewDialog.show({ issueId, path: tab.path });
+    else setExpanded(true);
+  };
+  return (
+    <div ref={panel} className="flex h-full min-h-0 min-w-0 flex-col">
+      <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs text-normal">
+        <span className="min-w-0 flex-1 truncate font-mono" title={tab.path}>
+          {name}
+        </span>
+        {tab.sizeBytes != null && (
+          <span className="text-low">{formatBytes(tab.sizeBytes)}</span>
+        )}
+        {src && (
+          <a
+            href={src}
+            download={name}
+            className="rounded border border-border p-1.5 hover:bg-secondary"
+            aria-label="Tải xuống"
+            title="Tải xuống"
+          >
+            <DownloadSimpleIcon className="size-3.5" />
+          </a>
+        )}
+        {src && kind !== 'unsupported' && (
+          <button
+            ref={trigger}
+            type="button"
+            onClick={expand}
+            className="rounded border border-border p-1.5 hover:bg-secondary"
+            aria-label="Phóng toàn màn hình"
+            title="Phóng toàn màn hình"
+          >
+            <ArrowsOutSimpleIcon className="size-3.5" />
+          </button>
+        )}
+      </div>
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3 text-normal">
+        {kind === 'unsupported' ? (
+          <p className="text-sm text-low">
+            Không hỗ trợ xem trước loại tệp này. Dùng nút Tải xuống.
+          </p>
+        ) : (
+          <MediaPreview key={src} src={src} name={name} kind={kind} />
+        )}
+      </div>
+      {expanded && (
+        <ArtifactLightbox
+          issueId=""
+          mediaUrl={src}
+          selected={file}
+          navigableFiles={[file]}
+          setSelected={() => setExpanded(false)}
+          returnFocus={trigger}
+        />
+      )}
+    </div>
+  );
+}
+
 function InlineArtifactDocViewer({
   workspaceId,
   tab,
@@ -405,12 +513,12 @@ function InlineArtifactDocViewer({
     error,
   } = useQuery<string>({
     queryKey: ['workbench-artifact-text', issueId, effectiveArtifactPath],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await fetch(fileUrl(issueId, effectiveArtifactPath), {
+        signal,
         cache: 'no-store',
       });
-      if (!response.ok) throw new Error('Không thể tải nội dung artifact');
-      return response.text();
+      return previewText(response);
     },
     enabled: Boolean(issueId && effectiveArtifactPath && hasDiskFile),
   });
@@ -2605,6 +2713,7 @@ export function WorkbenchInspectorContainer({
     );
   }
 
+  const media = inspectorMediaKind(activeTab);
   const showAsImage =
     activeTab.kind === 'image' ||
     ((activeTab.kind === 'artifact' || activeTab.kind === 'file') &&
@@ -2621,6 +2730,13 @@ export function WorkbenchInspectorContainer({
           key={activeTab.id}
           workspaceId={workspaceId}
           tab={activeTab}
+        />
+      ) : media ? (
+        <InlineMediaViewer
+          key={activeTab.id}
+          tab={activeTab}
+          workspaceId={workspaceId}
+          kind={media}
         />
       ) : showAsImage ? (
         <InlineImageViewer

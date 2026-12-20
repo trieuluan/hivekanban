@@ -387,6 +387,7 @@ pub async fn get_workspace_file(
     Extension(workspace): Extension<Workspace>,
     State(deployment): State<DeploymentImpl>,
     Query(query): Query<ViewImageQuery>,
+    request: axum::extract::Request,
 ) -> Result<Response, ApiError> {
     let clean_path = normalize_requested_file_path(&query.path);
     if !is_safe_path(&clean_path) {
@@ -414,7 +415,22 @@ pub async fn get_workspace_file(
         .first_raw()
         .unwrap_or("application/octet-stream");
     if !is_allowed_image_type(content_type) {
-        return Err(ApiError::Forbidden("Not an allowed image type".to_string()));
+        // Media is limited to the actual workspace and linked repositories.
+        // The wider image-only search (temporary captures, app home) stays image-only.
+        let path = &resolved.canonical_path;
+        let mut allowed = false;
+        for root in std::iter::once(&workspace_root).chain(repo_entries.iter().map(|(_, p)| p)) {
+            if let Ok(root) = tokio::fs::canonicalize(root).await
+                && path.starts_with(root)
+            {
+                allowed = true;
+                break;
+            }
+        }
+        if !allowed {
+            return Err(ApiError::Forbidden("Media outside workspace".into()));
+        }
+        return serve_media(path, request).await;
     }
 
     let file = TokioFile::open(&resolved.canonical_path)
@@ -436,6 +452,53 @@ pub async fn get_workspace_file(
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(Body::from_stream(ReaderStream::new(file)))
         .map_err(|e| ApiError::File(FileError::ResponseBuildError(e.to_string())))
+}
+
+async fn serve_media(path: &Path, request: axum::extract::Request) -> Result<Response, ApiError> {
+    use axum::response::IntoResponse;
+    use tower::ServiceExt;
+    use tower_http::services::ServeFile;
+    let ext = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "ogv" => "video/ogg",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "pdf" => "application/pdf",
+        _ => return Err(ApiError::Forbidden("Unsupported preview format".into())),
+    };
+    let mut response = ServeFile::new(path)
+        .oneshot(request)
+        .await
+        .unwrap_or_else(|err| match err {})
+        .into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static(mime));
+    headers.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, no-store"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        header::HeaderValue::from_static("sandbox; default-src 'none'"),
+    );
+    Ok(response)
 }
 
 pub async fn get_workspace_file_content(
@@ -856,5 +919,40 @@ mod tests {
         .err()
         .expect("outside root path must be rejected");
         assert!(matches!(err, crate::error::ApiError::Forbidden(_)));
+    }
+}
+
+#[tokio::test]
+async fn media_preview_supports_ranges_and_rejects_non_media() {
+    let temp = tempfile::tempdir().unwrap();
+    for (name, mime) in [
+        ("clip.MP4", "video/mp4"),
+        ("audio.ogg", "audio/ogg"),
+        ("document.pdf", "application/pdf"),
+    ] {
+        let path = temp.path().join(name);
+        std::fs::write(&path, b"0123456789").unwrap();
+        let request = axum::http::Request::builder()
+            .header(header::RANGE, "bytes=2-5")
+            .body(Body::empty())
+            .unwrap();
+        let response = serve_media(&path, request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], mime);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 2-5/10");
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 10)
+                .await
+                .unwrap()
+                .as_ref(),
+            b"2345"
+        );
+    }
+    for name in ["code.ts", "app.html", "image.svg", "data.bin"] {
+        assert!(
+            serve_media(Path::new(name), axum::http::Request::new(Body::empty()))
+                .await
+                .is_err()
+        );
     }
 }

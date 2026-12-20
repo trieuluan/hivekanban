@@ -10,7 +10,7 @@ import {
 import { makeLocalApiRequest } from '@/shared/lib/localApiTransport';
 import { useSnapshot as useOperationsSnapshot } from '@/shared/hooks/useOperations';
 import { useInvalidationSocket } from '@/shared/hooks/useInvalidationSocket';
-import type { Artifact } from '@/pages/kanban/IssueArtifacts';
+import type { Artifact } from '@/shared/components/IssueArtifacts';
 
 export const captainStatus = (project: string) =>
   workspacesApi.orchestratorStatus(project);
@@ -61,7 +61,7 @@ export {
   previewKind,
   size,
   type Artifact,
-} from '@/pages/kanban/IssueArtifacts';
+} from '@/shared/components/IssueArtifacts';
 export { WorkspaceSessionPanel } from '@/pages/kanban/ProjectRightSidebarContainer';
 export { CreateChatBoxContainer } from '@/shared/components/CreateChatBoxContainer';
 export { PlanReview } from '@/shared/components/PlanReview';

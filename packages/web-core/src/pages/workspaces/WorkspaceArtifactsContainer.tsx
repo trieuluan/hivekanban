@@ -3,7 +3,10 @@ import { useQuery } from '@tanstack/react-query';
 import { GlobeIcon } from '@phosphor-icons/react';
 import { useWorkspacesContext } from '@/shared/hooks/useWorkspacesContext';
 import { kanbanApi } from '@/shared/lib/api';
-import { IssueArtifacts, type Artifact } from '@/pages/kanban/IssueArtifacts';
+import {
+  IssueArtifacts,
+  type Artifact,
+} from '@/shared/components/IssueArtifacts';
 import { openInWorkbench } from '@/shared/stores/useWorkbenchInspectorStore';
 import { cn } from '@/shared/lib/utils';
 

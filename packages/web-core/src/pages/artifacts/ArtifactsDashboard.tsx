@@ -19,7 +19,7 @@ import {
   type Artifact,
   previewKind,
   size,
-} from '@/pages/kanban/IssueArtifacts';
+} from '@/shared/components/IssueArtifacts';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import { artifactGroups, executionGroups, type ArtifactFile } from './groups';
 

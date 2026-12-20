@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { create, useModal } from '@ebay/nice-modal-react';
 import { defineModal } from '@/shared/lib/modals';
-import { ArtifactLightbox, type Artifact } from '@/pages/kanban/IssueArtifacts';
+import {
+  ArtifactLightbox,
+  type Artifact,
+} from '@/shared/components/IssueArtifacts';
 
 export interface ArtifactPreviewDialogProps {
   issueId: string;
@@ -37,12 +40,14 @@ function fallbackArtifact(path: string): Artifact {
   };
 }
 
+const emptyFiles: Artifact[] = [];
+
 const ArtifactPreviewDialogImpl = create<ArtifactPreviewDialogProps>(
   ({ issueId, path }) => {
     const modal = useModal();
     const returnFocus = useRef<HTMLElement>(null);
 
-    const { data: files = [] } = useQuery({
+    const { data: files = emptyFiles } = useQuery({
       queryKey: ['artifacts', issueId],
       queryFn: async (): Promise<Artifact[]> => {
         const response = await fetch(`/api/issues/${issueId}/artifacts`);
@@ -53,22 +58,19 @@ const ArtifactPreviewDialogImpl = create<ArtifactPreviewDialogProps>(
       enabled: modal.visible && Boolean(issueId),
     });
 
-    const initial = useMemo(
-      () => files.find((f) => f.path === path) ?? fallbackArtifact(path),
-      [files, path]
+    const [selection, setSelection] = useState<{
+      origin: string;
+      path: string;
+    } | null>(null);
+    const selectedPath = selection?.origin === path ? selection.path : path;
+    const selected = useMemo(
+      () =>
+        files.find((f) => f.path === selectedPath) ??
+        fallbackArtifact(selectedPath),
+      [files, selectedPath]
     );
-    const [selected, setSelected] = useState<Artifact | null>(initial);
-
-    useEffect(() => {
-      if (modal.visible) {
-        setSelected(
-          files.find((f) => f.path === path) ?? fallbackArtifact(path)
-        );
-      }
-    }, [modal.visible, files, path]);
 
     const navigableFiles = useMemo(() => {
-      if (!selected) return [];
       const siblings = files.filter(
         (f) => f.execution_id === selected.execution_id
       );
@@ -84,8 +86,9 @@ const ArtifactPreviewDialogImpl = create<ArtifactPreviewDialogProps>(
         selected={selected}
         setSelected={(next) => {
           if (next) {
-            setSelected(next);
+            setSelection({ origin: path, path: next.path });
           } else {
+            setSelection(null);
             modal.hide();
           }
         }}

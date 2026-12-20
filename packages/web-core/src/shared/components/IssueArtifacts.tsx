@@ -1,3 +1,9 @@
+import { MediaPreview } from '@/shared/components/MediaPreview';
+import {
+  mediaKind,
+  previewText,
+  textLimit as previewLimit,
+} from '@/shared/lib/mediaPreview';
 import {
   artifactKey as key,
   type ArtifactSummary,
@@ -44,7 +50,6 @@ const lightboxMarkdown: Components = {
   img: ({ alt }) => <span>{alt}</span>,
 };
 const artifactPageSize = 60;
-const previewLimit = 2 * 1024 * 1024;
 
 export function fileUrl(issueId: string, path: string) {
   return `/api/issues/${issueId}/artifacts/file?${new URLSearchParams({ path })}`;
@@ -133,25 +138,27 @@ function resolveTextArtifactLang(fileName: string): 'dotenv' | undefined {
 }
 
 export function previewKind(file: Pick<Artifact, 'name' | 'mime'>) {
-  if (/^image\/(png|jpeg|gif|webp|avif)$/.test(file.mime)) return 'image';
-  if (file.mime.startsWith('video/')) return 'video';
+  const mime = file.mime.split(';')[0].trim().toLowerCase();
+  const media = mediaKind(file.name, mime);
+  if (media) return media;
   if (
-    file.mime.startsWith('audio/') ||
-    (file.mime === 'application/octet-stream' &&
-      /\.(wav|mp3|m4a|ogg|flac|aac)$/i.test(file.name))
+    /^image\/(png|jpeg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon|tiff)$/.test(
+      mime
+    ) ||
+    (/\.(?:png|jpe?g|gif|webp|avif|bmp|ico|tiff?)$/i.test(file.name) &&
+      ['', 'text/plain', 'application/octet-stream'].includes(mime))
   )
-    return 'audio';
+    return 'image';
+  if (mime === 'video/mp2t' && /\.ts$/i.test(file.name)) return 'text';
   if (
     /\.(?:md|markdown|mdown)$/i.test(file.name) &&
-    ['text/markdown', 'text/plain', 'application/octet-stream'].includes(
-      file.mime
-    )
+    ['text/markdown', 'text/plain', 'application/octet-stream'].includes(mime)
   )
     return 'markdown';
-  if (/\.html?$/i.test(file.name) && file.mime === 'text/html') return 'html';
+  if (/\.html?$/i.test(file.name) && mime === 'text/html') return 'html';
   if (
     isSupportedTextArtifactName(file.name) &&
-    isSupportedTextArtifactMime(file.mime)
+    isSupportedTextArtifactMime(mime)
   )
     return 'text';
   return 'unsupported';
@@ -597,20 +604,22 @@ export function IssueArtifacts({
                     fileKind === 'text' && /\.(?:patch|diff)$/i.test(file.name);
                   const typeLabel =
                     fileKind === 'image'
-                      ? 'PNG'
+                      ? (file.name.split('.').pop()?.toUpperCase() ?? 'IMAGE')
                       : fileKind === 'html'
                         ? 'HTML'
                         : fileKind === 'markdown'
                           ? 'MD'
                           : fileKind === 'video'
                             ? 'VIDEO'
-                            : fileKind === 'audio'
-                              ? 'AUDIO'
-                              : isDiffFile
-                                ? 'DIFF'
-                                : fileKind === 'text'
-                                  ? 'CODE'
-                                  : 'FILE';
+                            : fileKind === 'pdf'
+                              ? 'PDF'
+                              : fileKind === 'audio'
+                                ? 'AUDIO'
+                                : isDiffFile
+                                  ? 'DIFF'
+                                  : fileKind === 'text'
+                                    ? 'CODE'
+                                    : 'FILE';
                   const badgeClass =
                     fileKind === 'html'
                       ? 'border-brand/35 bg-brand/15 text-brand'
@@ -832,6 +841,7 @@ export function lightboxViewportClassName(
 
 export function ArtifactLightbox({
   issueId = '',
+  mediaUrl,
   inlineText,
   selected,
   setSelected,
@@ -841,6 +851,7 @@ export function ArtifactLightbox({
   | { issueId: string; inlineText?: never }
   | { inlineText: string; issueId?: never }
 ) & {
+  mediaUrl?: string;
   selected: Artifact | null;
   setSelected: (file: Artifact | null) => void;
   navigableFiles: Artifact[];
@@ -894,15 +905,10 @@ export function ArtifactLightbox({
       signal: controller.signal,
       cache: 'no-store',
     })
-      .then(async (response) => {
-        if (!response.ok) throw new Error('fetch failed');
-        const length = Number(response.headers.get('content-length'));
-        if (length > previewLimit) throw new Error('file too large');
-        const blob = await response.blob();
-        if (blob.size > previewLimit) throw new Error('file too large');
-        return blob.text();
+      .then(previewText)
+      .then((text) => {
+        if (!controller.signal.aborted) setContent(text);
       })
-      .then(setContent)
       .catch(() => {
         if (!controller.signal.aborted)
           setPreviewError('Không thể tải bản xem trước.');
@@ -922,6 +928,12 @@ export function ArtifactLightbox({
     if (!current) return;
     const dialog = dialogRef.current;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        document.fullscreenElement ||
+        (event.target instanceof HTMLMediaElement &&
+          event.key.startsWith('Arrow'))
+      )
+        return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
@@ -929,7 +941,7 @@ export function ArtifactLightbox({
       } else if (event.key === 'Tab' && dialog) {
         const items = Array.from(
           dialog.querySelectorAll<HTMLElement>(
-            'a[href], button:not([disabled]), [tabindex="0"]'
+            'a[href], button:not([disabled]), video[controls], audio[controls], object, [tabindex="0"]'
           )
         );
         if (!items.length) return;
@@ -979,7 +991,7 @@ export function ArtifactLightbox({
         aria-modal="true"
         aria-label={current.name}
         data-no-drag=""
-        className="fixed inset-0 z-50 flex flex-col bg-zinc-950/95 select-none"
+        className="fixed inset-0 z-50 flex flex-col bg-zinc-950/95 text-zinc-100 select-none"
         onClick={() => setSelected(null)}
       >
         {/* Top floating bar */}
@@ -1080,7 +1092,7 @@ export function ArtifactLightbox({
             {inlineText === undefined && kind !== 'image' && (
               <>
                 <a
-                  href={fileUrl(issueId, current.path)}
+                  href={mediaUrl ?? fileUrl(issueId, current.path)}
                   target="_blank"
                   rel="noreferrer"
                   className="rounded-lg border border-white/10 bg-white/5 p-2 text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
@@ -1090,7 +1102,7 @@ export function ArtifactLightbox({
                   <ArrowSquareOutIcon className="size-4" />
                 </a>
                 <a
-                  href={fileUrl(issueId, current.path)}
+                  href={mediaUrl ?? fileUrl(issueId, current.path)}
                   download={current.name}
                   className="rounded-lg border border-white/10 bg-white/5 p-2 text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
                   aria-label="Tải xuống"
@@ -1151,7 +1163,7 @@ export function ArtifactLightbox({
               rightControls={
                 <div className="flex items-center gap-1">
                   <a
-                    href={fileUrl(issueId, current.path)}
+                    href={mediaUrl ?? fileUrl(issueId, current.path)}
                     target="_blank"
                     rel="noreferrer"
                     className="rounded-md border border-white/10 bg-white/5 p-1.5 text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
@@ -1161,7 +1173,7 @@ export function ArtifactLightbox({
                     <ArrowSquareOutIcon className="size-3.5" />
                   </a>
                   <a
-                    href={fileUrl(issueId, current.path)}
+                    href={mediaUrl ?? fileUrl(issueId, current.path)}
                     download={current.name}
                     className="rounded-md border border-white/10 bg-white/5 p-1.5 text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
                     aria-label="Tải xuống"
@@ -1173,32 +1185,13 @@ export function ArtifactLightbox({
               }
             />
           )}
-          {kind === 'video' && !previewError && (
-            <video
-              controls
-              preload="metadata"
-              src={fileUrl(issueId, current.path)}
-              onClick={(e) => e.stopPropagation()}
-              onError={() => setPreviewError('Không thể tải bản xem trước.')}
-              className="max-h-full max-w-full rounded-lg bg-black shadow-2xl"
+          {(kind === 'video' || kind === 'audio' || kind === 'pdf') && (
+            <MediaPreview
+              key={current.path}
+              kind={kind}
+              name={current.name}
+              src={mediaUrl ?? fileUrl(issueId, current.path)}
             />
-          )}
-          {kind === 'audio' && !previewError && (
-            <div
-              className="flex w-full max-w-lg flex-col items-center gap-3 rounded-xl border border-white/10 bg-zinc-900 p-6 shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <p className="text-sm font-medium text-zinc-100">
-                {current.name}
-              </p>
-              <audio
-                controls
-                preload="metadata"
-                src={fileUrl(issueId, current.path)}
-                onError={() => setPreviewError('Không thể tải bản xem trước.')}
-                className="w-full"
-              />
-            </div>
           )}
           {(kind === 'markdown' || kind === 'html' || kind === 'text') &&
             current.size <= previewLimit &&
