@@ -1268,6 +1268,84 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    #[ignore = "set HD_AGY_REPLAY_LOG to a local long AGY JSONL recording"]
+    async fn long_response_survives_reconnect() {
+        use crate::logs::utils::patch::extract_normalized_entry_from_patch;
+        use futures::FutureExt;
+        use workspace_utils::log_msg::LogMsg;
+
+        let store = Arc::new(MsgStore::new());
+        let index = EntryIndexProvider::start_from(&store);
+        let mut state = AgyLogState::default();
+        let mut raw = String::new();
+        for line in std::fs::read_to_string(std::env::var("HD_AGY_REPLAY_LOG").unwrap())
+            .unwrap()
+            .lines()
+        {
+            if let LogMsg::Stdout(chunk) = serde_json::from_str(line).unwrap() {
+                raw.push_str(&chunk);
+            }
+        }
+        let mut live = store.normalized_stream();
+        let mut expected = String::new();
+        let mut final_response = String::new();
+        let mut checkpoints = 0;
+        let mut answer_id = None;
+        let mut cumulative = 0usize;
+        for line in raw.lines() {
+            let event: serde_json::Value = serde_json::from_str(line).unwrap();
+            store.push_stdout(format!("{line}\n"));
+            state.process_line(line, &store, &index, "/repo");
+            if let Some(response) = event["result"]["response"].as_str() {
+                final_response = response.into();
+            }
+            if let Some(delta) = event["step_update"]["text_delta"].as_str() {
+                expected.push_str(delta);
+                cumulative += expected.len();
+                if expected.len() >= (checkpoints + 1) * 32000 {
+                    checkpoints += 1;
+                    live = store.normalized_stream();
+                    let mut answers = 0;
+                    while let Some(Some(Ok(LogMsg::JsonPatch(p)))) = live.next().now_or_never() {
+                        let (id, entry) = extract_normalized_entry_from_patch(&p).unwrap();
+                        if matches!(entry.entry_type, NormalizedEntryType::AssistantMessage) {
+                            assert_eq!(*answer_id.get_or_insert(id), id);
+                            assert!(entry.content == expected);
+                            answers += 1;
+                        }
+                    }
+                    assert_eq!(answers, 1);
+                }
+            }
+        }
+        store.push_finished();
+        assert!(checkpoints >= 3 && cumulative > 100 * 1024 * 1024 && final_response == expected);
+        let mut replay = store.normalized_stream();
+        for stream in [&mut live, &mut replay] {
+            let mut answers = 0;
+            while let Some(Ok(LogMsg::JsonPatch(p))) = stream.next().await {
+                let (id, entry) = extract_normalized_entry_from_patch(&p).unwrap();
+                if matches!(entry.entry_type, NormalizedEntryType::AssistantMessage) {
+                    assert_eq!(Some(id), answer_id);
+                    assert!(entry.content == final_response);
+                    answers += 1;
+                }
+            }
+            assert_eq!(answers, 1);
+        }
+        let retained = store
+            .get_history()
+            .iter()
+            .map(LogMsg::approx_bytes)
+            .sum::<usize>();
+        assert!(retained < 10 * 1024 * 1024);
+        eprintln!(
+            "reconnects={checkpoints} cumulative={cumulative} stored={retained} final_chars={}",
+            final_response.chars().count()
+        );
+    }
+
     #[test]
     fn normalizes_agy_init_text_tool_and_result_events() {
         let msg_store = Arc::new(MsgStore::new());
@@ -1329,8 +1407,8 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // init (1) + tool active (1) + tool done (1) + text add (1) + text replace (1) + step usage (1) + result usage (1) = 7
-        assert_eq!(patches.len(), 7);
+        // History contains the final tool and assistant state plus init and two usage entries.
+        assert_eq!(patches.len(), 5);
     }
 
     #[cfg(unix)]

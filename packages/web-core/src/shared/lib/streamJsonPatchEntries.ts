@@ -8,12 +8,14 @@ type PatchContainer<E = unknown> = { entries: E[] };
 
 export interface StreamOptions<E = unknown> {
   initial?: PatchContainer<E>;
+  /** Normalized /entries/N paths use stable IDs, including after eviction. */
+  keyedEntries?: boolean;
   /** called after each successful patch application */
-  onEntries?: (entries: E[]) => void;
+  onEntries?: (entries: E[], ids?: readonly number[]) => void;
   onConnect?: () => void;
   onError?: (err: unknown) => void;
   /** called once when a "finished" event is received */
-  onFinished?: (entries: E[]) => void;
+  onFinished?: (entries: E[], ids?: readonly number[]) => void;
 }
 
 interface StreamController<E = unknown> {
@@ -50,7 +52,14 @@ export function streamJsonPatchEntries<E = unknown>(
     opts.initial ?? ({ entries: [] } as PatchContainer<E>)
   );
 
-  const subscribers = new Set<(entries: E[]) => void>();
+  const keyed = opts.keyedEntries
+    ? new Map(snapshot.entries.map((entry, id) => [id, entry] as const))
+    : null;
+  let ids: number[] | undefined;
+  let dirty = false;
+  const subscribers = new Set<
+    (entries: E[], ids?: readonly number[]) => void
+  >();
   if (opts.onEntries) subscribers.add(opts.onEntries);
 
   // --- rAF batching state ---
@@ -60,7 +69,7 @@ export function streamJsonPatchEntries<E = unknown>(
   const notify = () => {
     for (const cb of subscribers) {
       try {
-        cb(snapshot.entries);
+        cb(snapshot.entries, ids);
       } catch {
         /* swallow subscriber errors */
       }
@@ -69,6 +78,14 @@ export function streamJsonPatchEntries<E = unknown>(
 
   const flush = () => {
     rafId = null;
+    if (keyed) {
+      if (!dirty) return;
+      dirty = false;
+      ids = Array.from(keyed.keys()).sort((a, b) => a - b);
+      snapshot = { entries: ids.map((id) => keyed.get(id)!) };
+      notify();
+      return;
+    }
     if (pendingOps.length === 0) return;
 
     const ops = dedupeOps(pendingOps);
@@ -88,7 +105,22 @@ export function streamJsonPatchEntries<E = unknown>(
       // Handle JsonPatch messages — accumulate ops for next rAF flush
       if (msg.JsonPatch) {
         const raw = msg.JsonPatch as Operation[];
-        pendingOps.push(...raw);
+        if (keyed) {
+          // Coalesce on arrival, even while animation frames are suspended.
+          for (const op of raw) {
+            const match = /^\/entries\/(\d+)$/.exec(op.path);
+            if (!match) continue;
+            const id = Number(match[1]);
+            if (!Number.isSafeInteger(id)) continue;
+            if (op.op === 'remove') keyed.delete(id);
+            else if (op.op === 'add' || op.op === 'replace')
+              keyed.set(id, op.value as E);
+            else continue;
+            dirty = true;
+          }
+        } else {
+          pendingOps.push(...raw);
+        }
         if (rafId === null) {
           rafId = requestAnimationFrame(flush);
         }
@@ -101,7 +133,7 @@ export function streamJsonPatchEntries<E = unknown>(
         }
         flush();
         closed = true;
-        opts.onFinished?.(snapshot.entries);
+        opts.onFinished?.(snapshot.entries, ids);
         ws?.close();
       }
     } catch (err) {

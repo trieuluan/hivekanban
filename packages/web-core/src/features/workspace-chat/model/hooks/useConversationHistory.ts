@@ -114,11 +114,17 @@ export const useConversationHistory = ({
       url = `/api/execution-processes/${executionProcess.id}/normalized-logs/ws`;
     }
 
-    return new Promise<PatchType[]>((resolve) => {
+    return new Promise<PatchTypeWithKey[]>((resolve) => {
       const controller = streamJsonPatchEntries<PatchType>(url, {
-        onFinished: (allEntries) => {
+        keyedEntries:
+          executionProcess.executor_action.typ.type !== 'ScriptRequest',
+        onFinished: (allEntries, ids) => {
           controller.close();
-          resolve(allEntries);
+          resolve(
+            allEntries.map((entry, i) =>
+              patchWithKey(entry, executionProcess.id, ids?.[i] ?? i)
+            )
+          );
         },
         onError: (err) => {
           console.warn(
@@ -229,10 +235,12 @@ export const useConversationHistory = ({
           url = `/api/execution-processes/${executionProcess.id}/normalized-logs/ws`;
         }
         const controller = streamJsonPatchEntries<PatchType>(url, {
-          onEntries(entries) {
+          keyedEntries:
+            executionProcess.executor_action.typ.type !== 'ScriptRequest',
+          onEntries(entries, ids) {
             if (signal.aborted) return;
             const patchesWithKey = entries.map((entry, index) =>
-              patchWithKey(entry, executionProcess.id, index)
+              patchWithKey(entry, executionProcess.id, ids?.[index] ?? index)
             );
             mergeIntoDisplayed((state) => {
               state[executionProcess.id] = {
@@ -243,24 +251,23 @@ export const useConversationHistory = ({
             emitEntries(displayedExecutionProcesses.current, 'running', false);
           },
           onFinished: () => {
+            signal.removeEventListener('abort', abort);
             if (signal.aborted) return;
             emitEntries(displayedExecutionProcesses.current, 'running', false);
             controller.close();
             resolve();
           },
           onError: () => {
+            signal.removeEventListener('abort', abort);
             controller.close();
             reject();
           },
         });
-        signal.addEventListener(
-          'abort',
-          () => {
-            controller.close();
-            resolve();
-          },
-          { once: true }
-        );
+        function abort() {
+          controller.close();
+          resolve();
+        }
+        signal.addEventListener('abort', abort, { once: true });
       });
     },
     [emitEntries]
@@ -295,13 +302,10 @@ export const useConversationHistory = ({
 
         const entries =
           await loadEntriesForHistoricExecutionProcess(executionProcess);
-        const entriesWithKey = entries.map((e, idx) =>
-          patchWithKey(e, executionProcess.id, idx)
-        );
 
         localDisplayedExecutionProcesses[executionProcess.id] = {
           executionProcess,
-          entries: entriesWithKey,
+          entries,
         };
 
         if (
@@ -341,19 +345,16 @@ export const useConversationHistory = ({
           !executionProcesses.current.some((p) => p.id === executionProcess.id)
         )
           continue;
-        const entriesWithKey = entries.map((e, idx) =>
-          patchWithKey(e, executionProcess.id, idx)
-        );
 
         mergeIntoDisplayed((state) => {
           state[executionProcess.id] = {
             executionProcess,
-            entries: entriesWithKey,
+            entries,
           };
         });
 
         anyUpdated = true;
-        addedEntriesCount += entriesWithKey.length;
+        addedEntriesCount += entries.length;
         if (addedEntriesCount >= batchSize) {
           break;
         }
@@ -570,9 +571,7 @@ export const useConversationHistory = ({
           continue;
         displayed[process.id] = {
           executionProcess: process,
-          entries: entries.map((entry, index) =>
-            patchWithKey(entry, process.id, index)
-          ),
+          entries,
         };
         emitEntries(displayed, 'running', false);
       }
