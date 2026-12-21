@@ -50,9 +50,12 @@ it('requires confirmation, preserves review on cancel and counts only verified d
     reason,
     holders: i === 2 ? [[123, 'editor']] : [],
   }));
-  cleanup.mockResolvedValueOnce({ details: rows }).mockResolvedValueOnce({
-    details: [{ ...rows[0], reason: 'deleted', size_kib: null }],
-  });
+  const scan = Promise.withResolvers<unknown>();
+  const deletion = Promise.withResolvers<unknown>();
+  cleanup
+    .mockReturnValueOnce(scan.promise)
+    .mockReturnValueOnce(deletion.promise);
+  const indicator = () => el.querySelector('.animate-compact-indeterminate');
   confirm.mockResolvedValueOnce('canceled').mockResolvedValueOnce('confirmed');
   const click = async (name: string) => {
     const btn = Array.from(el.querySelectorAll('button')).find((b) =>
@@ -71,13 +74,18 @@ it('requires confirmation, preserves review on cancel and counts only verified d
         </QueryClientProvider>
       )
     );
+    expect(el.textContent).toContain('cleanup.loading');
+    expect(indicator()).toBeTruthy();
     await act(async () => {
+      scan.resolve({ details: rows });
+      await scan.promise;
       // Let React Query deliver its batched notification.
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(cleanup).toHaveBeenCalledWith(
       expect.objectContaining({ dry_run: true })
     );
+    expect(indicator()).toBeNull();
     await click('TEST-2');
     await click('cleanup.next');
     expect(confirm).toHaveBeenCalledWith(
@@ -94,6 +102,14 @@ it('requires confirmation, preserves review on cancel and counts only verified d
       dry_run: false,
       details: true,
     });
+    expect(el.textContent).toContain('cleanup.cleaning');
+    expect(indicator()).toBeTruthy();
+    await act(async () => {
+      deletion.resolve({
+        details: [{ ...rows[0], reason: 'deleted', size_kib: null }],
+      });
+    });
+    expect(indicator()).toBeNull();
     expect(el.textContent).toContain('cleanup.groups.changed');
     expect(el.textContent).toContain('1 MiB');
     expect(el.textContent).not.toContain('cleanup.next');

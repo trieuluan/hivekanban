@@ -379,13 +379,21 @@ const Cleanup = create<Props>((props) => {
             {group(result ? 'deleted' : 'ready', completed)}
             {group('kept', kept)}
           </>
+        ) : waiting ? (
+          <div className="flex flex-col items-center gap-3 py-3">
+            <p role="status" className="text-center text-sm text-normal">
+              {t(busy ? 'cleanup.cleaning' : 'cleanup.loading')}
+            </p>
+            <div
+              aria-hidden="true"
+              className="h-1 w-full max-w-xs overflow-hidden rounded-full bg-brand/15 motion-reduce:hidden"
+            >
+              <div className="animate-compact-indeterminate h-full w-1/3 rounded-full bg-gradient-to-r from-transparent via-brand to-transparent" />
+            </div>
+          </div>
         ) : (
           <p role="status" className="py-3 text-center text-sm text-normal">
-            {error
-              ? t('cleanup.error')
-              : waiting
-                ? t(busy ? 'cleanup.cleaning' : 'cleanup.loading')
-                : t('cleanup.empty')}
+            {t(error ? 'cleanup.error' : 'cleanup.empty')}
           </p>
         )}
       </div>
