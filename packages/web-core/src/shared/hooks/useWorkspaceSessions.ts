@@ -1,18 +1,41 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  type QueryClient,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { sessionsApi } from '@/shared/lib/api';
 import { useHostId } from '@/shared/providers/HostIdProvider';
 import { workspaceSessionKeys } from '@/shared/hooks/workspaceSessionKeys';
 import type { Session } from 'shared/types';
 
-// A notification can arrive before routing mounts the target workspace.
-let requested:
-  | { workspace: string; session: string; expires: number }
-  | undefined;
+// Board and Spaces can observe the same workspace, or mount after navigation.
+// Each view consumes a request once, even if session data arrives later.
+type SessionRequest = { session: string; expires: number };
+const requests = new Map<string, SessionRequest>();
 const listeners = new Set<() => void>();
-export function requestNotificationSession(workspace: string, session: string) {
-  requested = { workspace, session, expires: Date.now() + 15000 };
+function requestWorkspaceSession(workspace: string, session: string) {
+  const now = Date.now();
+  for (const [id, request] of requests) {
+    if (request.expires <= now) requests.delete(id);
+  }
+  requests.set(workspace, { session, expires: now + 15000 });
   listeners.forEach((fn) => fn());
+}
+
+export const requestNotificationSession = requestWorkspaceSession;
+
+export async function syncCaptainSession(
+  client: QueryClient,
+  hostId: string | null,
+  workspace: string,
+  session: string | null
+) {
+  if (session) requestWorkspaceSession(workspace, session);
+  const queryKey = workspaceSessionKeys.byWorkspace(workspace, hostId);
+  // An initial fetch started before spawn can otherwise mask the new session.
+  await client.cancelQueries({ queryKey });
+  await client.invalidateQueries({ queryKey, refetchType: 'all' });
 }
 
 interface UseWorkspaceSessionsOptions {
@@ -67,7 +90,7 @@ export function useWorkspaceSessions(
         event as CustomEvent<{ workspace: string; session: string }>
       ).detail;
       if (detail.workspace !== workspaceId || !detail.session) return;
-      requestNotificationSession(workspaceId, detail.session);
+      requestWorkspaceSession(workspaceId, detail.session);
       void client.invalidateQueries({
         queryKey: workspaceSessionKeys.byWorkspace(workspaceId, hostId),
       });
@@ -114,25 +137,27 @@ export function useWorkspaceSessions(
     }
   }, [workspaceId, sessions]);
 
+  const handled = useRef<SessionRequest | undefined>(undefined);
   useEffect(() => {
+    if (!enabled || !workspaceId) return;
     const selectRequested = () => {
+      const request = requests.get(workspaceId);
       if (
-        !requested ||
-        requested.workspace !== workspaceId ||
-        requested.expires < Date.now()
+        !request ||
+        request === handled.current ||
+        request.expires <= Date.now()
       )
         return;
-      const { session } = requested;
-      if (!sessions.some((s) => s.id === session)) return;
-      requested = undefined;
-      setSelection({ mode: 'existing', sessionId: session });
+      if (!sessions.some((s) => s.id === request.session)) return;
+      handled.current = request;
+      setSelection({ mode: 'existing', sessionId: request.session });
     };
     selectRequested();
     listeners.add(selectRequested);
     return () => {
       listeners.delete(selectRequested);
     };
-  }, [sessions, workspaceId]);
+  }, [sessions, workspaceId, enabled]);
 
   const isNewSessionMode = selection?.mode === 'new' || sessions.length === 0;
   const selectedSessionId =
@@ -143,19 +168,25 @@ export function useWorkspaceSessions(
     [sessions, selectedSessionId]
   );
 
-  const selectSession = useCallback((sessionId: string) => {
-    setSelection({ mode: 'existing', sessionId });
-  }, []);
+  const selectSession = useCallback(
+    (sessionId: string) => {
+      if (workspaceId) requests.delete(workspaceId);
+      setSelection({ mode: 'existing', sessionId });
+    },
+    [workspaceId]
+  );
 
   const selectLatestSession = useCallback(() => {
     if (sessions.length > 0) {
+      if (workspaceId) requests.delete(workspaceId);
       setSelection({ mode: 'existing', sessionId: sessions[0].id });
     }
-  }, [sessions]);
+  }, [sessions, workspaceId]);
 
   const startNewSession = useCallback(() => {
+    if (workspaceId) requests.delete(workspaceId);
     setSelection({ mode: 'new' });
-  }, []);
+  }, [workspaceId]);
 
   return {
     sessions,

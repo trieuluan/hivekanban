@@ -28,7 +28,8 @@ import { workspacesApi } from '@/shared/lib/api';
 import { getAgentName } from '@/shared/components/AgentIcon';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
 import { workspaceSummaryKeys } from '@/shared/hooks/workspaceSummaryKeys';
-import { workspaceSessionKeys } from '@/shared/hooks/workspaceSessionKeys';
+import { syncCaptainSession } from '@/shared/hooks/useWorkspaceSessions';
+import { useHostId } from '@/shared/providers/HostIdProvider';
 import {
   ORCHESTRATOR_DIRECTIVES,
   composeOrchestratorPrompt,
@@ -73,6 +74,7 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
     const appNavigation = useAppNavigation();
     const { t } = useTranslation('tasks');
     const queryClient = useQueryClient();
+    const hostId = useHostId();
 
     const defaultName = projectName ?? 'Orchestrator';
     const [name, setName] = useState(defaultName);
@@ -195,7 +197,12 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
         queryClient.invalidateQueries({
           queryKey: orchestratorStatusKey(projectId),
         });
-        queryClient.invalidateQueries({ queryKey: workspaceSessionKeys.all });
+        void syncCaptainSession(
+          queryClient,
+          hostId,
+          data.workspace.id,
+          data.session_id
+        );
         if (data.resume_fallback) {
           setResumeFallback(true);
           return;

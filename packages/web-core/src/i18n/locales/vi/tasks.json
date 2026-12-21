@@ -529,7 +529,7 @@
         "description": "Cho phép thuyền trưởng tự duyệt các đề xuất pitfall hoặc command rõ ràng từ Crew ở chế độ on-demand; các quy ước hay rule bơm always vẫn chờ bạn duyệt."
       }
     },
-    "existingIdle": "Thuyền trưởng đang nghỉ. Khởi động mặc định sẽ tiếp tục phiên gần nhất.",
+    "existingIdle": "Thuyền trưởng đang nghỉ. Giữ nguyên executor để tiếp tục phiên gần nhất. Đổi executor sẽ mở phiên mới.",
     "newSession": "Session mới",
     "resumeFallback": "Không thể tiếp tục phiên trước. Đã khởi động một phiên mới thay thế.",
     "removeStart": "Xoá và làm lại từ đầu",

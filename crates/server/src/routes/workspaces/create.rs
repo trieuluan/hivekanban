@@ -7,7 +7,7 @@ use axum::{
 };
 use db::models::{
     coding_agent_turn::CodingAgentTurn,
-    execution_process::{ExecutionProcess, ExecutionProcessStatus},
+    execution_process::{ExecutionProcess, ExecutionProcessRunReason, ExecutionProcessStatus},
     issue::Issue,
     issue_workspace::IssueWorkspace,
     repo::Repo,
@@ -1077,6 +1077,45 @@ async fn project_scope_line(pool: &sqlx::SqlitePool, project_id: Uuid) -> Result
     ))
 }
 
+// Only a failed attempt to continue the same executor should show the
+// fallback warning. An executor switch and “New session” are intentional.
+enum CaptainStart {
+    Fresh,
+    Resume(Session),
+    Fallback,
+}
+
+async fn captain_start(
+    pool: &sqlx::SqlitePool,
+    workspace: Uuid,
+    executor: BaseCodingAgent,
+    new_session: bool,
+) -> Result<CaptainStart, sqlx::Error> {
+    if new_session {
+        return Ok(CaptainStart::Fresh);
+    }
+    let Some(session) = Session::find_latest_by_workspace_id(pool, workspace).await? else {
+        return Ok(CaptainStart::Fresh);
+    };
+    let name = executor.to_string();
+    if session
+        .executor
+        .as_ref()
+        .is_some_and(|previous| !previous.eq_ignore_ascii_case(&name))
+    {
+        return Ok(CaptainStart::Fresh);
+    }
+    // Older rows may lack session.executor. The retained turn must still match.
+    let info = CodingAgentTurn::find_latest_session_info(pool, session.id, &name).await?;
+    Ok(
+        if info.is_some_and(|info| !info.session_id.trim().is_empty()) {
+            CaptainStart::Resume(session)
+        } else {
+            CaptainStart::Fallback
+        },
+    )
+}
+
 /// Spawn (or reuse) the singleton orchestrator.
 ///
 /// The orchestrator is repo-independent and runs from a fixed
@@ -1122,8 +1161,17 @@ pub async fn spawn_orchestrator(
     if let Some(existing) = Workspace::find_captain(pool, project_id).await? {
         // A backend-driven captain is "on" between ticks too.
         if crate::captain_loop::active(existing.id).is_some() {
+            // Match the backend loop's process lookup, even between ticks.
+            let session_id = ExecutionProcess::find_latest_by_workspace_and_run_reason(
+                pool,
+                existing.id,
+                &ExecutionProcessRunReason::CodingAgent,
+            )
+            .await?
+            .map(|process| process.session_id);
             return Ok(ResponseJson(ApiResponse::success(
                 SpawnOrchestratorResponse {
+                    session_id,
                     workspace: existing,
                     reused: true,
                     resume_fallback: false,
@@ -1160,6 +1208,7 @@ pub async fn spawn_orchestrator(
             // A session is already live — reuse its tmux session.
             return Ok(ResponseJson(ApiResponse::success(
                 SpawnOrchestratorResponse {
+                    session_id: candidate.as_ref().map(|process| process.session_id),
                     workspace: existing,
                     reused: true,
                     resume_fallback: false,
@@ -1183,49 +1232,47 @@ pub async fn spawn_orchestrator(
             );
         }
 
-        let mut resumed = false;
-        let mut resume_fallback = false;
-        if !payload.new_session {
-            if let Some(session) = Session::find_latest_by_workspace_id(pool, existing.id).await? {
-                let resume_info = CodingAgentTurn::find_latest_session_info(
-                    pool,
-                    session.id,
-                    &executor_config.executor.to_string(),
-                )
-                .await?;
-                if resume_info.is_some_and(|info| !info.session_id.trim().is_empty()) {
-                    let resume_prompt = if backend_loop {
-                        crate::captain_loop::tick_message(&tick_prompt)
-                    } else {
-                        crate::captain_loop::tick_message(&prompt)
-                    };
-                    match run_follow_up(
-                        &deployment,
-                        session,
-                        existing.clone(),
-                        resume_prompt,
-                        executor_config.clone(),
-                        None,
-                        None,
-                        None,
-                    )
-                    .await
-                    {
-                        // ponytail: later executor failures remain visible in execution status;
-                        // add asynchronous fallback only with a safe retry policy.
-                        Ok(_) => resumed = true,
-                        Err(error) => tracing::warn!("Captain resume failed: {error:?}"),
-                    }
+        let start = captain_start(pool, existing.id, executor, payload.new_session).await?;
+        let intended_fresh = matches!(start, CaptainStart::Fresh);
+        let resumed = if let CaptainStart::Resume(session) = start {
+            let session_id = session.id;
+            let resume_prompt = crate::captain_loop::tick_message(if backend_loop {
+                &tick_prompt
+            } else {
+                &prompt
+            });
+            match run_follow_up(
+                &deployment,
+                session,
+                existing.clone(),
+                resume_prompt,
+                executor_config.clone(),
+                None,
+                None,
+                None,
+            )
+            .await
+            {
+                Ok(_) => Some(session_id),
+                Err(error) => {
+                    tracing::warn!("Captain resume failed: {error:?}");
+                    None
                 }
             }
-            resume_fallback = !resumed;
-        }
-        if !resumed {
-            deployment
-                .container()
-                .start_workspace(&existing, executor_config.clone(), prompt)
-                .await?;
-        }
+        } else {
+            None
+        };
+        let resume_fallback = !intended_fresh && resumed.is_none();
+        let session_id = match resumed {
+            Some(id) => id,
+            None => {
+                deployment
+                    .container()
+                    .start_workspace(&existing, executor_config.clone(), prompt)
+                    .await?
+                    .session_id
+            }
+        };
         if backend_loop {
             start_captain_loop(
                 &deployment,
@@ -1241,6 +1288,7 @@ pub async fn spawn_orchestrator(
             .unwrap_or(existing);
         return Ok(ResponseJson(ApiResponse::success(
             SpawnOrchestratorResponse {
+                session_id: Some(session_id),
                 workspace,
                 reused: false,
                 resume_fallback,
@@ -1264,7 +1312,7 @@ pub async fn spawn_orchestrator(
         Workspace::set_captain_project_id(pool, workspace.id, pid).await?;
     }
 
-    deployment
+    let process = deployment
         .container()
         .start_workspace(&workspace, executor_config.clone(), prompt)
         .await?;
@@ -1285,6 +1333,7 @@ pub async fn spawn_orchestrator(
 
     Ok(ResponseJson(ApiResponse::success(
         SpawnOrchestratorResponse {
+            session_id: Some(process.session_id),
             workspace,
             reused: false,
             resume_fallback: false,
@@ -1404,6 +1453,67 @@ mod scope_prompt_tests {
             serde_json::from_str(r#"{"prompt":"tick","new_session":true}"#).unwrap();
         assert!(!default.new_session);
         assert!(fresh.new_session);
+    }
+
+    #[tokio::test]
+    async fn captain_session_selection_for_every_executor() -> Result<(), sqlx::Error> {
+        use super::{BaseCodingAgent, CaptainStart, Uuid, captain_start};
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        sqlx::raw_sql("
+          CREATE TABLE sessions(id BLOB, workspace_id BLOB, name TEXT, executor TEXT, agent_working_dir TEXT, created_at TEXT, updated_at TEXT);
+          CREATE TABLE execution_processes(id BLOB, session_id BLOB, status TEXT, run_reason TEXT, dropped INTEGER, created_at TEXT, executor_action TEXT);
+          CREATE TABLE coding_agent_turns(execution_process_id BLOB, agent_session_id TEXT, agent_message_id TEXT);
+        ").execute(&db).await?;
+        let ws = Uuid::new_v4();
+        let id = Uuid::new_v4();
+        let exec = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO sessions VALUES(?,?,NULL,NULL,NULL,datetime('now'),datetime('now'))",
+        )
+        .bind(id)
+        .bind(ws)
+        .execute(&db)
+        .await?;
+        sqlx::query("INSERT INTO execution_processes VALUES(?,?,'completed','codingagent',0,datetime('now'),NULL)").bind(exec).bind(id).execute(&db).await?;
+        sqlx::query("INSERT INTO coding_agent_turns VALUES(?,'provider-id',NULL)")
+            .bind(exec)
+            .execute(&db)
+            .await?;
+        for agent in BaseCodingAgent::all() {
+            let name = agent.to_string();
+            sqlx::query("UPDATE sessions SET executor=?")
+                .bind(&name)
+                .execute(&db)
+                .await?;
+            sqlx::query("UPDATE execution_processes SET executor_action=json_object('typ',json_object('executor_config',json_object('executor',?)))").bind(&name).execute(&db).await?;
+            assert!(
+                matches!(captain_start(&db,ws,agent,false).await?, CaptainStart::Resume(s) if s.id==id)
+            );
+            assert!(matches!(
+                captain_start(&db, ws, agent, true).await?,
+                CaptainStart::Fresh
+            ));
+            for other in BaseCodingAgent::all()
+                .into_iter()
+                .filter(|other| *other != agent)
+            {
+                assert!(matches!(
+                    captain_start(&db, ws, other, false).await?,
+                    CaptainStart::Fresh
+                ));
+            }
+            sqlx::query("UPDATE execution_processes SET executor_action=NULL")
+                .execute(&db)
+                .await?;
+            assert!(matches!(
+                captain_start(&db, ws, agent, false).await?,
+                CaptainStart::Fallback
+            ));
+        }
+        Ok(())
     }
 
     #[test]

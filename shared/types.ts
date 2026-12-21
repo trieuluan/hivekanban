@@ -850,7 +850,7 @@ export type SpawnOrchestratorResponse = { workspace: Workspace,
  * True when an already-running orchestrator was returned instead of
  * starting a new session (its live tmux session is reused).
  */
-reused: boolean, resume_fallback: boolean, };
+reused: boolean, resume_fallback: boolean, session_id: string | null, };
 
 export type CloseOrchestratorResponse = { 
 /**

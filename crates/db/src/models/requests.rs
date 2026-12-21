@@ -113,6 +113,8 @@ pub struct SpawnOrchestratorResponse {
     /// starting a new session (its live tmux session is reused).
     pub reused: bool,
     pub resume_fallback: bool,
+    // Local chat session selected by this launch, including resume and live reuse.
+    pub session_id: Option<Uuid>,
 }
 
 /// ADR-031: whether the captain is on.

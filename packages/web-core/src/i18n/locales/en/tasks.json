@@ -530,7 +530,7 @@
         "description": "Let the captain auto-approve clearly reusable technical pitfall or command proposals from Crew in on-demand mode; policy, convention, and always-inject rules stay queued for you."
       }
     },
-    "existingIdle": "The captain is idle. Starting resumes its latest session by default.",
+    "existingIdle": "The captain is idle. Keep the same executor to resume the latest session. Switching executors starts a new session.",
     "newSession": "New session",
     "resumeFallback": "The previous session could not be resumed. A new session was started instead.",
     "removeStart": "Remove it and start over",
