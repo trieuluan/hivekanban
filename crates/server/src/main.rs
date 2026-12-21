@@ -234,6 +234,19 @@ async fn serve() -> Result<(), HiveKanbanError> {
         if let Err(err) = services::services::remediation::meter::replay(&usage_pool).await {
             tracing::warn!(%err,"Usage replay interrupted, resuming next startup");
         }
+        use services::services::remediation::meter;
+        if let Err(err) = meter::recalculate(&usage_pool, false).await {
+            tracing::warn!(%err,"Could not fill missing usage prices");
+        }
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+            if usage_pool.is_closed() {
+                break;
+            }
+            if let Ok(Err(err)) = tokio::task::spawn_blocking(meter::pricing::refresh).await {
+                tracing::warn!(%err,"Could not refresh local prices");
+            }
+        }
     });
     server::routes::resources::spawn(deployment.clone(), shutdown_token.clone());
     routes::config::versions::spawn(shutdown_token.clone());

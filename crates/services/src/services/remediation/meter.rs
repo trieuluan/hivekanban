@@ -11,16 +11,10 @@ use uuid::Uuid;
 static CATALOG: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../meter_prices.json")).expect("embedded meter prices")
 });
-static CUSTOM: LazyLock<Value> = LazyLock::new(|| {
-    let file = utils::path::get_hivekanban_home_dir().join("meter-prices.json");
-    match std::fs::read_to_string(file) {
-        Ok(s) => serde_json::from_str(&s).unwrap_or_else(|_| {
-            tracing::warn!("Invalid meter-prices.json");
-            Value::Null
-        }),
-        Err(_) => Value::Null,
-    }
-});
+mod evidence;
+mod history;
+pub mod pricing;
+pub use history::recalculate;
 
 #[derive(Default)]
 pub struct Reading {
@@ -44,16 +38,18 @@ impl Reading {
     fn billing(&self) -> &'static str {
         let provider = self.provider.as_deref().unwrap_or("");
         let name = self.usage.model.as_deref().unwrap_or("");
+        let custom = pricing::billing(provider, name);
         let configured = self
             .prices
             .as_ref()
             .and_then(|p| p["billing"].as_str())
-            .or_else(|| CUSTOM["providers"][provider][name]["billing"].as_str())
-            .or_else(|| CUSTOM["models"][name]["billing"].as_str());
+            .or(custom.as_deref());
         match configured {
+            Some("credits") => "credits",
             Some("local") => "local",
             Some("subscription") => "subscription",
             Some("api") => "api",
+            _ if provider.starts_with("xiaomi-token-plan-") => "subscription",
             _ if self.billed.is_some() => "api",
             _ => "unknown",
         }
@@ -62,15 +58,12 @@ impl Reading {
         let u = &self.usage;
         let name = u.model.as_deref()?;
         let provider = self.provider.as_deref().unwrap_or("");
-        let (base, basis) = [
-            (self.prices.as_ref().unwrap_or(&Value::Null), "router"),
-            (&CUSTOM["providers"][provider][name], "override"),
-            (&CUSTOM["models"][name], "override"),
-            (&CATALOG["providers"][provider][name], "catalog"),
-            (&CATALOG["models"][name], "catalog"),
-        ]
-        .into_iter()
-        .find(|(p, _)| p.is_object())?;
+        let (base, basis) = self
+            .prices
+            .as_ref()
+            .filter(|p| rate(&p["input"]).is_some() && rate(&p["output"]).is_some())
+            .map(|v| (v.clone(), "router"))
+            .or_else(|| pricing::lookup(provider, name))?;
         let input = u.input? as f64;
         let read = u.cache_read.unwrap_or(0) as f64;
         let write = u.cache_write.unwrap_or(0) as f64;
@@ -93,8 +86,8 @@ impl Reading {
             + read * cached
             + (write - hour) * price("cache_creation").unwrap_or(i)
             + hour * price("cache_creation_1h").unwrap_or(i * 2.)
-            + (output - reasoning) * o
-            + reasoning * price("reasoning").unwrap_or(o);
+            + output * o
+            + reasoning * (price("reasoning").unwrap_or(o) - o);
         cost.is_finite()
             .then_some((cost / 1e6, read * (i - cached).max(0.) / 1e6, basis))
     }
@@ -122,6 +115,18 @@ pub async fn native(pool: &SqlitePool, id: Uuid, readings: Vec<Reading>) -> sqlx
     if readings.is_empty() {
         return Ok(());
     }
+    let mut readings = readings;
+    if readings.iter().any(|r| r.usage.model.is_none()) {
+        let configured=sqlx::query_scalar::<_,Option<String>>("SELECT json_extract(executor_action,'$.typ.executor_config.model_id') FROM execution_processes WHERE id=?")
+            .bind(id).fetch_optional(pool).await;
+        if let Ok(Some(Some(name))) = configured
+            && evidence::concrete(&name)
+        {
+            for r in &mut readings {
+                r.usage.model.get_or_insert_with(|| name.clone());
+            }
+        }
+    }
     save_batch(
         pool,
         id,
@@ -141,7 +146,7 @@ async fn save_batch(
     source: &str,
     events: Vec<(String, Reading)>,
 ) -> sqlx::Result<()> {
-    LazyLock::force(&CUSTOM);
+    pricing::initialize();
     LazyLock::force(&CATALOG);
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let mut changed = false;
@@ -160,7 +165,8 @@ async fn save_batch(
             AND e.started_at<cur.started_at AND a.cumulative IS NOT NULL AND a.cumulative_output IS NOT NULL
             ORDER BY e.started_at DESC LIMIT 1")
             .bind(id).bind(session).fetch_optional(&mut *tx).await?.unwrap_or((0.,0));
-            if total >= prev.0
+            if price.is_none()
+                && total >= prev.0
                 && output - prev.1 == u.output.unwrap_or(-1)
                 && (output > prev.1 || total == prev.0)
             {
@@ -181,9 +187,15 @@ async fn save_batch(
         changed |= added > 0;
     }
     if changed {
-        // Prefer a complete proxy breakdown when it matches native counters.
-        // Otherwise keep the final CLI total, including calls outside the inspector.
-        sqlx::query("WITH totals AS (
+        project(&mut tx, id).await?;
+    }
+    tx.commit().await
+}
+
+async fn project(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, id: Uuid) -> sqlx::Result<()> {
+    // Prefer a complete proxy breakdown when it matches native counters.
+    // Otherwise keep the final CLI total, including calls outside the inspector.
+    sqlx::query("WITH totals AS (
             SELECT execution,source,sum(input) i,sum(output) o,
                    sum(cache_read) r,sum(cache_write) w,
                    CASE WHEN count(DISTINCT model)>1 THEN 'multiple' ELSE max(model) END m,
@@ -203,9 +215,8 @@ async fn save_batch(
         ON CONFLICT(execution) DO UPDATE SET input=excluded.input,output=excluded.output,
           cache_read=excluded.cache_read,cache_write=excluded.cache_write,
           model=excluded.model,cost=excluded.cost,source=excluded.source")
-          .bind(id).execute(&mut *tx).await?;
-    }
-    tx.commit().await
+          .bind(id).execute(&mut **tx).await?;
+    Ok(())
 }
 
 fn count(x: &Value) -> Option<i64> {
@@ -269,6 +280,7 @@ fn normalized(history: &[LogMsg]) -> Option<Meter> {
 
 // Read terminal events and request deltas only. Never add context-window snapshots.
 pub fn decode(history: &[LogMsg]) -> Vec<Reading> {
+    let mut evidence = evidence::Evidence::default();
     let mut codex = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut model = None;
@@ -278,6 +290,10 @@ pub fn decode(history: &[LogMsg]) -> Vec<Reading> {
         for line in raw.lines() {
             if ![
                 "usage",
+                "message.updated",
+                "assistant",
+                "modelID",
+                "modelId",
                 "\"Usage\"",
                 "tokenUsage",
                 "token_usage",
@@ -294,6 +310,7 @@ pub fn decode(history: &[LogMsg]) -> Vec<Reading> {
             let Ok(v) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
+            evidence.observe(&v);
             // Stored ACP stdout can be replayed without normalized patches.
             // Each Usage replaces the preceding snapshot for this execution.
             if let Some(u) = v.get("Usage")
@@ -317,8 +334,11 @@ pub fn decode(history: &[LogMsg]) -> Vec<Reading> {
             if v["method"] == "thread/started"
                 || v["method"] == "turn/started"
                 || v["type"] == "init"
+                || v["event"] == "init"
+                || v["event"] == "result"
             {
                 model = text(&v["params"]["model"])
+                    .or_else(|| text(&v["params"]["thread"]["model"]))
                     .or_else(|| text(&v["model"]))
                     .or_else(|| text(&v["init"]["model"]))
                     .or(model);
@@ -342,7 +362,10 @@ pub fn decode(history: &[LogMsg]) -> Vec<Reading> {
                         m.model = text(&x["canonicalModel"]).or(m.model);
                     }
                     fallback = Some(vec![Reading {
-                        usage: m,
+                        usage: Meter {
+                            cost: rate(&v["usage"]["cost_usd"]),
+                            ..m
+                        },
                         route: "unknown",
                         native: text(&v["session_id"]),
                         cumulative: rate(&v["total_cost_usd"]),
@@ -375,6 +398,34 @@ pub fn decode(history: &[LogMsg]) -> Vec<Reading> {
                     route: "unknown",
                     ..Default::default()
                 });
+            }
+            // Stream-json final messages (Droid/Cursor). Session-wide totals
+            // use the continuity check above and must never be added per turn.
+            if matches!(v["type"].as_str(), Some("result" | "completion"))
+                && v["usage"].is_object()
+                && !v["subtype"].is_string()
+            {
+                let u = &v["usage"];
+                if let (Some(input), Some(output)) = (
+                    count(&u["input_tokens"]).or_else(|| count(&u["inputTokens"])),
+                    count(&u["output_tokens"]).or_else(|| count(&u["outputTokens"])),
+                ) {
+                    fallback = Some(vec![Reading {
+                        usage: Meter {
+                            input: Some(input),
+                            output: Some(output),
+                            cache_read: count(&u["cache_read_input_tokens"])
+                                .or_else(|| count(&u["cacheReadInputTokens"])),
+                            cache_write: count(&u["cache_creation_input_tokens"])
+                                .or_else(|| count(&u["cacheCreationInputTokens"])),
+                            model: text(&v["model"]).or(model.clone()),
+                            cost: rate(&u["cost_usd"]),
+                            ..Default::default()
+                        },
+                        route: "unknown",
+                        ..Default::default()
+                    }]);
+                }
             }
             let u = if v["type"] == "token_usage" {
                 &v
@@ -421,10 +472,17 @@ pub fn decode(history: &[LogMsg]) -> Vec<Reading> {
     if !codex.is_empty() {
         return codex;
     }
-    if let Some(rows) = fallback {
+    if !evidence.sdk.is_empty() {
+        return evidence.sdk.into_values().collect();
+    }
+    if let Some(mut rows) = fallback {
+        evidence.resolve(&mut rows);
         return rows;
     }
-    super::usage::cli_total(history)
+    if !evidence.amp.is_empty() {
+        return evidence.amp.into_values().collect();
+    }
+    let mut rows: Vec<_> = super::usage::cli_total(history)
         .or_else(|| normalized(history))
         .map(|usage| Reading {
             usage,
@@ -432,7 +490,9 @@ pub fn decode(history: &[LogMsg]) -> Vec<Reading> {
             ..Default::default()
         })
         .into_iter()
-        .collect()
+        .collect();
+    evidence.resolve(&mut rows);
+    rows
 }
 
 // Replay is restartable. Keep no prompts, file contents or credentials in the ledger.

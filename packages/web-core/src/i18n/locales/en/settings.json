@@ -1,5 +1,35 @@
 {
   "settings": {
+    "pricing": {
+      "catalog": "Reference prices",
+      "description": "Reads the local HiveRouter catalog every 5 minutes, including for direct CLI usage. Estimates may differ from actual charges.",
+      "synced": "{{total}} HiveRouter entries",
+      "reprice": "Sync and recalculate history",
+      "busy": "Recalculating…",
+      "done": "Updated {{total}} runs. Reported charges were preserved.",
+      "missing": "Missing data",
+      "unknown": "Missing model name",
+      "none": "All measured runs are priced.",
+      "rule": "Custom rates",
+      "hint": "USD per million tokens. Blank cache prices use the input rate. Rules apply to Captain and Crew.",
+      "model": "Exact model name",
+      "alias": "Reference model",
+      "useAlias": "Use another model’s rates",
+      "input": "Input",
+      "output": "Output",
+      "cached": "Cache read",
+      "write": "Cache write",
+      "billing": "Billing",
+      "subscription": "Subscription",
+      "local": "Local",
+      "save": "Save rule",
+      "remove": "Remove rule",
+      "saved": "Saved. Recalculate to update earlier runs.",
+      "error": "Could not update. Check the model, rates and local catalog.",
+      "dynamic": "Dynamic aliases require the actual model from logs. A fixed price cannot be assigned to planner or coder.",
+      "loading": "Loading prices…",
+      "rules": "Saved rules"
+    },
     "common": {
       "unsavedChanges": "• You have unsaved changes",
       "discardChangesConfirm": "Discard unsaved changes?"
@@ -107,6 +137,7 @@
         "projectsDesc": "Project repositories and configuration",
         "repos": "Repositories",
         "reposDesc": "Repository scripts and configuration",
+        "pricing": "Model pricing",
         "agents": "Agents",
         "agentsDesc": "Coding agent configurations",
         "plugins": "Extensions",

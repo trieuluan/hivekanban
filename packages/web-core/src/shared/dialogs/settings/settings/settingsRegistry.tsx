@@ -6,6 +6,7 @@ import {
   AnchorIcon,
   GitBranchIcon,
   CpuIcon,
+  CurrencyDollarIcon,
   TelegramLogoIcon,
   FlowArrowIcon,
   ClockCountdownIcon,
@@ -17,6 +18,7 @@ import {
   CaptainSettingsSection,
   type CaptainSettingsTab,
 } from './CaptainSettingsSection';
+import { PricingSettingsSection } from './PricingSettingsSection';
 import { ChatSettingsSection } from './ChatSettingsSection';
 import { GeneralSettingsSection } from './GeneralSettingsSection';
 import { PipelineSettingsSection } from './PipelineSettingsSection';
@@ -37,6 +39,7 @@ export type SettingsSectionType =
   | 'recurrent'
   | 'repos'
   | 'agents'
+  | 'pricing'
   | 'plugins'
   | 'desktopExtensions'
   | 'extensions'
@@ -51,6 +54,7 @@ export type SettingsSectionInitialState = {
   pipeline: undefined;
   recurrent: undefined;
   repos: { repoId?: string } | undefined;
+  pricing: undefined;
   agents: { executor?: string; variant?: string } | undefined;
   plugins: undefined;
   desktopExtensions: undefined;
@@ -72,6 +76,7 @@ export const SETTINGS_SECTION_DEFINITIONS: SettingsSectionDefinition[] = [
   { id: 'recurrent', icon: ClockCountdownIcon, group: 'host' },
   { id: 'repos', icon: GitBranchIcon, group: 'host' },
   { id: 'agents', icon: CpuIcon, group: 'host' },
+  { id: 'pricing', icon: CurrencyDollarIcon, group: 'host' },
   { id: 'plugins', icon: PackageIcon, group: 'host' },
   { id: 'desktopExtensions', icon: SquaresFourIcon, group: 'host' },
   { id: 'extensions', icon: PuzzlePieceIcon, group: 'host' },
@@ -115,6 +120,8 @@ export function renderSettingsSection(
           initialState={initialState as SettingsSectionInitialState['repos']}
         />
       );
+    case 'pricing':
+      return <PricingSettingsSection />;
     case 'agents':
       return (
         <AgentsSettingsSection

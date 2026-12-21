@@ -1,5 +1,35 @@
 {
   "settings": {
+    "pricing": {
+      "catalog": "Giá tham chiếu",
+      "description": "Tự đọc bảng giá HiveRouter trên máy mỗi 5 phút, kể cả khi CLI kết nối trực tiếp. Giá quy đổi có thể khác phí thực thu.",
+      "synced": "{{total}} mục từ HiveRouter",
+      "reprice": "Đồng bộ và tính lại lịch sử",
+      "busy": "Đang tính lại…",
+      "done": "Đã cập nhật {{total}} lượt. Giữ nguyên phí đã báo.",
+      "missing": "Chưa đủ dữ liệu",
+      "unknown": "Thiếu tên model",
+      "none": "Không còn lượt thiếu giá.",
+      "rule": "Đơn giá tùy chỉnh",
+      "hint": "USD trên một triệu token. Để trống giá cache để dùng giá đầu vào. Quy tắc áp dụng cho cả Captain và Crew.",
+      "model": "Tên model chính xác",
+      "alias": "Model tham chiếu",
+      "useAlias": "Dùng giá của model khác",
+      "input": "Đầu vào",
+      "output": "Đầu ra",
+      "cached": "Đọc cache",
+      "write": "Ghi cache",
+      "billing": "Hình thức",
+      "subscription": "Thuê bao",
+      "local": "Cục bộ",
+      "save": "Lưu quy tắc",
+      "remove": "Xóa quy tắc",
+      "saved": "Đã lưu. Bấm tính lại để cập nhật các lượt cũ.",
+      "error": "Không thể cập nhật. Kiểm tra model, đơn giá và bảng giá trên máy.",
+      "dynamic": "Alias động cần model thực từ log. Không gán một giá chung cho planner hoặc coder.",
+      "loading": "Đang đọc bảng giá…",
+      "rules": "Quy tắc đã lưu"
+    },
     "common": {
       "unsavedChanges": "• Bạn có thay đổi chưa lưu",
       "discardChangesConfirm": "Bỏ thay đổi chưa lưu?"
@@ -107,6 +137,7 @@
         "projectsDesc": "Repo và cấu hình của project",
         "repos": "Repo",
         "reposDesc": "Script và cấu hình repo",
+        "pricing": "Giá model",
         "agents": "Agent",
         "agentsDesc": "Cấu hình coding agent",
         "plugins": "Tiện ích",

@@ -91,6 +91,27 @@ async fn open_native_session(
     Ok((id, prompt.to_owned()))
 }
 
+fn prompt_usage(u: &serde_json::Value, model: Option<&str>) -> Option<crate::logs::TokenUsageInfo> {
+    let number = |snake: &str, camel: &str| {
+        u.get(snake)
+            .or_else(|| u.get(camel))?
+            .as_u64()?
+            .try_into()
+            .ok()
+    };
+    let input: u32 = number("input_tokens", "inputTokens")?;
+    let output: u32 = number("output_tokens", "outputTokens")?;
+    Some(crate::logs::TokenUsageInfo {
+        input_tokens: Some(input),
+        output_tokens: Some(output),
+        cache_read_tokens: number("cache_read_input_tokens", "cacheReadInputTokens"),
+        cache_creation_tokens: number("cache_creation_input_tokens", "cacheCreationInputTokens"),
+        total_tokens: input.saturating_add(output),
+        model_context_window: 0,
+        model: u["model"].as_str().or(model).map(str::to_owned),
+    })
+}
+
 /// Reusable harness for ACP-based conns (Gemini, Qwen, etc.)
 pub struct AcpAgentHarness {
     session_namespace: String,
@@ -504,6 +525,16 @@ impl AcpAgentHarness {
 
                             match prompt_result {
                                 Ok(resp) => {
+                                    // Some ACP agents include turn counters in prompt metadata.
+                                    // Keep only typed counters, never the entire metadata payload.
+                                    if let Some(info) = resp
+                                        .meta
+                                        .as_ref()
+                                        .and_then(|meta| meta.get("usage"))
+                                        .and_then(|u| prompt_usage(u, model.as_deref()))
+                                    {
+                                        let _ = log_tx.send(AcpEvent::Usage(info).to_string());
+                                    }
                                     // Emit done with stop_reason
                                     let stop_reason = serde_json::to_string(&resp.stop_reason)
                                         .unwrap_or_default();

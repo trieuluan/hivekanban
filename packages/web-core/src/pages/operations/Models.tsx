@@ -23,7 +23,9 @@ const labels: Record<string, string> = {
   cli: 'CLI',
   proxy: 'Proxy',
   legacy: 'Dữ liệu cũ',
-  reported: 'Giá tham khảo',
+  reported: 'CLI / SDK báo',
+  credits: 'Credits',
+  synced: 'Bảng giá HiveRouter',
   catalog: 'Bảng giá',
   override: 'Giá tùy chỉnh',
   session_delta: 'Chênh lệch phiên',
@@ -168,7 +170,7 @@ export function Models() {
             `${priced}/${runs} lượt đủ giá · ${pricedRequests}/${requests} request proxy có giá`,
           ],
           [
-            'Phí được báo trực tiếp',
+            'Phí thực thu được báo',
             usd(billed),
             billed == null
               ? 'Chưa có số liệu thanh toán'
@@ -334,7 +336,7 @@ export function Models() {
 
       <p className={muted}>
         {runs - priced > 0
-          ? `Thiếu chi phí ở ${runs - priced} lượt (chỉ cộng các lượt đã có đơn giá).`
+          ? `Chưa đủ dữ liệu tính giá cho ${runs - priced} lượt (chỉ cộng các lượt đã có đơn giá).`
           : 'Mỗi lượt chỉ tính một lần trong tổng, dù có nhiều model.'}
       </p>
     </div>

@@ -10,6 +10,7 @@ use db::models::issue_workspace::IssueWorkspace;
 use deployment::Deployment;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use services::services::remediation::meter;
 use services::services::{events, pipelines, project_config};
 use sqlx::{Row, SqlitePool};
 use utils::{path::pipelines_dir, response::ApiResponse};
@@ -20,6 +21,10 @@ pub fn router() -> Router<DeploymentImpl> {
         .route("/operations/stream/ws", get(stream))
         .route("/operations/mission", get(mission))
         .route("/operations/models", get(models))
+        .route(
+            "/operations/pricing",
+            get(prices).put(edit_price).post(reprice),
+        )
         .route("/operations/memories", get(memories))
         .route("/operations/issues/{id}", get(history))
         .route("/operations/workspaces/{id}", get(inspect))
@@ -78,6 +83,27 @@ async fn memories(State(d): State<DeploymentImpl>) -> Response {
     .fetch_all(&d.db().pool)
     .await?;
     ok(json!(rows))
+}
+
+async fn prices(State(d): State<DeploymentImpl>) -> Response {
+    ok(meter::pricing::status(&d.db().pool).await?)
+}
+async fn edit_price(
+    State(d): State<DeploymentImpl>,
+    Json(edit): Json<meter::pricing::Edit>,
+) -> Response {
+    tokio::task::spawn_blocking(move || meter::pricing::edit(edit))
+        .await
+        .map_err(std::io::Error::other)?
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    prices(State(d)).await
+}
+async fn reprice(State(d): State<DeploymentImpl>) -> Response {
+    tokio::task::spawn_blocking(meter::pricing::refresh)
+        .await
+        .map_err(std::io::Error::other)??;
+    let changed = meter::recalculate(&d.db().pool, true).await?;
+    ok(json!({"changed":changed}))
 }
 
 async fn models(State(d): State<DeploymentImpl>) -> Response {
