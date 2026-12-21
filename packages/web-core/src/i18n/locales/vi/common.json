@@ -202,7 +202,11 @@
       "links": "{{amount}} ảnh qua đường dẫn",
       "diagnostic": "Sự kiện CLI chưa nhận diện",
       "openImage": "Mở ảnh",
-      "loadError": "Không tải được bản xem trước trong chat",
+      "loadError": "Không tải được bản xem trước ảnh",
+      "denied": "Phiên này không có quyền đọc ảnh",
+      "missing": "Không tìm thấy ảnh gốc hoặc bản lưu của phiên",
+      "invalid": "Ảnh bị lỗi hoặc định dạng không được hỗ trợ",
+      "retry": "Thử lại",
       "unsafePath": "Đường dẫn ảnh không hợp lệ"
     }
   },

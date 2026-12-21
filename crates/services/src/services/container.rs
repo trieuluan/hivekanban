@@ -1086,7 +1086,7 @@ pub trait ContainerService {
         &self,
         id: &Uuid,
     ) -> Option<futures::stream::BoxStream<'static, Result<LogMsg, std::io::Error>>> {
-        if let Some(store) = self.get_msg_store_by_id(id).await {
+        let stream = if let Some(store) = self.get_msg_store_by_id(id).await {
             Some(store.normalized_stream())
         } else {
             let raw_messages =
@@ -1225,7 +1225,12 @@ pub trait ContainerService {
                 .flatten()
                 .boxed(),
             )
-        }
+        }?;
+        Some(super::session_images::preview_stream(
+            stream,
+            self.db().pool.clone(),
+            *id,
+        ))
     }
 
     /// Snapshot the normalized log for `id` and return the content of the most

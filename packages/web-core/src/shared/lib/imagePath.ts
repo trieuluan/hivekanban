@@ -62,9 +62,10 @@ function artifactImageUrl(
 export function activityUrl(
   workspace: string,
   session: string | undefined,
-  path: string
+  path: string,
+  executionId?: string
 ) {
-  return resolveImage(workspace, path, session, true);
+  return resolveImage(workspace, path, session, true, executionId);
 }
 
 export function workspaceFileImageUrl(
@@ -79,7 +80,8 @@ function resolveImage(
   workspaceId: string,
   path: string,
   sessionId: string | null | undefined,
-  requireSession: boolean
+  requireSession: boolean,
+  executionId?: string
 ) {
   if (!workspaceId || !safeImagePath(path)) return null;
   const artifact = artifactImageUrl(workspaceId, path);
@@ -92,7 +94,7 @@ function resolveImage(
     artifact ??
     `/api/workspaces/${encodeURIComponent(workspaceId)}/files?path=${encodeURIComponent(path)}${
       sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ''
-    }`;
+    }${executionId && uuid.test(executionId) ? '&execution_id=' + executionId : ''}`;
   const hostId = getCurrentHostId();
   if (!hostId) return basePath;
   return `/api/host/${hostId}${basePath.slice('/api'.length)}`;

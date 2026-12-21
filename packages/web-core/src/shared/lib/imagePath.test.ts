@@ -25,6 +25,16 @@ describe('imagePath', () => {
     expect(hasParentSegment('a/../b.png')).toBe(true);
     expect(hasParentSegment('/tmp/a..b.png')).toBe(false);
   });
+  it('keeps reused image paths distinct across turns', () => {
+    const id = '540bc240-6013-4955-8960-b8b29d9a8b46';
+    expect(activityUrl('w', 's', '/tmp/frame.jpg', id)).toBe(
+      '/api/workspaces/w/files?path=%2Ftmp%2Fframe.jpg&session_id=s&execution_id=' +
+        id
+    );
+    expect(activityUrl('w', 's', '/tmp/frame.jpg', 'legacy')).toBe(
+      activityUrl('w', 's', '/tmp/frame.jpg')
+    );
+  });
   it('encodes the url', () => {
     expect(activityUrl('w', 's', '/tmp/a b.png')).toBe(
       '/api/workspaces/w/files?path=%2Ftmp%2Fa%20b.png&session_id=s'

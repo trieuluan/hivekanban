@@ -219,6 +219,7 @@ pub async fn get_documents(
 
 #[derive(Debug, Deserialize)]
 pub struct ViewImageQuery {
+    pub execution_id: Option<Uuid>,
     pub path: String,
     pub session_id: Option<Uuid>,
 }
@@ -247,6 +248,22 @@ pub struct WorkspaceFileIndex {
     pub truncated: bool,
 }
 
+async fn owned_session(
+    deployment: &DeploymentImpl,
+    workspace_id: Uuid,
+    sid: Uuid,
+) -> Result<Session, ApiError> {
+    let session = Session::find_by_id(&deployment.db().pool, sid)
+        .await?
+        .ok_or_else(|| ApiError::BadRequest("Session not found".to_string()))?;
+    if session.workspace_id != workspace_id {
+        return Err(ApiError::Forbidden(
+            "Session does not belong to workspace".to_string(),
+        ));
+    }
+    Ok(session)
+}
+
 async fn resolve_session_base(
     deployment: &DeploymentImpl,
     workspace_id: Uuid,
@@ -256,14 +273,7 @@ async fn resolve_session_base(
     let Some(sid) = session_id else {
         return Ok(workspace_root.to_path_buf());
     };
-    let session = Session::find_by_id(&deployment.db().pool, sid)
-        .await?
-        .ok_or_else(|| ApiError::BadRequest("Session not found".to_string()))?;
-    if session.workspace_id != workspace_id {
-        return Err(ApiError::Forbidden(
-            "Session does not belong to workspace".to_string(),
-        ));
-    }
+    let session = owned_session(deployment, workspace_id, sid).await?;
     Ok(match session.agent_working_dir.as_deref() {
         Some(dir) if !dir.is_empty() => workspace_root.join(dir),
         _ => workspace_root.to_path_buf(),
@@ -360,6 +370,20 @@ async fn resolve_workspace_candidate_file(
         if !meta.is_file() {
             continue;
         }
+        // Do not expose the preview directory through the generic file/content
+        // endpoints, including installations where the data dir is inside a repo.
+        if canon.parent().is_some_and(|dir| {
+            dir.ends_with("image-previews")
+                && dir
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok())
+        }) || services::services::session_images::private_scratch(&canon)
+        {
+            saw_disallowed_existing = true;
+            continue;
+        }
         if let Some((repo_name, root)) = canonical_roots
             .iter()
             .filter(|(_, root)| canon.starts_with(root))
@@ -392,6 +416,21 @@ pub async fn get_workspace_file(
     let clean_path = normalize_requested_file_path(&query.path);
     if !is_safe_path(&clean_path) {
         return Err(ApiError::Forbidden("Invalid file path".to_string()));
+    }
+
+    // Session snapshots remain usable when the original scratch directory
+    // or worktree is gone. Verify ownership before returning any bytes.
+    if let Some(session) = query.session_id
+        && Path::new(&clean_path).is_absolute()
+        && let Some(mime) = MimeGuess::from_path(&clean_path)
+            .first_raw()
+            .filter(|m| is_allowed_image_type(m))
+        && let Some(file) =
+            services::services::session_images::cached(session, query.execution_id, &clean_path)
+                .await
+    {
+        owned_session(&deployment, workspace.id, session).await?;
+        return serve_image(file, mime).await;
     }
 
     let container_ref = deployment
@@ -436,6 +475,10 @@ pub async fn get_workspace_file(
     let file = TokioFile::open(&resolved.canonical_path)
         .await
         .map_err(|_| ApiError::File(FileError::NotFound))?;
+    serve_image(file, content_type).await
+}
+
+async fn serve_image(file: TokioFile, content_type: &str) -> Result<Response, ApiError> {
     let metadata = file
         .metadata()
         .await

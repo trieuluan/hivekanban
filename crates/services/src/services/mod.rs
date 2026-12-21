@@ -30,6 +30,7 @@ pub mod queued_message;
 pub mod recurrent;
 pub mod remediation;
 pub mod repo;
+pub mod session_images;
 pub mod speckit;
 pub mod task_progress;
 pub mod verification;

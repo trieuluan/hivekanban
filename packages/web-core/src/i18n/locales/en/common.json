@@ -210,7 +210,11 @@
       "links": "Image links: {{amount}}",
       "diagnostic": "Unknown CLI event",
       "openImage": "Open image",
-      "loadError": "Chat preview unavailable",
+      "loadError": "Image preview unavailable",
+      "denied": "This session cannot access the image",
+      "missing": "Original image and session preview unavailable",
+      "invalid": "Invalid or unsupported image",
+      "retry": "Retry",
       "unsafePath": "Invalid image path"
     }
   },

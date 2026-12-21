@@ -279,6 +279,12 @@ pub fn spawn_stream_raw_logs_to_storage(
 
         if let Some(store) = store {
             let mut stream = store.history_plus_stream();
+            let previews = super::session_images::background(session_id, execution_id);
+            let mut native = CodingAgentTurn::find_by_execution_process_id(&db.pool, execution_id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|turn| turn.agent_session_id);
 
             while let Some(Ok(msg)) = stream.next().await {
                 match &msg {
@@ -306,6 +312,7 @@ pub fn spawn_stream_raw_logs_to_storage(
                         }
                     },
                     LogMsg::SessionId(agent_session_id) => {
+                        native = Some(agent_session_id.clone());
                         if let Err(e) = CodingAgentTurn::update_agent_session_id(
                             &db.pool,
                             execution_id,
@@ -340,7 +347,13 @@ pub fn spawn_stream_raw_logs_to_storage(
                     LogMsg::Finished => {
                         break;
                     }
-                    LogMsg::JsonPatch(_) | LogMsg::Ready => continue,
+                    LogMsg::JsonPatch(_) => {
+                        let paths = super::session_images::candidates(&msg);
+                        if !paths.is_empty() {
+                            let _ = previews.try_send((native.clone(), paths));
+                        }
+                    }
+                    LogMsg::Ready => continue,
                 }
             }
         }

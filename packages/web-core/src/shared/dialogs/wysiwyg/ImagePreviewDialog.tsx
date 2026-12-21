@@ -1,3 +1,4 @@
+import { ImagePreviewError } from '@/shared/components/ImagePreviewError';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { create, useModal } from '@ebay/nice-modal-react';
@@ -102,6 +103,7 @@ const ImagePreviewDialogImpl = create<ImagePreviewDialogProps>((props) => {
 
       <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <InteractiveImageViewer
+          errorFallback={<ImagePreviewError src={imageUrl} />}
           src={imageUrl}
           alt={altText}
           toolbarLayout="bottom-floating"

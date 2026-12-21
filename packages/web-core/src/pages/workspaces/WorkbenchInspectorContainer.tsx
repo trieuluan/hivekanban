@@ -1,3 +1,4 @@
+import { ImagePreviewError } from '@/shared/components/ImagePreviewError';
 import { MediaPreview, type MediaKind } from '@/shared/components/MediaPreview';
 import { mediaKind, previewText } from '@/shared/lib/mediaPreview';
 import { usePlanAgent } from '@/shared/components/PlanAgent';
@@ -209,6 +210,7 @@ function InlineImageViewer({
   return (
     <div className="flex h-full min-w-0 flex-col overflow-hidden bg-primary">
       <InteractiveImageViewer
+        errorFallback={<ImagePreviewError src={src} />}
         src={src}
         alt={tab.title}
         toolbarLayout="top"

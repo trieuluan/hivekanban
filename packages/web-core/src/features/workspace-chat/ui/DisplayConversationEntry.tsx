@@ -324,7 +324,13 @@ function renderToolUseEntry(
         )}
         {activity.paths.map((path) => (
           <ViewImageEntry
-            key={[workspaceWithSession.id, sessionId, path].join(':')}
+            executionProcessId={executionProcessId}
+            key={[
+              workspaceWithSession.id,
+              sessionId,
+              executionProcessId,
+              path,
+            ].join(':')}
             path={path}
             kind={activity.kind}
             toolName={entryType.tool_name}

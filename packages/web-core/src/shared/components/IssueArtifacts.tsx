@@ -1,3 +1,4 @@
+import { ImagePreviewError } from '@/shared/components/ImagePreviewError';
 import { MediaPreview } from '@/shared/components/MediaPreview';
 import {
   mediaKind,
@@ -1149,17 +1150,14 @@ export function ArtifactLightbox({
 
           {kind === 'image' && (
             <InteractiveImageViewer
+              errorFallback={
+                <ImagePreviewError src={fileUrl(issueId, current.path)} />
+              }
               src={fileUrl(issueId, current.path)}
               alt={current.name}
               toolbarLayout="bottom-floating"
               theme="dark"
               onDimensionsChange={setDimensions}
-              onError={() => setPreviewError('Không thể tải bản xem trước.')}
-              errorFallback={
-                <p role="alert" className="text-sm text-red-300">
-                  Không thể tải bản xem trước. Dùng nút Tải xuống.
-                </p>
-              }
               rightControls={
                 <div className="flex items-center gap-1">
                   <a

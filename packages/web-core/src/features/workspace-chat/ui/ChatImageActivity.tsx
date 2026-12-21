@@ -1,3 +1,4 @@
+import { ImagePreviewError } from '@/shared/components/ImagePreviewError';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ToolStatus } from 'shared/types';
@@ -48,6 +49,7 @@ export function ViewImageEntry({
   status,
   workspaceId,
   sessionId,
+  executionProcessId,
 }: {
   kind: NonNullable<ReturnType<typeof imageActivity>>['kind'];
   path: string;
@@ -55,12 +57,15 @@ export function ViewImageEntry({
   status: ToolStatus;
   workspaceId: string;
   sessionId: string | undefined;
+  executionProcessId?: string;
 }) {
   const { t } = useTranslation('common');
-  const [loadError, setLoadError] = useState(false);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
   const failed = kind === 'readFailed';
-  const imageUrl = failed ? null : activityUrl(workspaceId, sessionId, path);
+  const imageUrl = failed
+    ? null
+    : activityUrl(workspaceId, sessionId, path, executionProcessId);
   return (
     <div className="flex flex-col gap-2">
       <ChatToolSummary
@@ -79,18 +84,17 @@ export function ViewImageEntry({
       )}
       {imageUrl && (
         <div className="flex flex-col gap-1.5 pl-7">
-          {loadError ? (
+          {failedUrl === imageUrl ? (
             <div className="text-xs text-destructive">
-              {t('conversation.viewImage.loadError')}
+              <ImagePreviewError src={imageUrl} />
               {' — '}
-              <a
-                href={imageUrl}
-                target="_blank"
-                rel="noreferrer"
+              <button
+                type="button"
                 className="underline"
+                onClick={() => setFailedUrl(null)}
               >
-                {t('conversation.viewImage.openImage')}
-              </a>
+                {t('conversation.viewImage.retry')}
+              </button>
             </div>
           ) : (
             <>
@@ -115,7 +119,7 @@ export function ViewImageEntry({
                   decoding="async"
                   alt={path}
                   className="max-h-64 max-w-full object-contain"
-                  onError={() => setLoadError(true)}
+                  onError={() => setFailedUrl(imageUrl)}
                 />
               </a>
               <a
