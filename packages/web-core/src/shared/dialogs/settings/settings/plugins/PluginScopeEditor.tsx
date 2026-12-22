@@ -113,8 +113,8 @@ export function PluginScopeEditor({
     }
   }
   return (
-    <div className="flex flex-wrap gap-2 items-center border-y border-border py-2 text-xs text-low">
-      <span>{t('settings.plugins.detail.scope')}</span>
+    <div className="flex flex-wrap gap-2 items-center mt-1 text-xs text-low">
+      <span className="sr-only">{t('settings.plugins.detail.scope')}</span>
       <Popover
         open={!!draft}
         onOpenChange={(open) => {
@@ -125,7 +125,7 @@ export function PluginScopeEditor({
           <button
             type="button"
             aria-label={t('settings.plugins.detail.editScope')}
-            className="inline-flex items-center gap-2 rounded-md border border-border bg-secondary px-2 py-1 text-normal hover:text-high"
+            className="inline-flex items-center gap-1.5 rounded text-low hover:text-high"
           >
             {scope.enabled ? (
               <>

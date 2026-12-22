@@ -7,6 +7,9 @@ import {
 } from './PluginSettings';
 import { describe, expect, it, vi } from 'vitest';
 
+vi.mock('./PluginModels', () => ({
+  PluginModels: () => <div data-model-slot />,
+}));
 vi.mock('./pluginsApi', () => ({ pluginsApi: {} }));
 const voice = {
   key: 'voice',
@@ -194,4 +197,32 @@ it('prefers saved model paths and keeps unannotated legacy fields visible', () =
   expect(html()).not.toContain('Model file');
   initial.schema.ui = undefined;
   expect(html()).toContain('Model file');
+});
+
+it('places managed models between provider and voice even without a manual path', () => {
+  const initial: SettingsView = {
+    schema: {
+      fields: [
+        {
+          ...voice,
+          key: 'provider',
+          kind: 'select',
+          label: 'Provider',
+          options: ['Offline'],
+          default: 'Offline',
+          dynamic: false,
+          depends_on: null,
+        },
+        voice,
+      ],
+      preview: null,
+    },
+    configured: [],
+    values: { provider: 'Offline', voice: '' },
+  };
+  const html = renderToStaticMarkup(
+    <PluginSettings initial={initial} enabled name="local" />
+  );
+  expect(html).toMatch(/>Provider<.*data-model-slot.*>Voice</);
+  expect(html).not.toContain('manualFiles');
 });

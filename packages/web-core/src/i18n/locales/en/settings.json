@@ -1445,6 +1445,8 @@
       "reviewUpdate": "Update {{name}}",
       "updateDetails": "Technical details",
       "updating": "Updating…",
+      "selectModel": "Select model",
+      "adjustments": "Adjustments",
       "modelSearch": "Search by name or language…",
       "manualFiles": "Use existing files",
       "managedFiles": "Download models",

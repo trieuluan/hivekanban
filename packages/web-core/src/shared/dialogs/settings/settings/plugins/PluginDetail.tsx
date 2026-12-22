@@ -917,7 +917,7 @@ export function PluginDetail({
     plugin.skills.length === 0;
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-1 flex-col gap-3">
       {plugin.mcp.length + plugin.skills.length > 1 && (
         <div className="flex items-center gap-2">
           <span className="text-2xs text-low">Toàn bộ plugin:</span>

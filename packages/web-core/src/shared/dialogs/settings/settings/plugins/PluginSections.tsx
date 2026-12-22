@@ -82,7 +82,7 @@ export function PluginSections({
       </div>
     );
   return (
-    <div ref={root} className="min-w-0 space-y-3">
+    <div ref={root} className="flex min-w-0 flex-1 flex-col gap-3">
       {!data && <PluginModels name={name} enabled={enabled} values={{}} />}
       {failed && (
         <button
@@ -97,7 +97,7 @@ export function PluginSections({
         <div
           role="tablist"
           aria-label={name}
-          className="flex gap-5 overflow-x-auto border-y border-border"
+          className="flex w-fit max-w-full gap-1 overflow-x-auto rounded-lg bg-secondary p-1"
         >
           {sections.map((s, index) => (
             <button
@@ -109,10 +109,10 @@ export function PluginSections({
               aria-controls={id + s.key + '-panel'}
               tabIndex={current === s ? 0 : -1}
               className={
-                'shrink-0 border-b-2 py-2 text-xs font-medium ' +
+                'shrink-0 rounded-md px-3 py-1 text-xs font-medium ' +
                 (current === s
-                  ? 'border-brand text-high'
-                  : 'border-transparent text-normal hover:text-high')
+                  ? 'bg-panel text-high shadow-sm'
+                  : 'text-normal hover:text-high')
               }
               onClick={() => select(s.key)}
               onKeyDown={(e) => {
@@ -149,6 +149,7 @@ export function PluginSections({
         <div
           key={s.key}
           hidden={s !== current}
+          className={s === current ? 'flex flex-1 flex-col' : undefined}
           id={id + s.key + '-panel'}
           role={tabs ? 'tabpanel' : undefined}
           aria-labelledby={tabs ? id + s.key : undefined}

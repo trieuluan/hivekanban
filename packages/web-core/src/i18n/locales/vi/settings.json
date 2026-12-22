@@ -1444,6 +1444,8 @@
       "reviewUpdate": "Cập nhật {{name}}",
       "updateDetails": "Chi tiết kỹ thuật",
       "updating": "Đang cập nhật…",
+      "selectModel": "Chọn mô hình",
+      "adjustments": "Điều chỉnh",
       "modelSearch": "Tìm tên hoặc ngôn ngữ…",
       "manualFiles": "Dùng tệp có sẵn",
       "managedFiles": "Tải mô hình",

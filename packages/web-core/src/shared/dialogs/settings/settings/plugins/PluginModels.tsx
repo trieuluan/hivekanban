@@ -49,6 +49,7 @@ export function PluginModels({
           : t('settings.plugins.models.missing');
     }
   }
+  const [choice, setChoice] = useState('');
   const [query, setQuery] = useState('');
   const [rows, setRows] = useState<ModelRow[]>([]);
   const [revision, setRevision] = useState(0);
@@ -110,12 +111,19 @@ export function PluginModels({
   const visible = rows.filter(
     (row) => row.stage || (!onlyActive && showModel(row, values))
   );
-  const search = visible.length > 2;
+  const compact = visible.length > 1 && visible.length <= 8;
+  const selected =
+    visible.find((row) => row.spec.id === choice) ??
+    visible.find((row) => row.current) ??
+    visible[0];
+  const search = visible.length > 8;
   const matches = visible.filter(
     (row) =>
-      !search ||
       row.stage ||
-      row.spec.label.toLowerCase().includes(query.trim().toLowerCase())
+      (compact
+        ? row === selected
+        : !search ||
+          row.spec.label.toLowerCase().includes(query.trim().toLowerCase()))
   );
   return (
     <>
@@ -151,8 +159,8 @@ export function PluginModels({
         const status = stageLabel(stage, row.ready, !!current);
         return (
           <div
-            className="flex flex-wrap items-center gap-2 rounded-md border border-border px-3 py-2"
-            key={spec.id}
+            className="flex flex-wrap items-center gap-2 rounded-md bg-secondary px-3 py-2"
+            key={compact && row === selected ? 'picker' : 'model:' + spec.id}
           >
             {running ? (
               <SpinnerIcon className="animate-spin text-brand" size={18} />
@@ -160,7 +168,22 @@ export function PluginModels({
               <CubeIcon className="text-brand" size={18} />
             )}
             <div className="min-w-0 flex-1 space-y-1">
-              <strong className="text-high">{spec.label}</strong>
+              {compact && row === selected ? (
+                <select
+                  className="w-full bg-transparent font-semibold text-high"
+                  aria-label={t('settings.plugins.selectModel')}
+                  value={selected?.spec.id}
+                  onChange={(e) => setChoice(e.target.value)}
+                >
+                  {visible.map((row) => (
+                    <option key={row.spec.id} value={row.spec.id}>
+                      {row.spec.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <strong className="break-words text-high">{spec.label}</strong>
+              )}
               <p
                 role="status"
                 className={stage === 'failed' ? 'text-error' : 'text-low'}

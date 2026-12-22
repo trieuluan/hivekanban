@@ -1,3 +1,8 @@
+import {
+  Popover,
+  PopoverTrigger,
+  PopoverContent,
+} from '@vibe/ui/components/Popover';
 import { PluginModels } from './PluginModels';
 import { PluginAudioPreview } from './PluginAudioPreview';
 import { useState, useId } from 'react';
@@ -7,6 +12,9 @@ import {
   ArrowClockwiseIcon,
   ArrowCounterClockwiseIcon,
   PlayIcon,
+  InfoIcon,
+  SlidersHorizontalIcon,
+  GearSixIcon,
   EyeIcon,
   EyeSlashIcon,
   ShieldCheckIcon,
@@ -345,6 +353,7 @@ export function PluginSettings({
   ) {
     const value = raw ?? '';
     const help = hint?.help_by_value?.[String(value)] ?? hint?.help;
+    const compactHelp = help && (f.kind === 'select' || f.kind === 'boolean');
     const secret = f.kind === 'secret';
     const configured = secret && hasSecret;
     const options = choices[f.key];
@@ -360,19 +369,37 @@ export function PluginSettings({
         key={f.key}
         className={
           'plugin-field min-w-0 space-y-1 ' +
-          (f.kind === 'boolean' ? 'border-t border-border pt-2 ' : '') +
+          (range ? 'plugin-range ' : '') +
           (hint?.wide || hint?.multiline || f.dynamic || f.kind === 'boolean'
             ? 'col-span-full'
             : '')
         }
       >
         <div className="flex items-center justify-between gap-2">
-          <label
-            className="text-xs font-medium text-normal break-words"
-            htmlFor={control}
-          >
-            {f.label}
-          </label>
+          <div className="flex items-center gap-1">
+            <label
+              className="text-xs font-medium text-normal break-words"
+              htmlFor={control}
+            >
+              {f.label}
+            </label>
+            {compactHelp && (
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={help}
+                    className="rounded p-0.5 text-low hover:text-high"
+                  >
+                    <InfoIcon size={14} />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent className="max-w-72 text-xs">
+                  {help}
+                </PopoverContent>
+              </Popover>
+            )}
+          </div>
           {f.kind === 'boolean' && (
             <Switch
               id={control}
@@ -550,19 +577,26 @@ export function PluginSettings({
             </span>
           </div>
         )}
-        {help && <p className="col-span-full text-xs text-low">{help}</p>}
+        {help && !compactHelp && (
+          <p className="col-span-full text-xs text-low">{help}</p>
+        )}
       </div>
     );
   }
   const groups = visibleGroups(schema, values);
-  const paths = groups
-    .flatMap(([, fields]) => fields)
-    .filter(
+  const visible = groups.flatMap(([, fields]) => fields);
+  const selector =
+    visible.find(
       (f) =>
-        schema.ui?.fields[f.key]?.model_path &&
-        f.kind === 'text' &&
-        f.default === ''
-    );
+        f.kind === 'select' &&
+        visible.some((child) => child.depends_on === f.key)
+    ) ?? visible.find((f) => f.kind === 'select');
+  const paths = visible.filter(
+    (f) =>
+      schema.ui?.fields[f.key]?.model_path &&
+      f.kind === 'text' &&
+      f.default === ''
+  );
   const [manualKey, setManualKey] = useState('');
   const pathKey = paths.map((f) => f.key).join(',');
   const manual =
@@ -580,6 +614,7 @@ export function PluginSettings({
   }
   const models = (
     <PluginModels
+      key="managed-models"
       name={name}
       enabled={enabled}
       values={values}
@@ -589,115 +624,131 @@ export function PluginSettings({
   const previewLabel =
     schema.ui?.preview_label || t('settings.plugins.detail.previewAction');
   return (
-    <fieldset disabled={!!busy} className="min-w-0 space-y-2.5 text-xs">
-      {groups.map(([group, fields]) => (
-        <div key={group} className="plugin-group space-y-2">
-          {group && (
-            <h4 className="text-2xs font-semibold uppercase tracking-wider text-low">
-              {group}
-            </h4>
-          )}
-          <div className="plugin-grid">
-            {fields.map((f) => {
-              if (!paths.includes(f)) return field(f);
-              if (f !== paths[0]) return null;
-              return (
-                <div key={pathKey} className="col-span-full space-y-2">
-                  <div className="flex gap-1 rounded-md border border-border bg-panel p-1">
-                    {[false, true].map((files) => (
-                      <button
-                        type="button"
-                        key={String(files)}
-                        aria-pressed={files === manual}
-                        className="flex-1 rounded px-2 py-1.5 text-normal hover:text-high aria-pressed:bg-secondary aria-pressed:font-semibold aria-pressed:text-high"
-                        onClick={() => {
-                          if (files !== manual) switchSource(files);
-                        }}
-                      >
-                        {files
-                          ? t('settings.plugins.manualFiles')
-                          : t('settings.plugins.managedFiles')}
-                      </button>
-                    ))}
-                  </div>
-                  {manual && paths.map(field)}
-                  {models}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ))}
-      {!pathKey && models}
-      {schema.preview != null && (
-        <div className="plugin-group space-y-2">
-          <div className="flex items-center justify-between">
-            <label htmlFor={id + '-sample'} className="font-semibold text-high">
-              {t('settings.plugins.detail.sample')}
-            </label>
-            <span className="text-xs tabular-nums text-low">
-              {text.length}/300
-            </span>
-          </div>
-          <textarea
-            id={id + '-sample'}
-            maxLength={300}
-            rows={2}
-            className={input}
-            value={text}
-            onChange={(e) => {
-              setText(e.target.value);
-              clear();
-            }}
-          />
-          <div className="plugin-well flex flex-wrap items-center justify-end gap-3 p-1.5">
-            {media.audio && (
-              <PluginAudioPreview src={media.audio} label={previewLabel} />
+    <>
+      {' '}
+      <fieldset
+        disabled={!!busy}
+        className="min-w-0 flex-1 space-y-2.5 pb-3 text-xs"
+      >
+        {groups.map(([group, fields]) => (
+          <div key={group} className="plugin-group space-y-2">
+            {(group || fields.some((f) => schema.ui?.fields[f.key]?.step)) && (
+              <h4 className="flex items-center gap-2 text-sm font-semibold text-high">
+                {fields.some((f) => schema.ui?.fields[f.key]?.step) ? (
+                  <SlidersHorizontalIcon size={16} className="text-brand" />
+                ) : (
+                  <GearSixIcon size={16} className="text-brand" />
+                )}
+                {group || t('settings.plugins.adjustments')}
+              </h4>
             )}
-            <button
-              type="button"
-              className="flex items-center gap-1.5 rounded-md border border-brand/40 bg-brand/10 px-2 py-1 text-xs font-medium text-brand hover:bg-brand/20 disabled:opacity-50"
-              disabled={!enabled || invalidProfiles || !text.trim()}
-              onClick={() => void run('preview')}
-            >
-              <PlayIcon weight="fill" size={14} />
-              {busy === 'preview'
-                ? t('settings.plugins.detail.generating')
-                : previewLabel}
-            </button>
+            <div className="plugin-grid">
+              {fields.map((f) => {
+                if (!pathKey && f === selector) return [field(f), models];
+                if (!paths.includes(f)) return field(f);
+                if (f !== paths[0]) return null;
+                return (
+                  <div key={pathKey} className="col-span-full space-y-2">
+                    <div className="flex flex-wrap gap-4">
+                      {[false, true].map((files) => (
+                        <button
+                          type="button"
+                          key={String(files)}
+                          aria-pressed={files === manual}
+                          className="rounded py-1 text-normal hover:text-high aria-pressed:font-semibold aria-pressed:text-brand"
+                          onClick={() => {
+                            if (files !== manual) switchSource(files);
+                          }}
+                        >
+                          {files
+                            ? t('settings.plugins.manualFiles')
+                            : t('settings.plugins.managedFiles')}
+                        </button>
+                      ))}
+                    </div>
+                    {manual && paths.map(field)}
+                    {models}
+                  </div>
+                );
+              })}
+            </div>
           </div>
-          {media.image && (
-            <img
-              alt={previewLabel}
-              src={media.image}
-              className="max-h-60 max-w-full rounded-md"
+        ))}
+        {!pathKey && !selector && models}
+        {schema.preview != null && (
+          <div className="plugin-group plugin-preview">
+            <div className="col-span-full flex items-center justify-between">
+              <label
+                htmlFor={id + '-sample'}
+                className="inline-flex items-center gap-2 font-semibold text-high"
+              >
+                <PlayIcon className="text-brand" size={16} />
+                {t('settings.plugins.detail.sample')}
+              </label>
+              <span className="text-xs tabular-nums text-low">
+                {text.length}/300
+              </span>
+            </div>
+            <textarea
+              id={id + '-sample'}
+              maxLength={300}
+              rows={1}
+              className={input}
+              value={text}
+              onChange={(e) => {
+                setText(e.target.value);
+                clear();
+              }}
             />
-          )}
-          {media.video && (
-            <video
-              controls
-              src={media.video}
-              aria-label={previewLabel}
-              className="max-h-60 w-full rounded-md"
-            />
-          )}
-          <p className="flex items-center gap-1.5 text-2xs text-low">
-            <ShieldCheckIcon size={14} className="shrink-0" />
-            {t('settings.plugins.detail.privacy')}
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              {media.audio && (
+                <PluginAudioPreview src={media.audio} label={previewLabel} />
+              )}
+              <button
+                type="button"
+                className="flex items-center gap-1.5 rounded-md border border-brand/40 bg-brand/10 px-2 py-1 text-xs font-medium text-brand hover:bg-brand/20 disabled:opacity-50"
+                disabled={!enabled || invalidProfiles || !text.trim()}
+                onClick={() => void run('preview')}
+              >
+                <PlayIcon weight="fill" size={14} />
+                {busy === 'preview'
+                  ? t('settings.plugins.detail.generating')
+                  : previewLabel}
+              </button>
+            </div>
+            {media.image && (
+              <img
+                alt={previewLabel}
+                src={media.image}
+                className="max-h-60 max-w-full rounded-md"
+              />
+            )}
+            {media.video && (
+              <video
+                controls
+                src={media.video}
+                aria-label={previewLabel}
+                className="max-h-60 w-full rounded-md"
+              />
+            )}
+            <p className="col-span-full flex items-center gap-1.5 text-2xs text-low">
+              <ShieldCheckIcon size={14} className="shrink-0" />
+              {t('settings.plugins.detail.privacy')}
+            </p>
+          </div>
+        )}
+        {invalidProfiles && (
+          <p role="alert" className="text-error">
+            {t('settings.plugins.detail.invalidProfile')}
           </p>
-        </div>
-      )}
-      {invalidProfiles && (
-        <p role="alert" className="text-error">
-          {t('settings.plugins.detail.invalidProfile')}
-        </p>
-      )}
-      {error && (
-        <p role="alert" className="break-words text-error">
-          {error}
-        </p>
-      )}
-      <div className="plugin-footer flex flex-wrap items-center justify-end gap-2 pt-2.5 pb-1">
+        )}
+        {error && (
+          <p role="alert" className="break-words text-error">
+            {error}
+          </p>
+        )}
+      </fieldset>
+      <div className="plugin-footer flex flex-wrap items-center justify-end gap-2 text-xs">
         <span
           role="status"
           className="mr-auto inline-flex items-center gap-2 text-xs text-normal"
@@ -713,6 +764,7 @@ export function PluginSettings({
           <button
             type="button"
             className={button}
+            disabled={!!busy}
             onClick={() => {
               setChanges({});
               setManualKey('');
@@ -726,7 +778,7 @@ export function PluginSettings({
         )}
         <button
           type="button"
-          disabled={!dirty || invalidProfiles}
+          disabled={!!busy || !dirty || invalidProfiles}
           className="rounded-md bg-brand px-3 py-1.5 font-semibold text-on-brand disabled:opacity-50"
           onClick={() => void run('save')}
         >
@@ -735,6 +787,6 @@ export function PluginSettings({
             : t('settings.plugins.detail.saveSettings')}
         </button>
       </div>
-    </fieldset>
+    </>
   );
 }

@@ -13,7 +13,7 @@ import {
 } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
 import { Switch } from '@vibe/ui/components/Switch';
-import { PluginAvatar } from './PluginAvatar';
+
 import { PluginScopeEditor } from './PluginScopeEditor';
 
 export function PluginHeader({
@@ -42,39 +42,36 @@ export function PluginHeader({
     'grid size-7 shrink-0 place-items-center rounded-md border border-border text-normal hover:bg-secondary hover:text-high disabled:opacity-50';
   const packaged = !['mcp-single', 'skill-single'].includes(plugin.source);
   return (
-    <header className="space-y-3 text-xs">
+    <header className="flex flex-wrap items-center gap-3 text-xs">
       <button
         type="button"
-        className="flex items-center gap-1.5 text-low hover:text-high"
+        className={icon}
+        title={t('settings.plugins.detail.back')}
         onClick={onBack}
       >
-        <ArrowLeftIcon size={14} />
-        {t('settings.plugins.detail.back')}
+        <ArrowLeftIcon size={16} />
+        <span className="sr-only">{t('settings.plugins.detail.back')}</span>
       </button>
-      <div className="flex flex-wrap items-center gap-3">
-        <PluginAvatar name={plugin.name} source={plugin.source} priority />
+      <div className="flex flex-1 min-w-0 flex-wrap items-center gap-3">
         <div className="min-w-0 flex-1 basis-40">
           <div className="flex items-baseline gap-2">
             <h3
               className="truncate text-base font-semibold text-high"
-              title={plugin.name}
+              title={plugin.name + ' · ' + plugin.source}
             >
               {plugin.name}
             </h3>
             {packaged && (
-              <span className="font-mono text-xs text-low">
+              <span className="rounded bg-secondary px-1.5 font-mono text-xs text-low">
                 {plugin.version}
               </span>
             )}
           </div>
-          <p className="truncate text-low" title={plugin.source}>
-            {packaged
-              ? (plugin.tag || plugin.commit ? 'Git · ' : 'Local · ') +
-                plugin.source
-              : plugin.source === 'skill-single'
-                ? 'Skill'
-                : 'MCP · ' + plugin.mcp[0]?.transport}
-          </p>
+          <PluginScopeEditor
+            key={plugin.name + plugin.asset_hash}
+            plugin={plugin}
+            {...scope}
+          />
         </div>
         <div className="flex items-center gap-2">
           {packaged && (
@@ -125,6 +122,14 @@ export function PluginHeader({
                   {t('settings.plugins.checkUpdate')}
                 </DropdownMenuItem>
               )}
+              <div className="max-w-64 break-all px-2 py-1 text-xs text-low">
+                {packaged
+                  ? (plugin.tag || plugin.commit ? 'Git · ' : 'Local · ') +
+                    plugin.source
+                  : plugin.source === 'skill-single'
+                    ? 'Skill'
+                    : 'MCP · ' + plugin.mcp[0]?.transport}
+              </div>
               <DropdownMenuItem className="text-error" onSelect={onRemove}>
                 <TrashIcon size={15} />
                 {t('settings.plugins.remove')}
@@ -133,11 +138,6 @@ export function PluginHeader({
           </DropdownMenu>
         </div>
       </div>
-      <PluginScopeEditor
-        key={plugin.name + plugin.asset_hash}
-        plugin={plugin}
-        {...scope}
-      />
     </header>
   );
 }
