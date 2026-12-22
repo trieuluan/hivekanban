@@ -63,3 +63,54 @@ describe('Plugin dependencies', () => {
     expect(render(null)).toContain('deps.error');
   });
 });
+
+it('keeps optional missing MCPs installable without blocking the plugin', () => {
+  const rows = [
+    {
+      ...shared,
+      status: 'missing',
+      installed_version: null,
+      dependency: {
+        ...shared.dependency,
+        optional: true,
+        provider: null,
+        name: 'elevenlabs',
+      },
+    },
+  ];
+  const html = renderToStaticMarkup(
+    <PluginDependencies
+      check={{ needed: true, blocked: false, rows, retry: vi.fn() }}
+      onAdd={vi.fn()}
+    />
+  );
+  expect(html).toContain('deps.satisfied');
+  expect(html).toContain('deps.direct');
+  expect(html).toContain('deps.add');
+  expect(html).not.toContain('deps.pending');
+});
+
+it('links one required system action to the dialog footer and shows the pending state', () => {
+  const rows = [
+    {
+      ...shared,
+      status: 'missing',
+      installed_version: null,
+      dependency: {
+        ...shared.dependency,
+        kind: 'system' as const,
+        name: 'ffmpeg',
+        provider: null,
+      },
+    },
+  ];
+  const html = renderToStaticMarkup(
+    <PluginDependencies
+      check={{ needed: true, blocked: true, rows, retry: vi.fn() }}
+      footerId="install-required"
+    />
+  );
+  expect(html).toContain('deps.pending');
+  expect(html).toContain('id="install-required"');
+  expect(html).not.toContain('deps.satisfied');
+});

@@ -16,12 +16,13 @@ import {
 import type {
   ExecutorCompatibility,
   InstalledPlugin,
+  PluginDependency,
   PluginView,
 } from 'shared/types';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import { Switch } from '@vibe/ui/components/Switch';
 import { SettingsCard } from './SettingsComponents';
-import { AddPluginDialog } from './plugins/AddPluginDialog';
+import { AddPluginDialog, siblingSource } from './plugins/AddPluginDialog';
 import { ImportFromCli } from './plugins/ImportFromCli';
 import { PluginDetail } from './plugins/PluginDetail';
 import { errorText, useNotice } from './plugins/pluginNotice';
@@ -105,6 +106,7 @@ export function PluginsSettingsSection() {
   >(null);
   const [compatibilityError, setCompatibilityError] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const [dependency, setDependency] = useState<PluginDependency>();
   const [adding, setAdding] = useState(false);
   const [importingFromCli, setImportingFromCli] = useState(false);
   const [marketplace, setMarketplace] = useState<{
@@ -324,7 +326,32 @@ export function PluginsSettingsSection() {
           </p>
         )}
 
-        <PluginDependencies check={check} onOpen={setOpen} />
+        <PluginDependencies
+          check={check}
+          onOpen={setOpen}
+          onAdd={setDependency}
+        />
+        {dependency && (
+          <AddPluginDialog
+            open
+            dependency={dependency}
+            initialSource={siblingSource(selectedPlugin.source, dependency)}
+            reload={reload}
+            onClose={() => {
+              setDependency(undefined);
+              void reload().catch(() => setLoadError(true));
+            }}
+            onInstalled={(p) => {
+              setDependency(undefined);
+              void reload().catch(() => setLoadError(true));
+              if (
+                p.mcp.some((m) => m.oauth) ||
+                p.secret_status.some((s) => !s.has_value)
+              )
+                setOpen(p.name);
+            }}
+          />
+        )}
         <PluginDetail
           plugin={selectedPlugin}
           onChanged={reload}
@@ -611,6 +638,7 @@ export function PluginsSettingsSection() {
         />
         <AddPluginDialog
           open={adding}
+          reload={reload}
           initialSource={marketplace?.source}
           initialCommit={marketplace?.commit ?? undefined}
           onPreview={(preview) =>

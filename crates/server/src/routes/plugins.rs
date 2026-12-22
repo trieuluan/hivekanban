@@ -1,3 +1,4 @@
+mod installer;
 mod settings;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -690,6 +691,8 @@ pub(crate) fn router_for_dir<S: Clone + Send + Sync + 'static>(dir: &Path) -> Ro
         .route("/plugins/compatibility", get(compatibility))
         .route("/plugins/install", post(install))
         .route("/plugins/dependencies", post(dependencies))
+        .route("/plugins/dependencies/plan", post(installer::plan))
+        .route("/plugins/dependencies/install", post(installer::install))
         .route("/plugins/preview", post(preview))
         .route("/plugins/oauth/callback", get(oauth_callback))
         .route("/plugins/{name}", get(get_one).delete(uninstall))
@@ -968,5 +971,24 @@ mod tests {
         let (status, _) = request(&app, "GET", "/plugins/sample-plugin", "").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(fixture.join(".claude-plugin/plugin.json").is_file());
+    }
+
+    #[tokio::test]
+    async fn system_install_rejects_unconfirmed_or_changed_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = router_for_dir::<()>(dir.path());
+        for body in [
+            r#"{"dependencies":[{"name":"ffmpeg","kind":"system"}]}"#,
+            r#"{"dependencies":[{"name":"ffmpeg","kind":"system"}],"confirm":["brew install other"]}"#,
+            r#"{"dependencies":[{"name":"x","kind":"mcp"}],"confirm":[]}"#,
+            r#"{"dependencies":[{"name":"invalid-tool","kind":"system"}],"confirm":[]}"#,
+        ] {
+            assert_eq!(
+                request(&app, "POST", "/plugins/dependencies/install", body)
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
     }
 }

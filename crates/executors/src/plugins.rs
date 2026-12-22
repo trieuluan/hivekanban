@@ -1898,6 +1898,7 @@ pub fn install_plugin(
         write_atomic(&plugins_path(dir), &plugins, false)?;
         return Ok(plugin);
     }
+    let explicit_roles = req.roles.is_some();
     let default_roles = req.roles.unwrap_or_else(default_roles);
     let default_boards = req.boards.unwrap_or_default();
     let default_skill_clis = req.skill_clis.unwrap_or_default();
@@ -1918,6 +1919,16 @@ pub fn install_plugin(
         &default_boards,
         &default_skill_clis,
     )?;
+    // An explicit owner selection applies only to this bundle. Reused resources
+    // remain owned and scoped by their original provider.
+    if explicit_roles {
+        for skill in &mut parsed.skills {
+            skill.roles.clone_from(&default_roles);
+        }
+        for mcp in &mut parsed.mcp {
+            mcp.roles.clone_from(&default_roles);
+        }
+    }
     let asset_hash = compute_dir_hash(&staged_root)?;
 
     for (mcp_name, refs) in &req.secrets {

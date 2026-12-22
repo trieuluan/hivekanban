@@ -114,6 +114,7 @@ pub(super) fn parse(
 fn probe_command(name: &str) -> Option<(&'static str, &'static str)> {
     Some(match name {
         "node" => ("node", "--version"),
+        "uvx" => ("uvx", "--version"),
         #[cfg(target_os = "macos")]
         "chrome" => (
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -156,6 +157,31 @@ fn probe(name: &str) -> Option<String> {
         process::Stdio,
         time::{Duration, Instant},
     };
+    // Chrome on Windows is a GUI executable and does not print --version.
+    // Inspect the versioned application directory without launching a window.
+    #[cfg(windows)]
+    if name == "chrome" {
+        return ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .map(|base| PathBuf::from(base).join("Google/Chrome/Application"))
+            .filter(|dir| dir.join("chrome.exe").is_file())
+            .filter_map(|dir| fs::read_dir(dir).ok())
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().join("chrome.dll").is_file())
+            .filter_map(|entry| {
+                let file = entry.file_name();
+                let mut parts = file.to_str()?.split('.');
+                Some(Version::new(
+                    parts.next()?.parse().ok()?,
+                    parts.next()?.parse().ok()?,
+                    parts.next()?.parse().ok()?,
+                ))
+            })
+            .max()
+            .map(|v| v.to_string());
+    }
     let (bin, arg) = probe_command(name)?;
     // Remotion's CLI can load a project config. Read installed package metadata only.
     if name == "remotion" {
@@ -885,5 +911,60 @@ mod tests {
             inspect_dependencies(dir, "demo", &deps, &[]).unwrap()[0].status,
             "version"
         );
+    }
+    #[test]
+    #[ignore = "requires HIVEDECK_PLUGINS_DIR, Node 22+, ffmpeg and ffprobe"]
+    fn real_video_and_tts_share_optional_provider_in_both_orders() {
+        let root = PathBuf::from(std::env::var_os("HIVEDECK_PLUGINS_DIR").unwrap());
+        let tts = "text-to-speech";
+        let video = "video-production";
+        for (first, last) in [(tts, video), (video, tts)] {
+            let tmp = TempDir::new().unwrap();
+            let dir = tmp.path();
+            let mcp:InstallPluginRequest=serde_json::from_value(json!({
+                "source":"uvx",
+                "single_mcp":{"name":"elevenlabs","transport":"stdio","command":"uvx","args":["elevenlabs-mcp"],"env":{"ELEVENLABS_API_KEY":"SECRET_0"},"roles":["captain","crew"]},
+                "secrets":{"elevenlabs":{"SECRET_0":"offline-placeholder"}}
+            })).unwrap();
+            install_plugin(dir, mcp.clone()).unwrap();
+            let before = fs::read(secrets_path(dir)).unwrap();
+            for name in [first, last] {
+                let mut req = request(&root.join(name));
+                req.roles = Some(vec!["crew".into()]);
+                let preview = preview_plugin(req.clone()).unwrap();
+                assert_eq!(preview.skills.len(), if name == tts { 1 } else { 7 });
+                let installed = install_plugin(dir, req).unwrap();
+                assert!(installed.skills.iter().all(|s| s.roles == ["crew"]));
+            }
+            let inspect = |owner: &str, resource: &str| {
+                let all = read_plugins(dir).unwrap();
+                let plugin = all.iter().find(|p| p.name == owner).unwrap();
+                inspect_dependencies(dir, owner, plugin.dependencies.as_ref().unwrap(), &all)
+                    .unwrap()
+                    .into_iter()
+                    .find(|r| r.dependency.name == resource)
+                    .unwrap()
+                    .status
+            };
+            assert_eq!(inspect(video, tts), "ready");
+            for name in [first, last] {
+                assert_eq!(inspect(name, "elevenlabs"), "ready");
+            }
+            assert_eq!(read_plugins(dir).unwrap().len(), 3);
+            uninstall_plugin(dir, first).unwrap();
+            if first == tts {
+                assert_eq!(inspect(video, tts), "missing");
+            }
+            assert_eq!(inspect(last, "elevenlabs"), "ready");
+            assert_eq!(fs::read(secrets_path(dir)).unwrap(), before);
+            uninstall_plugin(dir, "elevenlabs").unwrap();
+            assert_eq!(inspect(last, "elevenlabs"), "missing");
+            install_plugin(dir, mcp).unwrap();
+            assert_eq!(inspect(last, "elevenlabs"), "ready");
+            uninstall_plugin(dir, last).unwrap();
+            assert_eq!(read_plugins(dir).unwrap().len(), 1);
+            uninstall_plugin(dir, "elevenlabs").unwrap();
+            assert!(read_plugins(dir).unwrap().is_empty());
+        }
     }
 }

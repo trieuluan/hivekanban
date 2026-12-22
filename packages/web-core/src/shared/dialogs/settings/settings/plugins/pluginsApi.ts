@@ -2,6 +2,7 @@ import type { SettingsView } from './PluginSettings';
 import type {
   ConflictPolicy,
   DependencyStatus,
+  PluginDependency,
   ExecutorCompatibility,
   PluginConflict,
   InstalledPlugin,
@@ -51,7 +52,13 @@ const json = (method: string, body?: unknown): RequestInit => ({
 
 const seg = encodeURIComponent;
 
+export type InstallPlan = {
+  commands: string[];
+  manual: string[];
+  platform: string;
+};
 export type InstallInput = {
+  roles?: string[];
   source: string;
   singleMcp?: PluginMcpEntry;
   singleSkill?: SingleSkillEntry;
@@ -68,7 +75,7 @@ const toRequest = (input: InstallInput): InstallPluginRequest => ({
   version: null,
   commit: input.commit?.trim() || null,
   tag: input.tag?.trim() || null,
-  roles: null,
+  roles: input.roles ?? null,
   boards: null,
   skill_clis: null,
   conflict_policy: input.conflictPolicy ?? 'abort',
@@ -99,6 +106,35 @@ export const pluginsApi = {
       `/${seg(name)}/settings/${seg(action)}`,
       json('POST', { values, text })
     ),
+  plan: (dependencies: PluginDependency[]) =>
+    call<InstallPlan>('/dependencies/plan', json('POST', { dependencies })),
+  async installSystem(
+    dependencies: PluginDependency[],
+    confirm: string[],
+    signal: AbortSignal,
+    progress: (s: string) => void
+  ) {
+    const res = await fetch('/api/plugins/dependencies/install', {
+      ...json('POST', { dependencies, confirm }),
+      signal,
+    });
+    if (!res.ok) {
+      await handleApiResponse(res);
+      throw Error(res.statusText);
+    }
+    const reader = res.body?.getReader();
+    if (!reader) throw Error('Empty response');
+    const decoder = new TextDecoder();
+    let log = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      log += decoder.decode(value, { stream: true });
+      progress(log);
+    }
+    if (log.trim().split('\n').at(-1) !== 'DONE')
+      throw Error(log.trim().split('\n').at(-1) || 'Disconnected');
+  },
   dependencies: (plugin: InstalledPlugin) =>
     call<DependencyStatus[]>(
       '/dependencies',
