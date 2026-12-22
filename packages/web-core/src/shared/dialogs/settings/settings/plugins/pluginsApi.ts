@@ -102,10 +102,12 @@ export const pluginsApi = {
     values: SettingsView['values'],
     text: string
   ) =>
-    call<{ options?: { id: string; label: string }[]; audio?: string }>(
-      `/${seg(name)}/settings/${seg(action)}`,
-      json('POST', { values, text })
-    ),
+    call<{
+      options?: { id: string; label: string }[];
+      audio?: string;
+      image?: string;
+      video?: string;
+    }>(`/${seg(name)}/settings/${seg(action)}`, json('POST', { values, text })),
   plan: (dependencies: PluginDependency[]) =>
     call<InstallPlan>('/dependencies/plan', json('POST', { dependencies })),
   async installSystem(

@@ -26,7 +26,28 @@ Use text, number, boolean, select or secret. Provide a default for each non-secr
 
 Store per-plugin values in plugin_settings/{name}.json using the registry atomic writer with mode 0600 on Unix. Keys for secrets use the secret: prefix. This file contains plaintext. Per-run skill copies receive only the path in .hive-settings-path. Uninstall deletes the file.
 
-Only install trusted plugins. On explicit action, POST /api/plugins/{name}/settings/{action} invokes the installed relative .mjs handler with Node. It runs as the local user. The process receives JSON on stdin with action, values and text. A dynamic field returns options with id and label. A preview action requires a preview sample in the schema and returns audio as a WAV or MPEG data URL. The host limits execution to 45 seconds and stdout to 8 MiB. Never log input or reflect credentials. Network access and charges depend on the plugin.
+Only install trusted plugins. On explicit action, POST /api/plugins/{name}/settings/{action} invokes the installed relative .mjs handler with Node. It runs as the local user. The process receives JSON on stdin with action, values and text. A dynamic field returns options with id and label. A preview action requires a preview sample in the schema and returns one inline base64 data URL under `audio` (WAV or MPEG), `image` (PNG, JPEG or WebP) or `video` (MP4 or WebM). The host limits execution to 45 seconds and stdout to 8 MiB. Never log input or reflect credentials. Network access and charges depend on the plugin.
+
+## Presentation
+
+The resource scope lives in the detail header. An edit targets only the selected skill or MCP server. The UI builds sections from settings, skills, MCP servers and dependencies. It shows tabs only for two or more sections.
+
+A manifest may supply `hiveSettingsUi` next to `hiveSettings`. Keeping presentation outside the strictly parsed settings object lets older hosts ignore it. The API exposes recognized hints under `schema.ui`. Missing or malformed hints fall back to the standard controls.
+
+```json
+{
+  "hiveSettingsUi": {
+    "fields": {
+      "voice": { "wide": true, "action_label": "Load voices" },
+      "speed": { "group": "Voice", "step": 0.05, "unit": "×" },
+      "notes": { "multiline": true, "help": "One entry per line" }
+    },
+    "preview_label": "Listen"
+  }
+}
+```
+
+Groups follow first visible appearance. A positive step on a bounded number requests a slider. Only dynamic text fields can load options. Hints cannot add fields, change validation or authorize handlers.
 
 ## Consequences
 

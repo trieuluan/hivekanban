@@ -8,6 +8,27 @@ pub struct SettingsSchema {
     pub fields: Vec<Field>,
     pub handler: Option<String>,
     pub preview: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub ui: Option<SettingsUi>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SettingsUi {
+    pub fields: BTreeMap<String, FieldUi>,
+    pub preview_label: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct FieldUi {
+    pub group: Option<String>,
+    pub wide: bool,
+    pub step: Option<f64>,
+    pub unit: Option<String>,
+    pub help: Option<String>,
+    pub multiline: bool,
+    pub action_label: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -54,7 +75,7 @@ pub(super) fn parse(root: &Path, manifest: &Value) -> Result<Option<SettingsSche
     let Some(raw) = manifest.get("hiveSettings") else {
         return Ok(None);
     };
-    let schema: SettingsSchema = serde_json::from_value(raw.clone()).map_err(|_| invalid())?;
+    let mut schema: SettingsSchema = serde_json::from_value(raw.clone()).map_err(|_| invalid())?;
     if schema.fields.is_empty() || schema.fields.len() > 64 {
         return Err(invalid());
     }
@@ -103,6 +124,19 @@ pub(super) fn parse(root: &Path, manifest: &Value) -> Result<Option<SettingsSche
     if schema.preview.is_some() && schema.handler.is_none() {
         return Err(invalid());
     }
+    // Presentation is optional and never changes validation or handler permissions.
+    // Keep it outside the strict hiveSettings contract for older hosts.
+    schema.ui = manifest.get("hiveSettingsUi")
+        .and_then(|raw| serde_json::from_value::<SettingsUi>(raw.clone()).ok())
+        .map(|mut ui| {
+            ui.fields.retain(|key, hint| {
+                let Some(field) = schema.fields.iter().find(|f| &f.key == key) else {return false};
+                hint.step = hint.step.filter(|step| *step > 0. && field.kind == "number"
+                    && matches!((field.min,field.max), (Some(a), Some(b)) if a < b && *step <= b-a));
+                true
+            });
+            ui
+        });
     Ok(Some(schema))
 }
 
@@ -143,12 +177,14 @@ pub struct Handler {
     pub input: Value,
 }
 
+type LoadedSettings = (SettingsSchema, Map<String, Value>);
+
 fn load(
     dir: &Path,
     name: &str,
     patch: Map<String, Value>,
     action: bool,
-) -> Result<Option<(SettingsSchema, Map<String, Value>)>, PluginError> {
+) -> Result<Option<LoadedSettings>, PluginError> {
     if !valid_name(name) {
         return Err(invalid());
     }
@@ -268,6 +304,21 @@ pub fn handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presentation_hints_are_optional_and_cannot_add_fields() {
+        let mut manifest = json!({"hiveSettings":{"fields":[{"key":"x","label":"X","kind":"number","min":0,"max":2,"default":1}]}});
+        let read = |m: &Value| parse(Path::new("."), m).unwrap().unwrap();
+        assert!(read(&manifest).ui.is_none());
+        manifest["hiveSettingsUi"] = json!({"fields":{"x":{"step":0.25},"fake":{"wide":true}}});
+        let ui = read(&manifest).ui.unwrap();
+        assert_eq!(ui.fields.len(), 1);
+        assert_eq!(ui.fields["x"].step, Some(0.25));
+        manifest["hiveSettingsUi"]["fields"]["x"]["step"] = json!(-1);
+        assert!(read(&manifest).ui.unwrap().fields["x"].step.is_none());
+        manifest["hiveSettingsUi"] = json!("bad");
+        assert!(read(&manifest).ui.is_none());
+    }
 
     #[test]
     fn settings_follow_selected_skills_without_copying_credentials() {

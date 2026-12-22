@@ -1,3 +1,5 @@
+import { PluginScopeEditor } from './PluginScopeEditor';
+import { PluginDependencies, useDependencies } from './PluginDependencies';
 import { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { PluginView } from 'shared/types';
@@ -29,6 +31,7 @@ export function DependencyProvider({
   useEffect(() => {
     void load().catch((e) => notify({ kind: 'error', text: errorText(e) }));
   }, [load, notify]);
+  const check = useDependencies(plugin ?? null);
   return (
     <Dialog
       open
@@ -43,7 +46,22 @@ export function DependencyProvider({
         </DialogDescription>
         {notice && <p role="status">{notice.text}</p>}
         {plugin && (
-          <PluginDetail plugin={plugin} onChanged={load} notify={notify} />
+          <>
+            <PluginScopeEditor
+              plugin={plugin}
+              onChanged={load}
+              notify={notify}
+            />
+            <PluginDetail
+              key={plugin.name + plugin.asset_hash}
+              dependencies={
+                check.needed ? <PluginDependencies check={check} /> : null
+              }
+              plugin={plugin}
+              onChanged={load}
+              notify={notify}
+            />
+          </>
         )}
         <button
           className="rounded-sm border border-border px-3 py-2 text-sm"

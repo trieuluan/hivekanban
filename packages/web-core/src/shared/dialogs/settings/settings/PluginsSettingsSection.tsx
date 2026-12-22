@@ -1,3 +1,4 @@
+import { PluginHeader } from './plugins/PluginHeader';
 import {
   PluginDependencies,
   useDependencies,
@@ -5,7 +6,6 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  ArrowLeftIcon,
   ArrowRightIcon,
   ArrowSquareOutIcon,
   DownloadSimpleIcon,
@@ -226,93 +226,21 @@ export function PluginsSettingsSection() {
   const check = useDependencies(selectedPlugin);
   if (selectedPlugin) {
     return (
-      <div className="space-y-4 pb-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-secondary/30 px-3.5 py-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setOpen(null)}
-              className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-panel px-2.5 py-1.5 text-xs font-medium text-normal transition-colors hover:bg-secondary hover:text-high"
-            >
-              <ArrowLeftIcon
-                className="h-3.5 w-3.5"
-                weight="bold"
-                aria-hidden
-              />
-              Quay lại
-            </button>
-            <PluginAvatar
-              name={selectedPlugin.name}
-              source={selectedPlugin.source}
-              size="md"
-              priority
-            />
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="truncate text-sm font-semibold text-high">
-                  {selectedPlugin.name}
-                </span>
-                <span className="rounded bg-secondary px-1.5 py-0.5 text-2xs text-low">
-                  {selectedPlugin.source === 'mcp-single'
-                    ? selectedPlugin.mcp[0]?.transport === 'http'
-                      ? 'http · mcp'
-                      : 'stdio · mcp'
-                    : t('settings.plugins.version', {
-                        version: selectedPlugin.version,
-                      })}
-                </span>
-                <span
-                  className={
-                    selectedPlugin.enabled
-                      ? 'rounded border border-success/30 bg-success/10 px-1.5 py-0.5 text-2xs font-medium text-success'
-                      : 'rounded border border-border bg-secondary px-1.5 py-0.5 text-2xs text-low'
-                  }
-                >
-                  {selectedPlugin.enabled ? 'Đang bật' : 'Đã tắt'}
-                </span>
-              </div>
-              <div className="text-2xs text-low">
-                {selectedPlugin.mcp.length} MCP · {selectedPlugin.skills.length}{' '}
-                skill
-              </div>
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Switch
-              checked={selectedPlugin.enabled}
-              disabled={busy === selectedPlugin.name}
-              aria-label={t('settings.plugins.toggleAria', {
-                name: selectedPlugin.name,
-              })}
-              onCheckedChange={(enabled) =>
-                void toggle(selectedPlugin, enabled)
-              }
-            />
-            {latest[selectedPlugin.name] && (
-              <button
-                type="button"
-                className="rounded-sm border border-border px-2.5 py-1 text-xs font-medium text-normal hover:bg-secondary disabled:opacity-50"
-                disabled={busy === selectedPlugin.name}
-                onClick={() =>
-                  void upgrade(selectedPlugin, latest[selectedPlugin.name]!)
-                }
-              >
-                {t('settings.plugins.upgrade', {
-                  tag: latest[selectedPlugin.name],
-                })}
-              </button>
-            )}
-            <button
-              type="button"
-              className={button}
-              disabled={busy === selectedPlugin.name}
-              onClick={() => void remove(selectedPlugin)}
-            >
-              {t('settings.plugins.remove')}
-            </button>
-          </div>
-        </div>
-
+      <div className="plugin-pane space-y-3 p-3.5">
+        <PluginHeader
+          key={selectedPlugin.name}
+          plugin={selectedPlugin}
+          onChanged={reload}
+          notify={notify}
+          busy={busy === selectedPlugin.name}
+          onBack={() => setOpen(null)}
+          onRemove={() => void remove(selectedPlugin)}
+          onToggle={(enabled) => void toggle(selectedPlugin, enabled)}
+          latest={latest[selectedPlugin.name]}
+          onUpgrade={() =>
+            void upgrade(selectedPlugin, latest[selectedPlugin.name]!)
+          }
+        />
         {notice && (
           <p
             role={notice.kind === 'error' ? 'alert' : 'status'}
@@ -326,11 +254,6 @@ export function PluginsSettingsSection() {
           </p>
         )}
 
-        <PluginDependencies
-          check={check}
-          onOpen={setOpen}
-          onAdd={setDependency}
-        />
         {dependency && (
           <AddPluginDialog
             open
@@ -353,6 +276,21 @@ export function PluginsSettingsSection() {
           />
         )}
         <PluginDetail
+          key={selectedPlugin.name + ':' + selectedPlugin.asset_hash}
+          dependencies={
+            check.needed ? (
+              <PluginDependencies
+                check={check}
+                onOpen={setOpen}
+                onAdd={setDependency}
+              />
+            ) : null
+          }
+          blocked={
+            check.rows?.some(
+              (r) => !r.dependency.optional && r.status !== 'ready'
+            ) ?? check.rows === null
+          }
           plugin={selectedPlugin}
           onChanged={reload}
           notify={notify}

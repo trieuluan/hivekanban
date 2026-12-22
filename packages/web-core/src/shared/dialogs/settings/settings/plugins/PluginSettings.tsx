@@ -1,9 +1,21 @@
-import { useEffect, useState } from 'react';
+import { PluginAudioPreview } from './PluginAudioPreview';
+import { useState, useId } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Switch } from '@vibe/ui/components/Switch';
+import {
+  ArrowClockwiseIcon,
+  ArrowCounterClockwiseIcon,
+  PlayIcon,
+  EyeIcon,
+  EyeSlashIcon,
+  ShieldCheckIcon,
+} from '@phosphor-icons/react';
 import { pluginsApi } from './pluginsApi';
 
 type Values = Record<string, string | boolean | number | null>;
 export type SettingsView = {
   schema: {
+    ui?: { fields: Record<string, Hint>; preview_label?: string | null };
     fields: {
       key: string;
       label: string;
@@ -21,11 +33,21 @@ export type SettingsView = {
   values: Values;
   configured: string[];
 };
+type Hint = {
+  wide?: boolean;
+  step?: number | null;
+  unit?: string | null;
+  group?: string | null;
+  help?: string | null;
+  multiline?: boolean;
+  action_label?: string | null;
+};
+type Field = SettingsView['schema']['fields'][number];
 type Choice = { id: string; label: string };
 const input =
-  'min-w-0 w-full rounded-sm border border-border bg-primary px-3 py-2 text-normal focus:border-brand';
+  'plugin-well min-w-0 w-full px-2.5 py-1.5 text-xs text-high focus:border-brand';
 const button =
-  'rounded-sm border border-border bg-secondary px-3 py-2 text-normal hover:border-brand disabled:opacity-50';
+  'rounded-md border border-border bg-secondary px-2 py-1.5 text-xs text-high hover:border-brand disabled:opacity-50';
 
 export function settingsPatch(
   fields: SettingsView['schema']['fields'],
@@ -38,68 +60,78 @@ export function settingsPatch(
   return patch;
 }
 
+export function visibleGroups(schema: SettingsView['schema'], values: Values) {
+  const groups = new Map<string, Field[]>();
+  for (const field of schema.fields) {
+    if (!Object.entries(field.when ?? {}).every(([k, v]) => values[k] === v))
+      continue;
+    const group = schema.ui?.fields[field.key]?.group ?? '';
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group)!.push(field);
+  }
+  return [...groups];
+}
+
+type Result = Awaited<ReturnType<typeof pluginsApi.settingsAction>>;
+
 export function PluginSettings({
   name,
   enabled,
+  initial,
 }: {
   name: string;
   enabled: boolean;
+  initial: SettingsView;
 }) {
-  const [data, setData] = useState<SettingsView | null>(null);
+  const { t } = useTranslation('settings');
+  const [shown, reveal] = useState('');
+  const [data, setData] = useState(initial);
   const [changes, setChanges] = useState<Values>({});
   const [choices, setChoices] = useState<Record<string, Choice[]>>({});
-  const [text, setText] = useState('');
-  const [audio, setAudio] = useState('');
+  const [text, setText] = useState(initial.schema.preview ?? '');
+  const [media, setMedia] = useState<Result>({});
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
-  useEffect(() => {
-    let active = true;
-    pluginsApi
-      .settings(name)
-      .then((value) => {
-        if (active) {
-          setData(value);
-          setText(value?.schema.preview ?? '');
-        }
-      })
-      .catch(() => {
-        if (active) setError('Không tải được cấu hình tiện ích.');
-      });
-    return () => {
-      active = false;
-    };
-  }, [name]);
-  if (!data)
-    return error ? (
-      <p role="alert" className="text-error">
-        {error}
-      </p>
-    ) : null;
+  const id = useId();
+  const { schema } = data;
   const values = { ...data.values, ...changes };
-  const edit = (key: string, value: Values[string]) => {
-    const patch = settingsPatch(data.schema.fields, key, value);
-    setChoices((current) =>
-      Object.fromEntries(
-        Object.entries(current).filter(
-          ([id]) => !(id !== key && Object.hasOwn(patch, id))
-        )
-      )
-    );
-    setChanges({ ...changes, ...patch });
-    setAudio('');
-    setSaved(false);
+  const dirty = Object.keys(changes).length > 0;
+  function clear() {
+    setMedia({});
     setError('');
-  };
+    setSaved(false);
+  }
+  function edit(f: Field, value: Values[string]) {
+    const patch = settingsPatch(schema.fields, f.key, value);
+    const next = { ...changes, ...patch };
+    for (const key of Object.keys(patch)) {
+      if (
+        (next[key] === data.values[key] &&
+          !(f.depends_on && Object.hasOwn(next, f.depends_on))) ||
+        (f.kind === 'secret' && value === '')
+      )
+        delete next[key];
+    }
+    setChanges(next);
+    if (
+      f.kind === 'select' ||
+      f.kind === 'secret' ||
+      (f.kind === 'text' && !f.dynamic)
+    ) {
+      setChoices({});
+      if (f.kind !== 'secret') reveal('');
+    }
+    clear();
+  }
   async function run(action: string) {
     setBusy(action);
-    setError('');
-    setSaved(false);
-    setAudio('');
+    clear();
     try {
       if (action === 'save') {
         setData(await pluginsApi.saveSettings(name, changes));
         setChanges({});
+        reveal('');
         setSaved(true);
       } else {
         const result = await pluginsApi.settingsAction(
@@ -108,185 +140,348 @@ export function PluginSettings({
           changes,
           action === 'preview' ? text : ''
         );
-        if (result.audio) setAudio(result.audio);
-        if (result.options) {
+        if (action === 'preview') setMedia(result);
+        else if (result.options) {
           setChoices({ ...choices, [action]: result.options });
           if (!result.options.length)
-            setError('Không tìm thấy lựa chọn phù hợp.');
+            setError(t('settings.plugins.detail.emptyChoices'));
         }
       }
     } catch (e) {
       setError(
-        e instanceof Error ? e.message : 'Không thể thực hiện thao tác.'
+        e instanceof Error
+          ? e.message
+          : t('settings.plugins.detail.actionError')
       );
     } finally {
       setBusy('');
     }
   }
-  return (
-    <fieldset
-      disabled={!!busy}
-      className="space-y-3 rounded-md border border-border bg-panel p-4 text-base"
-    >
-      <legend className="px-1 font-medium text-high">Cấu hình tiện ích</legend>
-      <div className="grid gap-3 sm:grid-cols-2">
-        {data.schema.fields
-          .filter((f) =>
-            Object.entries(f.when ?? {}).every(([k, v]) => values[k] === v)
-          )
-          .map((f) => {
-            const value = values[f.key] ?? '';
-            const secret = f.kind === 'secret';
-            const options = choices[f.key];
-            return (
-              <div key={f.key} className="space-y-1">
-                <label className="flex flex-col gap-1 text-normal">
-                  {f.label}
-                  {f.kind === 'boolean' ? (
-                    <input
-                      className="self-start accent-brand"
-                      type="checkbox"
-                      checked={!!value}
-                      onChange={(e) => edit(f.key, e.target.checked)}
-                    />
-                  ) : f.options ? (
-                    <select
-                      className={input}
-                      value={String(value)}
-                      onChange={(e) => edit(f.key, e.target.value)}
-                    >
-                      {f.options.map((o) => (
-                        <option key={o}>{o}</option>
-                      ))}
-                    </select>
-                  ) : options?.length ? (
-                    <select
-                      className={input}
-                      value={String(value)}
-                      onChange={(e) => edit(f.key, e.target.value)}
-                    >
-                      <option value="">Mặc định</option>
-                      {value && !options.some((o) => o.id === value) && (
-                        <option value={String(value)}>{value}</option>
-                      )}
-                      {options.map((o) => (
-                        <option value={o.id} key={o.id}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      type={
-                        secret
-                          ? 'password'
-                          : f.kind === 'number'
-                            ? 'number'
-                            : 'text'
-                      }
-                      autoComplete={secret ? 'new-password' : 'off'}
-                      className={input}
-                      min={f.min ?? undefined}
-                      max={f.max ?? undefined}
-                      step="any"
-                      placeholder={
-                        secret &&
-                        data.configured.includes(f.key) &&
-                        changes[f.key] === undefined
-                          ? 'Đã lưu ••••••'
-                          : f.dynamic
-                            ? 'Mặc định hoặc nhập ID'
-                            : ''
-                      }
-                      value={String(value)}
-                      onChange={(e) =>
-                        edit(
-                          f.key,
-                          f.kind === 'number'
-                            ? e.target.value === ''
-                              ? ''
-                              : Number(e.target.value)
-                            : e.target.value
-                        )
-                      }
-                    />
-                  )}
-                </label>
-                {secret && data.configured.includes(f.key) && (
-                  <button
-                    type="button"
-                    className="text-xs text-error"
-                    onClick={() => edit(f.key, null)}
-                  >
-                    {changes[f.key] === null ? 'Sẽ xóa khi lưu' : 'Xóa khóa'}
-                  </button>
-                )}
-                {f.dynamic && (
-                  <button
-                    type="button"
-                    className={button}
-                    disabled={!enabled}
-                    onClick={() => void run(f.key)}
-                  >
-                    {busy === f.key ? 'Đang tải…' : 'Tải danh sách'}
-                  </button>
-                )}
-              </div>
-            );
-          })}
-      </div>
-      {data.schema.preview && (
-        <div className="space-y-2">
-          <label className="block text-normal">
-            Nội dung nghe thử
-            <textarea
-              maxLength={300}
-              rows={2}
-              className={input}
-              value={text}
-              onChange={(e) => {
-                setText(e.target.value);
-                setAudio('');
-              }}
-            />
+  function field(f: Field) {
+    const hint = schema.ui?.fields[f.key];
+    const value = values[f.key] ?? '';
+    const secret = f.kind === 'secret';
+    const configured = secret && data.configured.includes(f.key);
+    const options = choices[f.key];
+    const range =
+      f.kind === 'number' &&
+      f.min != null &&
+      f.max != null &&
+      f.min < f.max &&
+      !!hint?.step;
+    const control = id + f.key;
+    return (
+      <div
+        key={f.key}
+        className={
+          'min-w-0 space-y-1 ' +
+          (f.kind === 'boolean' ? 'border-t border-border pt-2 ' : '') +
+          (hint?.wide || hint?.multiline || f.dynamic || f.kind === 'boolean'
+            ? 'col-span-full'
+            : '')
+        }
+      >
+        <div className="flex items-center justify-between gap-2">
+          <label
+            className="text-xs font-medium text-normal break-words"
+            htmlFor={control}
+          >
+            {f.label}
           </label>
-          <p className="text-xs text-low">
-            Tiện ích chạy trên máy. Dịch vụ trực tuyến sẽ nhận văn bản và có thể
-            tính phí.
+          {f.kind === 'boolean' && (
+            <Switch
+              id={control}
+              disabled={!!busy}
+              checked={!!value}
+              onCheckedChange={(on) => edit(f, on)}
+            />
+          )}
+          {options?.length ? (
+            <span className="text-2xs text-low">
+              {t('settings.plugins.detail.optionsCount', {
+                count: options.length,
+              })}
+            </span>
+          ) : null}
+          {configured && (
+            <button
+              type="button"
+              className="shrink-0 text-xs text-error"
+              onClick={() => edit(f, changes[f.key] === null ? '' : null)}
+            >
+              {changes[f.key] === null
+                ? t('settings.plugins.detail.removing')
+                : t('settings.plugins.detail.deleteKey')}
+            </button>
+          )}
+          {range && (
+            <div className="flex shrink-0 items-center gap-2">
+              <output
+                htmlFor={control}
+                className="plugin-well px-1.5 font-mono text-xs font-medium text-high"
+              >
+                {value}
+                {hint.unit}
+              </output>
+              <button
+                type="button"
+                className="text-low hover:text-high disabled:opacity-40"
+                disabled={value === f.default}
+                aria-label={t('settings.plugins.detail.resetField', {
+                  name: f.label,
+                })}
+                onClick={() => edit(f, f.default)}
+              >
+                <ArrowCounterClockwiseIcon size={14} />
+              </button>
+            </div>
+          )}
+        </div>
+        {f.kind !== 'boolean' && (
+          <div className="flex items-center gap-2">
+            {f.options ? (
+              <select
+                id={control}
+                className={input}
+                value={String(value)}
+                onChange={(e) => edit(f, e.target.value)}
+              >
+                {f.options.map((o) => (
+                  <option key={o}>{o}</option>
+                ))}
+              </select>
+            ) : range ? (
+              <input
+                id={control}
+                type="range"
+                className="plugin-slider w-full cursor-pointer accent-brand"
+                style={
+                  {
+                    '--filled':
+                      ((Number(value) - f.min!) / (f.max! - f.min!)) * 100 +
+                      '%',
+                  } as React.CSSProperties
+                }
+                min={f.min ?? undefined}
+                max={f.max ?? undefined}
+                step={hint.step ?? undefined}
+                value={Number(value)}
+                onChange={(e) => edit(f, e.target.valueAsNumber)}
+              />
+            ) : hint?.multiline && f.kind === 'text' && !f.dynamic ? (
+              <textarea
+                id={control}
+                className={input}
+                rows={3}
+                value={String(value)}
+                onChange={(e) => edit(f, e.target.value)}
+              />
+            ) : (
+              <input
+                id={control}
+                type={
+                  secret && shown !== f.key
+                    ? 'password'
+                    : f.kind === 'number'
+                      ? 'number'
+                      : 'text'
+                }
+                autoComplete={secret ? 'new-password' : 'off'}
+                className={input}
+                min={f.min ?? undefined}
+                max={f.max ?? undefined}
+                step="any"
+                list={options?.length ? control + '-list' : undefined}
+                placeholder={
+                  configured && changes[f.key] === undefined
+                    ? '••••••••'
+                    : f.dynamic
+                      ? t('settings.plugins.detail.defaultId')
+                      : ''
+                }
+                value={String(value)}
+                onChange={(e) =>
+                  edit(
+                    f,
+                    f.kind === 'number' && e.target.value !== ''
+                      ? Number(e.target.value)
+                      : e.target.value
+                  )
+                }
+              />
+            )}
+            {secret && value !== '' && (
+              <button
+                type="button"
+                aria-label={
+                  shown === f.key
+                    ? t('settings.plugins.detail.mask')
+                    : t('settings.plugins.detail.reveal')
+                }
+                onClick={() => reveal(shown === f.key ? '' : f.key)}
+              >
+                {shown === f.key ? <EyeSlashIcon /> : <EyeIcon />}
+              </button>
+            )}
+            {options?.length ? (
+              <datalist id={control + '-list'}>
+                {options.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.label}
+                  </option>
+                ))}
+              </datalist>
+            ) : null}
+            {f.dynamic && (
+              <button
+                type="button"
+                aria-label={
+                  hint?.action_label || t('settings.plugins.detail.loadList')
+                }
+                title={
+                  hint?.action_label || t('settings.plugins.detail.loadList')
+                }
+                className={button + ' inline-flex shrink-0 items-center'}
+                disabled={!enabled}
+                onClick={() => void run(f.key)}
+              >
+                <ArrowClockwiseIcon
+                  className={busy === f.key ? 'animate-spin' : ''}
+                  size={15}
+                />
+              </button>
+            )}
+          </div>
+        )}
+        {range && (
+          <div className="flex justify-between font-mono text-2xs text-low">
+            <span>
+              {f.min}
+              {hint.unit}
+            </span>
+            <span>
+              {f.max}
+              {hint.unit}
+            </span>
+          </div>
+        )}
+        {hint?.help && <p className="text-xs text-low">{hint.help}</p>}
+      </div>
+    );
+  }
+  const previewLabel =
+    schema.ui?.preview_label || t('settings.plugins.detail.previewAction');
+  return (
+    <fieldset disabled={!!busy} className="min-w-0 space-y-2.5 text-xs">
+      {visibleGroups(schema, values).map(([group, fields]) => (
+        <div key={group} className="plugin-group space-y-2">
+          {group && (
+            <h4 className="text-2xs font-semibold uppercase tracking-wider text-low">
+              {group}
+            </h4>
+          )}
+          <div className="plugin-grid">{fields.map(field)}</div>
+        </div>
+      ))}
+      {schema.preview != null && (
+        <div className="plugin-group space-y-2">
+          <div className="flex items-center justify-between">
+            <label htmlFor={id + '-sample'} className="font-semibold text-high">
+              {t('settings.plugins.detail.sample')}
+            </label>
+            <span className="text-xs tabular-nums text-low">
+              {text.length}/300
+            </span>
+          </div>
+          <textarea
+            id={id + '-sample'}
+            maxLength={300}
+            rows={2}
+            className={input}
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value);
+              clear();
+            }}
+          />
+          <div className="plugin-well flex flex-wrap items-center justify-end gap-3 p-1.5">
+            {media.audio && (
+              <PluginAudioPreview src={media.audio} label={previewLabel} />
+            )}
+            <button
+              type="button"
+              className="flex items-center gap-1.5 rounded-md border border-brand/40 bg-brand/10 px-2 py-1 text-xs font-medium text-brand hover:bg-brand/20 disabled:opacity-50"
+              disabled={!enabled || !text.trim()}
+              onClick={() => void run('preview')}
+            >
+              <PlayIcon weight="fill" size={14} />
+              {busy === 'preview'
+                ? t('settings.plugins.detail.generating')
+                : previewLabel}
+            </button>
+          </div>
+          {media.image && (
+            <img
+              alt={previewLabel}
+              src={media.image}
+              className="max-h-60 max-w-full rounded-md"
+            />
+          )}
+          {media.video && (
+            <video
+              controls
+              src={media.video}
+              aria-label={previewLabel}
+              className="max-h-60 w-full rounded-md"
+            />
+          )}
+          <p className="flex items-center gap-1.5 text-2xs text-low">
+            <ShieldCheckIcon size={14} className="shrink-0" />
+            {t('settings.plugins.detail.privacy')}
           </p>
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="break-words text-error">
+          {error}
+        </p>
+      )}
+      <div className="plugin-footer flex flex-wrap items-center justify-end gap-2 pt-2.5 pb-1">
+        <span
+          role="status"
+          className="mr-auto inline-flex items-center gap-2 text-xs text-normal"
+        >
+          {dirty && <span className="size-1.5 rounded-full bg-brand" />}
+          {dirty
+            ? t('settings.plugins.detail.unsaved')
+            : saved
+              ? t('settings.plugins.notice.saved')
+              : t('settings.plugins.detail.noChanges')}
+        </span>
+        {dirty && (
           <button
             type="button"
             className={button}
-            disabled={!enabled || !text.trim()}
-            onClick={() => void run('preview')}
+            onClick={() => {
+              setChanges({});
+              reveal('');
+              setChoices({});
+              clear();
+            }}
           >
-            {busy === 'preview' ? 'Đang tạo âm thanh…' : 'Nghe thử'}
+            {t('settings.plugins.detail.undo')}
           </button>
-          {audio && (
-            <audio
-              controls
-              src={audio}
-              className="w-full"
-              aria-label="Bản nghe thử"
-            />
-          )}
-        </div>
-      )}
-      <div className="flex items-center gap-3">
+        )}
         <button
           type="button"
-          disabled={!Object.keys(changes).length}
-          className="rounded-sm bg-brand px-4 py-2 font-medium text-on-brand disabled:opacity-50"
+          disabled={!dirty}
+          className="rounded-md bg-brand px-3 py-1.5 font-semibold text-on-brand disabled:opacity-50"
           onClick={() => void run('save')}
         >
-          {busy === 'save' ? 'Đang lưu…' : 'Lưu cấu hình'}
+          {busy === 'save'
+            ? t('settings.plugins.detail.saving')
+            : t('settings.plugins.detail.saveSettings')}
         </button>
-        {saved && <span role="status">Đã lưu</span>}
-        {error && (
-          <span role="alert" className="text-error">
-            {error}
-          </span>
-        )}
       </div>
     </fieldset>
   );

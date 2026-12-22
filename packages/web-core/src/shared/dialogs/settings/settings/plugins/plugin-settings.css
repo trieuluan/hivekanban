@@ -1,0 +1,84 @@
+.plugin-pane {
+  --plugin-card: hsl(var(--bg-secondary));
+  --plugin-well: hsl(var(--bg-primary));
+  --plugin-line: hsl(var(--border));
+  --plugin-base: hsl(var(--bg-panel));
+  background: var(--plugin-base);
+  border-radius: 12px;
+  border: 1px solid var(--plugin-line);
+  container-type: inline-size;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+.dark .plugin-pane {
+  --plugin-card: #1b1d22;
+  --plugin-well: #111216;
+  --plugin-line: #303238;
+  --plugin-base: #15161a;
+  --text-normal: 222 10% 76%;
+  --text-low: 220 9% 67%;
+}
+.plugin-pane .plugin-group {
+  background: var(--plugin-card);
+  border: 1px solid var(--plugin-line);
+  padding: 11px 13px;
+  border-radius: 10px;
+}
+.plugin-pane .plugin-well {
+  background: var(--plugin-well);
+  border: 1px solid var(--plugin-line);
+  border-radius: 7px;
+}
+.plugin-pane .plugin-well:focus-within {
+  border-color: hsl(var(--brand));
+}
+.plugin-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+}
+.plugin-grid > :first-child:has(+ .col-span-full),
+.plugin-grid > :only-child {
+  grid-column: 1/-1;
+}
+.plugin-pane .plugin-slider {
+  appearance: none;
+  height: 4px;
+  background: linear-gradient(
+    to right,
+    hsl(var(--brand)) var(--filled),
+    var(--plugin-line) var(--filled)
+  );
+  margin: 8px 0;
+  border-radius: 4px;
+}
+.plugin-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: white;
+  border: 2px solid hsl(var(--brand));
+  cursor: pointer;
+}
+.plugin-pane .plugin-footer {
+  background: var(--plugin-base);
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  border-top: 1px solid var(--plugin-line);
+}
+@container (max-width: 460px) {
+  .plugin-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .plugin-extra {
+    display: none;
+  }
+}
+
+.plugin-pane [role='switch'][data-state='checked'] {
+  background: hsl(var(--brand));
+}
+.plugin-pane [role='switch'][data-state='checked'] > span {
+  background: white;
+}

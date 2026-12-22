@@ -755,6 +755,38 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires HIVEDECK_PLUGINS_DIR, macOS Say, Node and ffmpeg"]
+    async fn real_settings_and_local_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = router_for_dir::<()>(dir.path());
+        let root = PathBuf::from(std::env::var("HIVEDECK_PLUGINS_DIR").unwrap());
+        for name in ["text-to-speech", "video-production"] {
+            let body = serde_json::json!({"source":root.join(name)}).to_string();
+            let (status, response) = request(&app, "POST", "/plugins/install", &body).await;
+            assert_eq!(status, StatusCode::OK, "{response}");
+        }
+        let (_, video) = request(&app, "GET", "/plugins/video-production/settings", "").await;
+        assert!(video.contains(r#""data":null"#), "{video}");
+        let url = "/plugins/text-to-speech/settings";
+        for (method, body) in [("PUT", r#"{"speed":1.25,"fallback":false}"#), ("GET", "")] {
+            let (status, response) = request(&app, method, url, body).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(response.contains("1.25") && response.contains(r#""step":0.05"#));
+        }
+        for (action, expected) in [("voice", "options"), ("preview", "data:audio/")] {
+            let (status, response) = request(
+                &app,
+                "POST",
+                &format!("{url}/{action}"),
+                r#"{"values":{},"text":"Xin chào"}"#,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{response}");
+            assert!(response.contains(expected));
+        }
+    }
+
+    #[tokio::test]
     async fn settings_validate_redact_and_clean_up() {
         let dir = tempfile::tempdir().unwrap();
         let app = router_for_dir::<()>(dir.path());

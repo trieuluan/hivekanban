@@ -1,4 +1,4 @@
-import { PluginSettings } from './PluginSettings';
+import { PluginSections } from './PluginSections';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -8,14 +8,11 @@ import {
   CheckIcon,
   CodeIcon,
   CopyIcon,
-  DatabaseIcon,
-  EyeIcon,
   LinkBreakIcon,
   LinkIcon,
   MagnifyingGlassIcon,
   SpinnerIcon,
   TerminalWindowIcon,
-  UsersIcon,
   UserSwitchIcon,
   WarningIcon,
 } from '@phosphor-icons/react';
@@ -34,15 +31,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@vibe/ui/components/KeyboardDialog';
-import { Switch } from '@vibe/ui/components/Switch';
 import { MarkdownPreview } from '@/shared/components/MarkdownPreview';
 import { getResolvedTheme, useTheme } from '@/shared/hooks/useTheme';
 import { cn } from '@/shared/lib/utils';
-import { useProjects } from '@/shared/hooks/useProjects';
-import { SettingsCheckbox } from '../SettingsComponents';
-import { pluginsApi, type ScopePatch } from './pluginsApi';
+import { pluginsApi } from './pluginsApi';
 import { CompatBadge, mcpCompat } from './pluginCompat';
-import { PluginScopeEditor } from './PluginScopeEditor';
 import { errorText, type Notice } from './pluginNotice';
 import { launchMcpOAuthFlow } from './mcpOAuthPopup';
 
@@ -275,16 +268,15 @@ function McpToolsGrid({
   );
 }
 
-const ROLES = [
-  { id: 'captain', label: 'Thuyền trưởng' },
-  { id: 'crew', label: 'Crew' },
-] as const;
-
 export function PluginDetail({
+  dependencies,
+  blocked,
   plugin,
   onChanged,
   notify,
 }: {
+  dependencies?: React.ReactNode;
+  blocked?: boolean;
   plugin: PluginView;
   onChanged: () => Promise<void>;
   notify: (notice: Notice) => void;
@@ -292,13 +284,9 @@ export function PluginDetail({
   const { t } = useTranslation('settings');
   const { theme } = useTheme();
   const resolvedTheme = getResolvedTheme(theme);
-  const { data: boards } = useProjects();
   const [busy, setBusy] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
-  const [mcpSectionOpen, setMcpSectionOpen] = useState(true);
-  const [skillsSectionOpen, setSkillsSectionOpen] = useState(true);
-  const [openScopeSkill, setOpenScopeSkill] = useState<string | null>(null);
   const [openToolsMcps, setOpenToolsMcps] = useState<Record<string, boolean>>(
     {}
   );
@@ -381,12 +369,6 @@ export function PluginDetail({
   };
 
   const key = (mcp: string, ref: string) => `${mcp}/${ref}`;
-  const pin = plugin.tag
-    ? { label: t('settings.plugins.detail.tag'), value: plugin.tag }
-    : plugin.commit
-      ? { label: t('settings.plugins.detail.commit'), value: plugin.commit }
-      : null;
-
   const mcpRow = (entry: PluginMcpEntry, isSingleMcp = false) => {
     const refs = plugin.secret_status.filter(
       (s) => s.mcp === entry.name && !s.name.startsWith('literal_')
@@ -404,17 +386,6 @@ export function PluginDetail({
       entry.transport === 'http'
         ? (entry.url ?? '')
         : [entry.command, ...entry.args].join(' ');
-    const toggleRole = (role: string, enabled: boolean) => {
-      const next = enabled
-        ? [...new Set([...entry.roles, role])]
-        : entry.roles.filter((r) => r !== role);
-      if (next.length === 0) return;
-      void run(
-        () => pluginsApi.updateMcp(plugin.name, entry.name, { roles: next }),
-        t('settings.plugins.notice.saved')
-      );
-    };
-
     return (
       <li
         key={entry.name}
@@ -422,18 +393,7 @@ export function PluginDetail({
       >
         {!isSingleMcp && (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <PluginScopeEditor
-              id={`mcp-${plugin.name}-${entry.name}`}
-              name={entry.name}
-              scope={entry}
-              disabled={busy}
-              onChange={(patch: ScopePatch) =>
-                void run(
-                  () => pluginsApi.updateMcp(plugin.name, entry.name, patch),
-                  t('settings.plugins.notice.saved')
-                )
-              }
-            />
+            <span className="font-medium text-high">{entry.name}</span>
             {!canOAuth && <CompatBadge compat={compat} />}
           </div>
         )}
@@ -686,33 +646,6 @@ export function PluginDetail({
             </div>
           </div>
         )}
-        {isSingleMcp && (
-          <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs">
-            <span className="inline-flex w-28 shrink-0 items-center gap-1.5 font-medium text-low">
-              <UsersIcon className="h-3.5 w-3.5 shrink-0" aria-hidden />
-              Cấp vai trò
-            </span>
-            <div className="flex flex-wrap items-center gap-4">
-              {ROLES.map((role) => {
-                const checked = entry.roles.includes(role.id);
-                const isOnlyRole = checked && entry.roles.length === 1;
-                return (
-                  <label
-                    key={role.id}
-                    className="inline-flex cursor-pointer items-center gap-2 text-xs text-normal"
-                  >
-                    <Switch
-                      checked={checked}
-                      disabled={busy || isOnlyRole}
-                      onCheckedChange={(next) => toggleRole(role.id, next)}
-                    />
-                    <span>{role.label}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-        )}
         {refs.map((ref) => {
           const id = key(entry.name, ref.name);
           const draft = drafts[id] ?? '';
@@ -895,35 +828,11 @@ export function PluginDetail({
 
   const skillRow = (skill: PluginSkillEntry) => {
     const description = plugin.skill_descriptions?.[skill.name];
-    const scopeOpen = openScopeSkill === skill.name;
-    const toggleRole = (role: string, enabled: boolean) => {
-      const next = enabled
-        ? [...new Set([...skill.roles, role])]
-        : skill.roles.filter((r) => r !== role);
-      if (next.length === 0) return;
-      void run(
-        () => pluginsApi.updateSkill(plugin.name, skill.name, { roles: next }),
-        t('settings.plugins.notice.saved')
-      );
-    };
-    const toggleBoard = (boardId: string, enabled: boolean) => {
-      const next = enabled
-        ? [...new Set([...skill.boards, boardId])]
-        : skill.boards.filter((b) => b !== boardId);
-      void run(
-        () => pluginsApi.updateSkill(plugin.name, skill.name, { boards: next }),
-        t('settings.plugins.notice.saved')
-      );
-    };
-
     return (
-      <li
-        key={skill.name}
-        className="flex flex-col justify-between gap-2.5 rounded-md border border-border bg-secondary/20 p-3"
-      >
+      <li key={skill.name} className="plugin-group min-w-0">
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 basis-48 items-center gap-2">
               <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded border border-border bg-panel text-low">
                 <CodeIcon className="h-3.5 w-3.5" weight="bold" aria-hidden />
               </span>
@@ -931,7 +840,7 @@ export function PluginDetail({
                 type="button"
                 onClick={() => void openSkillViewer(skill)}
                 className="min-w-0 truncate text-left text-xs font-semibold text-high hover:text-brand hover:underline"
-                title="Xem toàn bộ SKILL.md"
+                title={skill.name + ' · SKILL.md'}
               >
                 {skill.name}
               </button>
@@ -998,80 +907,6 @@ export function PluginDetail({
             </p>
           )}
         </div>
-
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex flex-wrap items-center gap-1">
-              {ROLES.map((role) => {
-                const active = skill.roles.includes(role.id);
-                const isOnlyRole = active && skill.roles.length === 1;
-                return (
-                  <button
-                    key={role.id}
-                    type="button"
-                    disabled={busy || isOnlyRole}
-                    onClick={() => toggleRole(role.id, !active)}
-                    className={cn(
-                      'inline-flex items-center gap-1 rounded border px-2 py-0.5 text-2xs font-medium transition-colors disabled:opacity-60',
-                      active
-                        ? 'border-brand/50 bg-brand/15 text-brand'
-                        : 'border-border bg-panel/60 text-low hover:text-normal'
-                    )}
-                  >
-                    {role.label}
-                  </button>
-                );
-              })}
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={() => void openSkillViewer(skill)}
-                className="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-panel/60 text-low transition-colors hover:bg-secondary hover:text-high"
-                title="Xem nội dung SKILL.md"
-                aria-label={`Xem nội dung SKILL.md của ${skill.name}`}
-              >
-                <EyeIcon className="h-3.5 w-3.5" weight="duotone" aria-hidden />
-              </button>
-              <button
-                type="button"
-                aria-expanded={scopeOpen}
-                onClick={() => setOpenScopeSkill(scopeOpen ? null : skill.name)}
-                className="inline-flex items-center gap-1 rounded border border-border bg-panel/60 px-2 py-0.5 text-2xs text-low transition-colors hover:bg-secondary hover:text-high"
-              >
-                <span>Phạm vi</span>
-                <CaretDownIcon
-                  className={cn(
-                    'h-2.5 w-2.5 transition-transform',
-                    scopeOpen && 'rotate-180'
-                  )}
-                  weight="bold"
-                  aria-hidden
-                />
-              </button>
-            </div>
-          </div>
-
-          {scopeOpen && boards.length > 0 && (
-            <div className="space-y-1.5 border-t border-border/60 pt-2">
-              <span className="block text-2xs font-medium text-low">
-                {t('settings.plugins.detail.boards')}
-              </span>
-              <div className="space-y-1">
-                {boards.map((board) => (
-                  <SettingsCheckbox
-                    key={board.id}
-                    id={`skill-${plugin.name}-${skill.name}-board-${board.id}`}
-                    label={board.name}
-                    checked={skill.boards.includes(board.id)}
-                    disabled={busy}
-                    onChange={(on) => toggleBoard(board.id, on)}
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
       </li>
     );
   };
@@ -1081,172 +916,78 @@ export function PluginDetail({
     plugin.mcp.length === 1 &&
     plugin.skills.length === 0;
 
-  if (isSingleMcp) {
-    return (
-      <div className="border-t border-border/70 pt-3">
-        <PluginSettings
-          key={plugin.name + plugin.asset_hash}
-          name={plugin.name}
-          enabled={plugin.enabled}
-        />
-        <ul className="space-y-2">{mcpRow(plugin.mcp[0]!, true)}</ul>
-      </div>
-    );
-  }
-
   return (
-    <div className="space-y-3.5 border-t border-border pt-3">
-      <PluginSettings
-        key={plugin.name + plugin.asset_hash}
+    <div className="space-y-3">
+      {plugin.mcp.length + plugin.skills.length > 1 && (
+        <div className="flex items-center gap-2">
+          <span className="text-2xs text-low">Toàn bộ plugin:</span>
+          <div className="inline-flex rounded-md border border-border bg-panel/80 p-0.5 text-2xs">
+            {(
+              [
+                {
+                  id: 'always' as const,
+                  label: 'Always',
+                  active:
+                    plugin.mcp.every((m) => m.injection_mode !== 'on_demand') &&
+                    plugin.skills.every(
+                      (s) => s.injection_mode !== 'on_demand'
+                    ),
+                  activeClass: 'bg-brand text-black font-medium',
+                },
+                {
+                  id: 'on_demand' as const,
+                  label: 'On-demand',
+                  active:
+                    plugin.mcp.every((m) => m.injection_mode === 'on_demand') &&
+                    plugin.skills.every(
+                      (s) => s.injection_mode === 'on_demand'
+                    ),
+                  activeClass: 'bg-sky-500/20 text-sky-300 font-medium',
+                },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void run(
+                    () => pluginsApi.setInjectionMode(plugin.name, opt.id),
+                    t('settings.plugins.notice.saved')
+                  )
+                }
+                className={cn(
+                  'rounded px-2 py-0.5 transition-colors disabled:opacity-50',
+                  opt.active ? opt.activeClass : 'text-low hover:text-normal'
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <PluginSections
+        dependencyCount={plugin.dependencies?.length}
         name={plugin.name}
         enabled={plugin.enabled}
-      />
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-sm border border-border bg-panel/60 px-3 py-2 text-xs text-low">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
-          <span className="min-w-0 truncate">
-            <strong className="font-medium text-normal">
-              {t('settings.plugins.detail.source')}:
-            </strong>{' '}
-            <span className="font-mono">{plugin.source}</span>
-          </span>
-          {pin && (
-            <span className="shrink-0">
-              <strong className="font-medium text-normal">{pin.label}:</strong>{' '}
-              <span className="font-mono">{pin.value}</span>
-            </span>
-          )}
-        </div>
-        {plugin.mcp.length + plugin.skills.length > 1 && (
-          <div className="flex items-center gap-2">
-            <span className="text-2xs text-low">Toàn bộ plugin:</span>
-            <div className="inline-flex rounded-md border border-border bg-panel/80 p-0.5 text-2xs">
-              {(
-                [
-                  {
-                    id: 'always' as const,
-                    label: 'Always',
-                    active:
-                      plugin.mcp.every(
-                        (m) => m.injection_mode !== 'on_demand'
-                      ) &&
-                      plugin.skills.every(
-                        (s) => s.injection_mode !== 'on_demand'
-                      ),
-                    activeClass: 'bg-brand text-black font-medium',
-                  },
-                  {
-                    id: 'on_demand' as const,
-                    label: 'On-demand',
-                    active:
-                      plugin.mcp.every(
-                        (m) => m.injection_mode === 'on_demand'
-                      ) &&
-                      plugin.skills.every(
-                        (s) => s.injection_mode === 'on_demand'
-                      ),
-                    activeClass: 'bg-sky-500/20 text-sky-300 font-medium',
-                  },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    void run(
-                      () => pluginsApi.setInjectionMode(plugin.name, opt.id),
-                      t('settings.plugins.notice.saved')
-                    )
-                  }
-                  className={cn(
-                    'rounded px-2 py-0.5 transition-colors disabled:opacity-50',
-                    opt.active ? opt.activeClass : 'text-low hover:text-normal'
-                  )}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {plugin.mcp.length > 0 && (
-        <section className="space-y-2">
-          <button
-            type="button"
-            aria-expanded={mcpSectionOpen}
-            onClick={() => setMcpSectionOpen((prev) => !prev)}
-            className="flex w-full items-center justify-between gap-2 text-left"
-          >
-            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-high">
-              <CaretDownIcon
-                className={cn(
-                  'h-3.5 w-3.5 transition-transform',
-                  !mcpSectionOpen && '-rotate-90'
-                )}
-                weight="bold"
-                aria-hidden
-              />
-              <DatabaseIcon
-                className="h-4 w-4 text-low"
-                weight="duotone"
-                aria-hidden
-              />
-              MCP Servers ({plugin.mcp.length})
-            </span>
-            <span className="text-xs text-low">
-              {mcpSectionOpen ? 'Thu gọn' : 'Mở rộng'}
-            </span>
-          </button>
-          {mcpSectionOpen && (
+        blocked={blocked}
+        dependencies={dependencies}
+        skills={
+          plugin.skills.length ? (
+            <ul className="space-y-2">{plugin.skills.map(skillRow)}</ul>
+          ) : null
+        }
+        mcp={
+          plugin.mcp.length ? (
             <ul className="space-y-2">
-              {plugin.mcp.map((m) => mcpRow(m, false))}
+              {plugin.mcp.map((m) => mcpRow(m, isSingleMcp))}
             </ul>
-          )}
-        </section>
-      )}
-
-      {plugin.skills.length > 0 && (
-        <section className="space-y-2">
-          <button
-            type="button"
-            aria-expanded={skillsSectionOpen}
-            onClick={() => setSkillsSectionOpen((prev) => !prev)}
-            className="flex w-full items-center justify-between gap-2 text-left"
-          >
-            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-high">
-              <CaretDownIcon
-                className={cn(
-                  'h-3.5 w-3.5 transition-transform',
-                  !skillsSectionOpen && '-rotate-90'
-                )}
-                weight="bold"
-                aria-hidden
-              />
-              <CodeIcon
-                className="h-4 w-4 text-low"
-                weight="duotone"
-                aria-hidden
-              />
-              Skills ({plugin.skills.length})
-            </span>
-            <span className="text-xs text-low">
-              {skillsSectionOpen ? 'Thu gọn' : 'Mở rộng'}
-            </span>
-          </button>
-          {skillsSectionOpen && (
-            <ul
-              className={cn(
-                'grid grid-cols-1 gap-2',
-                plugin.skills.length > 1 && 'sm:grid-cols-2'
-              )}
-            >
-              {plugin.skills.map(skillRow)}
-            </ul>
-          )}
-        </section>
-      )}
+          ) : null
+        }
+        skillCount={plugin.skills.length}
+        mcpCount={plugin.mcp.length}
+      />
       {plugin.unsupported.length > 0 && (
         <section className="space-y-1">
           <h4 className="text-sm font-medium text-high">

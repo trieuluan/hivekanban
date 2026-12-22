@@ -88,7 +88,7 @@ pub(super) async fn run(
     })
     .await
     .map_err(|_| failed())??;
-    let result: Value = serde_json::from_slice(&bytes).map_err(|_| failed())?;
+    let mut result: Value = serde_json::from_slice(&bytes).map_err(|_| failed())?;
     let content = result.to_string();
     if handler.input["values"].as_object().is_some_and(|map| {
         map.iter().any(|(k, v)| {
@@ -108,11 +108,7 @@ pub(super) async fn run(
         return Err(ApiError::BadRequest(msg.into()));
     }
     if action == "preview" {
-        if !result["audio"].as_str().is_some_and(|s| {
-            s.starts_with("data:audio/wav;base64,") || s.starts_with("data:audio/mpeg;base64,")
-        }) {
-            return Err(failed());
-        }
+        result = preview_media(&result).ok_or_else(failed)?;
     } else if !result["options"].as_array().is_some_and(|items| {
         items
             .iter()
@@ -121,4 +117,36 @@ pub(super) async fn run(
         return Err(failed());
     }
     Ok(Json(ApiResponse::success(result)))
+}
+
+fn preview_media(result: &Value) -> Option<Value> {
+    for (key, types) in [
+        ("audio", &["wav", "mpeg"][..]),
+        ("image", &["png", "jpeg", "webp"][..]),
+        ("video", &["mp4", "webm"][..]),
+    ] {
+        if let Some(src) = result[key].as_str()
+            && types
+                .iter()
+                .any(|mime| src.starts_with(&format!("data:{key}/{mime};base64,")))
+        {
+            return Some(serde_json::json!({(key):src}));
+        }
+    }
+    None
+}
+
+#[test]
+fn only_inline_preview_media() {
+    use serde_json::json;
+    for (key, mime) in [("audio", "wav"), ("video", "mp4"), ("image", "png")] {
+        let value = json!({(key):format!("data:{key}/{mime};base64,AA==")});
+        assert_eq!(preview_media(&value), Some(value));
+    }
+    assert!(
+        preview_media(
+            &json!({"image":"data:image/svg+xml;base64,AA==","video":"https://example.org"})
+        )
+        .is_none()
+    );
 }
