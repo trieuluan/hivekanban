@@ -1,0 +1,173 @@
+.plugin-scope {
+  container-type: inline-size;
+  --scope-border: var(--plugin-line, hsl(var(--border)));
+  --scope-fill: var(--plugin-well, hsl(var(--bg-primary)));
+  background: var(--plugin-card, hsl(var(--bg-secondary)));
+  border: 1px solid var(--scope-border);
+  border-radius: 10px;
+}
+.scope-divider {
+  border-top: 1px solid var(--scope-border);
+}
+.scope-row {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 6px 10px;
+  align-items: center;
+}
+.scope-row > span {
+  font-weight: 500;
+  color: hsl(var(--text-normal));
+}
+.scope-row > p {
+  grid-column: 2;
+}
+.scope-options,
+.scope-input {
+  border: 1px solid var(--scope-border);
+  border-radius: 7px;
+  background: var(--scope-fill);
+}
+.scope-options {
+  display: flex;
+  padding: 3px;
+  gap: 3px;
+}
+.scope-options button,
+.scope-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 31px;
+  padding: 0 11px;
+  font-weight: 500;
+  border-radius: 6px;
+  border: 1px solid transparent;
+}
+.scope-options button {
+  flex: 1;
+  color: hsl(var(--text-normal));
+  padding: 0 4px;
+}
+.scope-button {
+  background: hsl(var(--bg-secondary));
+  border-color: var(--scope-border);
+}
+.scope-options button:hover,
+.scope-button:hover,
+.scope-list label:hover {
+  background: hsl(var(--text-normal) / 0.08);
+}
+.scope-options button[aria-pressed='true'],
+.scope-list label:has(:checked) {
+  background: hsl(var(--brand) / 0.12);
+  color: hsl(var(--text-high));
+}
+.scope-options button[aria-pressed='true'] {
+  border-color: hsl(var(--brand) / 0.45);
+  font-weight: 600;
+}
+.dark .scope-options button[aria-pressed='true'] {
+  color: #ffad6b;
+}
+.scope-options button[aria-pressed='true'] svg {
+  color: hsl(var(--brand));
+}
+.scope-input:focus-within,
+.scope-options button:focus-visible,
+.scope-list label:focus-within {
+  outline: 2px solid hsl(var(--brand));
+  outline-offset: 1px;
+}
+.scope-button.scope-apply {
+  background: hsl(var(--brand));
+  color: #18100a;
+  font-weight: 600;
+}
+.scope-apply:enabled:hover {
+  background: hsl(var(--brand-hover));
+}
+.plugin-scope button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.scope-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+  max-height: 172px;
+  overflow: auto;
+  padding: 3px;
+}
+.scope-list label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 8px;
+  cursor: pointer;
+  border-radius: 6px;
+  color: hsl(var(--text-normal));
+}
+.scope-list input {
+  appearance: none;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  border: 1px solid hsl(var(--text-low));
+  border-radius: 4px;
+  background: var(--scope-fill);
+  cursor: pointer;
+}
+.scope-list input:checked {
+  background: hsl(var(--brand));
+  border-color: hsl(var(--brand));
+}
+.scope-list input:checked:after {
+  content: '';
+  display: block;
+  width: 8px;
+  height: 4px;
+  border: solid #24160a;
+  border-width: 0 0 2px 2px;
+  transform: rotate(-45deg);
+  margin: 3px 2px;
+}
+.plugin-scope [role='switch'][data-state='checked'] {
+  background: hsl(var(--brand));
+}
+@container (max-width:490px) {
+  .scope-row,
+  .scope-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .scope-row > p {
+    grid-column: 1;
+  }
+  .scope-options svg {
+    display: none;
+  }
+  .scope-divider [role='status'] {
+    width: 100%;
+  }
+  .scope-divider:has([role='status']) {
+    justify-content: flex-end;
+  }
+}
+.plugin-scope select:disabled {
+  opacity: 1;
+  color: hsl(var(--text-normal));
+}
+@container (max-width: 490px) {
+  .scope-heading > .scope-slash {
+    display: none;
+  }
+  .scope-heading > .scope-resource {
+    order: 1;
+    flex: 0 0 100%;
+    width: 100%;
+  }
+  .scope-heading > [role='switch'] {
+    margin-left: auto;
+  }
+}

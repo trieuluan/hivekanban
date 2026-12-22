@@ -103,11 +103,11 @@ export function PluginHeader({
           </button>
         </div>
       </div>
-      {plugin.skills.length + plugin.mcp.length > 0 && (
-        <div className="plugin-well flex items-center justify-between gap-2 px-2 py-1">
-          <PluginScopeEditor plugin={plugin} {...scope} />
-        </div>
-      )}
+      <PluginScopeEditor
+        key={plugin.name + plugin.asset_hash}
+        plugin={plugin}
+        {...scope}
+      />
     </header>
   );
 }

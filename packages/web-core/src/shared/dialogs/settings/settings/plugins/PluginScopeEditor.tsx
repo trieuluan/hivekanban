@@ -1,20 +1,46 @@
-import { useState } from 'react';
-import type { PluginView } from 'shared/types';
-import { pluginsApi } from './pluginsApi';
-import { errorText, type Notice } from './pluginNotice';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Switch } from '@vibe/ui/components/Switch';
-import { useProjects } from '@/shared/hooks/useProjects';
-import { SettingsCheckbox } from '../SettingsComponents';
-import type { ScopePatch } from './pluginsApi';
 import {
+  AnchorIcon,
   UsersIcon,
-  CaretDownIcon,
+  UsersThreeIcon,
   KanbanIcon,
   PencilSimpleIcon,
+  FunnelIcon,
+  MagnifyingGlassIcon,
+  CheckIcon,
+  CornersOutIcon,
 } from '@phosphor-icons/react';
+import type { PluginView } from 'shared/types';
+import { useProjects } from '@/shared/hooks/useProjects';
+import { pluginsApi } from './pluginsApi';
+import { errorText, type Notice } from './pluginNotice';
+import {
+  boardOptions,
+  sameSet,
+  scopePatch,
+  startDraft,
+  type Draft,
+} from './pluginScope';
+import './plugin-scope.css';
 
-const ROLES = ['captain', 'crew'] as const;
+type Resource = {
+  kind: 'Skill' | 'MCP';
+  scope: PluginView['skills'][number] | PluginView['mcp'][number];
+};
+const key = (item: Resource) => item.kind + ' · ' + item.scope.name;
+const roleName = (roles: string[]) =>
+  roles.includes('captain')
+    ? roles.includes('crew')
+      ? 'Captain + Crew'
+      : 'Captain'
+    : 'Crew';
+const roles = [
+  { value: ['captain'], Icon: AnchorIcon },
+  { value: ['crew'], Icon: UsersIcon },
+  { value: ['captain', 'crew'], Icon: UsersThreeIcon },
+];
 
 export function PluginScopeEditor({
   plugin,
@@ -26,144 +52,311 @@ export function PluginScopeEditor({
   notify: (notice: Notice) => void;
 }) {
   const { t } = useTranslation('settings');
-  const { data: boards } = useProjects();
-  const [busy, setBusy] = useState(false);
   const [selected, select] = useState('');
-  const items = [
-    ...plugin.skills.map((scope) => ({ kind: 'Skill', scope })),
-    ...plugin.mcp.map((scope) => ({ kind: 'MCP', scope })),
+  const [editing, setEditing] = useState<{
+    target: string;
+    draft: Draft;
+  } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const edit = useRef<HTMLButtonElement>(null);
+  const items: Resource[] = [
+    ...plugin.skills.map((scope) => ({ kind: 'Skill' as const, scope })),
+    ...plugin.mcp.map((scope) => ({ kind: 'MCP' as const, scope })),
   ];
-  const key = (entry: (typeof items)[number]) =>
-    entry.kind + ' · ' + entry.scope.name;
   const current = items.find((item) => key(item) === selected) ?? items[0];
   if (!current) return null;
   const { scope, kind } = current;
-  const name = scope.name;
-  const id = plugin.name + '-' + kind + '-' + name;
-  const mixed = items.some(({ scope: item }) =>
-    [item.roles, item.boards].some((list, i) => {
-      const other = i === 0 ? scope.roles : scope.boards;
-      return (
-        list.length !== other.length || list.some((v) => !other.includes(v))
-      );
-    })
+  const target = key(current);
+  const draft = editing?.target === target ? editing.draft : null;
+  function setDraft(next: Draft | null) {
+    setEditing(next ? { target, draft: next } : null);
+  }
+  const mixed = items.some(
+    ({ scope: other }) =>
+      !sameSet(scope.roles, other.roles) ||
+      !sameSet(scope.boards, other.boards) ||
+      scope.enabled !== other.enabled
   );
-  const toggle = (list: string[], item: string, on: boolean) =>
-    on ? [...list, item] : list.filter((v) => v !== item);
-  async function onChange(patch: ScopePatch) {
+  const state = draft ?? startDraft(scope);
+  const patch = scopePatch(scope, state);
+  const dirty = !patch || Object.keys(patch).length > 0;
+  const boardLabel = state.custom
+    ? t('settings.plugins.detail.boardCount', { count: state.boards.length })
+    : t('settings.plugins.detail.allBoards');
+  const summary = state.enabled
+    ? roleName(state.roles) + ' · ' + boardLabel
+    : t('settings.plugins.detail.inactive');
+  function change(values: Partial<Draft>) {
+    setDraft({ ...state, ...values });
+  }
+  function close() {
+    setDraft(null);
+    requestAnimationFrame(() => edit.current?.focus());
+  }
+  async function apply() {
+    if (!patch || !dirty || busy) return;
     setBusy(true);
     try {
-      await (kind === 'Skill' ? pluginsApi.updateSkill : pluginsApi.updateMcp)(
-        plugin.name,
-        name,
-        patch
-      );
+      const update =
+        kind === 'Skill' ? pluginsApi.updateSkill : pluginsApi.updateMcp;
+      await update(plugin.name, scope.name, patch);
       await onChanged();
-    } catch (e) {
-      notify({ kind: 'error', text: errorText(e) });
+      close();
+    } catch (error) {
+      notify({ kind: 'error', text: errorText(error) });
     } finally {
       setBusy(false);
     }
   }
-  const chip =
-    'inline-flex items-center gap-1.5 rounded-md border border-border bg-secondary px-2 py-1 text-xs text-high hover:border-brand/50';
   return (
-    <details className="group w-full min-w-0 text-xs">
-      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 text-normal">
-        <span>{t('settings.plugins.detail.scope')}</span>
-        <span className={chip}>
-          <UsersIcon size={14} />
-          {mixed
-            ? t('settings.plugins.detail.mixed')
-            : scope.roles
-                .map((r) => (r === 'captain' ? 'Captain' : 'Crew'))
-                .join(' + ')}
-          <CaretDownIcon className="group-open:rotate-180" />
-        </span>
-        {!mixed && (
-          <>
-            <span className="text-low">/</span>
-            <span className={chip}>
-              <KanbanIcon size={14} />
-              {scope.boards.length
-                ? scope.boards.length + ' board'
-                : t('settings.plugins.detail.allBoards')}
-              <CaretDownIcon className="group-open:rotate-180" />
-            </span>
-          </>
+    <section
+      aria-label={t('settings.plugins.detail.scope')}
+      className="plugin-scope text-xs text-high"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && draft) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!busy) close();
+        }
+      }}
+    >
+      <div className="scope-heading flex flex-wrap items-center gap-2 px-3.5 py-2.5">
+        <CornersOutIcon aria-hidden size={16} />
+        <strong className="font-semibold text-sm">
+          {t('settings.plugins.detail.scope')}
+        </strong>
+        <span className="scope-slash text-low">/</span>
+        {items.length === 1 ? (
+          <span
+            className="scope-resource min-w-0 flex-1 truncate text-normal"
+            title={scope.name}
+          >
+            {scope.name}
+          </span>
+        ) : (
+          <select
+            className="scope-resource scope-input min-w-0 flex-1 px-2 py-1 text-normal"
+            aria-label={t('settings.plugins.detail.resource')}
+            value={key(current)}
+            disabled={busy || dirty}
+            onChange={(e) => {
+              const item = items.find((i) => key(i) === e.target.value);
+              if (item) {
+                select(key(item));
+                if (draft)
+                  setEditing({
+                    target: key(item),
+                    draft: startDraft(item.scope),
+                  });
+              }
+            }}
+          >
+            {items.map((i) => (
+              <option key={key(i)}>{key(i)}</option>
+            ))}
+          </select>
         )}
-        <span className="plugin-extra ml-auto inline-flex items-center gap-1 text-2xs text-low">
-          <PencilSimpleIcon />
-          {t('settings.plugins.detail.editScope')}
-        </span>
-      </summary>
-      <div className="mt-3 space-y-3">
-        <div className="flex items-center gap-2">
-          {items.length > 1 && (
-            <select
-              aria-label={t('settings.plugins.detail.scope')}
-              disabled={busy}
-              className="min-w-0 flex-1 rounded-md border border-border bg-primary p-2"
-              value={key(current)}
-              onChange={(e) => select(e.target.value)}
-            >
-              {items.map((item) => (
-                <option key={key(item)}>{key(item)}</option>
-              ))}
-            </select>
-          )}
-          <Switch
-            checked={scope.enabled}
-            disabled={busy}
-            aria-label={t('settings.plugins.detail.itemEnabled', { name })}
-            onCheckedChange={(enabled) => onChange({ enabled })}
-          />
-          <span className="truncate">{items.length === 1 ? name : null}</span>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <fieldset className="space-y-1 max-h-40 overflow-auto">
-            <legend className="text-sm text-normal">
-              {t('settings.plugins.detail.roles')}
-            </legend>
-            {ROLES.map((role) => (
-              <SettingsCheckbox
-                key={role}
-                id={`${id}-role-${role}`}
-                label={t(
-                  role === 'captain'
-                    ? 'settings.plugins.detail.rolesCaptain'
-                    : 'settings.plugins.detail.rolesCrew'
-                )}
-                checked={scope.roles.includes(role)}
-                disabled={
-                  busy ||
-                  (scope.roles.length === 1 && scope.roles.includes(role))
-                }
-                onChange={(on) =>
-                  onChange({ roles: toggle(scope.roles, role, on) })
-                }
-              />
-            ))}
-          </fieldset>
-          <fieldset className="space-y-1 max-h-40 overflow-auto">
-            <legend className="text-sm text-normal">
-              {t('settings.plugins.detail.boards')}
-            </legend>
-            {boards.map((board) => (
-              <SettingsCheckbox
-                key={board.id}
-                id={`${id}-board-${board.id}`}
-                label={board.name}
-                checked={scope.boards.includes(board.id)}
-                disabled={busy}
-                onChange={(on) =>
-                  onChange({ boards: toggle(scope.boards, board.id, on) })
-                }
-              />
-            ))}
-          </fieldset>
-        </div>
+        <Switch
+          disabled={busy}
+          checked={state.enabled}
+          aria-label={t('settings.plugins.detail.itemEnabled', {
+            name: scope.name,
+          })}
+          onCheckedChange={(enabled) => change({ enabled })}
+        />
       </div>
-    </details>
+      {!draft ? (
+        <div className="scope-divider flex flex-wrap items-center gap-2 px-3.5 py-2.5">
+          <UsersIcon aria-hidden size={15} />
+          <span>{roleName(scope.roles)}</span>
+          <span className="text-low">·</span>
+          <KanbanIcon aria-hidden size={15} />
+          <span>{boardLabel}</span>
+          {mixed && (
+            <span className="text-low text-2xs">
+              {t('settings.plugins.detail.mixed')}
+            </span>
+          )}
+          <button
+            ref={edit}
+            className="scope-button ml-auto"
+            type="button"
+            onClick={() => setDraft(state)}
+          >
+            <PencilSimpleIcon size={14} />
+            {t('settings.plugins.detail.editScope')}
+          </button>
+        </div>
+      ) : (
+        <>
+          <fieldset
+            disabled={busy}
+            className="scope-divider min-w-0 space-y-3 p-3.5"
+          >
+            <div className="scope-row">
+              <span>{t('settings.plugins.detail.roles')}</span>
+              <div
+                className="scope-options"
+                role="group"
+                aria-label={t('settings.plugins.detail.roles')}
+              >
+                {roles.map(({ value, Icon }) => (
+                  <button
+                    key={value.join()}
+                    type="button"
+                    aria-pressed={sameSet(value, state.roles)}
+                    onClick={() => change({ roles: value })}
+                  >
+                    <Icon size={16} />
+                    {value.length > 1
+                      ? t('settings.plugins.detail.both')
+                      : roleName(value)}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="scope-row">
+              <span>{t('settings.plugins.detail.boards')}</span>
+              <div
+                className="scope-options"
+                role="group"
+                aria-label={t('settings.plugins.detail.boards')}
+              >
+                <button
+                  type="button"
+                  aria-pressed={!state.custom}
+                  onClick={() => change({ custom: false })}
+                >
+                  <KanbanIcon size={16} />
+                  {t('settings.plugins.detail.allBoards')}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={state.custom}
+                  onClick={() => change({ custom: true })}
+                >
+                  <FunnelIcon size={16} />
+                  {t('settings.plugins.detail.chooseBoards')}
+                </button>
+              </div>
+              {!state.custom && (
+                <p className="text-xs text-low">
+                  {t('settings.plugins.detail.allHint')}
+                </p>
+              )}
+            </div>
+            {state.custom && (
+              <BoardPicker
+                key={key(current)}
+                ids={state.boards}
+                onChange={(boards) => change({ boards })}
+              />
+            )}
+          </fieldset>
+          <div className="scope-divider flex flex-wrap items-center gap-2 px-3.5 py-2.5">
+            <span
+              role="status"
+              className="mr-auto inline-flex items-center gap-1.5 text-normal"
+            >
+              {patch && <CheckIcon size={14} />}
+              {patch ? summary : t('settings.plugins.detail.requireBoard')}
+            </span>
+            <button
+              type="button"
+              disabled={busy}
+              className="scope-button"
+              onClick={close}
+            >
+              {t('settings.plugins.detail.cancelScope')}
+            </button>
+            <button
+              type="button"
+              disabled={busy || !patch || !dirty}
+              className="scope-button scope-apply"
+              onClick={() => void apply()}
+            >
+              {busy
+                ? t('settings.plugins.detail.saving')
+                : t('settings.plugins.detail.applyScope')}
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function BoardPicker({
+  ids,
+  onChange,
+}: {
+  ids: string[];
+  onChange: (ids: string[]) => void;
+}) {
+  const { t } = useTranslation('settings');
+  const { data, isLoading, isError } = useProjects();
+  const [query, setQuery] = useState('');
+  const options = boardOptions(data, ids);
+  const filtered = options.filter((board) =>
+    board.name.toLowerCase().includes(query.trim().toLowerCase())
+  );
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="scope-input flex flex-1 min-w-32 items-center gap-2 px-2 text-low">
+          <MagnifyingGlassIcon size={16} />
+          <input
+            type="search"
+            className="min-w-0 flex-1 bg-transparent py-1.5 text-high outline-none placeholder:text-low"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label={t('settings.plugins.detail.boardSearch')}
+            placeholder={t('settings.plugins.detail.boardSearch')}
+          />
+        </label>
+        <span className="text-low">
+          {t('settings.plugins.detail.selectedBoards', {
+            count: ids.length,
+            total: options.length,
+          })}
+        </span>
+        <button
+          type="button"
+          disabled={!ids.length}
+          className="text-brand hover:underline disabled:opacity-50"
+          onClick={() => onChange([])}
+        >
+          {t('settings.plugins.detail.clearBoards')}
+        </button>
+      </div>
+      {isError && (
+        <p role="alert" className="text-error">
+          {t('settings.plugins.detail.boardError')}
+        </p>
+      )}
+      {!filtered.length && !isError && (
+        <p className="text-low">
+          {isLoading
+            ? t('settings.plugins.detail.loadingSettings')
+            : t('settings.plugins.detail.noBoards')}
+        </p>
+      )}
+      <div className="scope-list">
+        {filtered.map(({ id, name }) => (
+          <label key={id} title={name}>
+            <input
+              type="checkbox"
+              checked={ids.includes(id)}
+              onChange={(e) =>
+                onChange(
+                  e.target.checked ? [...ids, id] : ids.filter((v) => v !== id)
+                )
+              }
+            />
+            <span className="truncate">{name}</span>
+          </label>
+        ))}
+      </div>
+    </div>
   );
 }

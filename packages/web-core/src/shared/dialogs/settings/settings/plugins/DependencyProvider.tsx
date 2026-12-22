@@ -48,6 +48,7 @@ export function DependencyProvider({
         {plugin && (
           <>
             <PluginScopeEditor
+              key={plugin.name + plugin.asset_hash}
               plugin={plugin}
               onChanged={load}
               notify={notify}
