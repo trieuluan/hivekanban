@@ -1,3 +1,4 @@
+import type { SettingsView } from './PluginSettings';
 import type {
   ConflictPolicy,
   DependencyStatus,
@@ -84,6 +85,20 @@ export type ScopePatch = {
 };
 
 export const pluginsApi = {
+  settings: (name: string) =>
+    call<SettingsView | null>(`/${seg(name)}/settings`),
+  saveSettings: (name: string, values: SettingsView['values']) =>
+    call<SettingsView>(`/${seg(name)}/settings`, json('PUT', values)),
+  settingsAction: (
+    name: string,
+    action: string,
+    values: SettingsView['values'],
+    text: string
+  ) =>
+    call<{ options?: { id: string; label: string }[]; audio?: string }>(
+      `/${seg(name)}/settings/${seg(action)}`,
+      json('POST', { values, text })
+    ),
   dependencies: (plugin: InstalledPlugin) =>
     call<DependencyStatus[]>(
       '/dependencies',

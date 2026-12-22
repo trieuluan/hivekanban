@@ -1,3 +1,4 @@
+mod settings;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -692,6 +693,11 @@ pub(crate) fn router_for_dir<S: Clone + Send + Sync + 'static>(dir: &Path) -> Ro
         .route("/plugins/preview", post(preview))
         .route("/plugins/oauth/callback", get(oauth_callback))
         .route("/plugins/{name}", get(get_one).delete(uninstall))
+        .route(
+            "/plugins/{name}/settings",
+            get(settings::read).put(settings::save),
+        )
+        .route("/plugins/{name}/settings/{action}", post(settings::run))
         .route("/plugins/{name}/enable", post(enable))
         .route("/plugins/{name}/disable", post(disable))
         .route("/plugins/{name}/injection-mode", put(set_injection_mode))
@@ -743,6 +749,56 @@ mod tests {
         let status = resp.status();
         let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         (status, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn settings_validate_redact_and_clean_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = router_for_dir::<()>(dir.path());
+        let src = tempfile::tempdir().unwrap();
+        let file = src.path().join("plugin.json");
+        let mut manifest = serde_json::json!({"name":"example","version":"1","hiveSettings":{"fields":[{"key":"speed","kind":"number","label":"Speed","default":1,"min":0.5,"max":2},{"key":"key","kind":"secret","label":"Key"}]}});
+        std::fs::write(&file, manifest.to_string()).unwrap();
+        let install = serde_json::json!({"source":src.path()}).to_string();
+        assert_eq!(
+            request(&app, "POST", "/plugins/install", &install).await.0,
+            StatusCode::OK
+        );
+        let url = "/plugins/example/settings";
+        for bad in [r#"{"speed":3}"#, r#"{"extra":"no"}"#, r#"{"speed":"1"}"#] {
+            assert_eq!(
+                request(&app, "PUT", url, bad).await.0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        for (method, body) in [
+            ("PUT", r#"{"speed":1.5,"key":"test-private"}"#),
+            ("GET", ""),
+        ] {
+            let (status, data) = request(&app, method, url, body).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(
+                data.contains("1.5")
+                    && data.contains(r#""configured":["key"]"#)
+                    && !data.contains("test-private")
+            );
+        }
+        let path = dir.path().join("plugin_settings/example.json");
+        assert!(path.exists());
+        assert!(
+            request(&app, "PUT", url, r#"{"key":null}"#)
+                .await
+                .1
+                .contains(r#""configured":[]"#)
+        );
+        request(&app, "DELETE", "/plugins/example", "").await;
+        assert!(!path.exists());
+        manifest["hiveSettings"]["handler"] = serde_json::json!("../external.mjs");
+        std::fs::write(&file, manifest.to_string()).unwrap();
+        assert_eq!(
+            request(&app, "POST", "/plugins/preview", &install).await.0,
+            StatusCode::BAD_REQUEST
+        );
     }
 
     #[tokio::test]

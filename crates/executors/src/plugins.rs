@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod dependencies;
+pub mod settings;
 pub use dependencies::*;
 
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
@@ -1419,6 +1420,7 @@ fn parse_manifest(
     let bytes = fs::read(&manifest_path)?;
     let manifest: Value = serde_json::from_slice(&bytes)
         .map_err(|_| PluginError::BadRequest("Invalid plugin manifest JSON".into()))?;
+    settings::parse(root, &manifest)?;
     let obj = manifest
         .as_object()
         .ok_or_else(|| PluginError::BadRequest("Plugin manifest must be a JSON object".into()))?;
@@ -2385,6 +2387,7 @@ pub fn uninstall_plugin(dir: &Path, name: &str) -> Result<(), PluginError> {
         write_atomic(&secrets_path(dir), &secrets, true)?;
     }
 
+    settings::remove(dir, name)?;
     let _ = crate::mcp_oauth::remove_plugin_oauth_tokens(dir, name);
 
     let asset = plugin_asset_dir(dir, name);
@@ -3422,6 +3425,7 @@ pub fn materialize_run_skills(
             fs::remove_dir_all(&dst)?;
         }
         copy_dir_filtered(&skill.source_skill_dir, &dst)?;
+        settings::bind(asset_dir, &skill.plugin_name, &dst)?;
     }
 
     if let Some(path) = cli_arg_dir {
@@ -3493,6 +3497,7 @@ pub fn write_cursor_plugin_dir(
             fs::remove_dir_all(&dst)?;
         }
         copy_dir_filtered(&skill.source_skill_dir, &dst)?;
+        settings::bind(asset_dir, &skill.plugin_name, &dst)?;
     }
     Ok(Some(plugin_dir))
 }

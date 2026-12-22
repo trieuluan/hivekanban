@@ -1,3 +1,4 @@
+import { PluginSettings } from './PluginSettings';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -1083,6 +1084,11 @@ export function PluginDetail({
   if (isSingleMcp) {
     return (
       <div className="border-t border-border/70 pt-3">
+        <PluginSettings
+          key={plugin.name + plugin.asset_hash}
+          name={plugin.name}
+          enabled={plugin.enabled}
+        />
         <ul className="space-y-2">{mcpRow(plugin.mcp[0]!, true)}</ul>
       </div>
     );
@@ -1090,6 +1096,11 @@ export function PluginDetail({
 
   return (
     <div className="space-y-3.5 border-t border-border pt-3">
+      <PluginSettings
+        key={plugin.name + plugin.asset_hash}
+        name={plugin.name}
+        enabled={plugin.enabled}
+      />
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-sm border border-border bg-panel/60 px-3 py-2 text-xs text-low">
         <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
           <span className="min-w-0 truncate">
