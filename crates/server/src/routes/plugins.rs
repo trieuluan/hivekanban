@@ -1,4 +1,5 @@
 mod installer;
+mod models;
 mod settings;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -287,18 +288,38 @@ async fn latest_tag(
     Ok(Json(ApiResponse::success(tag)))
 }
 
+async fn update_info(
+    Extension(dir): Extension<PathBuf>,
+    RoutePath(name): RoutePath<String>,
+) -> Result<Json<ApiResponse<Option<serde_json::Value>>>, ApiError> {
+    let info = tokio::task::spawn_blocking(move || plugins::check_update(&dir, &name))
+        .await
+        .map_err(|e| ApiError::Io(std::io::Error::other(e)))?
+        .map_err(map_err)?;
+    Ok(Json(ApiResponse::success(info)))
+}
+#[derive(Deserialize)]
+struct UpgradeBody {
+    #[serde(flatten)]
+    req: UpgradePluginRequest,
+    expected_hash: Option<String>,
+}
 async fn upgrade(
     Extension(dir): Extension<PathBuf>,
     RoutePath(name): RoutePath<String>,
-    req: Option<Json<UpgradePluginRequest>>,
+    req: Option<Json<UpgradeBody>>,
 ) -> Result<Json<ApiResponse<PluginView>>, ApiError> {
-    let req = req.map(|Json(val)| val).unwrap_or_default();
+    let (req, hash) = req
+        .map(|Json(v)| (v.req, v.expected_hash))
+        .unwrap_or_default();
     let updated = {
         let dir = dir.clone();
-        tokio::task::spawn_blocking(move || plugins::upgrade_plugin(&dir, &name, req))
-            .await
-            .map_err(|err| ApiError::Io(std::io::Error::other(err)))?
-            .map_err(map_err)?
+        tokio::task::spawn_blocking(move || {
+            plugins::upgrade_checked(&dir, &name, req, hash.as_deref())
+        })
+        .await
+        .map_err(|err| ApiError::Io(std::io::Error::other(err)))?
+        .map_err(map_err)?
     };
     let secrets = plugins::read_plugin_secrets(&dir).map_err(map_err)?;
     let oauth_tokens = mcp_oauth::read_oauth_tokens(&dir).map_err(map_err)?;
@@ -704,6 +725,9 @@ pub(crate) fn router_for_dir<S: Clone + Send + Sync + 'static>(dir: &Path) -> Ro
         .route("/plugins/{name}/enable", post(enable))
         .route("/plugins/{name}/disable", post(disable))
         .route("/plugins/{name}/injection-mode", put(set_injection_mode))
+        .route("/plugins/{name}/models", get(models::list))
+        .route("/plugins/{name}/models/{id}/{action}", post(models::action))
+        .route("/plugins/{name}/update-info", get(update_info))
         .route("/plugins/{name}/upgrade", post(upgrade))
         .route("/plugins/{name}/latest-tag", get(latest_tag))
         .route("/plugins/{name}/skills/{skill}", put(update_skill))

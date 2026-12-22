@@ -26,7 +26,7 @@ import { AddPluginDialog, siblingSource } from './plugins/AddPluginDialog';
 import { ImportFromCli } from './plugins/ImportFromCli';
 import { PluginDetail } from './plugins/PluginDetail';
 import { errorText, useNotice } from './plugins/pluginNotice';
-import { pluginsApi } from './plugins/pluginsApi';
+import { pluginsApi, type UpdateInfo } from './plugins/pluginsApi';
 import { MarketplaceCatalog } from './plugins/MarketplaceCatalog';
 import { PluginAvatar } from './plugins/PluginAvatar';
 import { launchMcpOAuthFlow } from './plugins/mcpOAuthPopup';
@@ -116,7 +116,8 @@ export function PluginsSettingsSection() {
   } | null>(null);
   const [previews, setPreviews] = useState<Record<string, InstalledPlugin>>({});
   const [busy, setBusy] = useState<string | null>(null);
-  const [latest, setLatest] = useState<Record<string, string>>({});
+  const [latest, setLatest] = useState<Record<string, UpdateInfo>>({});
+  const [checking, setChecking] = useState(false);
   const [notice, notify] = useNotice();
   const addButton = useRef<HTMLButtonElement>(null);
 
@@ -136,12 +137,17 @@ export function PluginsSettingsSection() {
     if (!plugins) return;
     let alive = true;
     for (const plugin of plugins) {
-      if (!plugin.tag) continue;
+      if (['skill-single', 'mcp-single'].includes(plugin.source)) continue;
       void pluginsApi
-        .latestTag(plugin.name)
-        .then((tag) => {
-          if (alive && tag && tag !== plugin.tag)
-            setLatest((prev) => ({ ...prev, [plugin.name]: tag }));
+        .updateInfo(plugin.name)
+        .then((info) => {
+          if (alive)
+            setLatest((prev) => {
+              const next = { ...prev };
+              if (info) next[plugin.name] = info;
+              else delete next[plugin.name];
+              return next;
+            });
         })
         .catch(() => {});
     }
@@ -204,9 +210,13 @@ export function PluginsSettingsSection() {
       );
     });
 
-  const upgrade = (plugin: PluginView, tag: string) =>
+  const upgrade = (plugin: PluginView, info: UpdateInfo) =>
     run(plugin.name, async () => {
-      const next = await pluginsApi.upgrade(plugin.name, { tag });
+      const next = await pluginsApi.upgrade(plugin.name, {
+        tag: info.tag,
+        commit: info.commit,
+        expected_hash: info.hash,
+      });
       setLatest((prev) => {
         const rest = { ...prev };
         delete rest[plugin.name];
@@ -236,11 +246,52 @@ export function PluginsSettingsSection() {
           onBack={() => setOpen(null)}
           onRemove={() => void remove(selectedPlugin)}
           onToggle={(enabled) => void toggle(selectedPlugin, enabled)}
-          latest={latest[selectedPlugin.name]}
+          latest={latest[selectedPlugin.name]?.label}
           onUpgrade={() =>
             void upgrade(selectedPlugin, latest[selectedPlugin.name]!)
           }
         />
+        {!['skill-single', 'mcp-single'].includes(selectedPlugin.source) && (
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="text-brand">
+              {latest[selectedPlugin.name] &&
+                t('settings.plugins.upgradeHint', {
+                  tag: latest[selectedPlugin.name].label,
+                })}
+            </span>
+            <button
+              type="button"
+              className="text-normal hover:text-high disabled:opacity-50"
+              disabled={checking || !!busy}
+              onClick={async () => {
+                setChecking(true);
+                const name = selectedPlugin.name;
+                try {
+                  const info = await pluginsApi.updateInfo(name);
+                  setLatest((prev) => {
+                    const next = { ...prev };
+                    if (info) next[name] = info;
+                    else delete next[name];
+                    return next;
+                  });
+                  notify(
+                    info
+                      ? null
+                      : { kind: 'ok', text: t('settings.plugins.upToDate') }
+                  );
+                } catch (e) {
+                  notify({ kind: 'error', text: errorText(e) });
+                } finally {
+                  setChecking(false);
+                }
+              }}
+            >
+              {checking
+                ? t('settings.plugins.checking')
+                : t('settings.plugins.checkUpdate')}
+            </button>
+          </div>
+        )}
         {notice && (
           <p
             role={notice.kind === 'error' ? 'alert' : 'status'}
@@ -541,14 +592,14 @@ export function PluginsSettingsSection() {
                           className="rounded-sm border border-border px-2.5 py-1 text-xs font-medium text-normal hover:bg-secondary disabled:opacity-50"
                           disabled={busy === plugin.name}
                           title={t('settings.plugins.upgradeHint', {
-                            tag: latest[plugin.name],
+                            tag: latest[plugin.name].label,
                           })}
                           onClick={() =>
                             void upgrade(plugin, latest[plugin.name]!)
                           }
                         >
                           {t('settings.plugins.upgrade', {
-                            tag: latest[plugin.name],
+                            tag: latest[plugin.name].label,
                           })}
                         </button>
                       )}

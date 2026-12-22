@@ -91,7 +91,36 @@ export type ScopePatch = {
   instructions?: string;
 };
 
+export type UpdateInfo = {
+  label: string;
+  hash: string;
+  tag: string | null;
+  commit: string | null;
+};
+export type ModelRow = {
+  spec: {
+    id: string;
+    label: string;
+    version: string;
+    when: Record<string, string>;
+  };
+  current: null | { version: string; bytes: number };
+  users: string[];
+  ready: boolean;
+  reusable: boolean;
+  stage?: string;
+  owner?: string;
+};
 export const pluginsApi = {
+  updateInfo: (name: string) =>
+    call<UpdateInfo | null>(`/${seg(name)}/update-info`),
+  models: (name: string) => call<ModelRow[]>(`/${seg(name)}/models`),
+  modelAction: (name: string, id: string, action: string) =>
+    call<boolean>(
+      `/${seg(name)}/models/${seg(id)}/${seg(action)}`,
+      json('POST')
+    ),
+
   settings: (name: string) =>
     call<SettingsView | null>(`/${seg(name)}/settings`),
   saveSettings: (name: string, values: SettingsView['values']) =>
@@ -148,7 +177,10 @@ export const pluginsApi = {
     call<InstalledPlugin>('/preview', json('POST', toRequest(input))),
   install: (input: InstallInput) =>
     call<PluginView>('/install', json('POST', toRequest(input))),
-  upgrade: (name: string, req: Partial<UpgradePluginRequest>) =>
+  upgrade: (
+    name: string,
+    req: Partial<UpgradePluginRequest> & { expected_hash?: string }
+  ) =>
     call<PluginView>(
       `/${seg(name)}/upgrade`,
       json('POST', {

@@ -1,6 +1,7 @@
 import { useEffect, useState, useId, useRef, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PluginSettings, type SettingsView } from './PluginSettings';
+import { PluginModels } from './PluginModels';
 import { pluginsApi } from './pluginsApi';
 
 type Props = {
@@ -82,6 +83,7 @@ export function PluginSections({
     );
   return (
     <div ref={root} className="min-w-0 space-y-3">
+      {!data && <PluginModels name={name} enabled={enabled} values={{}} />}
       {failed && (
         <button
           type="button"

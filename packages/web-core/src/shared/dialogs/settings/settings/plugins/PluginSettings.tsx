@@ -1,3 +1,4 @@
+import { PluginModels } from './PluginModels';
 import { PluginAudioPreview } from './PluginAudioPreview';
 import { useState, useId } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -565,6 +566,7 @@ export function PluginSettings({
           <div className="plugin-grid">{fields.map(field)}</div>
         </div>
       ))}
+      <PluginModels name={name} enabled={enabled} values={values} />
       {schema.preview != null && (
         <div className="plugin-group space-y-2">
           <div className="flex items-center justify-between">

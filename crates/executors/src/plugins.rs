@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod dependencies;
+pub mod models;
 pub mod settings;
 pub use dependencies::*;
 
@@ -2029,6 +2030,88 @@ pub fn install_plugin(
     Ok(installed)
 }
 
+pub fn check_update(dir: &Path, name: &str) -> Result<Option<Value>, PluginError> {
+    let plugin = read_plugins(dir)?
+        .into_iter()
+        .find(|p| p.name == name)
+        .ok_or_else(|| PluginError::NotFound("Unknown plugin".into()))?;
+    if matches!(plugin.source.as_str(), "mcp-single" | "skill-single") {
+        return Ok(None);
+    }
+    let repo = plugin
+        .source
+        .strip_prefix("marketplace+")
+        .unwrap_or(&plugin.source)
+        .split('#')
+        .next()
+        .unwrap_or_default();
+    let mut commit = None;
+    let mut tag = None;
+    let version = |v: &str| semver::Version::parse(v.trim_start_matches('v')).ok();
+    if plugin.tag.is_some() || plugin.commit.is_some() || is_remote_source(repo) {
+        let tagged = plugin.tag.is_some();
+        let mut cmd = Command::new("git");
+        cmd.arg("ls-remote");
+        if tagged {
+            cmd.args(["--tags", "--refs"]);
+        }
+        cmd.arg("--").arg(repo);
+        if !tagged {
+            cmd.arg("HEAD");
+        }
+        let out = cmd.env("GIT_TERMINAL_PROMPT", "0").output()?;
+        if !out.status.success() {
+            return Err(PluginError::BadRequest("Cannot check Git source".into()));
+        }
+        let refs = String::from_utf8_lossy(&out.stdout);
+        if let Some(current) = &plugin.tag {
+            let current_version = version(current);
+            tag = refs
+                .lines()
+                .filter_map(|l| l.split_once("refs/tags/").map(|(_, v)| v))
+                .filter_map(|v| Some((version(v)?, v)))
+                .filter(|(v, _)| v.pre.is_empty() && Some(v) > current_version.as_ref())
+                .max_by_key(|(v, _)| v.clone())
+                .map(|(_, v)| v.to_owned());
+            if tag.is_none() {
+                return Ok(None);
+            }
+        } else {
+            commit = refs.split_whitespace().next().map(str::to_owned);
+            if commit.is_none() || commit == plugin.commit {
+                return Ok(None);
+            }
+        }
+    }
+    let (_tmp, path, sha, _) =
+        stage_source(&plugin.source, commit.as_deref(), tag.as_deref(), false)?;
+    let parsed = parse_manifest(
+        &path,
+        None,
+        marketplace_fallback_version(&plugin.source, sha.as_deref()).as_deref(),
+        &default_roles(),
+        &[],
+        &[],
+    )?;
+    if parsed.name != name {
+        return Err(PluginError::BadRequest("Plugin identity changed".into()));
+    }
+    let hash = compute_dir_hash(&path)?;
+    if hash == plugin.asset_hash
+        || matches!((version(&parsed.version),version(&plugin.version)),(Some(next),Some(old)) if next<old)
+    {
+        return Ok(None);
+    }
+    let label = if parsed.version == plugin.version {
+        format!("{} · {}", parsed.version, &hash[..8])
+    } else {
+        parsed.version
+    };
+    Ok(Some(
+        json!({"label":label,"tag":tag,"commit":sha,"hash":hash}),
+    ))
+}
+
 pub fn latest_tag(dir: &Path, name: &str) -> Result<Option<String>, PluginError> {
     let plugin = read_plugins(dir)?
         .into_iter()
@@ -2233,6 +2316,14 @@ pub fn upgrade_plugin(
     name: &str,
     req: UpgradePluginRequest,
 ) -> Result<InstalledPlugin, PluginError> {
+    upgrade_checked(dir, name, req, None)
+}
+pub fn upgrade_checked(
+    dir: &Path,
+    name: &str,
+    req: UpgradePluginRequest,
+    expected: Option<&str>,
+) -> Result<InstalledPlugin, PluginError> {
     if !valid_name(name) {
         return Err(PluginError::BadRequest("Invalid plugin name".into()));
     }
@@ -2287,6 +2378,11 @@ pub fn upgrade_plugin(
     }
     let asset_hash = compute_dir_hash(&staged_root)?;
 
+    if expected.is_some_and(|hash| hash != asset_hash) {
+        return Err(PluginError::BadRequest(
+            "Source changed. Check again.".into(),
+        ));
+    }
     let _lock = WRITE_LOCK
         .lock()
         .map_err(|_| std::io::Error::other("Plugin registry lock poisoned"))?;
@@ -2296,6 +2392,11 @@ pub fn upgrade_plugin(
         .position(|p| p.name == name)
         .ok_or_else(|| PluginError::NotFound(format!("Plugin '{name}' not found")))?;
     let prev = plugins[idx].clone();
+    if prev.asset_hash != snapshot_source.asset_hash || prev.source != snapshot_source.source {
+        return Err(PluginError::BadRequest(
+            "Plugin changed during upgrade. Check again.".into(),
+        ));
+    }
 
     for entry in &mut parsed.mcp {
         if let Some(old) = prev.mcp.iter().find(|m| m.name == entry.name) {
@@ -2373,6 +2474,9 @@ pub fn upgrade_plugin(
     if backup_dir.exists() {
         let _ = fs::remove_dir_all(&backup_dir);
     }
+    if let Ok(keep) = models::specs(dir, name) {
+        models::detach(dir, name, &keep)?;
+    }
     Ok(plugins.into_iter().nth(idx).unwrap())
 }
 
@@ -2398,6 +2502,7 @@ pub fn uninstall_plugin(dir: &Path, name: &str) -> Result<(), PluginError> {
         write_atomic(&secrets_path(dir), &secrets, true)?;
     }
 
+    models::detach(dir, name, &[])?;
     settings::remove(dir, name)?;
     let _ = crate::mcp_oauth::remove_plugin_oauth_tokens(dir, name);
 
@@ -4183,6 +4288,17 @@ mod tests {
         assert_eq!(installed_p1.tag.as_deref(), Some("v1.0.0"));
         assert!(installed_p1.commit.is_some());
 
+        let pinned = TempDir::new().unwrap();
+        install_plugin(
+            pinned.path(),
+            InstallPluginRequest {
+                source: installed_p1.source.clone(),
+                commit: installed_p1.commit.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(check_update(pinned.path(), "p1").unwrap().is_none());
         // Second plugin with colliding MCP + skill name.
         let p2 = src_dir.path().join("p2");
         copy_dir_all(&fixture_dir(), &p2);
@@ -4259,6 +4375,23 @@ mod tests {
             .output()
             .unwrap();
 
+        let head = check_update(pinned.path(), "p1").unwrap().unwrap();
+        assert!(head["tag"].is_null());
+        let newer = upgrade_checked(
+            pinned.path(),
+            "p1",
+            UpgradePluginRequest {
+                commit: head["commit"].as_str().map(str::to_string),
+                ..Default::default()
+            },
+            head["hash"].as_str(),
+        )
+        .unwrap();
+        assert_eq!(newer.version, "2.0.0");
+        assert!(check_update(pinned.path(), "p1").unwrap().is_none());
+        let update = check_update(asset_dir.path(), "p1").unwrap().unwrap();
+        assert_eq!(update["tag"], "v2.0.0");
+        assert_eq!(update["label"], "2.0.0");
         // Failed upgrade (bad pin) preserves existing v1.0.0 asset & hash (rollback).
         let fail_upgrade = upgrade_plugin(
             asset_dir.path(),
