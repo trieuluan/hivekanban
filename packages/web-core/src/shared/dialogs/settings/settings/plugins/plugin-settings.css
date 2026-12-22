@@ -2,26 +2,13 @@
   --plugin-card: hsl(var(--bg-secondary));
   --plugin-well: hsl(var(--bg-primary));
   --plugin-line: hsl(var(--border));
-  --plugin-base: hsl(var(--bg-panel));
-  background: var(--plugin-base);
-  border-radius: 12px;
-  border: 1px solid var(--plugin-line);
+
   container-type: inline-size;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-}
-.dark .plugin-pane {
-  --plugin-card: #1b1d22;
-  --plugin-well: #111216;
-  --plugin-line: #303238;
-  --plugin-base: #15161a;
-  --text-normal: 222 10% 76%;
-  --text-low: 220 9% 67%;
+  --plugin-base: hsl(var(--bg-primary));
 }
 .plugin-pane .plugin-group {
-  background: var(--plugin-card);
-  border: 1px solid var(--plugin-line);
-  padding: 11px 13px;
-  border-radius: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--plugin-line);
 }
 .plugin-pane .plugin-well {
   background: var(--plugin-well);
@@ -33,12 +20,23 @@
 }
 .plugin-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 16px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
-.plugin-grid > :first-child:has(+ .col-span-full),
-.plugin-grid > :only-child {
-  grid-column: 1/-1;
+@container (min-width: 490px) {
+  .plugin-grid .plugin-field:not(:has([role='switch'])) {
+    display: grid;
+    align-items: center;
+    grid-template-columns: minmax(155px, 32%) minmax(0, 1fr);
+    gap: 6px 16px;
+  }
+  .plugin-field > * {
+    min-width: 0;
+    margin: 0;
+  }
+  .plugin-field:has(.plugin-slider) > div:last-child {
+    grid-column: 2;
+  }
 }
 .plugin-pane .plugin-slider {
   appearance: none;
@@ -56,7 +54,7 @@
   width: 13px;
   height: 13px;
   border-radius: 50%;
-  background: white;
+  background: hsl(var(--brand));
   border: 2px solid hsl(var(--brand));
   cursor: pointer;
 }

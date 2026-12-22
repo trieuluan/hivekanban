@@ -1,5 +1,16 @@
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+  DropdownMenuItem,
+} from '@vibe/ui/components/DropdownMenu';
 import './plugin-settings.css';
-import { ArrowLeftIcon, TrashIcon, HardDriveIcon } from '@phosphor-icons/react';
+import {
+  ArrowLeftIcon,
+  TrashIcon,
+  DotsThreeIcon,
+  ArrowClockwiseIcon,
+} from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
 import { Switch } from '@vibe/ui/components/Switch';
 import { PluginAvatar } from './PluginAvatar';
@@ -13,9 +24,13 @@ export function PluginHeader({
   busy,
   latest,
   onUpgrade,
+  checking,
+  onCheck,
   ...scope
 }: React.ComponentProps<typeof PluginScopeEditor> & {
   busy: boolean;
+  checking: boolean;
+  onCheck: () => void;
   latest?: string;
   onBack: () => void;
   onToggle: (enabled: boolean) => void;
@@ -25,82 +40,97 @@ export function PluginHeader({
   const { t } = useTranslation('settings');
   const icon =
     'grid size-7 shrink-0 place-items-center rounded-md border border-border text-normal hover:bg-secondary hover:text-high disabled:opacity-50';
-  const source =
-    plugin.source === 'mcp-single'
-      ? (plugin.mcp[0]?.transport === 'http' ? 'HTTP' : 'stdio') + ' · MCP'
-      : plugin.source;
+  const packaged = !['mcp-single', 'skill-single'].includes(plugin.source);
   return (
     <header className="space-y-3 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <button
-            type="button"
-            className={icon}
-            aria-label={t('settings.plugins.detail.back')}
-            title={t('settings.plugins.detail.back')}
-            onClick={onBack}
-          >
-            <ArrowLeftIcon size={16} />
-          </button>
-          <PluginAvatar
-            name={plugin.name}
-            source={plugin.source}
-            size="sm"
-            priority
-          />
-          <h3
-            title={plugin.name}
-            className="truncate text-sm font-semibold text-high"
-          >
-            {plugin.name}
-          </h3>
-          {plugin.source !== 'mcp-single' && (
-            <span className="rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-2xs text-normal">
-              {plugin.tag || plugin.commit?.slice(0, 8) || plugin.version}
-            </span>
-          )}
-          <span
-            className="plugin-extra inline-flex max-w-[24%] rounded border border-border bg-secondary px-1.5 py-0.5 shrink-0 items-center gap-1 text-2xs text-low"
-            title={[source, plugin.tag, plugin.commit]
-              .filter(Boolean)
-              .join(' · ')}
-          >
-            <HardDriveIcon className="shrink-0" size={13} />
-            <span className="truncate">{source}</span>
-          </span>{' '}
+      <button
+        type="button"
+        className="flex items-center gap-1.5 text-low hover:text-high"
+        onClick={onBack}
+      >
+        <ArrowLeftIcon size={14} />
+        {t('settings.plugins.detail.back')}
+      </button>
+      <div className="flex flex-wrap items-center gap-3">
+        <PluginAvatar name={plugin.name} source={plugin.source} priority />
+        <div className="min-w-0 flex-1 basis-40">
+          <div className="flex items-baseline gap-2">
+            <h3
+              className="truncate text-base font-semibold text-high"
+              title={plugin.name}
+            >
+              {plugin.name}
+            </h3>
+            {packaged && (
+              <span className="font-mono text-xs text-low">
+                {plugin.version}
+              </span>
+            )}
+          </div>
+          <p className="truncate text-low" title={plugin.source}>
+            {packaged
+              ? (plugin.tag || plugin.commit ? 'Git · ' : 'Local · ') +
+                plugin.source
+              : plugin.source === 'skill-single'
+                ? 'Skill'
+                : 'MCP · ' + plugin.mcp[0]?.transport}
+          </p>
         </div>
         <div className="flex items-center gap-2">
-          {latest && (
+          {packaged && (
             <button
               type="button"
-              disabled={busy}
-              onClick={onUpgrade}
-              className="text-brand"
+              disabled={checking || busy}
+              onClick={latest ? onUpgrade : onCheck}
+              className={
+                'inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 font-medium disabled:opacity-50 ' +
+                (latest
+                  ? 'border-brand/40 text-brand bg-brand/10 hover:bg-brand/20'
+                  : 'border-border text-normal hover:bg-secondary')
+              }
             >
-              {t('settings.plugins.upgrade', { tag: latest })}
+              <ArrowClockwiseIcon
+                size={14}
+                className={checking || busy ? 'animate-spin' : ''}
+              />
+              {checking
+                ? t('settings.plugins.checking')
+                : latest
+                  ? t('settings.plugins.upgrade', { tag: latest })
+                  : t('settings.plugins.checkUpdate')}
             </button>
           )}
-          <span className="plugin-extra text-normal">
-            {plugin.enabled
-              ? t('settings.plugins.detail.active')
-              : t('settings.plugins.detail.inactive')}
-          </span>
           <Switch
             disabled={busy}
             checked={plugin.enabled}
             aria-label={t('settings.plugins.toggleAria', { name: plugin.name })}
             onCheckedChange={onToggle}
           />
-          <button
-            type="button"
-            disabled={busy}
-            className={icon + ' hover:text-error'}
-            aria-label={t('settings.plugins.remove')}
-            title={t('settings.plugins.remove')}
-            onClick={onRemove}
-          >
-            <TrashIcon size={15} />
-          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                title={t('settings.plugins.pluginActions')}
+                aria-label={t('settings.plugins.pluginActions')}
+                className={icon}
+                disabled={busy}
+              >
+                <DotsThreeIcon size={18} weight="bold" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {packaged && (
+                <DropdownMenuItem disabled={checking} onSelect={onCheck}>
+                  <ArrowClockwiseIcon size={15} />
+                  {t('settings.plugins.checkUpdate')}
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem className="text-error" onSelect={onRemove}>
+                <TrashIcon size={15} />
+                {t('settings.plugins.remove')}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
       <PluginScopeEditor

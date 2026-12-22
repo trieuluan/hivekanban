@@ -1,4 +1,9 @@
-import { useRef, useState } from 'react';
+import {
+  Popover,
+  PopoverTrigger,
+  PopoverContent,
+} from '@vibe/ui/components/Popover';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Switch } from '@vibe/ui/components/Switch';
 import {
@@ -6,7 +11,7 @@ import {
   UsersIcon,
   UsersThreeIcon,
   KanbanIcon,
-  PencilSimpleIcon,
+  CaretDownIcon,
   FunnelIcon,
   MagnifyingGlassIcon,
   CheckIcon,
@@ -58,7 +63,7 @@ export function PluginScopeEditor({
     draft: Draft;
   } | null>(null);
   const [busy, setBusy] = useState(false);
-  const edit = useRef<HTMLButtonElement>(null);
+
   const items: Resource[] = [
     ...plugin.skills.map((scope) => ({ kind: 'Skill' as const, scope })),
     ...plugin.mcp.map((scope) => ({ kind: 'MCP' as const, scope })),
@@ -91,7 +96,6 @@ export function PluginScopeEditor({
   }
   function close() {
     setDraft(null);
-    requestAnimationFrame(() => edit.current?.focus());
   }
   async function apply() {
     if (!patch || !dirty || busy) return;
@@ -109,86 +113,87 @@ export function PluginScopeEditor({
     }
   }
   return (
-    <section
-      aria-label={t('settings.plugins.detail.scope')}
-      className="plugin-scope text-xs text-high"
-      onKeyDown={(e) => {
-        if (e.key === 'Escape' && draft) {
-          e.preventDefault();
-          e.stopPropagation();
-          if (!busy) close();
-        }
-      }}
-    >
-      <div className="scope-heading flex flex-wrap items-center gap-2 px-3.5 py-2.5">
-        <CornersOutIcon aria-hidden size={16} />
-        <strong className="font-semibold text-sm">
-          {t('settings.plugins.detail.scope')}
-        </strong>
-        <span className="scope-slash text-low">/</span>
-        {items.length === 1 ? (
-          <span
-            className="scope-resource min-w-0 flex-1 truncate text-normal"
-            title={scope.name}
-          >
-            {scope.name}
-          </span>
-        ) : (
-          <select
-            className="scope-resource scope-input min-w-0 flex-1 px-2 py-1 text-normal"
-            aria-label={t('settings.plugins.detail.resource')}
-            value={key(current)}
-            disabled={busy || dirty}
-            onChange={(e) => {
-              const item = items.find((i) => key(i) === e.target.value);
-              if (item) {
-                select(key(item));
-                if (draft)
-                  setEditing({
-                    target: key(item),
-                    draft: startDraft(item.scope),
-                  });
-              }
-            }}
-          >
-            {items.map((i) => (
-              <option key={key(i)}>{key(i)}</option>
-            ))}
-          </select>
-        )}
-        <Switch
-          disabled={busy}
-          checked={state.enabled}
-          aria-label={t('settings.plugins.detail.itemEnabled', {
-            name: scope.name,
-          })}
-          onCheckedChange={(enabled) => change({ enabled })}
-        />
-      </div>
-      {!draft ? (
-        <div className="scope-divider flex flex-wrap items-center gap-2 px-3.5 py-2.5">
-          <UsersIcon aria-hidden size={15} />
-          <span>{roleName(scope.roles)}</span>
-          <span className="text-low">·</span>
-          <KanbanIcon aria-hidden size={15} />
-          <span>{boardLabel}</span>
-          {mixed && (
-            <span className="text-low text-2xs">
-              {t('settings.plugins.detail.mixed')}
-            </span>
-          )}
+    <div className="flex flex-wrap gap-2 items-center border-y border-border py-2 text-xs text-low">
+      <span>{t('settings.plugins.detail.scope')}</span>
+      <Popover
+        open={!!draft}
+        onOpenChange={(open) => {
+          if (!busy) setDraft(open ? startDraft(scope) : null);
+        }}
+      >
+        <PopoverTrigger asChild>
           <button
-            ref={edit}
-            className="scope-button ml-auto"
             type="button"
-            onClick={() => setDraft(state)}
+            aria-label={t('settings.plugins.detail.editScope')}
+            className="inline-flex items-center gap-2 rounded-md border border-border bg-secondary px-2 py-1 text-normal hover:text-high"
           >
-            <PencilSimpleIcon size={14} />
-            {t('settings.plugins.detail.editScope')}
+            {scope.enabled ? (
+              <>
+                <UsersIcon size={14} />
+                {roleName(scope.roles)} · <KanbanIcon size={14} />
+                {scope.boards.length
+                  ? t('settings.plugins.detail.boardCount', {
+                      count: scope.boards.length,
+                    })
+                  : t('settings.plugins.detail.allBoards')}
+              </>
+            ) : (
+              t('settings.plugins.detail.inactive')
+            )}
+            <CaretDownIcon size={12} />
           </button>
-        </div>
-      ) : (
-        <>
+        </PopoverTrigger>
+        {mixed && <span>{t('settings.plugins.detail.mixed')}</span>}
+        <PopoverContent
+          align="start"
+          aria-label={t('settings.plugins.detail.scope')}
+          className="plugin-scope max-h-[min(70dvh,var(--radix-popover-content-available-height))] w-[min(440px,90vw)] overflow-y-auto p-0 text-xs text-high"
+        >
+          <div className="scope-heading flex flex-wrap items-center gap-2 px-3.5 py-2.5">
+            <CornersOutIcon aria-hidden size={16} />
+            <strong className="font-semibold text-sm">
+              {t('settings.plugins.detail.scope')}
+            </strong>
+            <span className="scope-slash text-low">/</span>
+            {items.length === 1 ? (
+              <span
+                className="scope-resource min-w-0 flex-1 truncate text-normal"
+                title={scope.name}
+              >
+                {scope.name}
+              </span>
+            ) : (
+              <select
+                className="scope-resource scope-input min-w-0 flex-1 px-2 py-1 text-normal"
+                aria-label={t('settings.plugins.detail.resource')}
+                value={key(current)}
+                disabled={busy || dirty}
+                onChange={(e) => {
+                  const item = items.find((i) => key(i) === e.target.value);
+                  if (item) {
+                    select(key(item));
+                    if (draft)
+                      setEditing({
+                        target: key(item),
+                        draft: startDraft(item.scope),
+                      });
+                  }
+                }}
+              >
+                {items.map((i) => (
+                  <option key={key(i)}>{key(i)}</option>
+                ))}
+              </select>
+            )}
+            <Switch
+              disabled={busy}
+              checked={state.enabled}
+              aria-label={t('settings.plugins.detail.itemEnabled', {
+                name: scope.name,
+              })}
+              onCheckedChange={(enabled) => change({ enabled })}
+            />
+          </div>
           <fieldset
             disabled={busy}
             className="scope-divider min-w-0 space-y-3 p-3.5"
@@ -280,9 +285,9 @@ export function PluginScopeEditor({
                 : t('settings.plugins.detail.applyScope')}
             </button>
           </div>
-        </>
-      )}
-    </section>
+        </PopoverContent>
+      </Popover>
+    </div>
   );
 }
 

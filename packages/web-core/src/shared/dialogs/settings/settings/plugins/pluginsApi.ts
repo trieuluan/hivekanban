@@ -92,6 +92,7 @@ export type ScopePatch = {
 };
 
 export type UpdateInfo = {
+  notes?: string | null;
   label: string;
   hash: string;
   tag: string | null;

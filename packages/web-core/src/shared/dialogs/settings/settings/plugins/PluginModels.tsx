@@ -18,9 +18,11 @@ export function PluginModels({
   name,
   enabled,
   values,
+  onlyActive = false,
 }: {
   name: string;
   enabled: boolean;
+  onlyActive?: boolean;
   values: Record<string, unknown>;
 }) {
   const { t } = useTranslation('settings');
@@ -47,6 +49,7 @@ export function PluginModels({
           : t('settings.plugins.models.missing');
     }
   }
+  const [query, setQuery] = useState('');
   const [rows, setRows] = useState<ModelRow[]>([]);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState(false);
@@ -58,6 +61,7 @@ export function PluginModels({
       try {
         const next = await pluginsApi.models(name);
         if (!active) return;
+        setError(false);
         setRows(next);
         if (next.some((x) => x.stage && x.stage !== 'failed'))
           timer = setTimeout(refresh, 750);
@@ -103,8 +107,31 @@ export function PluginModels({
       setBusy(false);
     }
   }
+  const visible = rows.filter(
+    (row) => row.stage || (!onlyActive && showModel(row, values))
+  );
+  const search = visible.length > 2;
+  const matches = visible.filter(
+    (row) =>
+      !search ||
+      row.stage ||
+      row.spec.label.toLowerCase().includes(query.trim().toLowerCase())
+  );
   return (
     <>
+      {search && (
+        <input
+          type="search"
+          className="plugin-well w-full px-3 py-2"
+          aria-label={t('settings.plugins.modelSearch')}
+          placeholder={t('settings.plugins.modelSearch')}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      )}
+      {search && !matches.length && (
+        <p className="text-low">{t('settings.plugins.noMatches')}</p>
+      )}
       {error && (
         <button
           type="button"
@@ -117,14 +144,14 @@ export function PluginModels({
           {t('settings.plugins.models.retry')}
         </button>
       )}
-      {rows.map((row) => {
+      {matches.map((row) => {
         const { spec, current, stage, users } = row;
         const running = !!stage && stage !== 'failed';
-        if (!showModel(row, values)) return null;
+
         const status = stageLabel(stage, row.ready, !!current);
         return (
           <div
-            className="plugin-group flex flex-wrap items-center gap-2"
+            className="flex flex-wrap items-center gap-2 rounded-md border border-border px-3 py-2"
             key={spec.id}
           >
             {running ? (

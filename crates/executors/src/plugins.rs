@@ -1326,6 +1326,7 @@ fn scan_skills_dir(
 }
 
 struct ParsedManifest {
+    release_notes: Option<String>,
     dependencies: Option<Vec<PluginDependency>>,
     name: String,
     version: String,
@@ -1370,6 +1371,7 @@ fn parse_manifest(
             .unwrap_or("1.0.0")
             .to_string();
         return Ok(ParsedManifest {
+            release_notes: None,
             name: entry.name.clone(),
             version,
             mcp: Vec::new(),
@@ -1404,6 +1406,7 @@ fn parse_manifest(
             .unwrap_or("1.0.0")
             .to_string();
         return Ok(ParsedManifest {
+            release_notes: None,
             name: dir_name,
             version,
             mcp: Vec::new(),
@@ -1663,6 +1666,10 @@ fn parse_manifest(
     }
 
     Ok(ParsedManifest {
+        release_notes: obj
+            .get("hiveReleaseNotes")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().chars().take(2000).collect()),
         name: name.to_string(),
         version: version.to_string(),
         mcp,
@@ -2108,7 +2115,7 @@ pub fn check_update(dir: &Path, name: &str) -> Result<Option<Value>, PluginError
         parsed.version
     };
     Ok(Some(
-        json!({"label":label,"tag":tag,"commit":sha,"hash":hash}),
+        json!({"label":label,"tag":tag,"commit":sha,"hash":hash,"notes":parsed.release_notes}),
     ))
 }
 
@@ -4240,7 +4247,7 @@ mod tests {
         copy_dir_all(&fixture_dir(), &p1);
         fs::write(
             p1.join(".claude-plugin/plugin.json"),
-            r#"{"name":"p1","version":"1.0.0","mcpServers":"./.mcp.json","skills":"./skills"}"#,
+            r#"{"name":"p1","version":"1.0.0","hiveSettings":{"fields":[{"kind":"secret","key":"token","label":"Key"},{"kind":"text","key":"voice","label":"Voice","default":""}]},"mcpServers":"./.mcp.json","skills":"./skills"}"#,
         )
         .unwrap();
 
@@ -4356,7 +4363,7 @@ mod tests {
         // Upgrade p1 to v2.0.0 tag.
         fs::write(
             p1.join(".claude-plugin/plugin.json"),
-            r#"{"name":"p1","version":"2.0.0","mcpServers":"./.mcp.json","skills":"./skills"}"#,
+            r#"{"name":"p1","version":"2.0.0","hiveReleaseNotes":"New voices","hiveSettings":{"fields":[{"kind":"secret","key":"token","label":"Key"},{"kind":"text","key":"voice","label":"Voice","default":""}]},"mcpServers":"./.mcp.json","skills":"./skills"}"#,
         )
         .unwrap();
         Command::new("git")
@@ -4375,6 +4382,14 @@ mod tests {
             .output()
             .unwrap();
 
+        for dir in [pinned.path(), asset_dir.path()] {
+            settings::view(
+                dir,
+                "p1",
+                Some(serde_json::from_value(json!({"token":"sentinel","voice":"voice1"})).unwrap()),
+            )
+            .unwrap();
+        }
         let head = check_update(pinned.path(), "p1").unwrap().unwrap();
         assert!(head["tag"].is_null());
         let newer = upgrade_checked(
@@ -4421,6 +4436,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(upgraded.version, "2.0.0");
+        assert_eq!(update["notes"], "New voices");
+        for dir in [pinned.path(), asset_dir.path()] {
+            let view = settings::view(dir, "p1", None).unwrap();
+            assert_eq!(view["values"]["voice"], "voice1");
+            assert_eq!(view["configured"], json!(["token"]));
+            assert!(!view.to_string().contains("sentinel"));
+        }
         assert_eq!(upgraded.tag.as_deref(), Some("v2.0.0"));
         assert_ne!(upgraded.asset_hash, installed_p1.asset_hash);
     }

@@ -1,3 +1,4 @@
+import { PluginUpdateDialog } from './plugins/PluginUpdateDialog';
 import { PluginHeader } from './plugins/PluginHeader';
 import {
   PluginDependencies,
@@ -118,6 +119,12 @@ export function PluginsSettingsSection() {
   const [busy, setBusy] = useState<string | null>(null);
   const [latest, setLatest] = useState<Record<string, UpdateInfo>>({});
   const [checking, setChecking] = useState(false);
+  const [review, setReview] = useState<{
+    plugin: PluginView;
+    info: UpdateInfo;
+  } | null>(null);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('all');
   const [notice, notify] = useNotice();
   const addButton = useRef<HTMLButtonElement>(null);
 
@@ -210,7 +217,7 @@ export function PluginsSettingsSection() {
       );
     });
 
-  const upgrade = (plugin: PluginView, info: UpdateInfo) =>
+  const applyUpdate = (plugin: PluginView, info: UpdateInfo) =>
     run(plugin.name, async () => {
       const next = await pluginsApi.upgrade(plugin.name, {
         tag: info.tag,
@@ -222,12 +229,43 @@ export function PluginsSettingsSection() {
         delete rest[plugin.name];
         return rest;
       });
+      setReview(null);
       return t('settings.plugins.notice.upgraded', {
         name: plugin.name,
         version: next.version,
       });
     });
 
+  function upgrade(plugin: PluginView, info: UpdateInfo) {
+    notify(null);
+    setReview({ plugin, info });
+  }
+  const dialog = review && (
+    <PluginUpdateDialog
+      {...review}
+      busy={!!busy}
+      error={notice?.kind === 'error' ? notice.text : undefined}
+      close={() => {
+        setReview(null);
+        notify(null);
+      }}
+      apply={() => void applyUpdate(review.plugin, review.info)}
+    />
+  );
+  const filtered = (plugins ?? []).filter(
+    (p) =>
+      (filter === 'all' ||
+        (filter === 'updates'
+          ? latest[p.name]
+          : filter === 'MCP'
+            ? p.mcp.length
+            : p.skills.length)) &&
+      [
+        p.name,
+        ...p.mcp.map((m) => m.name),
+        ...p.skills.map((m) => m.name),
+      ].some((n) => n.toLowerCase().includes(query.trim().toLowerCase()))
+  );
   const installedCount = plugins?.length ?? 0;
   const selectedPlugin = open
     ? (plugins?.find((p) => p.name === open) ?? null)
@@ -236,7 +274,8 @@ export function PluginsSettingsSection() {
   const check = useDependencies(selectedPlugin);
   if (selectedPlugin) {
     return (
-      <div className="plugin-pane space-y-3 p-3.5">
+      <div className="plugin-pane space-y-3">
+        {dialog}
         <PluginHeader
           key={selectedPlugin.name}
           plugin={selectedPlugin}
@@ -250,48 +289,30 @@ export function PluginsSettingsSection() {
           onUpgrade={() =>
             void upgrade(selectedPlugin, latest[selectedPlugin.name]!)
           }
+          checking={checking}
+          onCheck={async () => {
+            setChecking(true);
+            const name = selectedPlugin.name;
+            try {
+              const info = await pluginsApi.updateInfo(name);
+              setLatest((prev) => {
+                const next = { ...prev };
+                if (info) next[name] = info;
+                else delete next[name];
+                return next;
+              });
+              notify(
+                info
+                  ? null
+                  : { kind: 'ok', text: t('settings.plugins.upToDate') }
+              );
+            } catch (e) {
+              notify({ kind: 'error', text: errorText(e) });
+            } finally {
+              setChecking(false);
+            }
+          }}
         />
-        {!['skill-single', 'mcp-single'].includes(selectedPlugin.source) && (
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="text-brand">
-              {latest[selectedPlugin.name] &&
-                t('settings.plugins.upgradeHint', {
-                  tag: latest[selectedPlugin.name].label,
-                })}
-            </span>
-            <button
-              type="button"
-              className="text-normal hover:text-high disabled:opacity-50"
-              disabled={checking || !!busy}
-              onClick={async () => {
-                setChecking(true);
-                const name = selectedPlugin.name;
-                try {
-                  const info = await pluginsApi.updateInfo(name);
-                  setLatest((prev) => {
-                    const next = { ...prev };
-                    if (info) next[name] = info;
-                    else delete next[name];
-                    return next;
-                  });
-                  notify(
-                    info
-                      ? null
-                      : { kind: 'ok', text: t('settings.plugins.upToDate') }
-                  );
-                } catch (e) {
-                  notify({ kind: 'error', text: errorText(e) });
-                } finally {
-                  setChecking(false);
-                }
-              }}
-            >
-              {checking
-                ? t('settings.plugins.checking')
-                : t('settings.plugins.checkUpdate')}
-            </button>
-          </div>
-        )}
         {notice && (
           <p
             role={notice.kind === 'error' ? 'alert' : 'status'}
@@ -352,6 +373,7 @@ export function PluginsSettingsSection() {
 
   return (
     <div className="space-y-6 pb-6">
+      {dialog}
       <SettingsCard
         title={`${t('settings.plugins.installedTitle', {
           defaultValue: 'Đã cài đặt',
@@ -451,8 +473,40 @@ export function PluginsSettingsSection() {
           </div>
         )}
         {plugins && plugins.length > 0 && (
-          <div className="divide-y divide-border rounded-md border border-border bg-secondary/15">
-            {plugins.map((plugin) => {
+          <div className="divide-y divide-border">
+            <div className="flex flex-wrap gap-2 items-center py-2">
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                className="min-w-32 flex-1 rounded-md border border-border bg-panel px-3 py-1.5 text-sm"
+                placeholder={t('settings.plugins.findPlugin')}
+                aria-label={t('settings.plugins.findPlugin')}
+              />
+              {['all', 'updates', 'MCP', 'Skills'].map((key) => (
+                <button
+                  type="button"
+                  key={key}
+                  aria-pressed={key === filter}
+                  onClick={() => setFilter(key)}
+                  className="rounded-md px-2 py-1.5 text-xs text-normal hover:bg-secondary aria-pressed:bg-brand/10 aria-pressed:text-brand"
+                >
+                  {key === 'all'
+                    ? t('settings.plugins.allPlugins')
+                    : key === 'updates'
+                      ? t('settings.plugins.newVersions', {
+                          count: plugins.filter((p) => latest[p.name]).length,
+                        })
+                      : key}
+                </button>
+              ))}
+            </div>
+            {!filtered.length && (
+              <p className="py-4 text-center text-xs text-low">
+                {t('settings.plugins.noMatches')}
+              </p>
+            )}
+            {filtered.map((plugin) => {
               const oauthMcps = plugin.mcp.filter((m) => m.oauth);
               const pendingOAuthMcp = oauthMcps.find(
                 (m) =>
@@ -589,7 +643,7 @@ export function PluginsSettingsSection() {
                       {latest[plugin.name] && (
                         <button
                           type="button"
-                          className="rounded-sm border border-border px-2.5 py-1 text-xs font-medium text-normal hover:bg-secondary disabled:opacity-50"
+                          className="rounded-md border border-brand/40 bg-brand/10 px-2 py-1 text-xs font-semibold text-brand disabled:opacity-50"
                           disabled={busy === plugin.name}
                           title={t('settings.plugins.upgradeHint', {
                             tag: latest[plugin.name].label,

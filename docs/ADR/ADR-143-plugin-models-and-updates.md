@@ -33,3 +33,11 @@ Registry entries use plugin name and model ID. Matching IDs, versions and instal
 ## Consequences
 
 Upgrades may temporarily need space for two versions. Cancellation terminates the installer process tree and discards the pending slot. Job status is in memory. An abrupt host crash can leave an unreferenced directory. Existing standalone model directories stay under user control.
+
+## Installer and settings UI extensions
+
+The host provides HIVE_MODEL_ID to the installer, so one self-contained installer can select a verified artifact for each declared ID. The existing sharing key includes the ID. Changing an installer affects every model declared with it.
+
+A text field with an empty default and the optional hiveSettingsUi.fields hint model_path belongs to the existing-file controls. A nonempty saved path selects those controls on load. Switching to managed resources stages clearing the paths until save. The host never deletes files referenced by these fields.
+
+Optional plain-text hiveReleaseNotes from the staged manifest are limited to 2000 characters. Update confirmation displays the installed source and submits the reviewed hash. It does not change the source or run a handler from the staged package.

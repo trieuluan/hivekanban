@@ -43,6 +43,7 @@ type Hint = {
   help_by_value?: Record<string, string>;
   children?: Record<string, Hint>;
   hide_when?: Record<string, string[]>;
+  model_path?: boolean;
   wide?: boolean;
   step?: number | null;
   unit?: string | null;
@@ -169,6 +170,7 @@ export function PluginSettings({
       if (action === 'save') {
         setData(await pluginsApi.saveSettings(name, changes));
         setChanges({});
+        setManualKey('');
         reveal('');
         setSaved(true);
       } else {
@@ -357,7 +359,7 @@ export function PluginSettings({
       <div
         key={f.key}
         className={
-          'min-w-0 space-y-1 ' +
+          'plugin-field min-w-0 space-y-1 ' +
           (f.kind === 'boolean' ? 'border-t border-border pt-2 ' : '') +
           (hint?.wide || hint?.multiline || f.dynamic || f.kind === 'boolean'
             ? 'col-span-full'
@@ -548,25 +550,85 @@ export function PluginSettings({
             </span>
           </div>
         )}
-        {help && <p className="text-xs text-low">{help}</p>}
+        {help && <p className="col-span-full text-xs text-low">{help}</p>}
       </div>
     );
   }
+  const groups = visibleGroups(schema, values);
+  const paths = groups
+    .flatMap(([, fields]) => fields)
+    .filter(
+      (f) =>
+        schema.ui?.fields[f.key]?.model_path &&
+        f.kind === 'text' &&
+        f.default === ''
+    );
+  const [manualKey, setManualKey] = useState('');
+  const pathKey = paths.map((f) => f.key).join(',');
+  const manual =
+    !!pathKey && (manualKey === pathKey || paths.some((f) => values[f.key]));
+  function switchSource(files: boolean) {
+    setManualKey(files ? pathKey : '');
+    const next = { ...changes };
+    for (const f of paths) {
+      if (files || !data.values[f.key]) delete next[f.key];
+      else next[f.key] = '';
+    }
+    setChanges(next);
+    setChoices({});
+    clear();
+  }
+  const models = (
+    <PluginModels
+      name={name}
+      enabled={enabled}
+      values={values}
+      onlyActive={manual}
+    />
+  );
   const previewLabel =
     schema.ui?.preview_label || t('settings.plugins.detail.previewAction');
   return (
     <fieldset disabled={!!busy} className="min-w-0 space-y-2.5 text-xs">
-      {visibleGroups(schema, values).map(([group, fields]) => (
+      {groups.map(([group, fields]) => (
         <div key={group} className="plugin-group space-y-2">
           {group && (
             <h4 className="text-2xs font-semibold uppercase tracking-wider text-low">
               {group}
             </h4>
           )}
-          <div className="plugin-grid">{fields.map(field)}</div>
+          <div className="plugin-grid">
+            {fields.map((f) => {
+              if (!paths.includes(f)) return field(f);
+              if (f !== paths[0]) return null;
+              return (
+                <div key={pathKey} className="col-span-full space-y-2">
+                  <div className="flex gap-1 rounded-md border border-border bg-panel p-1">
+                    {[false, true].map((files) => (
+                      <button
+                        type="button"
+                        key={String(files)}
+                        aria-pressed={files === manual}
+                        className="flex-1 rounded px-2 py-1.5 text-normal hover:text-high aria-pressed:bg-secondary aria-pressed:font-semibold aria-pressed:text-high"
+                        onClick={() => {
+                          if (files !== manual) switchSource(files);
+                        }}
+                      >
+                        {files
+                          ? t('settings.plugins.manualFiles')
+                          : t('settings.plugins.managedFiles')}
+                      </button>
+                    ))}
+                  </div>
+                  {manual && paths.map(field)}
+                  {models}
+                </div>
+              );
+            })}
+          </div>
         </div>
       ))}
-      <PluginModels name={name} enabled={enabled} values={values} />
+      {!pathKey && models}
       {schema.preview != null && (
         <div className="plugin-group space-y-2">
           <div className="flex items-center justify-between">
@@ -653,6 +715,7 @@ export function PluginSettings({
             className={button}
             onClick={() => {
               setChanges({});
+              setManualKey('');
               reveal('');
               setChoices({});
               clear();

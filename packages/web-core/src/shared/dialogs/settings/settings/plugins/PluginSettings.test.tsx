@@ -166,3 +166,32 @@ it('renders only the active profile and its permitted child controls', () => {
   initial.values.profiles = [{ id: 'a', name: 'First', style: 'Enabled' }];
   expect(render()).toContain('Direction');
 });
+
+it('prefers saved model paths and keeps unannotated legacy fields visible', () => {
+  const initial: SettingsView = {
+    schema: {
+      fields: [
+        {
+          ...voice,
+          key: 'path',
+          label: 'Model file',
+          dynamic: false,
+          depends_on: null,
+        },
+      ],
+      preview: null,
+      ui: { fields: { path: { model_path: true } } },
+    },
+    configured: [],
+    values: { path: '/user/model.onnx' },
+  };
+  const html = () =>
+    renderToStaticMarkup(
+      <PluginSettings initial={initial} enabled name="local" />
+    );
+  expect(html()).toContain('/user/model.onnx');
+  initial.values.path = '';
+  expect(html()).not.toContain('Model file');
+  initial.schema.ui = undefined;
+  expect(html()).toContain('Model file');
+});

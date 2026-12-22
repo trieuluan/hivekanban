@@ -102,7 +102,8 @@ async fn run(plan: Install, mut cancel: oneshot::Receiver<()>) -> Result<(), ()>
     cmd.arg("--")
         .arg(&plan.script)
         .current_dir(&plan.path)
-        .env_clear();
+        .env_clear()
+        .env("HIVE_MODEL_ID", &plan.id);
     for k in [
         "PATH",
         "HOME",
@@ -126,7 +127,11 @@ async fn run(plan: Install, mut cancel: oneshot::Receiver<()>) -> Result<(), ()>
         .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(if cfg!(test) {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
         .spawn()
         .map_err(|_| ())?;
     let aborted = tokio::select! {
@@ -165,7 +170,7 @@ mod tests {
     fn install(dir: &Path, name: &str, version: &str, script: &str) {
         let src = dir.join(name);
         fs::create_dir_all(&src).unwrap();
-        let manifest = json!({"name":name,"version":version,"hiveModels":[{"id":"speech","version":version,"installer":"setup.mjs","label":"Voice"}],"hiveSettings":{"fields":[{"kind":"secret","key":"key","label":"Key"}]}});
+        let manifest = json!({"name":name,"version":version,"hiveModels":[{"id":"speech","version":version,"installer":"setup.mjs","label":"Voice"}],"hiveSettings":{"fields":[{"kind":"secret","key":"key","label":"Key"},{"kind":"text","key":"voice","label":"Voice","default":""}]}});
         fs::write(src.join("plugin.json"), manifest.to_string()).unwrap();
         fs::write(src.join("setup.mjs"), script).unwrap();
         if plugins::plugin_asset_dir(dir, name).is_dir() {
@@ -190,7 +195,7 @@ mod tests {
     async fn shared_download_cancel_failure_update_and_last_release() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        let good = "import fs from 'node:fs';fs.writeFileSync('model','test')";
+        let good = "import fs from 'node:fs';if(process.env.HIVE_MODEL_ID!=='speech') process.exit(1); fs.writeFileSync('model','test')";
         for n in ["one", "two"] {
             install(dir, n, "1.0.0", good);
         }
@@ -208,7 +213,10 @@ mod tests {
         plugins::settings::view(
             dir,
             "one",
-            Some(serde_json::from_value(json!({"key":"secret-value"})).unwrap()),
+            Some(
+                serde_json::from_value(json!({"key":"secret-value","voice":"local-voice"}))
+                    .unwrap(),
+            ),
         )
         .unwrap();
         install(
@@ -218,6 +226,7 @@ mod tests {
             "import fs from 'node:fs';fs.writeFileSync('stage','download');setInterval(()=>{},1000)",
         );
         let saved = plugins::settings::view(dir, "one", None).unwrap();
+        assert_eq!(saved["values"]["voice"], "local-voice");
         assert_eq!(saved["configured"], json!(["key"]));
         let plan = start("one").unwrap();
         let partial = plan.path.clone();
@@ -254,5 +263,66 @@ mod tests {
         assert!(newer.exists());
         plugins::uninstall_plugin(dir, "two").unwrap();
         assert!(!newer.exists());
+    }
+    #[tokio::test]
+    #[ignore = "requires trusted HIVEDECK_PLUGINS_DIR, Python 3.12, Node, PyPI and Piper downloads"]
+    async fn real_piper_cancel_retry_and_shared_release() {
+        let root =
+            PathBuf::from(std::env::var_os("HIVEDECK_PLUGINS_DIR").unwrap()).join("text-to-speech");
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let id = "piper-vi_VN-vais1000-medium";
+        let name = "text-to-speech";
+        let add = |src: &Path| {
+            plugins::install_plugin(
+                dir,
+                InstallPluginRequest {
+                    source: src.to_string_lossy().into_owned(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        add(&root);
+        let plan = models::begin(dir, name, id).unwrap().unwrap();
+        let partial = plan.path.clone();
+        let (tx, rx) = oneshot::channel();
+        let task = tokio::spawn(run(plan, rx));
+        for _ in 0..2400 {
+            if partial.join("vi_VN-vais1000-medium.onnx").exists() || task.is_finished() {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert!(partial.join("vi_VN-vais1000-medium.onnx").exists());
+        tx.send(()).unwrap();
+        task.await.unwrap().unwrap();
+        assert!(!partial.exists());
+        let plan = models::begin(dir, name, id).unwrap().unwrap();
+        let slot = plan.path.clone();
+        let (_tx, rx) = oneshot::channel();
+        run(plan, rx).await.unwrap();
+        let src = dir.join("other-source");
+        fs::create_dir(&src).unwrap();
+        let source: Value =
+            serde_json::from_slice(&fs::read(root.join("plugin.json")).unwrap()).unwrap();
+        let model = source["hiveModels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap();
+        fs::write(
+            src.join("plugin.json"),
+            json!({"name":"other","version":"1.0.0","hiveModels":[model]}).to_string(),
+        )
+        .unwrap();
+        fs::copy(root.join("install-onnx.mjs"), src.join("install-onnx.mjs")).unwrap();
+        add(&src);
+        assert!(models::begin(dir, "other", id).unwrap().is_none());
+        models::remove(dir, name, id).unwrap();
+        assert!(slot.join("vi_VN-vais1000-medium.onnx").exists());
+        models::remove(dir, "other", id).unwrap();
+        assert!(!slot.exists());
     }
 }

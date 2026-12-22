@@ -29,6 +29,7 @@ pub struct FieldUi {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hide_when: Option<BTreeMap<String, Vec<String>>>,
     pub group: Option<String>,
+    pub model_path: bool,
     pub wide: bool,
     pub step: Option<f64>,
     pub unit: Option<String>,

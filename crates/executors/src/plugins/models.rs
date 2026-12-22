@@ -143,7 +143,7 @@ pub struct Install {
     pub path: PathBuf,
     dir: PathBuf,
     name: String,
-    id: String,
+    pub id: String,
     revision: String,
     slot: Uuid,
     committed: bool,
