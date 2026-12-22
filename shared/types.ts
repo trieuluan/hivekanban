@@ -619,7 +619,7 @@ export type SetRegistrySecret = { value: string, };
 
 export type RegistrySecretStatus = { name: string, has_value: boolean, };
 
-export type ConflictPolicy = "abort" | "skip" | "overwrite";
+export type ConflictPolicy = "abort" | "reuse" | "skip" | "overwrite";
 
 export type InjectionSupport = "supported" | "prompt_catalog" | "unsupported";
 
@@ -639,7 +639,13 @@ export type PluginSkillContent = { name: string, plugin_name: string, path: stri
 
 export type PluginSkillEntry = { name: string, path: string, roles: Array<string>, boards: Array<string>, clis: Array<string>, enabled: boolean, injection_mode: McpInjectionMode, };
 
-export type InstalledPlugin = { name: string, version: string, source: string, commit?: string | null, tag?: string | null, enabled: boolean, asset_hash: string, mcp: Array<PluginMcpEntry>, skills: Array<PluginSkillEntry>, unsupported: Array<string>, notes: Array<PluginConflict>, };
+export type DependencyKind = "skill" | "mcp" | "system";
+
+export type PluginDependency = { kind: DependencyKind, name: string, provider: string | null, version: string | null, optional: boolean, aliases: Array<string>, bundled_as?: string, };
+
+export type DependencyStatus = { dependency: PluginDependency, status: string, installed_version: string | null, roles: Array<string>, boards: Array<string>, clis: Array<string>, on_demand: boolean, };
+
+export type InstalledPlugin = { dependencies?: Array<PluginDependency>, name: string, version: string, source: string, commit?: string | null, tag?: string | null, enabled: boolean, asset_hash: string, mcp: Array<PluginMcpEntry>, skills: Array<PluginSkillEntry>, unsupported: Array<string>, notes: Array<PluginConflict>, };
 
 export type InstallPluginRequest = { source: string, single_mcp?: PluginMcpEntry, single_skill?: SingleSkillEntry, version: string | null, commit: string | null, tag: string | null, roles: Array<string> | null, boards: Array<string> | null, skill_clis: Array<string> | null, conflict_policy: ConflictPolicy, secrets: { [key in string]?: { [key in string]?: string } }, };
 
@@ -651,7 +657,7 @@ export type PluginMcpToolInfo = { name: string, description: string | null, };
 
 export type PluginMcpSecretStatus = { mcp: string, name: string, has_value: boolean, };
 
-export type PluginView = { secret_status: Array<PluginMcpSecretStatus>, oauth_status: Array<PluginMcpOAuthStatus>, skill_descriptions: { [key in string]?: string }, name: string, version: string, source: string, commit?: string | null, tag?: string | null, enabled: boolean, asset_hash: string, mcp: Array<PluginMcpEntry>, skills: Array<PluginSkillEntry>, unsupported: Array<string>, notes: Array<PluginConflict>, };
+export type PluginView = { secret_status: Array<PluginMcpSecretStatus>, oauth_status: Array<PluginMcpOAuthStatus>, skill_descriptions: { [key in string]?: string }, dependencies?: Array<PluginDependency>, name: string, version: string, source: string, commit?: string | null, tag?: string | null, enabled: boolean, asset_hash: string, mcp: Array<PluginMcpEntry>, skills: Array<PluginSkillEntry>, unsupported: Array<string>, notes: Array<PluginConflict>, };
 
 export type PluginSecretStatus = { plugin: string, mcp: string, name: string, has_value: boolean, };
 

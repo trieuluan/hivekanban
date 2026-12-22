@@ -214,7 +214,13 @@ async fn install(
     req: Result<Json<InstallPluginRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<ApiResponse<PluginView>>, ApiError> {
     let Json(req) = req.map_err(|_| ApiError::BadRequest("Invalid install request".into()))?;
-    let installed = plugins::install_plugin(&dir, req).map_err(map_err)?;
+    let installed = {
+        let dir = dir.clone();
+        tokio::task::spawn_blocking(move || plugins::install_plugin(&dir, req))
+            .await
+            .map_err(|err| ApiError::Io(std::io::Error::other(err)))?
+            .map_err(map_err)?
+    };
     mcp_oauth::spawn_background_instruction_probe(dir.clone(), vec![installed.clone()]);
     let secrets = plugins::read_plugin_secrets(&dir).map_err(map_err)?;
     let oauth_tokens = mcp_oauth::read_oauth_tokens(&dir).map_err(map_err)?;
@@ -226,14 +232,42 @@ async fn install(
     ))))
 }
 
+#[derive(Deserialize)]
+struct DependencyQuery {
+    owner: String,
+    dependencies: Vec<plugins::PluginDependency>,
+}
+
+async fn dependencies(
+    Extension(dir): Extension<PathBuf>,
+    Json(query): Json<DependencyQuery>,
+) -> Result<Json<ApiResponse<Vec<plugins::DependencyStatus>>>, ApiError> {
+    let rows = tokio::task::spawn_blocking(move || {
+        let all = plugins::read_plugins(&dir)?;
+        plugins::inspect_dependencies(&dir, &query.owner, &query.dependencies, &all)
+    })
+    .await
+    .map_err(|err| ApiError::Io(std::io::Error::other(err)))?
+    .map_err(map_err)?;
+    Ok(Json(ApiResponse::success(rows)))
+}
+
 async fn preview(
+    Extension(dir): Extension<PathBuf>,
     req: Result<Json<InstallPluginRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<ApiResponse<InstalledPlugin>>, ApiError> {
     let Json(req) = req.map_err(|_| ApiError::BadRequest("Invalid preview request".into()))?;
-    let plugin = tokio::task::spawn_blocking(move || plugins::preview_plugin(req))
-        .await
-        .map_err(|err| ApiError::Io(std::io::Error::other(err)))?
-        .map_err(map_err)?;
+    let req_bundle = req.single_mcp.is_none() && req.single_skill.is_none();
+    let plugin = tokio::task::spawn_blocking(move || {
+        let mut plugin = plugins::preview_plugin(req)?;
+        if req_bundle {
+            plugins::suggest_reuse(&mut plugin, &plugins::read_plugins(&dir)?);
+        }
+        Ok::<_, PluginError>(plugin)
+    })
+    .await
+    .map_err(|err| ApiError::Io(std::io::Error::other(err)))?
+    .map_err(map_err)?;
     Ok(Json(ApiResponse::success(plugin)))
 }
 
@@ -257,7 +291,13 @@ async fn upgrade(
     req: Option<Json<UpgradePluginRequest>>,
 ) -> Result<Json<ApiResponse<PluginView>>, ApiError> {
     let req = req.map(|Json(val)| val).unwrap_or_default();
-    let updated = plugins::upgrade_plugin(&dir, &name, req).map_err(map_err)?;
+    let updated = {
+        let dir = dir.clone();
+        tokio::task::spawn_blocking(move || plugins::upgrade_plugin(&dir, &name, req))
+            .await
+            .map_err(|err| ApiError::Io(std::io::Error::other(err)))?
+            .map_err(map_err)?
+    };
     let secrets = plugins::read_plugin_secrets(&dir).map_err(map_err)?;
     let oauth_tokens = mcp_oauth::read_oauth_tokens(&dir).map_err(map_err)?;
     Ok(Json(ApiResponse::success(build_view(
@@ -648,6 +688,7 @@ pub(crate) fn router_for_dir<S: Clone + Send + Sync + 'static>(dir: &Path) -> Ro
         .route("/plugins", get(list))
         .route("/plugins/compatibility", get(compatibility))
         .route("/plugins/install", post(install))
+        .route("/plugins/dependencies", post(dependencies))
         .route("/plugins/preview", post(preview))
         .route("/plugins/oauth/callback", get(oauth_callback))
         .route("/plugins/{name}", get(get_one).delete(uninstall))
@@ -704,6 +745,56 @@ mod tests {
         (status, String::from_utf8(bytes.to_vec()).unwrap())
     }
 
+    #[tokio::test]
+    async fn dependencies_are_checked_before_install_and_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = router_for_dir::<()>(dir.path());
+        let source = tempfile::tempdir().unwrap();
+        let deps = serde_json::json!([{"kind":"skill","name":"fixture-skill"},{"kind":"mcp","name":"fixture-tool"}]);
+        std::fs::write(
+            source.path().join("plugin.json"),
+            serde_json::json!({"name":"consumer","version":"1.0.0","hiveDependencies":deps})
+                .to_string(),
+        )
+        .unwrap();
+        let check = serde_json::json!({"owner":"consumer","dependencies":deps}).to_string();
+        let install = serde_json::json!({"source":source.path()}).to_string();
+        let (status, body) = request(&app, "POST", "/plugins/preview", &install).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("dependencies"));
+        let (status, body) = request(&app, "POST", "/plugins/dependencies", &check).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("missing"));
+        assert_eq!(
+            request(&app, "POST", "/plugins/install", &install).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../executors/tests/fixtures/sample-plugin");
+        let provider=serde_json::json!({"source":fixture,"secrets":{"fixture-tool":{"FIXTURE_API_KEY":"private-test-key"}}}).to_string();
+        assert_eq!(
+            request(&app, "POST", "/plugins/install", &provider).await.0,
+            StatusCode::OK
+        );
+        let (_, body) = request(&app, "POST", "/plugins/dependencies", &check).await;
+        assert_eq!(body.matches("\"ready\"").count(), 2);
+        assert!(!body.contains("private-test-key"));
+        assert_eq!(
+            request(&app, "POST", "/plugins/install", &install).await.0,
+            StatusCode::OK
+        );
+        let (status, body) = request(&app, "DELETE", "/plugins/sample-plugin", "").await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body.contains("consumer"));
+        for name in ["consumer", "sample-plugin"] {
+            assert!(
+                request(&app, "DELETE", &format!("/plugins/{name}"), "")
+                    .await
+                    .0
+                    .is_success()
+            );
+        }
+    }
     #[tokio::test]
     async fn compatibility_route_lists_executors() {
         let dir = tempfile::tempdir().unwrap();

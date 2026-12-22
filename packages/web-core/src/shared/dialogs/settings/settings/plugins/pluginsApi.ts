@@ -1,5 +1,6 @@
 import type {
   ConflictPolicy,
+  DependencyStatus,
   ExecutorCompatibility,
   PluginConflict,
   InstalledPlugin,
@@ -83,6 +84,11 @@ export type ScopePatch = {
 };
 
 export const pluginsApi = {
+  dependencies: (plugin: InstalledPlugin) =>
+    call<DependencyStatus[]>(
+      '/dependencies',
+      json('POST', { owner: plugin.name, dependencies: plugin.dependencies })
+    ),
   list: () => call<PluginView[]>(''),
   compatibility: () => call<ExecutorCompatibility[]>('/compatibility'),
   preview: (input: InstallInput) =>

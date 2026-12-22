@@ -20,6 +20,9 @@ use crate::{
     mcp_registry::{self, InjectedMcpServer, RegistryEntry},
 };
 
+mod dependencies;
+pub use dependencies::*;
+
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 const KNOWN_CLIS: [&str; 11] = [
@@ -63,6 +66,7 @@ pub enum PluginError {
 pub enum ConflictPolicy {
     #[default]
     Abort,
+    Reuse,
     Skip,
     Overwrite,
 }
@@ -143,6 +147,9 @@ pub struct PluginSkillEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct InstalledPlugin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dependencies: Option<Vec<PluginDependency>>,
     pub name: String,
     pub version: String,
     pub source: String,
@@ -1317,6 +1324,7 @@ fn scan_skills_dir(
 }
 
 struct ParsedManifest {
+    dependencies: Option<Vec<PluginDependency>>,
     name: String,
     version: String,
     mcp: Vec<PluginMcpEntry>,
@@ -1364,6 +1372,7 @@ fn parse_manifest(
             version,
             mcp: Vec::new(),
             skills: vec![entry],
+            dependencies: None,
             unsupported: Vec::new(),
             literal_secrets: BTreeMap::new(),
         });
@@ -1397,6 +1406,7 @@ fn parse_manifest(
             version,
             mcp: Vec::new(),
             skills,
+            dependencies: None,
             unsupported: Vec::new(),
             literal_secrets: BTreeMap::new(),
         });
@@ -1654,6 +1664,7 @@ fn parse_manifest(
         version: version.to_string(),
         mcp,
         skills,
+        dependencies: dependencies::parse(obj)?,
         unsupported: unsupported.into_iter().collect(),
         literal_secrets,
     })
@@ -1687,7 +1698,7 @@ fn resolve_conflicts(
         }
         for source in against {
             match policy {
-                ConflictPolicy::Abort => conflicts.push(PluginConflict {
+                ConflictPolicy::Reuse | ConflictPolicy::Abort => conflicts.push(PluginConflict {
                     kind: "mcp".into(),
                     name: entry.name.clone(),
                     against: source,
@@ -1703,6 +1714,14 @@ fn resolve_conflicts(
                     });
                 }
                 ConflictPolicy::Overwrite => {
+                    if let Some(owner) = source.strip_prefix("plugin:") {
+                        dependencies::protect(
+                            existing_plugins,
+                            owner,
+                            None,
+                            Some((DependencyKind::Mcp, &entry.name)),
+                        )?;
+                    }
                     if let Some(other_name) = source.strip_prefix("plugin:")
                         && let Some(other) =
                             existing_plugins.iter_mut().find(|p| p.name == other_name)
@@ -1743,7 +1762,7 @@ fn resolve_conflicts(
         }
         for source in against {
             match policy {
-                ConflictPolicy::Abort => conflicts.push(PluginConflict {
+                ConflictPolicy::Reuse | ConflictPolicy::Abort => conflicts.push(PluginConflict {
                     kind: "skill".into(),
                     name: skill.name.clone(),
                     against: source,
@@ -1759,6 +1778,14 @@ fn resolve_conflicts(
                     });
                 }
                 ConflictPolicy::Overwrite => {
+                    if let Some(owner) = source.strip_prefix("plugin:") {
+                        dependencies::protect(
+                            existing_plugins,
+                            owner,
+                            None,
+                            Some((DependencyKind::Skill, &skill.name)),
+                        )?;
+                    }
                     if let Some(other_name) = source.strip_prefix("plugin:")
                         && let Some(other) =
                             existing_plugins.iter_mut().find(|p| p.name == other_name)
@@ -1784,7 +1811,7 @@ fn resolve_conflicts(
         }
     }
 
-    if policy == ConflictPolicy::Abort && !conflicts.is_empty() {
+    if matches!(policy, ConflictPolicy::Abort | ConflictPolicy::Reuse) && !conflicts.is_empty() {
         return Err(PluginError::Conflict(conflicts));
     }
     Ok(conflicts)
@@ -1923,6 +1950,13 @@ pub fn install_plugin(
             parsed.name
         )));
     }
+    dependencies::prepare(
+        dir,
+        &staged_root,
+        &mut parsed,
+        &plugins,
+        req.conflict_policy == ConflictPolicy::Reuse,
+    )?;
     let mcp_registry: Vec<RegistryEntry> = read_json_or_default(&dir.join("mcp_registry.json"))?;
     let notes = resolve_conflicts(
         &parsed.name,
@@ -1949,6 +1983,7 @@ pub fn install_plugin(
         asset_hash,
         mcp: parsed.mcp,
         skills: parsed.skills,
+        dependencies: parsed.dependencies,
         unsupported: parsed.unsupported,
         notes,
     };
@@ -1956,6 +1991,9 @@ pub fn install_plugin(
 
     let mut merged_secrets = parsed.literal_secrets;
     for (mcp_name, refs) in req.secrets {
+        if !installed.mcp.iter().any(|m| m.name == mcp_name) {
+            continue;
+        }
         let target = merged_secrets.entry(mcp_name).or_default();
         for (k, v) in refs {
             target.insert(k, v);
@@ -2038,6 +2076,7 @@ pub fn preview_plugin(req: InstallPluginRequest) -> Result<InstalledPlugin, Plug
         asset_hash: compute_dir_hash(&staged_root)?,
         mcp: parsed.mcp,
         skills: parsed.skills,
+        dependencies: parsed.dependencies,
         unsupported: parsed.unsupported,
         notes: Vec::new(),
     })
@@ -2143,6 +2182,7 @@ fn stage_single_skill(
         asset_hash,
         mcp: vec![],
         skills: vec![skill_entry],
+        dependencies: None,
         unsupported: vec![],
         notes: vec![],
     };
@@ -2169,6 +2209,7 @@ fn single_mcp_plugin(
         asset_hash: String::new(),
         mcp: vec![entry],
         skills: vec![],
+        dependencies: None,
         unsupported: vec![],
         notes: vec![],
     })
@@ -2248,6 +2289,9 @@ pub fn upgrade_plugin(
             entry.roles = old.roles.clone();
             entry.boards = old.boards.clone();
             entry.enabled = old.enabled;
+            entry.injection_mode = old.injection_mode;
+            entry.tool_policies = old.tool_policies.clone();
+            entry.instructions = old.instructions.clone();
         }
     }
     for skill in &mut parsed.skills {
@@ -2256,9 +2300,17 @@ pub fn upgrade_plugin(
             skill.boards = old.boards.clone();
             skill.clis = old.clis.clone();
             skill.enabled = old.enabled;
+            skill.injection_mode = old.injection_mode;
         }
     }
 
+    dependencies::prepare(
+        dir,
+        &staged_root,
+        &mut parsed,
+        &plugins,
+        req.conflict_policy == ConflictPolicy::Reuse,
+    )?;
     let mcp_registry: Vec<RegistryEntry> = read_json_or_default(&dir.join("mcp_registry.json"))?;
     let notes = resolve_conflicts(
         name,
@@ -2289,9 +2341,11 @@ pub fn upgrade_plugin(
             asset_hash,
             mcp: parsed.mcp,
             skills: parsed.skills,
+            dependencies: parsed.dependencies,
             unsupported: parsed.unsupported,
             notes,
         };
+        dependencies::protect(&plugins, name, Some(&updated), None)?;
         plugins[idx] = updated;
         write_atomic(&plugins_path(dir), &plugins, false)?;
         Ok(())
@@ -2317,6 +2371,7 @@ pub fn uninstall_plugin(dir: &Path, name: &str) -> Result<(), PluginError> {
         .lock()
         .map_err(|_| std::io::Error::other("Plugin registry lock poisoned"))?;
     let mut plugins = read_plugins(dir)?;
+    dependencies::protect(&plugins, name, None, None)?;
     let before = plugins.len();
     plugins.retain(|p| p.name != name);
     if plugins.len() == before {
@@ -4401,6 +4456,7 @@ mod tests {
                 enabled: true,
                 injection_mode: McpInjectionMode::OnDemand,
             }],
+            dependencies: None,
             unsupported: vec![],
             notes: vec![],
         }];
@@ -4487,6 +4543,7 @@ mod tests {
                 enabled: true,
                 injection_mode: McpInjectionMode::OnDemand,
             }],
+            dependencies: None,
             unsupported: vec![],
             notes: vec![],
         }];
@@ -4541,6 +4598,7 @@ mod tests {
                     injection_mode: McpInjectionMode::OnDemand,
                 },
             ],
+            dependencies: None,
             unsupported: vec![],
             notes: vec![],
         }];

@@ -1,3 +1,4 @@
+import { PluginDependencies, useDependencies } from './PluginDependencies';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -154,6 +155,8 @@ export function AddPluginDialog({
   const [commit, setCommit] = useState('');
   const [preview, setPreview] = useState<InstalledPlugin | null>(null);
   const [secrets, setSecrets] = useState<Record<string, string>>({});
+  const check = useDependencies(preview);
+  const aliases = preview?.notes.filter((n) => n.action === 'alias') ?? [];
   const [conflicts, setConflicts] = useState<PluginConflict[]>([]);
   const [busy, setBusy] = useState<'preview' | 'install' | null>(null);
   const [error, setError] = useState('');
@@ -278,7 +281,7 @@ export function AddPluginDialog({
   };
 
   const install = async (policy: ConflictPolicy) => {
-    if (!preview) return;
+    if (!preview || check.blocked) return;
     setBusy('install');
     setError('');
     const grouped: Record<string, Record<string, string>> = {};
@@ -682,6 +685,27 @@ export function AddPluginDialog({
                 {t('settings.plugins.version', { version: preview.version })}
               </span>
             </p>
+            <PluginDependencies check={check} />
+            {aliases.length > 0 && conflicts.length === 0 && (
+              <div className="space-y-2 text-sm text-normal">
+                {aliases.map((a) => (
+                  <p className="break-words" key={a.name + a.against}>
+                    {t('settings.plugins.deps.alias', {
+                      name: a.name,
+                      owner: a.against,
+                    })}
+                  </p>
+                ))}
+                <button
+                  type="button"
+                  className={button}
+                  disabled={busy !== null || check.blocked}
+                  onClick={() => void install('reuse')}
+                >
+                  {t('settings.plugins.deps.reuse')}
+                </button>
+              </div>
+            )}
             <section className="space-y-2">
               <h4 className="text-sm font-medium text-high">
                 {t('settings.plugins.addDialog.mcpTitle')}
@@ -788,10 +812,20 @@ export function AddPluginDialog({
               ))}
             </ul>
             <div className="flex flex-wrap gap-2">
+              {kind === 'repo' && (
+                <button
+                  type="button"
+                  className={button}
+                  disabled={busy !== null || check.blocked}
+                  onClick={() => void install('reuse')}
+                >
+                  {t('settings.plugins.deps.reuse')}
+                </button>
+              )}
               <button
                 type="button"
                 className={button}
-                disabled={busy !== null}
+                disabled={busy !== null || check.blocked}
                 onClick={() => void install('skip')}
               >
                 {t('settings.plugins.addDialog.conflictSkip')}
@@ -799,7 +833,7 @@ export function AddPluginDialog({
               <button
                 type="button"
                 className={button}
-                disabled={busy !== null}
+                disabled={busy !== null || check.blocked}
                 onClick={() => void install('overwrite')}
               >
                 {t('settings.plugins.addDialog.conflictOverwrite')}
@@ -833,7 +867,12 @@ export function AddPluginDialog({
             <button
               type="button"
               className={primary}
-              disabled={!preview || busy !== null || conflicts.length > 0}
+              disabled={
+                !preview ||
+                check.blocked ||
+                busy !== null ||
+                conflicts.length > 0
+              }
               onClick={() => void install('abort')}
             >
               {busy === 'install'

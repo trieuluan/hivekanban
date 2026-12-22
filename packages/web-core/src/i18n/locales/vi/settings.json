@@ -1338,6 +1338,26 @@
     },
     "plugins": {
       "title": "Tiện ích",
+      "deps": {
+        "alias": "{{name}} có cùng cấu hình kết nối với {{owner}}. Bạn có thể dùng lại cấu hình và quyền hiện có.",
+        "title": "Tài nguyên phụ thuộc",
+        "checking": "Đang kiểm tra…",
+        "retry": "Kiểm tra lại",
+        "error": "Không kiểm tra được tài nguyên. Hãy thử lại.",
+        "missing": "Chưa cài",
+        "version": "Khác phiên bản",
+        "credentials": "Cần xác thực",
+        "disabled": "Đang tắt",
+        "ambiguous": "Nhiều nguồn trùng tên",
+        "onDemand": "Theo yêu cầu",
+        "system": "Hệ thống",
+        "optional": "Tuỳ chọn",
+        "ready": "Đã cài",
+        "reused": "Dùng lại",
+        "help": "Cài hoặc cấu hình các mục bắt buộc ở trên rồi kiểm tra lại.",
+        "reuse": "Dùng lại Skill và MCP tương thích",
+        "used": "Cần gỡ các plugin đang phụ thuộc trước khi xoá tài nguyên này ({{names}})."
+      },
       "compatibility": {
         "title": "Tương thích executor",
         "error": "Không tải được bảng tương thích.",

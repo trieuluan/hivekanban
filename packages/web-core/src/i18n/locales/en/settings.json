@@ -1338,6 +1338,26 @@
     },
     "plugins": {
       "title": "Extensions",
+      "deps": {
+        "alias": "{{name}} matches the connection settings of {{owner}}. You can reuse its configuration and permissions.",
+        "title": "Dependencies",
+        "checking": "Checking…",
+        "retry": "Check again",
+        "error": "Could not check dependencies. Try again.",
+        "missing": "Missing",
+        "version": "Version mismatch",
+        "credentials": "Credentials needed",
+        "disabled": "Disabled",
+        "ambiguous": "Multiple providers",
+        "onDemand": "On demand",
+        "system": "System",
+        "optional": "Optional",
+        "ready": "Installed",
+        "reused": "Reused",
+        "help": "Install or configure the required items above, then check again.",
+        "reuse": "Reuse compatible skills and MCP servers",
+        "used": "Remove dependent plugins first ({{names}})."
+      },
       "compatibility": {
         "title": "Executor compatibility",
         "error": "Could not load compatibility.",

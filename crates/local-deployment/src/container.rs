@@ -4021,6 +4021,32 @@ impl ContainerService for LocalContainerService {
                 }
             }
 
+            let plugins = if plugins
+                .iter()
+                .any(|p| p.enabled && p.dependencies.is_some())
+            {
+                let dir = dir.clone();
+                let board = board.clone();
+                let mcps = selected_on_demand.clone();
+                let skills = selected_on_demand_skills.clone();
+                tokio::task::spawn_blocking(move || {
+                    let mut plugins = plugins;
+                    executors::plugins::filter_for_run(
+                        &dir,
+                        &mut plugins,
+                        cli,
+                        role,
+                        board.as_deref(),
+                        &mcps,
+                        &skills,
+                    );
+                    plugins
+                })
+                .await
+                .map_err(|e| anyhow!("Plugin dependency check failed: {e}"))?
+            } else {
+                plugins
+            };
             let (mut servers, secrets) = executors::plugins::select_mcp_for_run_with_on_demand(
                 &dir,
                 vec![],

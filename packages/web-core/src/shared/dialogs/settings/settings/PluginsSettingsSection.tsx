@@ -1,3 +1,7 @@
+import {
+  PluginDependencies,
+  useDependencies,
+} from './plugins/PluginDependencies';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -161,6 +165,18 @@ export function PluginsSettingsSection() {
   };
 
   const remove = async (plugin: PluginView) => {
+    const consumers = plugins
+      ?.filter((p) =>
+        p.dependencies?.some((d) => !d.optional && d.provider === plugin.name)
+      )
+      .map((p) => p.name);
+    if (consumers?.length) {
+      notify({
+        kind: 'error',
+        text: t('settings.plugins.deps.used', { names: consumers.join(', ') }),
+      });
+      return;
+    }
     const result = await ConfirmDialog.show({
       title: t('settings.plugins.removeTitle'),
       message: t('settings.plugins.removeConfirm', { name: plugin.name }),
@@ -205,6 +221,7 @@ export function PluginsSettingsSection() {
     ? (plugins?.find((p) => p.name === open) ?? null)
     : null;
 
+  const check = useDependencies(selectedPlugin);
   if (selectedPlugin) {
     return (
       <div className="space-y-4 pb-6">
@@ -307,6 +324,7 @@ export function PluginsSettingsSection() {
           </p>
         )}
 
+        <PluginDependencies check={check} onOpen={setOpen} />
         <PluginDetail
           plugin={selectedPlugin}
           onChanged={reload}
