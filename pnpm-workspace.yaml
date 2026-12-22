@@ -9,3 +9,7 @@ allowBuilds:
 
 patchedDependencies:
   '@pierre/diffs@1.1.4': patches/@pierre__diffs@1.1.4.patch
+
+# Never relink another checkout through a shared node_modules before our
+# worktree guard runs. Install explicitly via node scripts/worktree.mjs setup.
+verifyDepsBeforeRun: warn

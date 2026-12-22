@@ -50,6 +50,13 @@ Do not manually edit shared/types.ts, instead edit crates/server/src/bin/generat
 
 Card agents run in their own git worktree (`~/.hivekanban*/worktrees/<id>/…`). Edit, build and commit **only there**. Never write to the main checkout (`~/Development/hivekanban`) or apply patches to it: HiveKanban's own dev backend runs from it under `cargo watch`, so any change under `crates/` there rebuilds and restarts HiveKanban, which kills every running agent — including you — mid-step. To run the app for UI checks, start a dev server inside your worktree on spare ports (e.g. `FRONTEND_PORT=3101 BACKEND_PORT=3102 pnpm run dev`); its first backend build takes a few minutes.
 
+### Worktree lifecycle
+
+- For a new development checkout run `node scripts/worktree.mjs add /absolute/path codex/branch main` from the source checkout. For an existing card checkout run `node scripts/worktree.mjs setup` inside it. These commands install with the frozen lockfile. Use Node directly. If pnpm warns about stale dependencies, run setup again before starting development.
+- Keep a private node_modules in each checkout and each package. Never symlink these directories or their contents into another checkout. pnpm can reuse its content store. Run `node scripts/worktree.mjs check` to check the current checkout.
+- Use `HIVEKANBAN_ISOLATED=1 pnpm run electron:dev:nowatch` for an isolated desktop run. Stop only the processes you started. Keep test assets and build output local to that worktree.
+- After preserving changes, from a retained checkout run `node scripts/worktree.mjs remove /absolute/path`. This checks retained checkouts before and after Git removal. It does not force removal or delete the branch.
+
 ## UI testing (agents)
 
 Headless agent runs cannot use Computer Use or a Paradev/Superset browser pane: Computer Use needs the owner to approve control of Chrome (nobody can approve in a headless run), and the `superset` browser CLI is not installed here. Test the UI with headless Chrome instead (no permission needed; Node 22+ and an installed Chrome/Chromium, or `CHROME_PATH`):

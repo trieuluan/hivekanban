@@ -259,9 +259,14 @@ async function main() {
   ]);
 
   // 4. Launch Electron window
-  const resolvedElectronBin = prepareMacDevElectronBundle();
+  // Keep isolated runs out of the owner's Electron profile and macOS app registration.
+  const isolated = desktopEnv.HIVEKANBAN_ISOLATION_ACTIVE === "1";
+  const resolvedElectronBin = isolated ? electronBin : prepareMacDevElectronBundle();
+  const electronArgs = isolated
+    ? [`--user-data-dir=${path.join(desktopEnv.HOME, "electron-profile")}`, "."]
+    : ["."];
   console.log("[electron:dev] Launching HiveKanban Electron...");
-  const electronProc = spawn(resolvedElectronBin, ["."], {
+  const electronProc = spawn(resolvedElectronBin, electronArgs, {
     cwd: __dirname,
     env: desktopEnv,
     stdio: "inherit",
