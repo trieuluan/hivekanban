@@ -22,6 +22,12 @@ pub struct SettingsUi {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct FieldUi {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub help_by_value: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub children: BTreeMap<String, FieldUi>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hide_when: Option<BTreeMap<String, Vec<String>>>,
     pub group: Option<String>,
     pub wide: bool,
     pub step: Option<f64>,
@@ -44,6 +50,12 @@ pub struct Field {
     pub when: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub dynamic: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Vec<Field>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub option_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bind_keys: Vec<String>,
     pub depends_on: Option<String>,
 }
 
@@ -88,39 +100,7 @@ pub(super) fn parse(root: &Path, manifest: &Value) -> Result<Option<SettingsSche
             return Err(invalid());
         }
     }
-    let mut seen = BTreeSet::new();
-    for f in &schema.fields {
-        if !valid_name(&f.key)
-            || matches!(f.key.as_str(), "__proto__" | "constructor" | "prototype")
-            || !seen.insert(&f.key)
-            || f.label.trim().is_empty()
-            || (f.dynamic
-                && (f.kind != "text"
-                    || schema.handler.is_none()
-                    || matches!(f.key.as_str(), "save" | "preview")))
-            || f.depends_on.as_ref().is_some_and(|key| {
-                !f.dynamic
-                    || !schema
-                        .fields
-                        .iter()
-                        .any(|p| p.kind == "select" && &p.key == key)
-            })
-            || (f.kind != "select" && f.options.is_some())
-            || (if f.kind == "secret" {
-                f.default.is_some()
-            } else {
-                !f.default.as_ref().is_some_and(|v| f.accepts(v))
-            })
-            || f.when.iter().flatten().any(|(k, v)| {
-                !schema
-                    .fields
-                    .iter()
-                    .any(|p| p.key == *k && p.kind == "select" && p.accepts(&json!(v)))
-            })
-        {
-            return Err(invalid());
-        }
-    }
+    validate_fields(&schema.fields, schema.handler.is_some(), false)?;
     if schema.preview.is_some() && schema.handler.is_none() {
         return Err(invalid());
     }
@@ -138,6 +118,134 @@ pub(super) fn parse(root: &Path, manifest: &Value) -> Result<Option<SettingsSche
             ui
         });
     Ok(Some(schema))
+}
+
+fn validate_fields(fields: &[Field], handler: bool, nested: bool) -> Result<(), PluginError> {
+    let mut seen = BTreeSet::new();
+    for f in fields {
+        if f.kind == "profiles" {
+            let children = f.fields.as_ref().ok_or_else(invalid)?;
+            if nested
+                || children.len() > 24
+                || !children.iter().any(|c| c.key == "name" && c.kind == "text")
+                || children
+                    .iter()
+                    .any(|c| c.key == "id" || c.dynamic || c.depends_on.is_some())
+            {
+                return Err(invalid());
+            }
+            if f.option_field.as_ref().is_some_and(|k| {
+                !handler || !children.iter().any(|c| &c.key == k && c.kind == "text")
+            }) || f.bind_keys.iter().any(|k| {
+                !children
+                    .iter()
+                    .any(|c| &c.key == k && matches!(c.kind.as_str(), "select" | "text"))
+            }) {
+                return Err(invalid());
+            }
+            validate_fields(children, handler, true)?;
+        } else if f.fields.is_some() || f.option_field.is_some() || !f.bind_keys.is_empty() {
+            return Err(invalid());
+        }
+        if !valid_name(&f.key)
+            || matches!(f.key.as_str(), "__proto__" | "constructor" | "prototype")
+            || !seen.insert(&f.key)
+            || f.label.trim().is_empty()
+            || (f.dynamic
+                && (!matches!(f.kind.as_str(), "profiles" | "text")
+                    || !handler
+                    || matches!(f.key.as_str(), "save" | "preview")))
+            || f.depends_on.as_ref().is_some_and(|key| {
+                f.kind != "text"
+                    || !f.dynamic
+                    || !fields.iter().any(|p| p.kind == "select" && &p.key == key)
+            })
+            || (f.kind != "select" && f.options.is_some())
+            || (if matches!(f.kind.as_str(), "profiles" | "secret") {
+                f.default.is_some()
+            } else {
+                !f.default.as_ref().is_some_and(|v| f.accepts(v))
+            })
+            || f.when.iter().flatten().any(|(k, v)| {
+                !fields
+                    .iter()
+                    .any(|p| p.key == *k && p.kind == "select" && p.accepts(&json!(v)))
+            })
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+// The first entry is active. Rebuild secrets only for surviving IDs and
+// never carry credentials across an endpoint or protocol change.
+fn profiles(
+    f: &Field,
+    old: &Map<String, Value>,
+    patch: Option<&Value>,
+    values: &mut Map<String, Value>,
+) -> Result<(), PluginError> {
+    let children = f.fields.as_ref().ok_or_else(invalid)?;
+    let previous = old.get(&f.key).and_then(Value::as_array);
+    let mut entries = match patch {
+        Some(v) => v.as_array().ok_or_else(invalid)?.clone(),
+        None => previous.cloned().unwrap_or_default(),
+    };
+    if entries.len() > 32 {
+        return Err(invalid());
+    }
+    let mut ids = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    for item in &mut entries {
+        let id = item["id"]
+            .as_str()
+            .filter(|s| s.len() <= 64 && valid_name(s))
+            .ok_or_else(invalid)?
+            .to_owned();
+        let name = item["name"].as_str().ok_or_else(invalid)?.trim().to_owned();
+        if name.is_empty() || !names.insert(name.to_lowercase()) || !ids.insert(id.clone()) {
+            return Err(invalid());
+        }
+        item["name"] = json!(name);
+        let prior = previous.and_then(|a| a.iter().find(|e| e["id"] == id));
+        let obj = item.as_object_mut().ok_or_else(invalid)?;
+        if obj
+            .keys()
+            .any(|k| k != "id" && !children.iter().any(|c| &c.key == k))
+        {
+            return Err(invalid());
+        }
+        for c in children {
+            if c.kind == "secret" {
+                let key = format!("secret:{}:{id}:{}", f.key, c.key);
+                let unchanged =
+                    prior.is_some_and(|prev| f.bind_keys.iter().all(|k| prev.get(k) == obj.get(k)));
+                let secret = obj.remove(&c.key).or_else(|| {
+                    if unchanged {
+                        old.get(&key).cloned()
+                    } else {
+                        None
+                    }
+                });
+                if let Some(v) = secret.filter(|v| !v.is_null() && v != "") {
+                    if !c.accepts(&v) {
+                        return Err(invalid());
+                    }
+                    values.insert(key, v);
+                }
+            } else {
+                let v = obj
+                    .entry(c.key.clone())
+                    .or_insert_with(|| c.default.clone().unwrap_or_default());
+                if !c.accepts(v) {
+                    return Err(invalid());
+                }
+            }
+        }
+    }
+    values.insert(f.key.clone(), Value::Array(entries));
+    Ok(())
 }
 
 fn path(dir: &Path, name: &str) -> PathBuf {
@@ -201,6 +309,10 @@ fn load(
     let old: Map<String, Value> = read_json_or_default(&path(dir, name))?;
     let mut values = Map::new();
     for f in &schema.fields {
+        if f.kind == "profiles" {
+            profiles(f, &old, patch.get(&f.key), &mut values)?;
+            continue;
+        }
         // Namespaced storage prevents a schema upgrade from exposing a former secret.
         let key = if f.kind == "secret" {
             format!("secret:{}", f.key)
@@ -230,6 +342,9 @@ fn load(
             .iter()
             .find(|f| f.key == k)
             .ok_or_else(invalid)?;
+        if f.kind == "profiles" {
+            continue;
+        }
         if f.kind == "secret" && (v.is_null() || v == "") {
             values.remove(&format!("secret:{k}"));
             continue;
@@ -286,11 +401,15 @@ pub fn handler(
     text: &str,
 ) -> Result<Handler, PluginError> {
     let (schema, values) = load(dir, name, patch, true)?.ok_or_else(invalid)?;
-    if !(schema.fields.iter().any(|f| f.dynamic && f.key == action)
-        || (action == "preview"
-            && schema.preview.is_some()
-            && !text.trim().is_empty()
-            && text.chars().count() <= 300))
+    if !(schema.fields.iter().any(|f| {
+        (f.dynamic && f.key == action)
+            || f.option_field
+                .as_ref()
+                .is_some_and(|k| action == format!("{}.{k}", f.key))
+    }) || (action == "preview"
+        && schema.preview.is_some()
+        && !text.trim().is_empty()
+        && text.chars().count() <= 300))
     {
         return Err(invalid());
     }
@@ -304,6 +423,34 @@ pub fn handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profiles_keep_only_bound_credentials() {
+        let manifest = json!({"hiveSettings":{"fields":[{"kind":"profiles","label":"Connections","key":"list","bind_keys":["url"],"fields":[{"key":"name","kind":"text","label":"Name","default":""},{"key":"url","kind":"text","label":"URL","default":""},{"key":"token","kind":"secret","label":"Token"}]}]}});
+        let field = &parse(Path::new("."), &manifest).unwrap().unwrap().fields[0];
+        let merge = |old: &Map<String, Value>, items: Value| {
+            let mut out = Map::new();
+            profiles(field, old, Some(&items), &mut out).map(|_| out)
+        };
+        let a=merge(&Map::new(),json!([{"id":"a","name":"A","url":"one","token":"private"},{"id":"b","name":"B","token":"other"}])).unwrap();
+        assert!(!a["list"].to_string().contains("private"));
+        let b = merge(&a, json!([{"id":"a","name":"Renamed","url":"one"}])).unwrap();
+        assert_eq!(b["secret:list:a:token"], "private");
+        assert!(!b.contains_key("secret:list:b:token"));
+        for items in [
+            json!([{"id":"a","name":"A","url":"two"}]),
+            json!([{"id":"a","name":"A","url":"one","token":null}]),
+        ] {
+            assert_eq!(merge(&a, items).unwrap().len(), 1);
+        }
+        for items in [
+            json!([{"id":"a","name":"A","extra":true}]),
+            json!([{"id":"a","name":"A"},{"id":"a","name":"B"}]),
+            json!([{"id":"a","name":"A"},{"id":"b","name":"a"}]),
+        ] {
+            assert!(merge(&a, items).is_err());
+        }
+    }
 
     #[test]
     fn presentation_hints_are_optional_and_cannot_add_fields() {

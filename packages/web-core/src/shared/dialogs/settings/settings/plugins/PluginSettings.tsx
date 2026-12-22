@@ -12,11 +12,16 @@ import {
 } from '@phosphor-icons/react';
 import { pluginsApi } from './pluginsApi';
 
-type Values = Record<string, string | boolean | number | null>;
+type Scalar = string | boolean | number | null;
+type Profile = Record<string, Scalar> & { id: string; name: string };
+type Values = Record<string, Scalar | Profile[]>;
 export type SettingsView = {
   schema: {
     ui?: { fields: Record<string, Hint>; preview_label?: string | null };
     fields: {
+      fields?: Field[];
+      bind_keys?: string[];
+      option_field?: string;
       key: string;
       label: string;
       kind: string;
@@ -34,6 +39,9 @@ export type SettingsView = {
   configured: string[];
 };
 type Hint = {
+  help_by_value?: Record<string, string>;
+  children?: Record<string, Hint>;
+  hide_when?: Record<string, string[]>;
   wide?: boolean;
   step?: number | null;
   unit?: string | null;
@@ -60,11 +68,18 @@ export function settingsPatch(
   return patch;
 }
 
+function hidden(hint: Hint | undefined, values: Values) {
+  return Object.entries(hint?.hide_when ?? {}).some(([key, items]) =>
+    items.includes(String(values[key]))
+  );
+}
+
 export function visibleGroups(schema: SettingsView['schema'], values: Values) {
   const groups = new Map<string, Field[]>();
   for (const field of schema.fields) {
     if (!Object.entries(field.when ?? {}).every(([k, v]) => values[k] === v))
       continue;
+    if (hidden(schema.ui?.fields[field.key], values)) continue;
     const group = schema.ui?.fields[field.key]?.group ?? '';
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group)!.push(field);
@@ -96,6 +111,12 @@ export function PluginSettings({
   const id = useId();
   const { schema } = data;
   const values = { ...data.values, ...changes };
+  const invalidProfiles = schema.fields.some((f) => {
+    const entries = values[f.key];
+    if (!Array.isArray(entries)) return false;
+    const names = entries.map((item) => item.name.trim().toLowerCase());
+    return names.includes('') || new Set(names).size !== names.length;
+  });
   const dirty = Object.keys(changes).length > 0;
   function clear() {
     setMedia({});
@@ -114,7 +135,23 @@ export function PluginSettings({
         delete next[key];
     }
     setChanges(next);
+    if (f.kind === 'profiles' && Array.isArray(value)) {
+      const prev = values[f.key];
+      if (
+        Array.isArray(prev) &&
+        prev[0]?.id === value[0]?.id &&
+        value[0] &&
+        f.option_field &&
+        Object.keys(value[0]).every(
+          (k) => k === f.option_field || prev[0][k] === value[0][k]
+        )
+      ) {
+        clear();
+        return;
+      }
+    }
     if (
+      f.kind === 'profiles' ||
       f.kind === 'select' ||
       f.kind === 'secret' ||
       (f.kind === 'text' && !f.dynamic)
@@ -143,7 +180,12 @@ export function PluginSettings({
         if (action === 'preview') setMedia(result);
         else if (result.options) {
           setChoices({ ...choices, [action]: result.options });
-          if (!result.options.length)
+          if (
+            !result.options.length &&
+            !schema.fields.some(
+              (f) => f.kind === 'profiles' && f.key === action
+            )
+          )
             setError(t('settings.plugins.detail.emptyChoices'));
         }
       }
@@ -157,11 +199,151 @@ export function PluginSettings({
       setBusy('');
     }
   }
+  function profiles(f: Field, hint: Hint | undefined, items: Profile[]) {
+    const [active, ...rest] = items;
+    const original = data.values[f.key];
+    const before = Array.isArray(original)
+      ? original.find((row) => row.id === active?.id)
+      : undefined;
+    const same = (f.bind_keys ?? []).every((k) => before?.[k] === active?.[k]);
+    function add() {
+      let n = items.length + 1;
+      const label = () => t('settings.plugins.detail.newProfile', { n });
+      while (
+        items.some(
+          (row) => row.name.trim().toLowerCase() === label().toLowerCase()
+        )
+      )
+        n++;
+      const entry: Profile = { id: crypto.randomUUID(), name: label() };
+      for (const child of f.fields ?? [])
+        if (child.default != null && child.key !== 'name')
+          entry[child.key] = child.default;
+      edit(f, [entry, ...items]);
+    }
+    function change(c: Field, value: Scalar) {
+      const entry = { ...active, [c.key]: value };
+      if (c.kind === 'secret' && value === '') delete entry[c.key];
+      if (f.bind_keys?.includes(c.key)) {
+        for (const child of f.fields ?? [])
+          if (child.kind === 'secret') delete entry[child.key];
+        if (f.option_field) entry[f.option_field] = '';
+      }
+      edit(f, [entry, ...rest]);
+    }
+    return (
+      <div key={f.key} className="col-span-full space-y-2">
+        <label htmlFor={id + f.key} className="text-xs font-medium text-normal">
+          {f.label}
+        </label>
+        <div className="flex items-center gap-2">
+          {active && (
+            <select
+              id={id + f.key}
+              className={input}
+              value={active.id}
+              onChange={(e) => {
+                const row = items.find((x) => x.id === e.target.value)!;
+                edit(f, [row, ...items.filter((x) => x !== row)]);
+              }}
+            >
+              {items.map((row) => (
+                <option key={row.id} value={row.id}>
+                  {row.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            type="button"
+            className={button + ' shrink-0'}
+            disabled={items.length >= 32}
+            onClick={add}
+          >
+            {t('settings.plugins.detail.addProfile')}
+          </button>
+          {active && (
+            <button
+              type="button"
+              className={button + ' shrink-0 text-error'}
+              onClick={() => edit(f, rest)}
+            >
+              {t('settings.plugins.detail.removeProfile')}
+            </button>
+          )}
+        </div>
+        {active && (
+          <div className="plugin-grid" key={active.id}>
+            {f.fields?.map((c) => {
+              const childHint = hint?.children?.[c.key];
+              if (
+                hidden(childHint, active) ||
+                Object.entries(c.when ?? {}).some(([k, v]) => active[k] !== v)
+              )
+                return null;
+              const action = f.key + '.' + c.key;
+              const configured =
+                same &&
+                data.configured.includes(f.key + ':' + active.id + ':' + c.key);
+              return controlField(
+                { ...c, key: action, dynamic: c.key === f.option_field },
+                childHint,
+                active[c.key],
+                configured,
+                (_, value) => change(c, value)
+              );
+            })}
+          </div>
+        )}
+        {hint?.help && <p className="text-xs text-low">{hint.help}</p>}
+        {active && f.dynamic && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!enabled || invalidProfiles}
+              className={button}
+              onClick={() => void run(f.key)}
+            >
+              {hint?.action_label ?? t('settings.plugins.detail.checkProfile')}
+            </button>
+            {busy === f.key ? (
+              <ArrowClockwiseIcon size={15} className="animate-spin" />
+            ) : (
+              choices[f.key] && (
+                <span role="status" className="text-success">
+                  {t('settings.plugins.detail.connected')}
+                </span>
+              )
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
   function field(f: Field) {
     const hint = schema.ui?.fields[f.key];
-    const value = values[f.key] ?? '';
+    const raw = values[f.key];
+    if (f.kind === 'profiles')
+      return profiles(f, hint, Array.isArray(raw) ? raw : []);
+    return controlField(
+      f,
+      hint,
+      Array.isArray(raw) ? undefined : raw,
+      data.configured.includes(f.key),
+      edit
+    );
+  }
+  function controlField(
+    f: Field,
+    hint: Hint | undefined,
+    raw: Scalar | undefined,
+    hasSecret: boolean,
+    edit: (f: Field, value: Scalar) => void
+  ) {
+    const value = raw ?? '';
+    const help = hint?.help_by_value?.[String(value)] ?? hint?.help;
     const secret = f.kind === 'secret';
-    const configured = secret && data.configured.includes(f.key);
+    const configured = secret && hasSecret;
     const options = choices[f.key];
     const range =
       f.kind === 'number' &&
@@ -207,9 +389,9 @@ export function PluginSettings({
             <button
               type="button"
               className="shrink-0 text-xs text-error"
-              onClick={() => edit(f, changes[f.key] === null ? '' : null)}
+              onClick={() => edit(f, raw === null ? '' : null)}
             >
-              {changes[f.key] === null
+              {raw === null
                 ? t('settings.plugins.detail.removing')
                 : t('settings.plugins.detail.deleteKey')}
             </button>
@@ -293,7 +475,7 @@ export function PluginSettings({
                 step="any"
                 list={options?.length ? control + '-list' : undefined}
                 placeholder={
-                  configured && changes[f.key] === undefined
+                  configured && raw === undefined
                     ? '••••••••'
                     : f.dynamic
                       ? t('settings.plugins.detail.defaultId')
@@ -342,7 +524,7 @@ export function PluginSettings({
                   hint?.action_label || t('settings.plugins.detail.loadList')
                 }
                 className={button + ' inline-flex shrink-0 items-center'}
-                disabled={!enabled}
+                disabled={!enabled || invalidProfiles}
                 onClick={() => void run(f.key)}
               >
                 <ArrowClockwiseIcon
@@ -365,7 +547,7 @@ export function PluginSettings({
             </span>
           </div>
         )}
-        {hint?.help && <p className="text-xs text-low">{hint.help}</p>}
+        {help && <p className="text-xs text-low">{help}</p>}
       </div>
     );
   }
@@ -411,7 +593,7 @@ export function PluginSettings({
             <button
               type="button"
               className="flex items-center gap-1.5 rounded-md border border-brand/40 bg-brand/10 px-2 py-1 text-xs font-medium text-brand hover:bg-brand/20 disabled:opacity-50"
-              disabled={!enabled || !text.trim()}
+              disabled={!enabled || invalidProfiles || !text.trim()}
               onClick={() => void run('preview')}
             >
               <PlayIcon weight="fill" size={14} />
@@ -440,6 +622,11 @@ export function PluginSettings({
             {t('settings.plugins.detail.privacy')}
           </p>
         </div>
+      )}
+      {invalidProfiles && (
+        <p role="alert" className="text-error">
+          {t('settings.plugins.detail.invalidProfile')}
+        </p>
       )}
       {error && (
         <p role="alert" className="break-words text-error">
@@ -474,7 +661,7 @@ export function PluginSettings({
         )}
         <button
           type="button"
-          disabled={!dirty}
+          disabled={!dirty || invalidProfiles}
           className="rounded-md bg-brand px-3 py-1.5 font-semibold text-on-brand disabled:opacity-50"
           onClick={() => void run('save')}
         >

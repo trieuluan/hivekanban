@@ -47,8 +47,14 @@ A manifest may supply `hiveSettingsUi` next to `hiveSettings`. Keeping presentat
 }
 ```
 
-Groups follow first visible appearance. A positive step on a bounded number requests a slider. Only dynamic text fields can load options. Hints cannot add fields, change validation or authorize handlers.
+Groups follow first visible appearance. A positive step on a bounded number requests a slider. Dynamic text fields can load options. Hints cannot add fields, change validation or authorize handlers.
 
 ## Consequences
 
 Plugin authors own service adapters, voice catalogs and model installation. Changes in providers can ship independently. Old plugin settings remain separate from MCP secrets. Uninstalling one plugin does not delete optional dependencies.
+
+### Named profiles
+
+A plugin may declare a `profiles` field with one level of scalar `fields`, including a text `name`. The first entry is the default. The UI moves a chosen entry to the front. IDs stay stable across renames. Saves replace the list (up to 32 entries) and drop removed credentials. An omitted secret survives only for the same ID and unchanged `bind_keys` such as endpoint and protocol. Empty or null clears it. Storage uses `secret:<field>:<id>:<child>` outside the public array.
+
+A dynamic profile field authorizes a connection check under its key. An optional text child named by `option_field` loads options through `<field>.<child>`. Both use the existing options response. UI hints support `children`, `help_by_value` and `hide_when`. These control presentation only. Adapters must validate endpoints and capabilities independently. Existing scalar-only schemas and saved settings require no migration. Install a profile-aware host before installing a manifest using this field.

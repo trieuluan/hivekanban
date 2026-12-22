@@ -787,6 +787,58 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires HIVEDECK_PLUGINS_DIR with TTS 1.1 and Node"]
+    async fn real_profile_actions_use_only_the_selected_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = router_for_dir::<()>(dir.path());
+        let root = PathBuf::from(std::env::var("HIVEDECK_PLUGINS_DIR").unwrap());
+        let body = serde_json::json!({"source":root.join("text-to-speech")}).to_string();
+        let (status, response) = request(&app, "POST", "/plugins/install", &body).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let api = Router::new().route(
+            "/v1/voices",
+            axum::routing::get(|headers: axum::http::HeaderMap| async move {
+                let auth = headers.get("authorization").and_then(|h| h.to_str().ok());
+                let id = match auth {
+                    Some("Bearer private-a") => "first",
+                    Some("Bearer private-b") => "second",
+                    _ => "unknown",
+                };
+                Json(serde_json::json!({"data":[{"id":id}]}))
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+        let url = "/plugins/text-to-speech/settings";
+        let mut rows = serde_json::json!([{"id":"a","name":"A","url":endpoint,"apiKey":"private-a"},{"id":"b","name":"B","url":endpoint,"apiKey":"private-b"}]);
+        let patch = serde_json::json!({"provider":"Custom Provider","profiles":rows});
+        let (status, response) = request(&app, "PUT", url, &patch.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert!(!response.contains("private-"));
+        assert!(response.contains("profiles:a:apiKey"));
+        for row in rows.as_array_mut().unwrap() {
+            row.as_object_mut().unwrap().remove("apiKey");
+        }
+        rows.as_array_mut().unwrap().reverse();
+        for (values, id) in [
+            (serde_json::json!({"profiles":rows}), "second"),
+            (serde_json::json!({}), "first"),
+        ] {
+            let (status, response) = request(
+                &app,
+                "POST",
+                &format!("{url}/profiles.voice"),
+                &serde_json::json!({"values":values}).to_string(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{response}");
+            assert!(response.contains(id), "{response}");
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn settings_validate_redact_and_clean_up() {
         let dir = tempfile::tempdir().unwrap();
         let app = router_for_dir::<()>(dir.path());

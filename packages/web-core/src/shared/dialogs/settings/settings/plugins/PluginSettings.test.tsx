@@ -109,3 +109,60 @@ describe('schema presentation', () => {
     expect(html).not.toContain('Extra');
   });
 });
+
+it('renders only the active profile and its permitted child controls', () => {
+  const profiles = {
+    ...voice,
+    key: 'profiles',
+    kind: 'profiles',
+    label: 'Connections',
+    depends_on: null,
+    option_field: 'voice',
+    fields: [
+      { ...voice, key: 'name', label: 'Profile name', dynamic: false },
+      {
+        ...voice,
+        key: 'token',
+        kind: 'secret',
+        label: 'API key',
+        dynamic: false,
+      },
+      {
+        ...voice,
+        key: 'instructions',
+        label: 'Direction',
+        dynamic: false,
+        when: { style: 'Enabled' },
+      },
+      { ...voice, dynamic: false },
+    ],
+  };
+  const initial: SettingsView = {
+    schema: {
+      fields: [profiles, voice],
+      preview: null,
+      ui: { fields: { voice: { hide_when: { provider: ['Custom'] } } } },
+    },
+    values: {
+      provider: 'Custom',
+      profiles: [
+        { id: 'a', name: 'First', style: 'Disabled' },
+        { id: 'b', name: 'Second', style: 'Enabled', voice: 'inactive voice' },
+      ],
+    },
+    configured: ['profiles:a:token'],
+  };
+  const render = () =>
+    renderToStaticMarkup(
+      <PluginSettings name="example" initial={initial} enabled />
+    );
+  const html = render();
+  expect(html).toContain('First');
+  expect(html).toContain('Second');
+  expect(html).not.toContain('inactive voice');
+  expect(html).not.toContain('Direction');
+  expect(html).toContain('••••••••');
+  expect(html.match(/>Voice</g)).toHaveLength(1);
+  initial.values.profiles = [{ id: 'a', name: 'First', style: 'Enabled' }];
+  expect(render()).toContain('Direction');
+});
