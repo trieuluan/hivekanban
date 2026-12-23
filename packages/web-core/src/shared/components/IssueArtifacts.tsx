@@ -1,3 +1,4 @@
+import { ArtifactHtmlPreview } from './ArtifactHtmlPreview';
 import { ImagePreviewError } from '@/shared/components/ImagePreviewError';
 import { MediaPreview } from '@/shared/components/MediaPreview';
 import {
@@ -186,26 +187,6 @@ export function formatJsonContent(fileName: string, content: string): string {
   } catch {
     return content;
   }
-}
-
-export function safeHtml(content: string) {
-  const template = document.createElement('template');
-  template.innerHTML = content;
-  template.content
-    .querySelectorAll(
-      'script, iframe, frame, object, embed, base, meta, link, form'
-    )
-    .forEach((element) => element.remove());
-  template.content.querySelectorAll('*').forEach((element) => {
-    for (const attribute of Array.from(element.attributes)) {
-      if (
-        /^on/i.test(attribute.name) ||
-        /^(href|src|srcset|action|formaction|xlink:href)$/i.test(attribute.name)
-      )
-        element.removeAttribute(attribute.name);
-    }
-  });
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'"><meta name="viewport" content="width=device-width, initial-scale=1">${template.innerHTML}`;
 }
 
 export function IssueArtifacts({
@@ -643,7 +624,7 @@ export function IssueArtifacts({
                         type="button"
                         aria-label={`Open ${file.name}`}
                         onClick={(event) => {
-                          if (onOpenArtifact) {
+                          if (onOpenArtifact && fileKind !== 'html') {
                             onOpenArtifact(file);
                             return;
                           }
@@ -858,8 +839,13 @@ export function ArtifactLightbox({
   navigableFiles: Artifact[];
   returnFocus: RefObject<HTMLElement>;
 }) {
-  const [remoteContent, setContent] = useState<string | null>(null);
-  const content = inlineText ?? remoteContent;
+  const [remoteContent, setContent] = useState<{
+    url: string;
+    text: string;
+  } | null>(null);
+  const url = selected ? fileUrl(issueId, selected.path) : null;
+  const content =
+    inlineText ?? (remoteContent?.url === url ? remoteContent.text : null);
   const [previewError, setPreviewError] = useState('');
   const [prettyJson, setPrettyJson] = useState(true);
   const [copied, setCopied] = useState(false);
@@ -879,10 +865,6 @@ export function ArtifactLightbox({
     (file) => file.path === currentPath
   );
   const index = rawIndex >= 0 ? rawIndex : 0;
-  const sanitizedHtml = useMemo(
-    () => (kind === 'html' && content !== null ? safeHtml(content) : null),
-    [kind, content]
-  );
   const displayedText = useMemo(() => {
     if (kind !== 'text' || content === null || !current) return content;
     if (!isJsonLike || !prettyJson) return content;
@@ -896,26 +878,26 @@ export function ArtifactLightbox({
     setPreviewError('');
     if (
       inlineText !== undefined ||
-      !currentPath ||
+      !url ||
       (kind !== 'markdown' && kind !== 'html' && kind !== 'text') ||
       currentSize > previewLimit
     )
       return;
     const controller = new AbortController();
-    fetch(fileUrl(issueId, currentPath), {
+    fetch(url, {
       signal: controller.signal,
       cache: 'no-store',
     })
       .then(previewText)
       .then((text) => {
-        if (!controller.signal.aborted) setContent(text);
+        if (!controller.signal.aborted) setContent({ url, text });
       })
       .catch(() => {
         if (!controller.signal.aborted)
           setPreviewError('Không thể tải bản xem trước.');
       });
     return () => controller.abort();
-  }, [inlineText, issueId, currentPath, currentSize, kind]);
+  }, [inlineText, url, currentSize, kind]);
 
   const open = current !== null;
   useEffect(() => {
@@ -1195,7 +1177,10 @@ export function ArtifactLightbox({
             current.size <= previewLimit &&
             !previewError && (
               <div
-                className="mx-auto flex h-full w-full max-w-4xl flex-col select-text"
+                className={cn(
+                  'mx-auto flex h-full w-full min-w-0 flex-col select-text',
+                  kind !== 'html' && 'max-w-4xl'
+                )}
                 onClick={(e) => e.stopPropagation()}
               >
                 {content === null && (
@@ -1218,13 +1203,13 @@ export function ArtifactLightbox({
                     </ReactMarkdown>
                   </article>
                 )}
-                {kind === 'html' && sanitizedHtml !== null && (
-                  <iframe
-                    title={current.name}
-                    sandbox=""
-                    referrerPolicy="no-referrer"
-                    srcDoc={sanitizedHtml}
-                    className="min-h-0 w-full flex-1 rounded-lg bg-white"
+                {kind === 'html' && content !== null && (
+                  <ArtifactHtmlPreview
+                    key={url}
+                    name={current.name}
+                    path={current.path}
+                    issueId={issueId}
+                    content={content}
                   />
                 )}
                 {kind === 'text' &&

@@ -926,7 +926,7 @@ const WYSIWYGEditor = forwardRef<WYSIWYGEditorRef, WysiwygProps>(
                             lineStart,
                             lineEnd,
                           }) => {
-                            if (workspaceId) {
+                            if (workspaceId && !/\.html?$/i.test(path)) {
                               openInWorkbench(workspaceId, {
                                 type: 'artifact',
                                 issueId: artIssueId,
