@@ -1,3 +1,4 @@
+import { PermissionGuide } from './permission-guide';
 import { ComputerPip } from './computer-pip';
 import { ComputerHost } from './computer-use';
 import {
@@ -131,6 +132,7 @@ const computerHost = process.platform === 'darwin' && !standalone && Number(proc
       ? path.join(process.resourcesPath,'bin','hive-computer-use')
       : path.join(__dirname,'hive-computer-use'), process.pid, path.join(app.getPath('userData'), 'computer-trust.json'))
   : undefined;
+const permissionGuide = computerHost ? new PermissionGuide(computerHost) : undefined;
 let computerPip: ComputerPip | undefined;
 const cdpHost = new CdpDebuggerHost(() => mainWindow, electronSecret);
 
@@ -421,16 +423,7 @@ function registerIpcHandlers(): void {
     requireClassic(event);
     if (!computerHost) throw Error('Requires macOS 14 or later');
     if (command.action === 'open-permission') {
-      // Only the local Settings window may open these two fixed macOS panes.
-      const pane = command.permission === 'capture'
-        ? 'Privacy_ScreenCapture'
-        : command.permission === 'accessibility'
-          ? 'Privacy_Accessibility'
-          : null;
-      if (!pane) throw Error('Invalid macOS permission');
-      await shell.openExternal(
-        'x-apple.systempreferences:com.apple.preference.security?' + pane
-      );
+      await permissionGuide!.open(command.permission, command.vi === true);
       return computerHost.owner({ action: 'status' });
     }
     return computerHost.owner(command);
@@ -642,6 +635,7 @@ function setupAutoUpdater(): void {
 app.on('before-quit', () => {
   isQuitting = true;
   notifications.stop();
+  permissionGuide?.dispose();
   computerPip?.dispose();
   computerHost?.shutdown();
   cdpHost.stop();

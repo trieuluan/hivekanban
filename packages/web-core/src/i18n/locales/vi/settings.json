@@ -1261,7 +1261,7 @@
       "ready": "Đã cấp",
       "request": "Mở cài đặt",
       "opening": "Đang mở…",
-      "permissionHelp": "Trong Quyền riêng tư & Bảo mật, bật HiveKanban (hoặc Electron nếu chạy bản dev). Nếu chưa có trong danh sách, nhấn + để thêm ứng dụng. Mở lại ứng dụng nếu macOS yêu cầu.",
+      "permissionHelp": "Mở cài đặt để kéo ứng dụng vào danh sách quyền của macOS. Nếu đã có trong danh sách, chỉ cần bật công tắc.",
       "offline": "Mất kết nối desktop. Hãy mở lại HiveKanban.",
       "error": "Không kiểm tra được cửa sổ hoặc quyền. Hãy làm mới và kiểm tra System Settings → Privacy & Security trên macOS 14 trở lên.",
       "refresh": "Kiểm tra lại",

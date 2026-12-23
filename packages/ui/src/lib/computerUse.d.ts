@@ -31,7 +31,11 @@ export type ComputerStatus = {
 };
 export type OwnerAction =
   | { action: 'status' | 'permissions' | 'stop' }
-  | { action: 'open-permission'; permission: 'accessibility' | 'capture' }
+  | {
+      action: 'open-permission';
+      vi?: boolean;
+      permission: 'accessibility' | 'capture';
+    }
   | { action: 'decide'; id: string; choice: 'deny' | 'once' | 'always' }
   | { action: 'revoke'; id: string }
   | { action: 'grant'; key: string; role: Role; control: boolean };

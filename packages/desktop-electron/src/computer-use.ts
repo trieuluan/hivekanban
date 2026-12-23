@@ -377,6 +377,15 @@ export class ComputerHost {
     for (const g of this.grants.values())
       if (g.lease && g.lease.idleUntil <= Date.now()) this.close(g);
   }
+  async permissions(): Promise<Pick<Discovery, 'accessibility' | 'capture'>> {
+    const helper = new Helper(this.binary, ['--status']);
+    try {
+      const { accessibility, capture } = (await helper.call()) as Discovery;
+      return { accessibility, capture };
+    } finally {
+      helper.stop();
+    }
+  }
   private async discover(prompt: boolean) {
     const helper = new Helper(this.binary, prompt ? ['--permissions'] : []);
     try {

@@ -1,0 +1,115 @@
+// Run in a disposable Electron profile on macOS. The production guide and
+// preload run in real windows. Only permission state and Settings are simulated.
+const { app, BrowserWindow, shell } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const wait = require('node:timers/promises').setTimeout;
+app.on('window-all-closed', () => {});
+app.setActivationPolicy('accessory');
+const dir = path.resolve(__dirname, '../dist');
+const build = path.join(dir, 'permission-test.cjs');
+require('esbuild').buildSync({
+  entryPoints: [path.resolve(__dirname, '../src/permission-guide.ts')],
+  bundle: true,
+  platform: 'node',
+  external: ['electron'],
+  outfile: build,
+});
+const { PermissionGuide, runningBundle } = require(build);
+fs.unlinkSync(build);
+assert.equal(
+  runningBundle('/dev/Electron.app/Contents/MacOS/Electron'),
+  '/dev/Electron.app'
+);
+assert.equal(
+  runningBundle('/dev/HiveKanban.app/Contents/MacOS/Electron'),
+  '/dev/HiveKanban.app'
+);
+assert.equal(
+  runningBundle('/Applications/HiveKanban.app/Contents/MacOS/HiveKanban'),
+  '/Applications/HiveKanban.app'
+);
+assert.throws(() => runningBundle('/tmp/foo'));
+const urls = [];
+let revealed;
+shell.openExternal = async (url) => urls.push(url);
+shell.showItemInFolder = (file) => {
+  revealed = file;
+};
+const status = { capture: false, accessibility: false };
+const guide = new PermissionGuide({ permissions: async () => ({ ...status }) });
+app
+  .whenReady()
+  .then(async () => {
+    const bundle = runningBundle(fs.realpathSync(process.execPath));
+    console.log({ bundle, packaged: app.isPackaged });
+    await assert.rejects(guide.open('other', true));
+    await guide.open('capture', true);
+    const win = BrowserWindow.getAllWindows()[0];
+    const js = (code) => win.webContents.executeJavaScript(code);
+    const click = (id) =>
+      js('document.getElementById(' + JSON.stringify(id) + ').click()');
+    await wait(450);
+    assert.ok(win.isAlwaysOnTop());
+    assert.equal(
+      await js('document.querySelector("#name").textContent'),
+      path.basename(bundle)
+    );
+    assert.equal(
+      await js('document.querySelector("#icon").naturalWidth>0'),
+      true
+    );
+    assert.equal(await js('document.body.scrollHeight<=innerHeight'), true);
+    await click('finder');
+    await wait(100);
+    assert.equal(revealed, bundle);
+    await click('accessibility');
+    await wait(200);
+    assert.deepEqual(
+      urls.map((x) => x.split('?')[1]),
+      ['Privacy_ScreenCapture', 'Privacy_Accessibility']
+    );
+    assert.equal(BrowserWindow.getAllWindows().length, 1);
+    assert.match(
+      await js('document.querySelector("h1").textContent'),
+      /Trợ năng/
+    );
+    if (Number(process.getSystemVersion().split('.')[0]) >= 27)
+      assert.match(
+        await js('document.querySelector("#description").innerText'),
+        /Protection Override|Device Control/
+      );
+    assert.equal(await js('document.body.scrollHeight<=innerHeight'), true);
+    status.accessibility = true;
+    await click('refresh');
+    await wait(180);
+    assert.equal(await js('document.querySelector("#tile").hidden'), true);
+    await click('next');
+    await wait(200);
+    assert.match(
+      await js('document.querySelector("h1").textContent'),
+      /Ghi màn hình/
+    );
+
+    status.capture = true;
+    await wait(2100);
+    assert.equal(
+      await js('document.querySelector("#progress").innerText'),
+      '2/2 quyền'
+    );
+    await click('close');
+    await wait(150);
+    assert(win.isDestroyed());
+    await guide.open('accessibility', false);
+    await wait(150);
+    assert.equal(BrowserWindow.getAllWindows().length, 1);
+    guide.dispose();
+    console.log('PASS panes, Finder, permissions, lifecycle');
+    app.exit(0);
+  })
+  .catch((e) => {
+    console.error(e);
+    app.exit(1);
+  });
+setTimeout(() => app.exit(2), 25000);

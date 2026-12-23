@@ -11,7 +11,7 @@ const button =
   'rounded-md border border-border px-3 py-2 text-high hover:bg-secondary disabled:opacity-50';
 
 export function ComputerUseSection() {
-  const { t } = useTranslation('settings', {
+  const { t, i18n } = useTranslation('settings', {
     keyPrefix: 'settings.computerUse',
   });
   const run = getDesktopBridge()?.computerUse;
@@ -97,7 +97,11 @@ export function ComputerUseSection() {
                   aria-label={t('request') + ' · ' + label}
                   className="rounded-md bg-brand px-3 py-1.5 text-sm font-medium text-black disabled:opacity-50"
                   onClick={() =>
-                    change.mutate({ action: 'open-permission', permission })
+                    change.mutate({
+                      action: 'open-permission',
+                      permission,
+                      vi: i18n.language.startsWith('vi'),
+                    })
                   }
                 >
                   {change.isPending &&

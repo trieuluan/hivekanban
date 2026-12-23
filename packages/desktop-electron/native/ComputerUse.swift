@@ -344,6 +344,10 @@ struct Ref {
       // Initialize the WindowServer connection before creating any ScreenCaptureKit filters.
       _ = CGEvent(source: nil)?.location
       let args = CommandLine.arguments
+      if args.dropFirst().first == "--status" {
+        reply(["accessibility": AXIsProcessTrusted(), "capture": CGPreflightScreenCaptureAccess()])
+        return
+      }
       if args.count == 1 || args.dropFirst().first == "--permissions" {
         if args.count > 1 {
           _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)

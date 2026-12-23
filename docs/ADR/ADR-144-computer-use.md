@@ -31,3 +31,7 @@ The panel runs a local document with a dedicated sandboxed preload. It receives 
 Electron streams the selected window directly. A separate native helper checks its identity, background state and OS permissions approximately once per second. The renderer stops capture if validation fails or no update arrives for 2.8 seconds. Switching sessions, collapsing, hiding or closing the panel stops the previous track. Watching does not extend the agent idle timeout. MCP screenshots still use ScreenCaptureKit on demand.
 
 Repeated ScreenCaptureKit enumeration during streaming caused timeouts during macOS integration tests. Window discovery and identity checks now use Core Graphics window metadata. The actual image stays in the desktop panel and is independent of the agent command channel.
+
+## macOS permission guide
+
+Opening a missing permission in desktop Settings shows a floating, sandboxed local window alongside the corresponding macOS pane. The main process resolves the running executable to its enclosing app bundle for both native dragging and Finder. The renderer supplies no file paths. The helper polls permission flags only, without enumerating windows. A drag does not establish consent. macOS remains responsible for enabling access, and per-execution grants remain separate.
