@@ -35,6 +35,9 @@ const bridge: DesktopBridge = {
   onClassicRoute: (cb) => subscribe<string>('desktop:classic-route', cb),
   ...(process.argv.includes('--hivedeck-manager')
     ? {
+        ...(process.platform === 'darwin' ? {
+          computerUse: (command: import('../../ui/src/lib/computerUse').OwnerAction) => ipcRenderer.invoke('computer-use:owner',command),
+        } : {}),
         desktopExtensions: {
           status: (catalog = false) =>
             ipcRenderer.invoke('extensions:status', catalog),

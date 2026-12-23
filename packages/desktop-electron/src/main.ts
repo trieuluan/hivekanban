@@ -1,3 +1,4 @@
+import { ComputerHost } from './computer-use';
 import {
   app,
   BrowserWindow,
@@ -83,6 +84,7 @@ function applyAppBranding(): void {
         submenu: [
           { role: 'about', label: 'About HiveKanban' },
           { type: 'separator' },
+          { label: 'Stop Computer Use', visible: !!computerHost, click: () => computerHost?.stopAll() },
           { role: 'hide', label: 'Hide HiveKanban' },
           { role: 'hideOthers' },
           { role: 'unhide' },
@@ -122,6 +124,11 @@ const electronSecret =
   process.env.HIVEDECK_ELECTRON_SECRET ||
   crypto.randomBytes(24).toString('hex');
 
+const computerHost = process.platform === 'darwin' && !standalone && Number(process.getSystemVersion().split('.')[0]) >= 14
+  ? new ComputerHost(app.isPackaged
+      ? path.join(process.resourcesPath,'bin','hive-computer-use')
+      : path.join(__dirname,'hive-computer-use'))
+  : undefined;
 const cdpHost = new CdpDebuggerHost(() => mainWindow, electronSecret);
 
 function findFreePort(): Promise<number> {
@@ -403,6 +410,11 @@ function registerIpcHandlers(): void {
     )
       throw new Error('Invalid launcher');
   }
+  ipcMain.handle('computer-use:owner', (event,command) => {
+    requireClassic(event);
+    if (!computerHost) throw Error('Requires macOS 14 or later');
+    return computerHost.owner(command);
+  });
   ipcMain.handle('extensions:status', (event, catalog) => {
     requireClassic(event);
     return manager.status(catalog === true);
@@ -610,6 +622,7 @@ function setupAutoUpdater(): void {
 app.on('before-quit', () => {
   isQuitting = true;
   notifications.stop();
+  computerHost?.shutdown();
   cdpHost.stop();
   if (backendProcess && !backendProcess.killed) {
     backendProcess.kill('SIGTERM');
@@ -662,6 +675,7 @@ void app
       windowUrl = `http://localhost:${frontendPort}`;
       ensureWindow();
       notifications.start(backendPort, electronSecret);
+      computerHost?.start(backendPort,electronSecret);
       cdpHost.start(backendPort);
       return;
     }
@@ -671,6 +685,7 @@ void app
       windowUrl = url;
       ensureWindow();
       notifications.start(port, electronSecret);
+      computerHost?.start(port,electronSecret);
       cdpHost.start(port);
       setupAutoUpdater();
     } catch (err) {

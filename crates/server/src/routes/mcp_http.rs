@@ -49,6 +49,7 @@ pub(super) fn router(deployment: &DeploymentImpl) -> Router {
     );
     Router::new()
         .nest_service(services::services::captain::MCP_PATH, service)
+        .route("/mcp/computer", any(super::computer_use::mcp))
         .route(
             "/mcp/captain/{workspace_id}",
             any(handle_captain_mcp).with_state(deployment.clone()),

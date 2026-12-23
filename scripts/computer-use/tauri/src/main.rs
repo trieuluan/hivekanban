@@ -2,6 +2,7 @@ use tauri::Manager;
 
 fn main() {
     tauri::Builder::default()
+        .activate_ignoring_other_apps(false)
         .setup(|app| {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let window = app.get_webview_window("main").unwrap();

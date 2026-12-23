@@ -1,6 +1,8 @@
+import { ComputerUseSection } from './ComputerUseSection';
 import { DesktopExtensionsSection } from './DesktopExtensionsSection';
 import {
   GearIcon,
+  DesktopIcon,
   SquaresFourIcon,
   ChatTeardropTextIcon,
   AnchorIcon,
@@ -41,6 +43,7 @@ export type SettingsSectionType =
   | 'agents'
   | 'pricing'
   | 'plugins'
+  | 'computerUse'
   | 'desktopExtensions'
   | 'extensions'
   | 'telegram';
@@ -57,6 +60,7 @@ export type SettingsSectionInitialState = {
   pricing: undefined;
   agents: { executor?: string; variant?: string } | undefined;
   plugins: undefined;
+  computerUse: undefined;
   desktopExtensions: undefined;
   extensions: undefined;
   telegram: undefined;
@@ -78,6 +82,7 @@ export const SETTINGS_SECTION_DEFINITIONS: SettingsSectionDefinition[] = [
   { id: 'agents', icon: CpuIcon, group: 'host' },
   { id: 'pricing', icon: CurrencyDollarIcon, group: 'host' },
   { id: 'plugins', icon: PackageIcon, group: 'host' },
+  { id: 'computerUse', icon: DesktopIcon, group: 'host' },
   { id: 'desktopExtensions', icon: SquaresFourIcon, group: 'host' },
   { id: 'extensions', icon: PuzzlePieceIcon, group: 'host' },
   { id: 'telegram', icon: TelegramLogoIcon, group: 'host' },
@@ -130,6 +135,8 @@ export function renderSettingsSection(
       );
     case 'plugins':
       return <PluginsSettingsSection />;
+    case 'computerUse':
+      return <ComputerUseSection />;
     case 'desktopExtensions':
       return <DesktopExtensionsSection />;
     case 'extensions':

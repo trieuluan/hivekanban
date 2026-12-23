@@ -32,6 +32,7 @@ pub mod approvals;
 pub mod artifacts;
 pub mod attachments;
 mod chat_suggestions;
+mod computer_use;
 pub mod config;
 pub mod events;
 pub mod execution_processes;
@@ -71,6 +72,7 @@ pub fn router(deployment: DeploymentImpl) -> IntoMakeService<Router> {
 
     let protected_api_routes = Router::new()
         .route("/health", get(health::health_check))
+        .route("/computer-use/host", get(computer_use::host))
         .route(
             "/notifications/desktop/ws",
             get(crate::notifications::stream),

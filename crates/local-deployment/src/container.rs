@@ -4047,7 +4047,7 @@ impl ContainerService for LocalContainerService {
             } else {
                 plugins
             };
-            let (mut servers, secrets) = executors::plugins::select_mcp_for_run_with_on_demand(
+            let (mut servers, mut secrets) = executors::plugins::select_mcp_for_run_with_on_demand(
                 &dir,
                 vec![],
                 &Default::default(),
@@ -4059,6 +4059,22 @@ impl ContainerService for LocalContainerService {
                 &selected_on_demand,
             )
             .map_err(|error| anyhow!(error))?;
+            // Keep plan-only and offline stages free of desktop control.
+            if cfg!(target_os = "macos")
+                && !env.planning_crew
+                && !env.captain_plan
+                && !servers
+                    .iter()
+                    .any(|s| s.name == services::services::computer_use::NAME)
+                && let Some((server, token)) = services::services::computer_use::bind(
+                    execution_process.id,
+                    workspace.id,
+                    captain,
+                )
+            {
+                servers.push(server);
+                secrets.insert(services::services::computer_use::TOKEN.into(), token);
+            }
             if captain
                 && cli == "antigravity"
                 && servers

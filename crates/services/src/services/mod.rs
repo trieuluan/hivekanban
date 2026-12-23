@@ -3,6 +3,7 @@ pub mod browser_cdp;
 pub mod captain;
 pub mod captain_policy;
 pub mod captain_routing;
+pub mod computer_use;
 pub mod config;
 pub mod container;
 pub mod context_handoff;

@@ -4,6 +4,7 @@ directories:
   output: release
 files:
   - dist/**/*
+  - "!dist/hive-computer-use"
   - assets/**/*
   - package.json
 extraResources:
@@ -13,6 +14,8 @@ extraResources:
       - "**/*"
 mac:
   extraResources:
+    - from: dist/hive-computer-use
+      to: bin/hive-computer-use
     - from: ../../assets/sounds
       to: .
       filter:

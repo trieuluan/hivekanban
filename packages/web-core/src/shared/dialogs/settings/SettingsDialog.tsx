@@ -61,6 +61,7 @@ function SettingsDialogNavigation({
   const hostSections = SETTINGS_SECTION_DEFINITIONS.filter(
     (section) =>
       section.group === 'host' &&
+      (section.id !== 'computerUse' || !!getDesktopBridge()?.computerUse) &&
       (section.id !== 'desktopExtensions' ||
         !!getDesktopBridge()?.desktopExtensions) &&
       (showAdvanced ||
