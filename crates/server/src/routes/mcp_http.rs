@@ -246,7 +246,6 @@ fn validate_captain_start(
     {
         return Err("Supply at least one repository from this project.");
     }
-    use executors::executors::BaseCodingAgent;
     let Some((executor, inline_variant)) = args["executor"]
         .as_str()
         .and_then(executors::profile::parse_executor_and_variant)
@@ -259,13 +258,7 @@ fn validate_captain_start(
         return Err("Omit the executor variant for Plan-First.");
     }
     if (workflow["enabled"] == true || args["plan_first"] == true)
-        && !matches!(
-            executor,
-            BaseCodingAgent::ClaudeCode
-                | BaseCodingAgent::ClaudeCodeHeaded
-                | BaseCodingAgent::Codex
-                | BaseCodingAgent::Antigravity
-        )
+        && !mcp::task_server::captain_plan_target(executor)
     {
         return Err("Choose an executor with native Plan mode for Plan-First.");
     }

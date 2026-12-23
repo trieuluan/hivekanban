@@ -71,6 +71,15 @@ pub struct McpServer {
     headed_local_control: bool,
 }
 
+/// Check both the requested target and the final target selected by Captain routing.
+pub fn captain_plan_target(agent: executors::executors::BaseCodingAgent) -> bool {
+    use executors::executors::BaseCodingAgent as Agent;
+    matches!(
+        agent,
+        Agent::ClaudeCode | Agent::ClaudeCodeHeaded | Agent::Codex | Agent::Antigravity
+    )
+}
+
 impl McpServer {
     pub fn new_global(base_url: &str, headed_local_control: bool) -> Self {
         Self::new_global_for_workspace(base_url, None, headed_local_control)
@@ -156,7 +165,7 @@ impl McpServer {
     ) -> Self {
         self.mode = McpMode::Captain(inventory);
         if let Some(route) = self.tool_router.map.get_mut("start_workspace") {
-            route.attr.description=Some("Start Crew for an open issue_id with project repositories. Omit plan_first to inherit the card workflow. Reuse existing workspaces unless explicitly asked for independent work.".into());
+            route.attr.description=Some("Start Crew for an open issue_id with project repositories. Omit plan_first to inherit the card workflow and Captain policy. Set it only for an explicit owner choice. Pass phase=design for mockups. Reuse existing workspaces unless explicitly asked for independent work.".into());
         }
         self.tool_router.map.retain(|name, _| {
             let key: &str = name.as_ref();

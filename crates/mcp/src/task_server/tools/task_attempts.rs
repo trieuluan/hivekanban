@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::McpServer;
+use crate::task_server::captain_plan_target;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct McpWorkspaceRepoInput {
@@ -33,8 +34,12 @@ struct StartWorkspaceRequest {
         description = "Captain phase: design, implementation, review or qa. Omit for manual executor selection."
     )]
     phase: Option<String>,
-    #[schemars(description = "True for new UX, major redesign or broad design audit.")]
+    #[schemars(
+        description = "True for a major redesign or broad design audit. A routine mockup alone is not complex."
+    )]
     complex_design: Option<bool>,
+    /// Captain assessment for complex features, architecture or schema changes. Auto uses this to decide planning.
+    complex_task: Option<bool>,
     #[schemars(
         description = "True only for non-UI tasks with automated verification, no browser, complex MCP or long resume."
     )]
@@ -71,7 +76,7 @@ struct StartWorkspaceRequest {
     )]
     skills: Option<Vec<String>>,
     #[schemars(
-        description = "When true, runs the initial session in Plan-First mode (produces `plan.md` and pauses for owner approval on the Right Workbench before implementation). If `issue_id` is linked, also records `plan_workflow` on the issue."
+        description = "Omit to use Captain policy. Set false for owner-requested direct execution, true for owner-requested Plan-First mode (produces `plan.md` and pauses for owner approval on the Right Workbench before implementation). If `issue_id` is linked, also records `plan_workflow` on the issue."
     )]
     #[serde(default)]
     plan_first: Option<bool>,
@@ -87,6 +92,9 @@ struct StartWorkspaceResponse {
     executor: String,
     variant: String,
     routing_reason: String,
+    plan_first: bool,
+    /// If true, present the design and wait for owner approval before implementation.
+    mockup_approval: bool,
     workspace_id: String,
     #[schemars(
         description = "Session ID of the started session — pass to run_session_prompt / list_sessions."
@@ -126,6 +134,10 @@ struct DispatchResult {
     executor: executors::executors::BaseCodingAgent,
     variant: Option<String>,
     reason: String,
+    #[serde(default)]
+    plan_first: bool,
+    #[serde(default)]
+    mockup_approval: bool,
 }
 
 fn build_workspace_prompt_from_issue(issue: &api_types::Issue) -> Option<String> {
@@ -163,6 +175,7 @@ impl McpServer {
             separate_workspace,
             phase,
             complex_design,
+            complex_task,
             simple_verified,
             docs_only,
             file_count,
@@ -213,7 +226,7 @@ impl McpServer {
                 None
             } else {
                 let canon = executors::profile::canonical_variant_key(trimmed);
-                (canon != "DEFAULT").then_some(canon)
+                Some(canon)
             }
         });
 
@@ -246,27 +259,32 @@ impl McpServer {
             .collect();
 
         let mut description = None;
-        let (linked_issue, issue_prompt, issue_plan_first, existing_approved) = if let Some(
-            issue_id,
-        ) = issue_id
+        let mut card_plan = None;
+        let (linked_issue, issue_prompt, pending_plan, existing_approved) = if let Some(issue_id) =
+            issue_id
         {
             let issue_url = self.url(&format!("/api/issues/{issue_id}"));
-            let mut issue: api_types::Issue =
-                match self.send_json(self.client.get(&issue_url)).await {
-                    Ok(issue) => issue,
-                    Err(e) => return Ok(Self::tool_error(e)),
-                };
+            let issue: api_types::Issue = match self.send_json(self.client.get(&issue_url)).await {
+                Ok(issue) => issue,
+                Err(e) => return Ok(Self::tool_error(e)),
+            };
 
             description = issue.description.clone();
+            if issue.extension_metadata["captain_plan_first"] == false
+                || issue.extension_metadata.get("read_only_criteria").is_some()
+            {
+                card_plan = Some(false);
+            }
             let existing_plan_workflow = issue.extension_metadata.get("plan_workflow");
             let existing_enabled = existing_plan_workflow
                 .and_then(|v| v.get("enabled"))
                 .and_then(|v| v.as_bool())
                 == Some(true);
-            let existing_approved = existing_plan_workflow
-                .and_then(|v| v.get("status"))
-                .and_then(|v| v.as_str())
-                == Some("approved");
+            let existing_approved = existing_enabled
+                && existing_plan_workflow
+                    .and_then(|v| v.get("status"))
+                    .and_then(|v| v.as_str())
+                    == Some("approved");
 
             if existing_enabled
                 && !existing_approved
@@ -281,53 +299,20 @@ impl McpServer {
                     None::<&str>,
                 );
             }
-            if plan_first == Some(true) && !existing_enabled {
-                let patch = api_types::UpdateIssueRequest {
-                    status_id: None,
-                    title: None,
-                    description: None,
-                    priority: None,
-                    start_date: None,
-                    target_date: None,
-                    completed_at: None,
-                    sort_order: None,
-                    parent_issue_id: None,
-                    parent_issue_sort_order: None,
-                    extension_metadata: Some(serde_json::json!({
-                        "plan_workflow": {
-                            "enabled": true,
-                            "status": "planning"
-                        }
-                    })),
-                };
-                if let Err(e) = self
-                    .send_json::<api_types::MutationResponse<api_types::Issue>>(
-                        self.client.patch(&issue_url).json(&patch),
-                    )
-                    .await
-                {
-                    return Self::err(format!("Could not enable Plan-First: {e}"), None);
-                } else {
-                    issue.extension_metadata = serde_json::json!({
-                        "plan_workflow": { "enabled": true, "status": "planning" }
-                    });
-                }
-            }
-
             (
                 Some(LinkedIssueInfo {
                     remote_project_id: issue.project_id,
                     issue_id,
                 }),
                 build_workspace_prompt_from_issue(&issue),
-                (plan_first == Some(true)) || (existing_enabled && !existing_approved),
+                existing_enabled && !existing_approved,
                 existing_approved,
             )
         } else {
-            (None, None, plan_first == Some(true), false)
+            (None, None, false, false)
         };
 
-        let workspace_prompt = match prompt.or(issue_prompt) {
+        let mut workspace_prompt = match prompt.or(issue_prompt) {
             Some(prompt) => prompt,
             None => {
                 return Self::err(
@@ -338,14 +323,17 @@ impl McpServer {
         };
 
         let variant = variant.or(inline_variant);
-        let routed = phase.is_some() || self.orchestrator_session_id().is_some();
+        let routed = phase.is_some() || self.is_captain_dispatch();
         let DispatchResult {
             executor: base_executor,
             variant,
             reason,
+            plan_first: routed_plan,
+            mockup_approval,
         } = if routed {
             let payload = serde_json::json!({"phase":phase,"description":description.unwrap_or_default(),
-                "plan_first":issue_plan_first,"approved":existing_approved,"complex_design":complex_design.unwrap_or_default(),
+                "plan_first":plan_first.or(card_plan),"pending_plan":pending_plan,"approved":existing_approved,
+                "complex_task":complex_task.unwrap_or_default(),"complex_design":complex_design.unwrap_or_default(),
                 "simple_verified":simple_verified.unwrap_or_default(),"docs_only":docs_only.unwrap_or_default(),
                 "file_count":file_count,"executor":base_executor,"variant":variant});
             match self
@@ -364,8 +352,64 @@ impl McpServer {
                 executor: base_executor,
                 variant,
                 reason: "manual".into(),
+                plan_first: false,
+                mockup_approval: false,
             }
         };
+        // Persist the resolved decision, including native planners without a PLAN preset.
+        let issue_plan_first =
+            pending_plan || (!existing_approved && (plan_first == Some(true) || routed_plan));
+        if issue_plan_first && routed {
+            if separate_workspace == Some(true) {
+                return Self::err("Reuse the linked planning workspace.", None::<&str>);
+            }
+            if let Err(error) = executors::permissions::require_plan_support(base_executor) {
+                return Self::err(error, None::<&str>);
+            }
+            if matches!(self.mode(), super::McpMode::Captain(_))
+                && !captain_plan_target(base_executor)
+            {
+                return Self::err(
+                    "Choose a supported Captain planner for Plan-First.",
+                    None::<&str>,
+                );
+            }
+        }
+        if issue_plan_first
+            && !pending_plan
+            && let Some(id) = issue_id
+        {
+            let issue_url = self.url(&format!("/api/issues/{id}"));
+            let patch = api_types::UpdateIssueRequest {
+                status_id: None,
+                title: None,
+                description: None,
+                priority: None,
+                start_date: None,
+                target_date: None,
+                completed_at: None,
+                sort_order: None,
+                parent_issue_id: None,
+                parent_issue_sort_order: None,
+                extension_metadata: Some(serde_json::json!({
+                    "plan_workflow": {
+                        "enabled": true,
+                        "status": "planning"
+                    }
+                })),
+            };
+            if let Err(e) = self
+                .send_json::<api_types::MutationResponse<api_types::Issue>>(
+                    self.client.patch(&issue_url).json(&patch),
+                )
+                .await
+            {
+                return Self::err(format!("Could not enable Plan-First: {e}"), None);
+            }
+        }
+        if mockup_approval && !issue_plan_first {
+            workspace_prompt.push_str("\n\nDesign review required. Create mockup.html and verified preview images in $HIVEKANBAN_ARTIFACTS_DIR only. Return the artifacts for owner review and stop. Do not modify project source, implement the design, or start a plan. Wait for explicit owner approval before implementation.");
+        }
         let profiles = executors::profile::ExecutorConfigs::get_cached();
         let (variant, permission_policy) = resolve_start_workspace_config(
             base_executor,
@@ -438,6 +482,8 @@ impl McpServer {
             executor: base_executor.to_string(),
             variant: selected_variant,
             routing_reason: reason,
+            plan_first: issue_plan_first,
+            mockup_approval,
             workspace_id: create_and_start_response.workspace.id.to_string(),
             session_id: create_and_start_response
                 .execution_process

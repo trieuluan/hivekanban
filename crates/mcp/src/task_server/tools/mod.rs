@@ -134,6 +134,12 @@ impl McpServer {
                 )
             })
     }
+    // Stateless Captain HTTP requests have no session context.
+    fn is_captain_dispatch(&self) -> bool {
+        matches!(self.mode(), McpMode::Captain(_) | McpMode::Orchestrator)
+            || self.orchestrator_session_id().is_some()
+    }
+
     fn orchestrator_session_id(&self) -> Option<Uuid> {
         self.context
             .as_ref()
@@ -795,6 +801,7 @@ mod tests {
         };
 
         assert_eq!(server.orchestrator_session_id(), Some(session_id));
+        assert!(server.is_captain_dispatch());
         assert_eq!(server.resolve_workspace_id(None).unwrap(), workspace_id);
     }
 
@@ -812,6 +819,14 @@ mod tests {
         };
 
         assert_eq!(server.orchestrator_session_id(), None);
+        assert!(server.is_captain_dispatch());
+        let global = McpServer::new_global("http://localhost", false);
+        assert!(!global.is_captain_dispatch());
+        assert!(
+            global
+                .captain_scope(false, Default::default())
+                .is_captain_dispatch()
+        );
         assert!(server.resolve_workspace_id(None).is_err());
         assert!(server.scope_allows_workspace(Uuid::new_v4()).is_ok());
     }

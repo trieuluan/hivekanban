@@ -77,13 +77,26 @@
       "phases": "Điều phối theo giai đoạn",
       "phase": "Giai đoạn",
       "missing": "Thiếu cấu hình",
-      "autoHint": "Với thiết kế AGY, Tự động ưu tiên PLAN cho thiết kế lớn hoặc cần lập kế hoạch. Các bước khác dùng DEFAULT.",
+      "planningMode": "Chế độ lập kế hoạch",
+      "planningModes": {
+        "auto": "Tự động",
+        "always": "Luôn lập kế hoạch",
+        "manual": "Theo yêu cầu"
+      },
+      "planningHints": {
+        "auto": "Captain tự đánh giá độ phức tạp. Mockup đơn giản có thể làm ngay.",
+        "always": "Captain lập kế hoạch trước khi bắt đầu công việc mới.",
+        "manual": "Captain chỉ lập kế hoạch khi bạn yêu cầu."
+      },
+      "planningPriority": "Chỉ định của bạn được ưu tiên.",
+      "mockupHint": "Khi bật, Captain gửi thiết kế để bạn duyệt trước khi viết code, kể cả khi bỏ qua Plan.",
+      "autoHint": "Chọn Tự động để áp dụng chế độ lập kế hoạch. Profile cụ thể sẽ được ưu tiên.",
       "economy": "Tiết kiệm · FAST",
       "max_files": "Tối đa số tệp",
       "economyHint": "Chỉ áp dụng khi triển khai ngoài UI có kiểm thử tự động, không cần trình duyệt, phiên dài hay MCP phức tạp. Tài liệu được miễn giới hạn tệp.",
       "escalate": "Nâng cấp khi gặp lỗi",
       "followups": "Số lượt sửa trước khi nâng",
-      "escalateHint": "FAST gặp lỗi thực thi hoặc hết lượt sửa sẽ chuyển về {{agent}}. AGY chuyển sang PLAN cho bố cục hoặc {{agent}} cho lỗi tích hợp, trong giới hạn cho phép.",
+      "escalateHint": "Khi FAST hoặc AGY gặp lỗi, Captain có thể chuyển sang {{agent}} trong giới hạn cho phép. Việc lập kế hoạch tuân theo chế độ đã chọn.",
       "noFast": "Thiếu Claude Code FAST. Tự động tiết kiệm sẽ bỏ qua.",
       "noPlan": "Thiếu AGY PLAN. Chế độ lập kế hoạch vẫn có thể dùng hướng dẫn.",
       "overrides": "Ưu tiên chỉ định trên thẻ",

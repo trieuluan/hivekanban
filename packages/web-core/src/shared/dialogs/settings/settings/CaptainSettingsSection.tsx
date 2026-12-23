@@ -39,6 +39,7 @@ type Rules = {
 >;
 type Policy = Record<(typeof roles)[number], BaseCodingAgent | null> &
   Record<Toggle, boolean> & {
+    planning_mode: 'auto' | 'always' | 'manual';
     launch: ExecutorProfileId | null;
     escalation: ExecutorProfileId | null;
     rules: Rules;
@@ -347,6 +348,39 @@ export function CaptainSettingsSection({
           disabled={!form.enabled}
           className="min-w-0 space-y-3 disabled:opacity-60"
         >
+          <section className={card}>
+            <div className="py-2">
+              <label className={row}>
+                <span className="font-medium text-high">
+                  {t('planningMode')}
+                </span>
+                <select
+                  className={field}
+                  value={form.planning_mode}
+                  onChange={(event) =>
+                    change({
+                      planning_mode: event.target
+                        .value as Policy['planning_mode'],
+                    })
+                  }
+                >
+                  {(['auto', 'always', 'manual'] as const).map((mode) => (
+                    <option key={mode} value={mode}>
+                      {t(`planningModes.${mode}`)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p className="text-xs text-low">
+                {t(`planningHints.${form.planning_mode}`)}{' '}
+                {t('planningPriority')}
+              </p>
+            </div>
+            <div className="pb-3">
+              {toggle('mockup_approval', !form.enabled)}
+              <p className="text-xs text-low">{t('mockupHint')}</p>
+            </div>
+          </section>
           <h3 className="font-semibold text-high">{t('phases')}</h3>
           <section className={card}>
             <div className="hidden grid-cols-3 gap-2 py-2 text-xs text-low sm:grid">
@@ -518,7 +552,6 @@ export function CaptainSettingsSection({
           <h3 className={heading}>{t('guard')}</h3>
           <section className={card}>
             {numeric('limit', 1, 10, single)}
-            {toggle('mockup_approval', !form.enabled)}
             <div className={row}>
               {t('final')}
               <span className="text-xs text-low">{t('required')}</span>

@@ -77,13 +77,26 @@
       "phases": "Phase routing",
       "phase": "Phase",
       "missing": "Unavailable",
-      "autoHint": "Auto prefers PLAN for major AGY designs or planning. Other phases use DEFAULT.",
+      "planningMode": "Planning mode",
+      "planningModes": {
+        "auto": "Auto",
+        "always": "Always",
+        "manual": "Manual"
+      },
+      "planningHints": {
+        "auto": "Captain assesses complexity. Simple mockups can start directly.",
+        "always": "Captain starts new work with a plan.",
+        "manual": "Captain plans only when you ask."
+      },
+      "planningPriority": "Your explicit instructions take priority.",
+      "mockupHint": "When enabled, Captain waits for your design approval before coding, even when planning is skipped.",
+      "autoHint": "Select Auto to follow the planning mode. An explicit profile takes priority.",
       "economy": "Economy · FAST",
       "max_files": "File limit",
       "economyHint": "For non-UI implementation with automated checks and no browser, long session or complex MCP. Docs are exempt from the file limit.",
       "escalate": "Escalation",
       "followups": "Follow-ups before escalation",
-      "escalateHint": "On execution failure or exhausted follow-ups, FAST falls back to {{agent}}. AGY uses PLAN for layout or {{agent}} for integration within allowed limits.",
+      "escalateHint": "If FAST or AGY fails, Captain may switch to {{agent}} within the allowed limits. Planning follows your selected mode.",
       "noFast": "Claude Code FAST unavailable. Automatic economy routing will be skipped.",
       "noPlan": "AGY PLAN unavailable. Plan instructions can still be used.",
       "overrides": "Prefer card directives",

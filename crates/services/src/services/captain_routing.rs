@@ -8,7 +8,7 @@ use executors::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::captain_policy::Policy;
+use super::captain_policy::{PlanningMode, Policy};
 
 pub const PHASES: [&str; 4] = ["design", "implementation", "review", "qa"];
 
@@ -60,7 +60,7 @@ pub fn profiles() -> BTreeMap<String, Vec<String>> {
 impl Rules {
     pub fn instructions(&self, handoff: bool) -> String {
         let mut out = String::from(
-            "\n## Captain dispatch rules\nUse these structured rules over conflicting legacy global tier instructions. Preserve owner approvals and project restrictions. Choose the best eligible executor and method. Pass phase (design, implementation, review, qa) to request configured defaults, or omit it for an explicit choice. Card directives and owner limits still apply. On run_session_prompt send the intended variant explicitly, including after handoff. For AGY auto use PLAN for new designs, broad audits or redesigns (complex_design=true), DEFAULT for approved small changes. On every phase (design, implementation, review, qa), match installed On-Demand Skills for Crew against the card's actual work surface rather than attaching skills only on design cards, and pass fitting `skills` to `start_workspace`.\n",
+            "\n## Captain dispatch rules\nUse these structured rules over conflicting legacy global tier instructions. Preserve owner approvals and project restrictions. Choose the best eligible executor and method. Pass phase (design, implementation, review, qa) to request configured defaults, or omit it for an explicit choice. Card directives and owner limits still apply. On run_session_prompt send the intended variant explicitly, including after handoff. On every phase (design, implementation, review, qa), match installed On-Demand Skills for Crew against the card's actual work surface rather than attaching skills only on design cards, and pass fitting `skills` to `start_workspace`.\n",
         );
         if self.overrides {
             out.push_str("Read standalone card lines Execution agent: X [variant] before Tier: fast/design/design-plan/strong. Respect these explicit directives over automatic choices.\n");
@@ -100,7 +100,11 @@ pub struct Dispatch {
     pub docs_only: bool,
     pub file_count: Option<u16>,
     #[serde(default)]
-    pub plan_first: bool,
+    pub plan_first: Option<bool>,
+    #[serde(default)]
+    pub pending_plan: bool,
+    #[serde(default)]
+    pub complex_task: bool,
     #[serde(default)]
     pub approved: bool,
 }
@@ -109,6 +113,8 @@ pub struct Route {
     pub executor: Agent,
     pub variant: Option<String>,
     pub reason: &'static str,
+    pub plan_first: bool,
+    pub mockup_approval: bool,
 }
 fn directive(text: &str, key: &str) -> Option<String> {
     text.lines().find_map(|line| {
@@ -141,31 +147,66 @@ impl Policy {
                 .get(&agent.to_string())
                 .is_some_and(|vs| vs.iter().any(|s| s == v))
         };
+        let design = d.phase.as_deref() == Some("design")
+            || (self.enabled
+                && rules.overrides
+                && directive(&d.description, "Tier").is_some_and(|t| {
+                    matches!(t.to_ascii_lowercase().as_str(), "design" | "design-plan")
+                }));
+        let automatic = self.enabled
+            && match self.planning_mode {
+                PlanningMode::Auto => d.complex_design || d.complex_task,
+                PlanningMode::Always => true,
+                PlanningMode::Manual => false,
+            };
+        // Existing reviews are authoritative. A fresh owner choice takes
+        // precedence over presets, which in turn precede automatic selection.
+        let planning = |preset: Option<&str>| {
+            d.pending_plan
+                || (!d.approved
+                    && d.plan_first.unwrap_or_else(|| {
+                        preset.map_or(automatic, |v| v.eq_ignore_ascii_case("PLAN"))
+                    }))
+        };
         let route = |agent: Agent, variant: Option<String>, reason| -> Result<Route> {
             ensure!(agent.to_string() != "QA_MOCK", "Unsupported Captain target");
-            let variant = variant
-                .map(canonical_variant_key)
-                .filter(|v| v != "DEFAULT");
+            let plan_first = planning(variant.as_deref());
+            let variant = if plan_first && configured(agent, "PLAN") {
+                Some("PLAN".into())
+            } else {
+                variant
+                    .map(canonical_variant_key)
+                    .filter(|v| v != "DEFAULT" && v != "PLAN" && !plan_first)
+            };
             if let Some(v) = &variant {
-                ensure!(
-                    configured(agent, v) || (v == "PLAN" && !d.approved),
-                    "Missing variant {agent}/{v}"
-                );
+                ensure!(configured(agent, v), "Missing variant {agent}/{v}");
             }
             Ok(Route {
                 executor: agent,
                 variant,
                 reason,
+                plan_first,
+                mockup_approval: self.enabled && self.mockup_approval && design && !d.approved,
             })
         };
         if !self.enabled {
+            return route(d.executor, d.variant, "manual");
+        }
+        if d.variant.is_some() {
             return route(d.executor, d.variant, "manual");
         }
         if rules.overrides {
             if let Some(value) = directive(&d.description, "Execution agent") {
                 let (agent, v) = parse_executor_and_variant(&value)
                     .ok_or_else(|| anyhow::anyhow!("Unknown execution agent on card"))?;
-                return route(agent, v, "card");
+                let preset = v.or_else(|| {
+                    value
+                        .trim_end_matches(')')
+                        .to_ascii_uppercase()
+                        .ends_with("DEFAULT")
+                        .then(|| "DEFAULT".into())
+                });
+                return route(agent, preset, "card");
             }
             match directive(&d.description, "Tier")
                 .unwrap_or_default()
@@ -174,6 +215,7 @@ impl Policy {
             {
                 "fast" => return route(Agent::ClaudeCode, Some("FAST".into()), "tier"),
                 "design" => return route(Agent::Antigravity, None, "tier"),
+                "plan" => return route(d.executor, Some("PLAN".into()), "tier"),
                 "design-plan" => return route(Agent::Antigravity, Some("PLAN".into()), "tier"),
                 "strong" => {
                     return match &self.escalation {
@@ -196,9 +238,11 @@ impl Policy {
             }
             None => d.executor,
         };
+        let preset = rules.variants.get(phase).cloned();
         if rules.economy
+            && preset.is_none()
             && phase == "implementation"
-            && !d.plan_first
+            && !planning(None)
             && d.simple_verified
             && !d.complex_design
             && (d.docs_only
@@ -208,16 +252,7 @@ impl Policy {
         {
             return route(Agent::ClaudeCode, Some("FAST".into()), "economy");
         }
-        let mut v = rules.variants.get(phase).cloned();
-        if v.is_none()
-            && phase == "design"
-            && agent == Agent::Antigravity
-            && !d.approved
-            && (d.complex_design || d.plan_first)
-        {
-            v = Some("PLAN".into());
-        }
-        route(agent, v, "phase")
+        route(agent, preset, "phase")
     }
 }
 
@@ -263,6 +298,7 @@ pub fn escalation(
     let technical = (available && (last.executor == default || can_switch))
         .then(|| serde_json::json!({"executor":default,"variant":variant}));
     let layout = (design
+        && policy["planning_mode"] != "manual"
         && profiles
             .get("ANTIGRAVITY")
             .is_some_and(|names| names.iter().any(|v| v == "PLAN")))
@@ -286,7 +322,7 @@ mod tests {
     #[test]
     fn old_settings_and_all_targets() {
         let mut old = serde_json::to_value(Policy::default()).unwrap();
-        for key in ["rules", "launch", "escalation"] {
+        for key in ["rules", "launch", "escalation", "planning_mode"] {
             old.as_object_mut().unwrap().remove(key);
         }
         let mut p: Policy = serde_json::from_value(old).unwrap();
@@ -306,6 +342,117 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn planning_and_mockup_review_are_independent() {
+        let design = || Dispatch {
+            phase: Some("design".into()),
+            ..input()
+        };
+        let mut p = Policy::default();
+        for mode in [
+            PlanningMode::Auto,
+            PlanningMode::Manual,
+            PlanningMode::Always,
+        ] {
+            p.planning_mode = mode;
+            for approval in [true, false] {
+                p.mockup_approval = approval;
+                for complex in [true, false] {
+                    for requested in [None, Some(true), Some(false)] {
+                        let d = Dispatch {
+                            complex_design: complex,
+                            plan_first: requested,
+                            ..design()
+                        };
+                        let r = p.dispatch(d, Agent::Codex, &available()).unwrap();
+                        let expected = requested.unwrap_or(
+                            mode == PlanningMode::Always || (mode == PlanningMode::Auto && complex),
+                        );
+                        assert_eq!(r.mockup_approval, approval);
+                        assert_eq!(r.plan_first, expected);
+                        assert_eq!(r.variant.as_deref(), expected.then_some("PLAN"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_plan_and_owner_controls_precede_automatic_routing() {
+        let mut p = Policy::default();
+        let choose = |p: &Policy, d| p.dispatch(d, Agent::Codex, &available()).unwrap();
+        let native = choose(
+            &p,
+            Dispatch {
+                complex_task: true,
+                ..input()
+            },
+        );
+        assert!(native.plan_first);
+        assert_eq!(native.executor, Agent::Codex);
+        assert!(native.variant.is_none());
+        assert!(!native.mockup_approval);
+        p.planning_mode = PlanningMode::Always;
+        for d in [
+            Dispatch {
+                approved: true,
+                ..input()
+            },
+            Dispatch {
+                variant: Some("DEFAULT".into()),
+                ..input()
+            },
+            Dispatch {
+                description: "Execution agent: AGY DEFAULT".into(),
+                ..input()
+            },
+        ] {
+            assert!(!choose(&p, d).plan_first);
+        }
+        p.planning_mode = PlanningMode::Manual;
+        assert!(
+            choose(
+                &p,
+                Dispatch {
+                    description: "Tier: design-plan".into(),
+                    ..input()
+                }
+            )
+            .plan_first
+        );
+        assert!(
+            choose(
+                &p,
+                Dispatch {
+                    pending_plan: true,
+                    plan_first: Some(false),
+                    ..input()
+                }
+            )
+            .plan_first
+        );
+        assert!(
+            !choose(
+                &p,
+                Dispatch {
+                    complex_task: true,
+                    ..input()
+                }
+            )
+            .plan_first
+        );
+        p.enabled = false;
+        p.planning_mode = PlanningMode::Always;
+        let disabled = choose(
+            &p,
+            Dispatch {
+                phase: Some("design".into()),
+                ..input()
+            },
+        );
+        assert!(!disabled.plan_first && !disabled.mockup_approval);
+    }
+
     #[test]
     fn strong_tier_uses_the_configured_escalation_profile() {
         let p = Policy {
@@ -364,7 +511,7 @@ mod tests {
         );
         assert_eq!(
             choose(Dispatch {
-                plan_first: true,
+                plan_first: Some(true),
                 ..input()
             }),
             "phase"

@@ -6,6 +6,15 @@ use sqlx::SqliteConnection;
 use std::{fs, io::ErrorKind, path::PathBuf};
 use uuid::Uuid;
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanningMode {
+    #[default]
+    Auto,
+    Always,
+    Manual,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
@@ -25,6 +34,8 @@ pub struct Policy {
     pub handoff: bool,
     pub quota: bool,
     pub limit: u8,
+    #[serde(default)]
+    pub planning_mode: PlanningMode,
     pub mockup_approval: bool,
 }
 
@@ -45,6 +56,7 @@ impl Default for Policy {
             handoff: true,
             quota: true,
             limit: 3,
+            planning_mode: PlanningMode::Auto,
             mockup_approval: true,
         }
     }
@@ -152,8 +164,16 @@ impl Policy {
         ));
         out.push_str("At dispatch and on Crew completion, decide the next necessary phase from the card and actual evidence. Keep small tasks on one CLI. For substantial work prefer the configured design, implementation, review and QA executors, in that order only where needed. Null means choose by capability. Respect explicit owner choices, project policy, installed executors, budget and allowed targets. Use start_workspace for the first phase. Record phase and acceptance evidence on the issue. Do not repeat completed phases. Check verification and QA evidence before Review. Wait for owner approval before Done. Never merge or push implicitly.\n");
         out.push_str(&self.rules.instructions(self.handoff));
+        out.push_str("Planning policy supersedes older instructions requiring PLAN for every design. For new cards omit plan_first on create_issue unless the owner requests a plan. On start_workspace pass plan_first=true for an explicit owner planning request or false for explicit direct execution. Otherwise omit plan_first and variant. Preserve pending reviews and never restart an approved plan. Use phase=design for mockups. Mark complex_design only for major redesigns or broad UX audits and complex_task for complex features, schema changes or architectural refactors.\n");
+        out.push_str(match self.planning_mode {
+            PlanningMode::Auto => "Auto: assess the scope. Plan complex work. Use direct execution for routine fixes, single-screen mockups and small revisions.\n",
+            PlanningMode::Always => "Always: plan new work by default. Do not plan again during implementation of an approved plan.\n",
+            PlanningMode::Manual => "Manual: only plan on explicit owner instruction. Never infer PLAN from complexity, a mockup or a failed attempt.\n",
+        });
         if self.mockup_approval {
-            out.push_str("For design work create the issue with plan_first=true. Require plan.md and mockup.html. For existing cards request the same artifacts. Wait for explicit owner approval before implementation, even on the same CLI.\n");
+            out.push_str("Mockup approval is independent of planning. For direct design, delegate artifacts only (mockup.html and screenshots), no source edits. Verify and show the result, put the card In Review and acknowledge any non-plan receipt as awaiting_owner. Wait for explicit owner approval of that revision before any implementation or handoff, including follow-ups. For Plan-First include the mockup in plan review and accept one explicit approval for both.\n");
+        } else {
+            out.push_str("No extra mockup approval. Respect the requested scope, any explicit review request, pending plans and final owner approval.\n");
         }
         if self.proactive {
             out.push_str("Before large follow-ups check context_status. If automatic is enabled and measured usage is at least 70% but below threshold, consider one focused context_compact. Respect cooldown, pending checkpoints and deferred work. Skip if switching.\n");

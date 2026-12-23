@@ -81,7 +81,7 @@ struct McpCreateIssueRequest {
     )]
     tags: Option<Vec<String>>,
     #[schemars(
-        description = "When true, enables single-card Plan-First workflow (`extension_metadata.plan_workflow = { enabled: true, status: 'planning' }`): the crew uses native Plan mode and produces `plan.md` (+ `mockup.html` for UI) for owner approval on the Right Workbench before writing code."
+        description = "Omit for Captain policy. False records an explicit request for direct execution. True enables single-card Plan-First workflow (`extension_metadata.plan_workflow = { enabled: true, status: 'planning' }`): the crew uses native Plan mode and produces `plan.md` (+ `mockup.html` for UI) for owner approval on the Right Workbench before writing code."
     )]
     #[serde(default)]
     plan_first: Option<bool>,
@@ -800,6 +800,8 @@ impl McpServer {
                     "status": "planning"
                 }
             })
+        } else if plan_first == Some(false) && self.is_captain_dispatch() {
+            serde_json::json!({"captain_plan_first": false})
         } else {
             serde_json::json!({})
         };
