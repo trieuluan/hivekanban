@@ -39,7 +39,7 @@
       header,
       nav,
       footer,
-      #tile {
+      #helper {
         display: flex;
         align-items: center;
         gap: 8px;
@@ -106,11 +106,11 @@
         color: #bdbdbd;
       }
       #hint {
-        margin: 13px 0;
+        margin: 9px 0;
         background: #362a20;
         border: 1px solid #744521;
         border-radius: 9px;
-        padding: 10px 12px;
+        padding: 8px 10px;
         color: #ffdab8;
         font-size: 12px;
       }
@@ -119,58 +119,36 @@
         color: #b2ebc8;
         border-color: #32694d;
       }
-      #tile {
-        width: 100%;
-        border: 1px dashed #ad6434;
-        background: #2e2823;
-        border-radius: 10px;
-        padding: 11px 10px;
-        text-align: left;
-        cursor: grab;
+      #helper {
+        background: #191919;
+        padding: 10px;
+        border-radius: 8px;
       }
-      #tile:hover {
-        background: #3b2e24;
-        border-color: #ff9c51;
+      #icon {
+        width: 28px;
       }
-      #tile * {
-        pointer-events: none;
+      #name {
+        font-size: 12px;
+        overflow-wrap: anywhere;
       }
-      #tile img {
-        width: 40px;
-      }
-      #tile b,
-      #tile small {
-        display: block;
-        white-space: nowrap;
-        text-overflow: ellipsis;
-        overflow: hidden;
-        max-width: 246px;
+      #copy {
+        flex-shrink: 0;
+        max-width: 105px;
+        margin-left: auto;
+        color: #ffa466;
         font-size: 12px;
       }
-      #tile small {
-        margin-top: 2px;
-        color: #bbb;
-        font-size: 11px;
+      #hint {
+        white-space: pre-line;
       }
-      #tile svg {
-        color: #a18672;
-      }
-      #tile i {
-        margin-left: auto;
-        color: #ff9548;
-        font: 21px -apple-system;
-      }
-      #next {
-        border-radius: 8px;
-        background: #f47c22;
-        color: #151515;
-        font-weight: 600;
-        padding: 10px;
+      #request:disabled {
+        opacity: 0.65;
+        cursor: wait;
       }
       footer {
         margin-top: auto;
         border-top: 1px solid #363636;
-        padding-top: 12px;
+        padding-top: 9px;
       }
       #request {
         color: #ff9c51;
@@ -202,20 +180,11 @@
       <h1></h1>
       <p id="description"></p>
       <div id="hint" role="status"></div>
-      <button id="tile" draggable="true">
-        <svg width="10" height="18" viewBox="0 0 10 18" fill="currentColor">
-          <circle cx="2" cy="3" r="1.3" />
-          <circle cx="8" cy="3" r="1.3" />
-          <circle cx="2" cy="9" r="1.3" />
-          <circle cx="8" cy="9" r="1.3" />
-          <circle cx="2" cy="15" r="1.3" />
-          <circle cx="8" cy="15" r="1.3" />
-        </svg>
-        <img id="icon" alt="" draggable="false" /><span
-          ><b id="name"></b><small id="drag"></small></span
-        ><i>→</i>
-      </button>
-      <button id="next" hidden></button>
+      <div id="helper">
+        <img id="icon" alt="" draggable="false" />
+        <b id="name"></b>
+        <button id="copy"></button>
+      </div>
       <footer>
         <button id="request"></button><button id="finder"></button
         ><button id="refresh"></button>

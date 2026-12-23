@@ -79,8 +79,8 @@ export function ComputerUseSection() {
           </div>
           {(
             [
-              ['accessibility', 'Accessibility'],
               ['capture', 'Screen Recording'],
+              ['accessibility', 'Accessibility'],
             ] as const
           ).map(([permission, label]) => (
             <div
@@ -91,16 +91,16 @@ export function ComputerUseSection() {
               {data[permission] && (
                 <span className="text-sm text-success">{t('ready')}</span>
               )}
-              {(!data[permission] || permission === 'accessibility') && (
+              {!data[permission] && (
                 <button
                   type="button"
                   disabled={change.isPending}
-                  aria-label={t('request') + ' · ' + label}
-                  className={
-                    data[permission]
-                      ? 'text-sm text-normal hover:text-high disabled:opacity-50'
-                      : 'rounded-md bg-brand px-3 py-1.5 text-sm font-medium text-black disabled:opacity-50'
+                  aria-label={
+                    t(permission === 'capture' ? 'requestCapture' : 'request') +
+                    ' · ' +
+                    label
                   }
+                  className="rounded-md bg-brand px-3 py-1.5 text-sm font-medium text-black disabled:opacity-50"
                   onClick={() =>
                     change.mutate({
                       action: 'open-permission',
@@ -113,7 +113,9 @@ export function ComputerUseSection() {
                   change.variables.action === 'open-permission' &&
                   change.variables.permission === permission
                     ? t('opening')
-                    : t('request')}{' '}
+                    : t(
+                        permission === 'capture' ? 'requestCapture' : 'request'
+                      )}{' '}
                   ↗
                 </button>
               )}

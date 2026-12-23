@@ -1259,6 +1259,7 @@
       "privacy": "Agent có thể đọc nội dung và gửi ảnh cửa sổ cho model. Quyền điều khiển còn cho phép bấm, cuộn và thay văn bản. Tránh chọn cửa sổ có dữ liệu nhạy cảm.",
       "system": "Quyền macOS",
       "ready": "Đã cấp",
+      "requestCapture": "Yêu cầu cấp quyền",
       "request": "Mở cài đặt",
       "opening": "Đang mở…",
       "permissionHelp": "Trợ năng cho phép HiveKanban Computer Use điều khiển mọi ứng dụng trên Mac. Bạn vẫn duyệt quyền của agent trong chat.",

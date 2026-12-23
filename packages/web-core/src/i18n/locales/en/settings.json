@@ -1259,6 +1259,7 @@
       "privacy": "The agent can read text and send window images to its model. Control also allows clicks, scrolling and replacing text. Avoid sensitive windows.",
       "system": "macOS permissions",
       "ready": "Granted",
+      "requestCapture": "Request access",
       "request": "Open Settings",
       "opening": "Opening…",
       "permissionHelp": "Accessibility lets HiveKanban Computer Use control all apps on your Mac. You still approve agent access in chat.",

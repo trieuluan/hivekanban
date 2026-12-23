@@ -1,4 +1,11 @@
-import { app, BrowserWindow, nativeImage, screen, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  nativeImage,
+  screen,
+  shell,
+} from 'electron';
 import { realpathSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
@@ -20,7 +27,8 @@ export type GuideState = {
   capture: boolean;
   accessibility: boolean;
   error?: boolean;
-  checked?: boolean;
+  requesting?: boolean;
+  requested?: boolean;
   signatureChanged?: boolean;
 };
 
@@ -80,7 +88,8 @@ export class PermissionGuide {
   private win?: BrowserWindow;
   private kind: PermissionKind = 'capture';
   private vi = false;
-  private refresh?: (manual: boolean) => void;
+  private refresh?: (request?: 'capture') => void;
+  private generation = 0;
 
   constructor(private host: Pick<ComputerHost, 'permissions' | 'binary'>) {}
 
@@ -90,15 +99,26 @@ export class PermissionGuide {
     this.refresh = undefined;
   }
 
-  async open(kind: PermissionKind, vi: boolean) {
+  async open(kind: PermissionKind, vi: boolean, requestCapture = true) {
     if (kind !== 'accessibility' && kind !== 'capture')
       throw Error('Invalid permission');
+    const generation = ++this.generation;
     this.kind = kind;
     this.vi = vi;
     if (!this.win) await this.create();
-    this.win?.showInactive();
-    this.refresh?.(false);
-    await shell.openExternal(
+    if (generation !== this.generation || !this.win) return;
+    this.win.showInactive();
+    this.refresh?.(
+      kind === 'capture' && requestCapture ? 'capture' : undefined
+    );
+    if (kind === 'accessibility') {
+      shell.showItemInFolder(realpathSync(helperBundle(this.host.binary)));
+    }
+    await this.settings(kind);
+  }
+
+  private settings(kind: PermissionKind) {
+    return shell.openExternal(
       'x-apple.systempreferences:com.apple.preference.security?' + panes[kind]
     );
   }
@@ -155,8 +175,10 @@ export class PermissionGuide {
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
     wc.on('will-navigate', (e) => e.preventDefault());
     let busy = false;
-    let pending: PermissionKind | undefined;
+    let pending: 'capture' | undefined;
     let ready = false;
+    let initialized = false;
+    let closeTimer: NodeJS.Timeout | undefined;
     let timer: NodeJS.Timeout | undefined;
     let state: GuideState = {
       kind: this.kind,
@@ -166,36 +188,75 @@ export class PermissionGuide {
       accessibility: false,
       capture: false,
     };
-    const update = async (manual: boolean, request?: PermissionKind) => {
+    const render = () => {
+      if (!win.isDestroyed())
+        wc.send('guide:state', { ...state, kind: this.kind, vi: this.vi });
+    };
+    const update = async (request?: 'capture') => {
       if (!ready || win.isDestroyed()) return;
       if (busy) {
-        if (request) pending = request;
+        if (request && !state.requesting) pending = request;
         return;
       }
       busy = true;
+      const generation = this.generation;
+      const previous = state;
+      state = { ...state, requesting: !!request };
+      if (request) render();
       try {
         const status = await this.host.permissions(request);
         state = {
           ...state,
           ...status,
+          requested: state.requested || request === 'capture',
           signatureChanged: await (await history)?.(status, this.kind),
           error: false,
         };
       } catch {
         state = { ...state, error: true };
       } finally {
+        state.requesting = false;
         busy = false;
       }
       if (win.isDestroyed()) return;
-      state = { ...state, kind: this.kind, vi: this.vi, checked: manual };
-      wc.send('guide:state', state);
+      render();
       const next = pending;
       pending = undefined;
-      if (next === this.kind && !state[next]) void update(true, next);
+      if (next === this.kind && !state[next]) return void update(next);
+      if (state.error || generation !== this.generation) return;
+      const granted =
+        !previous[this.kind] && state[this.kind] && (initialized || !!request);
+      initialized = true;
+      if (state.capture && state.accessibility) {
+        closeTimer ??= setTimeout(() => {
+          closeTimer = undefined;
+          if (
+            !win.isDestroyed() &&
+            state.capture &&
+            state.accessibility &&
+            !state.error
+          )
+            win.close();
+        }, 1200);
+      } else if (granted) {
+        void navigate(this.kind === 'capture' ? 'accessibility' : 'capture');
+      }
     };
-    this.refresh = (manual) => void update(manual);
+    const navigate = async (kind: PermissionKind) => {
+      try {
+        await this.open(kind, this.vi, false);
+      } catch {
+        state.error = true;
+        render();
+      }
+    };
+    this.refresh = (request) => {
+      render();
+      void update(request);
+    };
     win.on('closed', () => {
       clearInterval(timer);
+      clearTimeout(closeTimer);
       if (this.win === win) {
         this.win = undefined;
         this.refresh = undefined;
@@ -208,28 +269,29 @@ export class PermissionGuide {
         case 'close':
           win.close();
           break;
-        case 'drag':
-          try {
-            wc.startDrag({ file: bundle, icon });
-          } catch {
-            shell.showItemInFolder(bundle);
-          }
+        case 'copy':
+          clipboard.writeText(bundle);
+          wc.send('guide:copied');
           break;
         case 'finder':
           shell.showItemInFolder(bundle);
           break;
         case 'request':
-          if (!state[this.kind]) void update(true, this.kind);
+          if (state.requesting) break;
+          if (this.kind === 'capture' && !state.capture && !state.requested)
+            void update('capture');
+          else
+            void this.settings(this.kind).catch(() => {
+              state.error = true;
+              render();
+            });
           break;
         case 'refresh':
-          void update(true);
+          void update();
           break;
         case 'capture':
         case 'accessibility':
-          void this.open(action, this.vi).catch(() => {
-            if (!win.isDestroyed())
-              wc.send('guide:state', { ...state, error: true });
-          });
+          void navigate(action);
           break;
       }
     });
@@ -238,7 +300,7 @@ export class PermissionGuide {
       if (win.isDestroyed()) return;
       ready = true;
       wc.send('guide:init', icon.toDataURL(), state);
-      timer = setInterval(() => void update(false), 1800);
+      timer = setInterval(() => void update(), 1800);
     } catch (e) {
       win.destroy();
       throw e;

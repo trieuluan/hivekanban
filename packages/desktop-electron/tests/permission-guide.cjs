@@ -1,6 +1,6 @@
 // Run in a disposable Electron profile on macOS. The production guide and
 // preload run in real windows. Only permission state and Settings are simulated.
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, shell, clipboard } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
@@ -38,6 +38,10 @@ shell.showItemInFolder = (file) => {
 };
 const status = { capture: false, accessibility: false };
 const requests = [];
+let copied;
+clipboard.writeText = (value) => {
+  copied = value;
+};
 const guide = new PermissionGuide({
   binary,
   permissions: async (kind) => {
@@ -84,75 +88,47 @@ app
       true
     );
     assert.equal(await js('document.body.scrollHeight<=innerHeight'), true);
-    assert.deepEqual(requests, []);
-    await click('request');
-    await wait(150);
     assert.deepEqual(requests, ['capture']);
-    await click('finder');
+    assert.equal(await js('document.querySelector("[draggable=true]")'), null);
+    await click('copy');
     await wait(100);
+    assert.equal(copied, bundle);
+    assert.equal(
+      await js('document.querySelector("#copy").innerText'),
+      'Đã sao chép'
+    );
+    status.capture = true;
+    await click('refresh');
+    await wait(350);
     assert.equal(revealed, bundle);
-    await click('accessibility');
-    await wait(200);
     assert.deepEqual(
       urls.map((x) => x.split('?')[1]),
       ['Privacy_ScreenCapture', 'Privacy_Accessibility']
     );
-    assert.equal(BrowserWindow.getAllWindows().length, 1);
     assert.match(
-      await js('document.querySelector("h1").textContent'),
+      await js('document.querySelector("h1").innerText'),
       /Trợ năng/
     );
-    if (Number(process.getSystemVersion().split('.')[0]) >= 27)
-      assert.match(
-        await js('document.querySelector("#description").innerText'),
-        /Protection Override|Device Control/
-      );
+    assert.equal(
+      await js('document.querySelector("#request").innerText'),
+      'Mở cài đặt'
+    );
     assert.equal(await js('document.body.scrollHeight<=innerHeight'), true);
     const override = (
       await js('document.querySelector("#description").innerText')
     ).includes('Protection Override');
-    if (override) {
-      assert.match(
-        await js('document.querySelector("#hint").innerText'),
-        /Choose App….*HiveKanban Computer Use Test.*Override System Protections.*−/
-      );
-      assert.equal(await js('document.querySelector("#tile").hidden'), true);
-    }
-    assert.match(
-      await js('document.querySelector("#description").innerText'),
-      /mọi ứng dụng/
-    );
-    await click('request');
-    await wait(150);
-    assert.deepEqual(requests, ['capture', 'accessibility']);
-    if (override) {
-      assert.match(
-        await js('document.querySelector("#hint").innerText'),
-        /Override System Protections/
-      );
-      assert.doesNotMatch(
-        await js('document.body.innerText'),
-        /Choose Apps|Ask First/
-      );
-    }
-    status.accessibility = true;
-    await click('refresh');
-    await wait(180);
-    assert.equal(await js('document.querySelector("#tile").hidden'), true);
     if (override)
       assert.match(
         await js('document.querySelector("#hint").innerText'),
-        /Đã cấp quyền/
+        /Choose App….*⌘⇧G.*Override System Protections/s
       );
-    await click('next');
-    await wait(200);
-    assert.match(
-      await js('document.querySelector("h1").textContent'),
-      /Ghi màn hình/
-    );
-
-    status.capture = true;
-    await wait(2100);
+    await click('request');
+    await wait(150);
+    assert.equal(urls.at(-1).split('?')[1], 'Privacy_Accessibility');
+    assert.deepEqual(requests, ['capture']);
+    status.accessibility = true;
+    await click('refresh');
+    await wait(250);
     assert.equal(
       await js('document.querySelector("#progress").innerText'),
       '2/2 quyền'
@@ -161,34 +137,66 @@ app
       JSON.parse(fs.readFileSync(history, 'utf8')).capture,
       'previous-signature'
     );
-    await click('close');
-    await wait(150);
+    await wait(1400);
     assert(win.isDestroyed());
-    status.accessibility = false;
+    status.capture = status.accessibility = false;
     await guide.open('accessibility', false);
-    await wait(150);
-    assert.equal(BrowserWindow.getAllWindows().length, 1);
-    if (override) {
-      const english = BrowserWindow.getAllWindows()[0].webContents;
-      await wait(300);
-      assert.match(
-        await english.executeJavaScript('document.body.innerText'),
-        /all apps/
-      );
-      assert.match(
-        await english.executeJavaScript(
-          'document.querySelector("#hint").innerText'
-        ),
-        /Override System Protections.*−/
-      );
-      assert.equal(
-        await english.executeJavaScript(
-          'document.body.scrollHeight<=innerHeight'
-        ),
-        true
-      );
-    }
+    await wait(400);
+    const english = BrowserWindow.getAllWindows()[0].webContents;
+    assert.match(
+      await english.executeJavaScript('document.body.innerText'),
+      /Copy path/
+    );
+    assert.equal(
+      await english.executeJavaScript(
+        'document.body.scrollHeight<=innerHeight'
+      ),
+      true
+    );
+    status.accessibility = true;
+    await wait(2200);
+    assert.match(
+      await english.executeJavaScript('document.querySelector("h1").innerText'),
+      /Screen Recording/
+    );
+    assert.deepEqual(requests, ['capture']);
+    await english.executeJavaScript(
+      'document.querySelector("#request").click()'
+    );
+    await wait(250);
+    assert.deepEqual(requests, ['capture', 'capture']);
+    await english.executeJavaScript(
+      'document.querySelector("#request").click()'
+    );
+    await wait(100);
+    assert.deepEqual(requests, ['capture', 'capture']);
+    assert.ok(urls.at(-1).endsWith('Privacy_ScreenCapture'));
     guide.dispose();
+
+    // Late completion of a screen prompt must respect navigation and closure.
+    let finish;
+    const slow = new PermissionGuide({
+      binary,
+      permissions: (kind) =>
+        kind
+          ? new Promise((resolve) => {
+              finish = resolve;
+            })
+          : Promise.resolve({ ...status }),
+    });
+    await slow.open('capture', true);
+    await slow.open('accessibility', true);
+    const count = urls.length;
+    finish({ accessibility: false, capture: true });
+    await wait(250);
+    assert.equal(urls.length, count);
+    assert.equal(BrowserWindow.getAllWindows().length, 1);
+    slow.dispose();
+    await slow.open('capture', true);
+    slow.dispose();
+    finish({ accessibility: false, capture: true });
+    await wait(100);
+    assert.equal(BrowserWindow.getAllWindows().length, 0);
     console.log('PASS panes, Finder, permissions, lifecycle');
     app.exit(0);
   })
