@@ -172,9 +172,9 @@ export function buildComputer(mode, force = false) {
     const [major, minor] = run('xcrun', '--show-sdk-version')
       .split('.')
       .map(Number);
-    const perTarget = major > 27 || (major === 27 && minor >= 3);
+    const supportsAllApps = major > 27 || (major === 27 && minor >= 3);
     compile(
-      ...(perTarget ? ['-DHIVE_AX_PER_TARGET'] : []),
+      ...(supportsAllApps ? ['-DHIVE_AX_ALL_APPS'] : []),
       'native/ComputerUse.swift',
       '-o',
       executable

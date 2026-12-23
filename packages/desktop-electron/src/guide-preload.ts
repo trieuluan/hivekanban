@@ -27,7 +27,8 @@ window.addEventListener('DOMContentLoaded', () => {
     const t = (vi: string, en: string) => (s.vi ? vi : en);
     document.documentElement.lang = s.vi ? 'vi' : 'en';
     const screen = s.kind === 'capture';
-    const perApp = s.accessPane === 'System & App Protection Override';
+    const override =
+      !screen && s.accessPane === 'System & App Protection Override';
     const other = screen ? 'accessibility' : 'capture';
     const done = s[s.kind] && !s.error;
     const both = done && s[other];
@@ -48,95 +49,73 @@ window.addEventListener('DOMContentLoaded', () => {
     }
     el('progress').textContent =
       String(Number(s.capture) + Number(s.accessibility)) + t('/2 quyền', '/2');
-    document.querySelector('h1')!.textContent =
-      both && perApp
-        ? t('Quyền theo ứng dụng', 'Per-app access')
-        : both
-          ? t('Computer Use đã sẵn sàng', 'Computer Use is ready')
-          : t('Cấp quyền ', 'Allow ') + labels[s.kind];
-    el('description').textContent =
-      both && perApp
+    document.querySelector('h1')!.textContent = both
+      ? t('Computer Use đã sẵn sàng', 'Computer Use is ready')
+      : t('Cấp quyền ', 'Allow ') + labels[s.kind];
+    el('description').textContent = both
+      ? t(
+          'Bạn có thể quay lại chat để bắt đầu.',
+          'Return to chat to get started.'
+        )
+      : screen
         ? t(
-            'Với Ask First, Allow Until Tomorrow chỉ cấp quyền đến ngày mai.',
-            'With Ask First, Allow Until Tomorrow only grants temporary access.'
+            'Cho phép HiveKanban xem cửa sổ bạn chia sẻ với agent.',
+            'Let HiveKanban see the window you share with the agent.'
           )
-        : both
-          ? t(
-              'Bạn có thể quay lại chat để bắt đầu.',
-              'Return to chat to get started.'
-            )
-          : screen
-            ? t(
-                'Cho phép HiveKanban xem cửa sổ bạn chia sẻ với agent.',
-                'Let HiveKanban see the window you share with the agent.'
-              )
-            : t(
-                'Để thao tác trên cửa sổ đã chia sẻ, mở mục ',
-                'To interact with the shared window, open '
-              ) +
-              s.accessPane +
-              '.';
+        : t(
+            'Cho phép điều khiển mọi ứng dụng trên Mac trong ',
+            'Allow control of all apps on your Mac in '
+          ) +
+          s.accessPane +
+          '.';
     el('hint').classList.toggle('ok', done);
+    const allAppsHint =
+      t('Bấm + → Choose App… → ', 'Click + → Choose App… → ') +
+      s.name +
+      t(
+        ' → Override System Protections. Nếu trước đó đã cấp riêng từng ứng dụng, hãy dùng nút − để xóa quyền cũ của helper này trước khi thêm lại.',
+        ' → Override System Protections. If you previously granted per-app access, remove this helper’s old rules with − before adding it again.'
+      );
     const hint = s.error
       ? t(
           'Chưa kiểm tra được quyền. Hãy thử lại.',
           'Could not check access. Please try again.'
         )
-      : s.signatureChanged && !done
-        ? t(
-            'Chữ ký đã thay đổi. Dùng “Hiện trong Finder” để chọn lại đúng ứng dụng trong Cài đặt.',
-            'Signature changed. Use “Show in Finder” to select the current app in Settings.'
-          )
-        : perApp && !screen
-          ? done
+      : override && !done
+        ? allAppsHint
+        : s.signatureChanged && !done
+          ? t(
+              'Chữ ký đã thay đổi. Dùng “Hiện trong Finder” để chọn lại đúng ứng dụng trong Cài đặt.',
+              'Signature changed. Use “Show in Finder” to select the current app in Settings.'
+            )
+          : both
             ? t(
-                'Để thêm ứng dụng, mở phần thông tin của ',
-                'To add apps, open the details for '
-              ) +
-              s.name +
-              t(' trong Cài đặt hệ thống.', ' in System Settings.')
-            : t(
-                'Bấm “Yêu cầu macOS”, rồi chọn + → Recently Requested → ',
-                'Click “Ask macOS”, then + → Recently Requested → '
-              ) +
-              s.name.replace(/\.app$/, '') +
-              t(
-                ' → Choose Apps. Thêm ứng dụng cần dùng rồi bấm Done.',
-                ' → Choose Apps. Add the target app and click Done.'
+                'Đã cấp cả hai quyền trên macOS.',
+                'Both macOS permissions are granted.'
               )
-          : both && perApp
-            ? t(
-                'Trợ năng tùy từng ứng dụng. Chọn Trợ năng để quản lý.',
-                'Access depends on the app. Select Accessibility to manage apps.'
-              )
-            : both
+            : done
               ? t(
-                  'Đã cấp cả hai quyền trên macOS.',
-                  'Both macOS permissions are granted.'
-                )
-              : done
+                  'Đã cấp quyền. Tiếp tục với ',
+                  'Access granted. Continue with '
+                ) +
+                labels[other] +
+                '.'
+              : Date.now() < feedbackUntil
                 ? t(
-                    'Đã cấp quyền. Tiếp tục với ',
-                    'Access granted. Continue with '
-                  ) +
-                  labels[other] +
-                  '.'
-                : Date.now() < feedbackUntil
-                  ? t(
-                      'Chưa có quyền. Nếu thiếu ứng dụng, chọn “Hiện trong Finder”, nhấn + trong Cài đặt rồi chọn đúng tệp .app.',
-                      'If missing, use “Show in Finder”, click + in System Settings, then select that .app.'
-                    )
-                  : t(
-                      'Chọn “Yêu cầu macOS” hoặc kéo ứng dụng vào danh sách. Bật đúng ứng dụng bên dưới.',
-                      'Choose “Ask macOS” or drag the app into the list. Turn on the app shown below.'
-                    );
+                    'Chưa có quyền. Nếu thiếu ứng dụng, chọn “Hiện trong Finder”, nhấn + trong Cài đặt rồi chọn đúng tệp .app.',
+                    'If missing, use “Show in Finder”, click + in System Settings, then select that .app.'
+                  )
+                : t(
+                    'Chọn “Yêu cầu macOS” hoặc kéo ứng dụng vào danh sách. Bật đúng ứng dụng bên dưới.',
+                    'Choose “Ask macOS” or drag the app into the list. Turn on the app shown below.'
+                  );
     if (el('hint').textContent !== hint) el('hint').textContent = hint;
     el('name').textContent = s.name;
     el('drag').textContent = t(
       'Kéo sang Cài đặt hệ thống',
       'Drag to System Settings'
     );
-    el('tile').hidden = done || (perApp && !screen);
+    el('tile').hidden = done || override;
     el('next').hidden = !done;
     el('next').textContent = both
       ? t('Đóng', 'Close')

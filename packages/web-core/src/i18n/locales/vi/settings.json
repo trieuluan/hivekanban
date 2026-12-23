@@ -1261,7 +1261,7 @@
       "ready": "Đã cấp",
       "request": "Mở cài đặt",
       "opening": "Đang mở…",
-      "permissionHelp": "Mở cài đặt cho từng quyền. Nếu thấy Choose Apps, thêm ứng dụng bạn muốn điều khiển và xác nhận khi macOS hỏi.",
+      "permissionHelp": "Trợ năng cho phép HiveKanban Computer Use điều khiển mọi ứng dụng trên Mac. Bạn vẫn duyệt quyền của agent trong chat.",
       "offline": "Mất kết nối desktop. Hãy mở lại HiveKanban.",
       "error": "Không kiểm tra được cửa sổ hoặc quyền. Hãy làm mới và kiểm tra System Settings → Privacy & Security trên macOS 14 trở lên.",
       "refresh": "Kiểm tra lại",

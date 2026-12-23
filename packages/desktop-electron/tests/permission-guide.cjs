@@ -108,27 +108,41 @@ app
         /Protection Override|Device Control/
       );
     assert.equal(await js('document.body.scrollHeight<=innerHeight'), true);
-    const perApp = (
+    const override = (
       await js('document.querySelector("#description").innerText')
     ).includes('Protection Override');
-    if (perApp) {
+    if (override) {
       assert.match(
         await js('document.querySelector("#hint").innerText'),
-        /Recently Requested.*Choose Apps/
+        /Choose App….*HiveKanban Computer Use Test.*Override System Protections.*−/
       );
       assert.equal(await js('document.querySelector("#tile").hidden'), true);
     }
+    assert.match(
+      await js('document.querySelector("#description").innerText'),
+      /mọi ứng dụng/
+    );
     await click('request');
     await wait(150);
     assert.deepEqual(requests, ['capture', 'accessibility']);
+    if (override) {
+      assert.match(
+        await js('document.querySelector("#hint").innerText'),
+        /Override System Protections/
+      );
+      assert.doesNotMatch(
+        await js('document.body.innerText'),
+        /Choose Apps|Ask First/
+      );
+    }
     status.accessibility = true;
     await click('refresh');
     await wait(180);
     assert.equal(await js('document.querySelector("#tile").hidden'), true);
-    if (perApp)
+    if (override)
       assert.match(
         await js('document.querySelector("#hint").innerText'),
-        /thêm ứng dụng/
+        /Đã cấp quyền/
       );
     await click('next');
     await wait(200);
@@ -150,9 +164,30 @@ app
     await click('close');
     await wait(150);
     assert(win.isDestroyed());
+    status.accessibility = false;
     await guide.open('accessibility', false);
     await wait(150);
     assert.equal(BrowserWindow.getAllWindows().length, 1);
+    if (override) {
+      const english = BrowserWindow.getAllWindows()[0].webContents;
+      await wait(300);
+      assert.match(
+        await english.executeJavaScript('document.body.innerText'),
+        /all apps/
+      );
+      assert.match(
+        await english.executeJavaScript(
+          'document.querySelector("#hint").innerText'
+        ),
+        /Override System Protections.*−/
+      );
+      assert.equal(
+        await english.executeJavaScript(
+          'document.body.scrollHeight<=innerHeight'
+        ),
+        true
+      );
+    }
     guide.dispose();
     console.log('PASS panes, Finder, permissions, lifecycle');
     app.exit(0);

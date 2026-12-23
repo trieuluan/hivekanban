@@ -21,6 +21,24 @@ func check(_ allowed: Bool, _ error: String) {
   }
 }
 
+// A general trust check can succeed for one temporary app grant.
+// Settings, discovery and every session operation must agree on the scope.
+func hasAllAppsAccess(prompt: Bool = false) -> Bool {
+  var options: [String: Any] = [
+    kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt
+  ]
+  if #available(macOS 27.3, *) {
+    #if HIVE_AX_ALL_APPS
+    options[kAXTrustedCheckOptionTargetBundleIdentifier as String] =
+      kAXTrustedCheckTargetAllApplications as String
+    #else
+    // An older SDK cannot distinguish partial grants on this runtime.
+    return false
+    #endif
+  }
+  return AXIsProcessTrustedWithOptions(options as CFDictionary)
+}
+
 extension AXUIElement {
   func read(_ name: String) -> CFTypeRef? {
     var value: CFTypeRef?
@@ -161,20 +179,7 @@ struct Ref {
   }
 
   var accessError: String {
-    "macOS Accessibility unavailable for \(target.app.bundleIdentifier ?? "this app"). Check Accessibility settings or confirm the macOS prompt, then reopen the session."
-  }
-
-  func authorized(prompt: Bool) -> Bool {
-    #if HIVE_AX_PER_TARGET
-    if #available(macOS 27.3, *), let bundle = target.app.bundleIdentifier, !bundle.isEmpty {
-      let options: [String: Any] = [
-        kAXTrustedCheckOptionTargetBundleIdentifier as String: bundle,
-        kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt,
-      ]
-      return AXIsProcessTrustedWithOptions(options as CFDictionary)
-    }
-    #endif
-    return AXIsProcessTrusted()
+    "macOS Accessibility unavailable for \(target.app.bundleIdentifier ?? "this app"). Check Accessibility settings, then reopen the session."
   }
 
   func validate() -> AXUIElement {
@@ -252,20 +257,10 @@ struct Ref {
   }
 
   func handle(_ request: Object) async throws -> Object {
-    check(AXIsProcessTrusted() && CGPreflightScreenCaptureAccess(), "Permission revoked")
+    check(hasAllAppsAccess(), "Allow Accessibility for all apps in Computer Use settings")
+    check(CGPreflightScreenCaptureAccess(), "Permission revoked")
     let action = request["action"] as? String ?? ""
-    // Only owner-approved opens can trigger an asynchronous per-app prompt.
-    if action == "open", !authorized(prompt: false), !authorized(prompt: true) {
-      let deadline = ContinuousClock.now + .seconds(45)
-      while ContinuousClock.now < deadline && !authorized(prompt: false) {
-        try await Task.sleep(for: .milliseconds(250))
-        var channel = pollfd(fd: STDIN_FILENO, events: 0, revents: 0)
-        if poll(&channel, 1, 0) > 0 || target.app.isTerminated { exit(1) }
-      }
-    }
-    check(authorized(prompt: false), accessError)
     if action == "open" {
-      check(CGPreflightScreenCaptureAccess(), "Permission revoked")
       _ = AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
       try await Task.sleep(for: .milliseconds(400))
     }
@@ -392,8 +387,7 @@ struct Ref {
       if mode == "--request-accessibility" || mode == "--permissions" {
         // AX schedules its prompt asynchronously. Keep this one-shot app alive
         // while the main run loop hands the request to macOS.
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-        if !AXIsProcessTrustedWithOptions(options as CFDictionary) {
+        if !hasAllAppsAccess(prompt: true) {
           try await Task.sleep(for: .seconds(1))
         }
       }
@@ -401,13 +395,13 @@ struct Ref {
         _ = CGRequestScreenCaptureAccess()
       }
       if mode == "--status" || mode == "--request-capture" || mode == "--request-accessibility" {
-        reply(["accessibility": AXIsProcessTrusted(), "capture": CGPreflightScreenCaptureAccess()])
+        reply(["accessibility": hasAllAppsAccess(), "capture": CGPreflightScreenCaptureAccess()])
         return
       }
       if args.count == 1 || mode == "--permissions" {
         let capture = CGPreflightScreenCaptureAccess()
         let targets = capture ? Target.available().map { $0.summary } : []
-        reply(["accessibility": AXIsProcessTrusted(), "capture": capture, "targets": targets])
+        reply(["accessibility": hasAllAppsAccess(), "capture": capture, "targets": targets])
         return
       }
       guard args.count == 2,

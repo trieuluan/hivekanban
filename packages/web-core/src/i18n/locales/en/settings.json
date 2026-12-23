@@ -1261,7 +1261,7 @@
       "ready": "Granted",
       "request": "Open Settings",
       "opening": "Opening…",
-      "permissionHelp": "Open Settings for each permission. If you see Choose Apps, add the app to control and confirm when macOS asks.",
+      "permissionHelp": "Accessibility lets HiveKanban Computer Use control all apps on your Mac. You still approve agent access in chat.",
       "offline": "Desktop disconnected. Reopen HiveKanban.",
       "error": "Could not verify the window or permissions. Refresh and check System Settings → Privacy & Security on macOS 14 or later.",
       "refresh": "Check again",
