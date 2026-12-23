@@ -22,6 +22,7 @@ export type ComputerStatus = {
 };
 export type OwnerAction =
   | { action: 'status' | 'permissions' | 'stop' }
+  | { action: 'open-permission'; permission: 'accessibility' | 'capture' }
   | { action: 'revoke'; id: string }
   | { action: 'grant'; key: string; role: Role; control: boolean };
 export type ComputerUse = (command: OwnerAction) => Promise<ComputerStatus>;

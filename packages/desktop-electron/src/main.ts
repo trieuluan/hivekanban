@@ -413,9 +413,22 @@ function registerIpcHandlers(): void {
     )
       throw new Error('Invalid launcher');
   }
-  ipcMain.handle('computer-use:owner', (event,command) => {
+  ipcMain.handle('computer-use:owner', async (event, command) => {
     requireClassic(event);
     if (!computerHost) throw Error('Requires macOS 14 or later');
+    if (command.action === 'open-permission') {
+      // Only the local Settings window may open these two fixed macOS panes.
+      const pane = command.permission === 'capture'
+        ? 'Privacy_ScreenCapture'
+        : command.permission === 'accessibility'
+          ? 'Privacy_Accessibility'
+          : null;
+      if (!pane) throw Error('Invalid macOS permission');
+      await shell.openExternal(
+        'x-apple.systempreferences:com.apple.preference.security?' + pane
+      );
+      return computerHost.owner({ action: 'status' });
+    }
     return computerHost.owner(command);
   });
   ipcMain.handle('extensions:status', (event, catalog) => {

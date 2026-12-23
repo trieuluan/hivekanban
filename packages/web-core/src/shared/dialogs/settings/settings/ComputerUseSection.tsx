@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowClockwiseIcon, ShieldCheckIcon } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
@@ -44,6 +44,12 @@ export function ComputerUseSection() {
       void refetch();
     },
   });
+  useEffect(() => {
+    if (!run) return;
+    const refresh = () => void refetch();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [run, refetch]);
   if (!run) return null;
   const ready = data?.accessibility && data.capture;
   const selected = data?.targets.find((item) => item.key === target);
@@ -52,23 +58,6 @@ export function ComputerUseSection() {
   );
   return (
     <section className="space-y-4 pb-5 text-normal">
-      <div className="flex items-start gap-3">
-        <p className="grow">{t('intro')}</p>
-        <button
-          aria-label={t('refresh')}
-          title={t('refresh')}
-          className="p-1 hover:text-high"
-          onClick={() => {
-            change.reset();
-            void refetch();
-          }}
-        >
-          <ArrowClockwiseIcon
-            size={18}
-            className={isFetching ? 'animate-spin' : ''}
-          />
-        </button>
-      </div>
       {(isError || change.isError) && (
         <p role="alert" className="text-error">
           {t('error')}
@@ -79,82 +68,120 @@ export function ComputerUseSection() {
           {t('offline')}
         </p>
       )}
-      <article className={panel}>
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="font-semibold text-high">{t('grants')}</h3>
-          {(!!data?.grants.length || isError) && (
-            <button
-              className="text-error hover:underline"
-              onClick={() => change.mutate({ action: 'stop' })}
-            >
-              {t('stop')}
-            </button>
-          )}
-        </div>
-        {data?.grants.length === 0 && <p className="text-low">{t('empty')}</p>}
-        {data?.grants.map((g) => (
-          <div
-            key={g.id}
-            className="flex items-center justify-between gap-3 rounded-md bg-secondary p-3"
-          >
-            <div className="min-w-0">
-              <p className="truncate font-medium text-high">
-                {g.target.name} · {g.role === 'captain' ? 'Captain' : 'Crew'}
-              </p>
-              <p className="text-low">
-                {t(g.control ? 'control' : 'observe')} ·{' '}
-                {t('expires', {
-                  time: new Date(g.expires).toLocaleTimeString(),
-                })}
-              </p>
-              {g.session && (
-                <p className="text-success" title={g.session.workspace}>
-                  {t('active')} · {g.session.execution.slice(0, 8)}
-                </p>
-              )}
-            </div>
-            <button
-              className={button}
-              onClick={() => change.mutate({ action: 'revoke', id: g.id })}
-            >
-              {t('revoke')}
-            </button>
-          </div>
-        ))}
-        <p className="text-low">{t('note')}</p>
-      </article>
       {data && (
         <article className={panel}>
-          <h3 className="flex items-center gap-2 font-semibold text-high">
-            <ShieldCheckIcon size={18} className="text-brand" />
-            {t('system')}
-          </h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 font-semibold text-high">
+              <ShieldCheckIcon size={18} className="text-brand" />
+              {t('system')}
+            </h3>
+            <button
+              type="button"
+              disabled={isFetching || change.isPending}
+              className="flex items-center gap-1 text-sm text-normal hover:text-high disabled:opacity-50"
+              onClick={() => {
+                change.reset();
+                void refetch();
+              }}
+            >
+              <ArrowClockwiseIcon
+                size={15}
+                className={isFetching ? 'animate-spin' : ''}
+              />
+              {t('refresh')}
+            </button>
+          </div>
           {(
             [
-              ['Accessibility', data.accessibility],
-              ['Screen Recording', data.capture],
+              ['accessibility', 'Accessibility'],
+              ['capture', 'Screen Recording'],
             ] as const
-          ).map(([label, ok]) => (
-            <div key={label} className="flex justify-between">
-              {label}
-              <span className={ok ? 'text-success' : 'text-brand'}>
-                {t(ok ? 'ready' : 'missing')}
-              </span>
+          ).map(([permission, label]) => (
+            <div
+              key={permission}
+              className="flex items-center justify-between gap-2 rounded-md bg-secondary px-3 py-2"
+            >
+              <span className="font-medium text-high">{label}</span>
+              {data[permission] ? (
+                <span className="text-sm text-success">{t('ready')}</span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={change.isPending}
+                  aria-label={t('request') + ' · ' + label}
+                  className="rounded-md bg-brand px-3 py-1.5 text-sm font-medium text-black disabled:opacity-50"
+                  onClick={() =>
+                    change.mutate({ action: 'open-permission', permission })
+                  }
+                >
+                  {change.isPending &&
+                  change.variables.action === 'open-permission' &&
+                  change.variables.permission === permission
+                    ? t('opening')
+                    : t('request')}{' '}
+                  ↗
+                </button>
+              )}
             </div>
           ))}
           {!ready && (
-            <button
-              className={button}
-              disabled={change.isPending}
-              onClick={() => change.mutate({ action: 'permissions' })}
-            >
-              {t('request')}
-            </button>
+            <p className="text-sm text-low" role="status">
+              {t('permissionHelp')}
+            </p>
           )}
+        </article>
+      )}
+      {(ready || !!data?.grants.length || isError) && (
+        <article className={panel}>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-semibold text-high">{t('grants')}</h3>
+            {(!!data?.grants.length || isError) && (
+              <button
+                className="text-error hover:underline"
+                onClick={() => change.mutate({ action: 'stop' })}
+              >
+                {t('stop')}
+              </button>
+            )}
+          </div>
+          {data?.grants.length === 0 && (
+            <p className="text-low">{t('empty')}</p>
+          )}
+          {data?.grants.map((g) => (
+            <div
+              key={g.id}
+              className="flex items-center justify-between gap-3 rounded-md bg-secondary p-3"
+            >
+              <div className="min-w-0">
+                <p className="truncate font-medium text-high">
+                  {g.target.name} · {g.role === 'captain' ? 'Captain' : 'Crew'}
+                </p>
+                <p className="text-low">
+                  {t(g.control ? 'control' : 'observe')} ·{' '}
+                  {t('expires', {
+                    time: new Date(g.expires).toLocaleTimeString(),
+                  })}
+                </p>
+                {g.session && (
+                  <p className="text-success" title={g.session.workspace}>
+                    {t('active')} · {g.session.execution.slice(0, 8)}
+                  </p>
+                )}
+              </div>
+              <button
+                className={button}
+                onClick={() => change.mutate({ action: 'revoke', id: g.id })}
+              >
+                {t('revoke')}
+              </button>
+            </div>
+          ))}
+          <p className="text-low">{t('note')}</p>
         </article>
       )}
       {ready && data?.connected && (
         <article className={panel}>
+          <p className="text-sm text-low">{t('intro')}</p>
           <label className="block">
             {t('window')}
             <select
