@@ -69,7 +69,9 @@ class Helper {
   }
   async call(params?: Params): Promise<unknown> {
     if (this.ended || this.waiting) throw Error('Desktop helper unavailable');
-    const timer = setTimeout(() => this.stop(), params ? 10000 : 15000);
+    // Only open can wait for a per-app macOS consent prompt (45 seconds).
+    const timeout = params?.action === 'open' ? 50000 : params ? 10000 : 15000;
+    const timer = setTimeout(() => this.stop(), timeout);
     try {
       return await new Promise((resolve, reject) => {
         this.waiting = { resolve, reject };

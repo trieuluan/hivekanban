@@ -160,13 +160,33 @@ struct Ref {
     AXUIElementSetMessagingTimeout(root, 0.6)
   }
 
+  var accessError: String {
+    "macOS Accessibility unavailable for \(target.app.bundleIdentifier ?? "this app"). Check Accessibility settings or confirm the macOS prompt, then reopen the session."
+  }
+
+  func authorized(prompt: Bool) -> Bool {
+    #if HIVE_AX_PER_TARGET
+    if #available(macOS 27.3, *), let bundle = target.app.bundleIdentifier, !bundle.isEmpty {
+      let options: [String: Any] = [
+        kAXTrustedCheckOptionTargetBundleIdentifier as String: bundle,
+        kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt,
+      ]
+      return AXIsProcessTrustedWithOptions(options as CFDictionary)
+    }
+    #endif
+    return AXIsProcessTrusted()
+  }
+
   func validate() -> AXUIElement {
     check(
       !target.app.isTerminated && !target.app.isHidden && !target.app.isActive
         && NSWorkspace.shared.frontmostApplication?.processIdentifier
           != target.app.processIdentifier,
       "Target must stay in background")
-    guard let windows = root.read("AXWindows") as? [AXUIElement], windows.count == 1,
+    var value: CFTypeRef?
+    let result = AXUIElementCopyAttributeValue(root, "AXWindows" as CFString, &value)
+    check(result != .apiDisabled, accessError)
+    guard result == .success, let windows = value as? [AXUIElement], windows.count == 1,
       let w = windows.first,
       w.read("AXMinimized") as? Bool == false, window.map({ CFEqual($0, w) }) ?? true
     else {
@@ -234,7 +254,18 @@ struct Ref {
   func handle(_ request: Object) async throws -> Object {
     check(AXIsProcessTrusted() && CGPreflightScreenCaptureAccess(), "Permission revoked")
     let action = request["action"] as? String ?? ""
+    // Only owner-approved opens can trigger an asynchronous per-app prompt.
+    if action == "open", !authorized(prompt: false), !authorized(prompt: true) {
+      let deadline = ContinuousClock.now + .seconds(45)
+      while ContinuousClock.now < deadline && !authorized(prompt: false) {
+        try await Task.sleep(for: .milliseconds(250))
+        var channel = pollfd(fd: STDIN_FILENO, events: 0, revents: 0)
+        if poll(&channel, 1, 0) > 0 || target.app.isTerminated { exit(1) }
+      }
+    }
+    check(authorized(prompt: false), accessError)
     if action == "open" {
+      check(CGPreflightScreenCaptureAccess(), "Permission revoked")
       _ = AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
       try await Task.sleep(for: .milliseconds(400))
     }

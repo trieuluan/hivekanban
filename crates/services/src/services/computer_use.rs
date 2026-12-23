@@ -142,10 +142,11 @@ pub fn authorize(token: Uuid) -> Option<Client> {
 }
 
 pub async fn dispatch(token: Uuid, client: Client, params: Value) -> Result<Value, String> {
-    let timeout = if params["action"] == "request" {
-        120
-    } else {
-        14
+    let timeout = match params["action"].as_str() {
+        Some("request") => 120,
+        // The desktop can wait up to 50 seconds for target-specific macOS access.
+        Some("open") => 55,
+        _ => 14,
     };
     let (result, rx) = oneshot::channel();
     {

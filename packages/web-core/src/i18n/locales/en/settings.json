@@ -1261,7 +1261,7 @@
       "ready": "Granted",
       "request": "Open Settings",
       "opening": "Opening…",
-      "permissionHelp": "Open Settings to drag the app into the macOS permission list. If already listed, turn on its switch.",
+      "permissionHelp": "Open Settings for each permission. If you see Choose Apps, add the app to control and confirm when macOS asks.",
       "offline": "Desktop disconnected. Reopen HiveKanban.",
       "error": "Could not verify the window or permissions. Refresh and check System Settings → Privacy & Security on macOS 14 or later.",
       "refresh": "Check again",

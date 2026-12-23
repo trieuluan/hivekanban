@@ -108,6 +108,16 @@ app
         /Protection Override|Device Control/
       );
     assert.equal(await js('document.body.scrollHeight<=innerHeight'), true);
+    const perApp = (
+      await js('document.querySelector("#description").innerText')
+    ).includes('Protection Override');
+    if (perApp) {
+      assert.match(
+        await js('document.querySelector("#hint").innerText'),
+        /Recently Requested.*Choose Apps/
+      );
+      assert.equal(await js('document.querySelector("#tile").hidden'), true);
+    }
     await click('request');
     await wait(150);
     assert.deepEqual(requests, ['capture', 'accessibility']);
@@ -115,6 +125,11 @@ app
     await click('refresh');
     await wait(180);
     assert.equal(await js('document.querySelector("#tile").hidden'), true);
+    if (perApp)
+      assert.match(
+        await js('document.querySelector("#hint").innerText'),
+        /thêm ứng dụng/
+      );
     await click('next');
     await wait(200);
     assert.match(

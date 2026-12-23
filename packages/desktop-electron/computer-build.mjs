@@ -169,7 +169,16 @@ export function buildComputer(mode, force = false) {
     const launcher = path.join(stage, 'hive-computer-use');
     const executable = path.join(contents, 'MacOS', name);
     compile('-DLAUNCHER', '-DHIVE_' + mode.toUpperCase(), '-o', launcher);
-    compile('native/ComputerUse.swift', '-o', executable);
+    const [major, minor] = run('xcrun', '--show-sdk-version')
+      .split('.')
+      .map(Number);
+    const perTarget = major > 27 || (major === 27 && minor >= 3);
+    compile(
+      ...(perTarget ? ['-DHIVE_AX_PER_TARGET'] : []),
+      'native/ComputerUse.swift',
+      '-o',
+      executable
+    );
     run('/usr/bin/codesign', '--force', '--sign', identity, bundle);
     run('/usr/bin/codesign', '--verify', '--strict', bundle);
     fs.writeFileSync(

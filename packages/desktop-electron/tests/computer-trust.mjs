@@ -84,6 +84,13 @@ try {
       (await rpc(run, role, 'screenshot', { session })).jpeg.startsWith('/9j/')
     );
     const snapshot = await rpc(run, role, 'snapshot', { session });
+    if (process.env.HIVE_REQUIRE_AX === '1') {
+      assert.ok(
+        snapshot.elements.length,
+        'Expected a populated Linear AX tree'
+      );
+      console.log('AX elements', snapshot.elements.length);
+    }
     if (!snapshot.elements.length) {
       assert.match(snapshot.hint, /screenshot/);
       console.log('AX empty, verified screenshot fallback');

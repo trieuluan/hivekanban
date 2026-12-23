@@ -88,14 +88,19 @@ export function ComputerUseSection() {
               className="flex items-center justify-between gap-2 rounded-md bg-secondary px-3 py-2"
             >
               <span className="font-medium text-high">{label}</span>
-              {data[permission] ? (
+              {data[permission] && (
                 <span className="text-sm text-success">{t('ready')}</span>
-              ) : (
+              )}
+              {(!data[permission] || permission === 'accessibility') && (
                 <button
                   type="button"
                   disabled={change.isPending}
                   aria-label={t('request') + ' · ' + label}
-                  className="rounded-md bg-brand px-3 py-1.5 text-sm font-medium text-black disabled:opacity-50"
+                  className={
+                    data[permission]
+                      ? 'text-sm text-normal hover:text-high disabled:opacity-50'
+                      : 'rounded-md bg-brand px-3 py-1.5 text-sm font-medium text-black disabled:opacity-50'
+                  }
                   onClick={() =>
                     change.mutate({
                       action: 'open-permission',
