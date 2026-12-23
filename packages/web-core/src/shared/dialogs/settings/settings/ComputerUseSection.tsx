@@ -1,14 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowClockwiseIcon, ShieldCheckIcon } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
 import { getDesktopBridge } from '@/shared/lib/platform';
-import type { Role, OwnerAction } from '@vibe/ui/lib/computerUse.d';
+import type { OwnerAction } from '@vibe/ui/lib/computerUse.d';
 
 const key = ['desktop-computer-use'];
 const panel = 'space-y-3 rounded-lg border border-border bg-panel p-4';
-const input =
-  'mt-1 w-full rounded-md border border-border bg-secondary px-2 py-2 text-high';
 const button =
   'rounded-md border border-border px-3 py-2 text-high hover:bg-secondary disabled:opacity-50';
 
@@ -18,27 +16,19 @@ export function ComputerUseSection() {
   });
   const run = getDesktopBridge()?.computerUse;
   const cache = useQueryClient();
-  const [target, setTarget] = useState('');
-  const [role, setRole] = useState<Role>('crew');
-  const [control, setControl] = useState(false);
   const { data, isError, refetch, isFetching } = useQuery({
     queryKey: key,
     enabled: !!run,
     queryFn: () => run!({ action: 'status' }),
-    refetchInterval: (state) =>
-      state.state.data?.grants.length ? 5000 : false,
+    refetchInterval: 5000,
     retry: false,
     gcTime: 0,
   });
   const change = useMutation({
     mutationFn: (action: OwnerAction) => run!(action),
     onMutate: () => cache.cancelQueries({ queryKey: key }),
-    onSuccess: (result, command) => {
+    onSuccess: (result) => {
       cache.setQueryData(key, result);
-      if (command.action === 'grant') {
-        setTarget('');
-        setControl(false);
-      }
     },
     onError: () => {
       void refetch();
@@ -52,10 +42,6 @@ export function ComputerUseSection() {
   }, [run, refetch]);
   if (!run) return null;
   const ready = data?.accessibility && data.capture;
-  const selected = data?.targets.find((item) => item.key === target);
-  const duplicate = data?.grants.some(
-    (g) => g.target.key === target && g.role === role
-  );
   return (
     <section className="space-y-4 pb-5 text-normal">
       {(isError || change.isError) && (
@@ -131,11 +117,48 @@ export function ComputerUseSection() {
           )}
         </article>
       )}
+      <article className={panel}>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-semibold text-high">
+            {t('trusted')} · {data?.trusted.length ?? 0}
+          </h3>
+          {!!data?.trusted.length && (
+            <button
+              className="text-error hover:underline"
+              onClick={() => change.mutate({ action: 'stop' })}
+            >
+              {t('stop')}
+            </button>
+          )}
+        </div>
+        <p className="text-sm text-normal">{t('intro')}</p>
+        {data?.trusted.map((app) => (
+          <div
+            key={app.id}
+            className="flex items-center justify-between gap-2 rounded-md bg-secondary p-3"
+          >
+            <div className="min-w-0">
+              <p className="font-medium text-high">
+                {app.name} · {app.role === 'crew' ? 'Crew' : 'Captain'}
+              </p>
+              <p className="truncate text-sm text-low">
+                {app.bundle} · {t(app.control ? 'control' : 'observe')}
+              </p>
+            </div>
+            <button
+              className={button}
+              onClick={() => change.mutate({ action: 'revoke', id: app.id })}
+            >
+              {t('revoke')}
+            </button>
+          </div>
+        ))}
+      </article>
       {(ready || !!data?.grants.length || isError) && (
         <article className={panel}>
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-semibold text-high">{t('grants')}</h3>
-            {(!!data?.grants.length || isError) && (
+            {!data?.trusted.length && (!!data?.grants.length || isError) && (
               <button
                 className="text-error hover:underline"
                 onClick={() => change.mutate({ action: 'stop' })}
@@ -158,9 +181,7 @@ export function ComputerUseSection() {
                 </p>
                 <p className="text-low">
                   {t(g.control ? 'control' : 'observe')} ·{' '}
-                  {t('expires', {
-                    time: new Date(g.expires).toLocaleTimeString(),
-                  })}
+                  {t(g.trustId ? 'always' : 'once')}
                 </p>
                 {g.session && (
                   <p className="text-success" title={g.session.workspace}>
@@ -177,63 +198,6 @@ export function ComputerUseSection() {
             </div>
           ))}
           <p className="text-low">{t('note')}</p>
-        </article>
-      )}
-      {ready && data?.connected && (
-        <article className={panel}>
-          <p className="text-sm text-low">{t('intro')}</p>
-          <label className="block">
-            {t('window')}
-            <select
-              className={input}
-              value={selected?.key ?? ''}
-              onChange={(e) => setTarget(e.target.value)}
-            >
-              <option value="">{t('pick')}</option>
-              {data.targets.map((item) => (
-                <option key={item.key} value={item.key}>
-                  {item.name} · {item.bundle || item.pid}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="grid grid-cols-2 gap-3">
-            <label>
-              {t('role')}
-              <select
-                className={input}
-                value={role}
-                onChange={(e) => setRole(e.target.value as Role)}
-              >
-                <option value="crew">Crew</option>
-                <option value="captain">Captain</option>
-              </select>
-            </label>
-            <label>
-              {t('access')}
-              <select
-                className={input}
-                value={control ? 'control' : 'observe'}
-                onChange={(e) => setControl(e.target.value === 'control')}
-              >
-                <option value="observe">{t('observe')}</option>
-                <option value="control">{t('control')}</option>
-              </select>
-            </label>
-          </div>
-          <p className="text-low">{t('privacy')}</p>
-          {duplicate && <p className="text-brand">{t('duplicate')}</p>}
-          <div className="flex justify-end">
-            <button
-              className="rounded-md bg-brand px-4 py-2 font-medium text-white disabled:opacity-50"
-              disabled={!selected || duplicate || change.isPending}
-              onClick={() =>
-                change.mutate({ action: 'grant', key: target, role, control })
-              }
-            >
-              {t('grant')}
-            </button>
-          </div>
         </article>
       )}
     </section>

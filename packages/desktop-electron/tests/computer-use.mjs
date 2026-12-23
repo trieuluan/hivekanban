@@ -153,6 +153,8 @@ try {
       );
       assert.equal((await rpc('list')).length, 1);
       Date.now = () => now() + 1801000;
+      assert.equal((await rpc('list')).length, 1);
+      await host.owner({ action: 'revoke', id: grant });
       assert.deepEqual(await rpc('list'), []);
     } finally {
       Date.now = now;

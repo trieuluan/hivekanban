@@ -129,7 +129,7 @@ const electronSecret =
 const computerHost = process.platform === 'darwin' && !standalone && Number(process.getSystemVersion().split('.')[0]) >= 14
   ? new ComputerHost(app.isPackaged
       ? path.join(process.resourcesPath,'bin','hive-computer-use')
-      : path.join(__dirname,'hive-computer-use'))
+      : path.join(__dirname,'hive-computer-use'), process.pid, path.join(app.getPath('userData'), 'computer-trust.json'))
   : undefined;
 let computerPip: ComputerPip | undefined;
 const cdpHost = new CdpDebuggerHost(() => mainWindow, electronSecret);
@@ -413,6 +413,10 @@ function registerIpcHandlers(): void {
     )
       throw new Error('Invalid launcher');
   }
+  ipcMain.handle('computer-use:pending', (event) => {
+    requireClassic(event);
+    return computerHost?.prompts() ?? [];
+  });
   ipcMain.handle('computer-use:owner', async (event, command) => {
     requireClassic(event);
     if (!computerHost) throw Error('Requires macOS 14 or later');

@@ -1,3 +1,4 @@
+import { ComputerConsent } from './ComputerConsent';
 import {
   RadioApprovalSlot,
   CrewPlanBanner,
@@ -3070,6 +3071,15 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         )}
         {isCaptain && sessionId && !isNewSessionMode && (
           <CaptainDecisions key={sessionId} id={sessionId} />
+        )}
+        {workspaceId && (
+          <ComputerConsent
+            workspace={workspaceId}
+            role={isCaptain ? 'captain' : 'crew'}
+            executions={processes
+              .filter((p) => p.status === ExecutionProcessStatus.running)
+              .map((p) => p.id)}
+          />
         )}
         <SessionChatBox<BaseCodingAgent>
           isCaptain={isCaptain}

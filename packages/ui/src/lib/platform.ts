@@ -95,6 +95,7 @@ export interface NotificationTarget {
 
 export interface DesktopBridge {
   onClassicRoute?: (cb: (url: string) => void) => () => void;
+  computerPrompts?: () => Promise<import('./computerUse').Prompt[]>;
   computerUse?: import('./computerUse').ComputerUse;
   desktopExtensions?: import('./desktopExtensions').DesktopExtensions;
   openHiveWorld?: (route: string) => Promise<void>;

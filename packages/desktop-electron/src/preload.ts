@@ -36,6 +36,7 @@ const bridge: DesktopBridge = {
   ...(process.argv.includes('--hivedeck-manager')
     ? {
         ...(process.platform === 'darwin' ? {
+          computerPrompts: () => ipcRenderer.invoke('computer-use:pending'),
           computerUse: (command: import('../../ui/src/lib/computerUse').OwnerAction) => ipcRenderer.invoke('computer-use:owner',command),
         } : {}),
         desktopExtensions: {

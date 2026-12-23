@@ -1,6 +1,7 @@
 // Private line-delimited JSON over the parent process pipes. Never inject
 // global events, activate an application, use the clipboard or persist frames.
 import Cocoa
+import Security
 import ScreenCaptureKit
 
 typealias Object = [String: Any]
@@ -61,9 +62,29 @@ struct Target {
   var key: String {
     "\(app.processIdentifier)-\(windowID)-\(app.launchDate?.timeIntervalSince1970 ?? 0)"
   }
+  // Bind remembered permissions to the live signed process, not its display name.
+  var signer: String {
+    let flags = SecCSFlags()
+    var guest: SecCode?
+    var code: SecStaticCode?
+    var info: CFDictionary?
+    var requirement: SecRequirement?
+    guard let bundle = app.bundleIdentifier, !bundle.isEmpty,
+      SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: app.processIdentifier] as CFDictionary, flags, &guest) == errSecSuccess,
+      let guest,
+      SecRequirementCreateWithString("anchor apple generic" as CFString, flags, &requirement) == errSecSuccess,
+      SecCodeCheckValidity(guest, flags, requirement) == errSecSuccess,
+      SecCodeCopyStaticCode(guest, flags, &code) == errSecSuccess, let code,
+      SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+      let fields = info as? [String: Any],
+      fields[kSecCodeInfoIdentifier as String] as? String == bundle,
+      let team = fields[kSecCodeInfoTeamIdentifier as String] as? String
+    else { return "" }
+    return team
+  }
   var summary: Object {
     [
-      "key": key, "name": app.localizedName ?? app.executableURL?.lastPathComponent ?? "App",
+      "key": key, "signer": signer, "name": app.localizedName ?? app.executableURL?.lastPathComponent ?? "App",
       "bundle": app.bundleIdentifier ?? "", "pid": app.processIdentifier,
     ]
   }
@@ -225,6 +246,9 @@ struct Ref {
       if refs.count < 3 {
         try await Task.sleep(for: .milliseconds(500))
         result = snapshot(validate())
+      }
+      if refs.isEmpty {
+        result["hint"] = "No accessible elements. Use screenshot for observation only. Do not attempt input."
       }
       return result
     case "watch": return ["windowID": current.windowID]
