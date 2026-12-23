@@ -84,6 +84,8 @@ type Lease = {
   idleUntil: number;
   helper: Helper;
   busy: boolean;
+  started?: number;
+  action: string;
 };
 type Permission = Omit<Grant, 'session'> & { lease?: Lease };
 
@@ -96,6 +98,92 @@ export class ComputerHost {
     private binary: string,
     private ownPid = process.pid
   ) {}
+  // Local owner UI only. Never forward command arguments, AX text or MCP credentials.
+  onActivity?: () => void;
+
+  sessions() {
+    return [...this.grants.values()].flatMap(
+      ({ lease, role, target, control }) =>
+        lease?.started
+          ? [
+              {
+                id: lease.id,
+                role,
+                name: target.name,
+                control,
+                started: lease.started,
+                action: lease.action,
+                busy: lease.busy,
+                run: lease.execution.slice(0, 8),
+              },
+            ]
+          : []
+    );
+  }
+
+  private active(id: string) {
+    return [...this.grants.values()].find(
+      (g) => g.lease?.started && g.lease.id === id
+    );
+  }
+
+  endSession(id: string, revoke: boolean) {
+    const g = this.active(id);
+    if (!g) return;
+    if (revoke) {
+      this.revision++;
+      this.grants.delete(g.id);
+      this.policy();
+    }
+    this.close(g);
+  }
+
+  // Only the owner panel receives a validated Chromium source ID. Check the OS
+  // grant independently from the MCP helper, without touching lease.idleUntil.
+  preview(
+    id: string,
+    signal: AbortSignal,
+    source: (value: string | null) => void
+  ) {
+    const g = this.active(id);
+    if (!g || signal.aborted) return;
+    let helper: Helper | undefined;
+    let timer: NodeJS.Timeout | undefined;
+    const valid = () =>
+      !signal.aborted &&
+      g.lease?.id === id &&
+      g.expires > Date.now() &&
+      g.lease.idleUntil > Date.now();
+    const stop = () => {
+      clearTimeout(timer);
+      helper?.stop();
+    };
+    signal.addEventListener('abort', stop, { once: true });
+    const next = async () => {
+      if (!valid()) return stop();
+      let value: string | null = null;
+      try {
+        helper ??= new Helper(this.binary, [g.target.key]);
+        const { windowID } = (await helper.call({ action: 'watch' })) as {
+          windowID: number;
+        };
+        if (
+          Number.isSafeInteger(windowID) &&
+          windowID > 0 &&
+          String(windowID) === g.target.key.split('-')[1]
+        )
+          value = 'window:' + windowID + ':0';
+      } catch {
+        helper?.stop();
+        helper = undefined;
+      }
+      if (!valid()) return stop();
+      source(value);
+      timer = setTimeout(next, value ? 900 : 2000);
+    };
+    void next();
+  }
+
   start(port: number, secret: string) {
     if (!secret) return;
     const connect = () => {
@@ -156,6 +244,7 @@ export class ComputerHost {
   private close(g: Permission) {
     g.lease?.helper.stop();
     delete g.lease;
+    this.onActivity?.();
   }
   finish(execution: string) {
     for (const g of this.grants.values())
@@ -272,7 +361,8 @@ export class ComputerHost {
       )
         throw Error('Window or execution busy');
       const helper = new Helper(this.binary, [g.target.key]);
-      const lease = {
+      const lease: Lease = {
+        action: 'open',
         helper,
         execution,
         workspace,
@@ -285,6 +375,8 @@ export class ComputerHost {
         await helper.call({ action: 'open' });
         if (g.lease !== lease) throw Error('Grant revoked');
         lease.busy = false;
+        lease.started = Date.now();
+        this.onActivity?.();
         return {
           session: lease.id,
           control: g.control,
@@ -315,6 +407,8 @@ export class ComputerHost {
     )
       throw Error('Action not granted');
     lease.busy = true;
+    lease.action = p.action;
+    this.onActivity?.();
     lease.idleUntil = Date.now() + IDLE;
     try {
       const result = await lease.helper.call(p);
@@ -325,6 +419,7 @@ export class ComputerHost {
       throw e;
     } finally {
       lease.busy = false;
+      if (g.lease === lease) this.onActivity?.();
     }
   }
 }

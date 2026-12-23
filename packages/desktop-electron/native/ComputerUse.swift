@@ -57,9 +57,9 @@ extension AXUIElement {
 
 struct Target {
   let app: NSRunningApplication
-  let window: SCWindow
+  let windowID: CGWindowID
   var key: String {
-    "\(app.processIdentifier)-\(window.windowID)-\(app.launchDate?.timeIntervalSince1970 ?? 0)"
+    "\(app.processIdentifier)-\(windowID)-\(app.launchDate?.timeIntervalSince1970 ?? 0)"
   }
   var summary: Object {
     [
@@ -67,23 +67,40 @@ struct Target {
       "bundle": app.bundleIdentifier ?? "", "pid": app.processIdentifier,
     ]
   }
-  static func available() async throws -> [Target] {
-    let share = try await SCShareableContent.excludingDesktopWindows(
-      true, onScreenWindowsOnly: true)
-    let groups = Dictionary(
-      grouping: share.windows.filter {
-        $0.windowLayer == 0 && $0.frame.height > 100 && $0.frame.width > 100
-      }, by: { $0.owningApplication?.processID ?? 0 })
-    return groups.compactMap { pid, windows in
-      guard pid > 1, windows.count == 1, let window = windows.first, pid != getppid(),
+  // Check window identity without starting another ScreenCaptureKit session
+  // while the owner panel is streaming through Electron.
+  static func available() -> [Target] {
+    guard
+      let info = CGWindowListCopyWindowInfo(
+        [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+    else { return [] }
+    var windows = [pid_t: [CGWindowID]]()
+    for item in info {
+      guard let pid = item[kCGWindowOwnerPID as String] as? pid_t, pid > 1, pid != getppid(),
+        let id = item[kCGWindowNumber as String] as? CGWindowID,
+        item[kCGWindowLayer as String] as? Int == 0,
+        let bounds = item[kCGWindowBounds as String] as? [String: CGFloat],
+        (bounds["Width"] ?? 0) > 100, (bounds["Height"] ?? 0) > 100
+      else { continue }
+      windows[pid, default: []].append(id)
+    }
+    return windows.compactMap { pid, ids in
+      guard ids.count == 1, let id = ids.first,
         let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy != .prohibited,
         !app.isHidden, !app.isTerminated
       else { return nil }
-      return Target(app: app, window: window)
-    }
+      return Target(app: app, windowID: id)
+    }.sorted { $0.app.localizedName ?? "" < $1.app.localizedName ?? "" }
   }
 
   @MainActor func capture() async throws -> Object {
+    let share = try await SCShareableContent.excludingDesktopWindows(
+      true, onScreenWindowsOnly: true)
+    guard
+      let window = share.windows.first(where: {
+        $0.windowID == windowID && $0.owningApplication?.processID == app.processIdentifier
+      })
+    else { return ["error": "Window unavailable"] }
     let config = SCStreamConfiguration()
     let scale = min(1, 1280 / max(window.frame.width, window.frame.height))
     config.width = max(1, Int(window.frame.width * scale))
@@ -196,7 +213,7 @@ struct Ref {
       _ = AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
       try await Task.sleep(for: .milliseconds(400))
     }
-    guard let current = try await Target.available().first(where: { $0.key == target.key }) else {
+    guard let current = Target.available().first(where: { $0.key == target.key }) else {
       return ["error": "Window unavailable"]
     }
     let win = validate()
@@ -210,6 +227,7 @@ struct Ref {
         result = snapshot(validate())
       }
       return result
+    case "watch": return ["windowID": current.windowID]
     case "screenshot": return try await current.capture()
     default: break
     }
@@ -308,12 +326,12 @@ struct Ref {
           if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
         }
         let capture = CGPreflightScreenCaptureAccess()
-        let targets = capture ? try await Target.available().map { $0.summary } : []
+        let targets = capture ? Target.available().map { $0.summary } : []
         reply(["accessibility": AXIsProcessTrusted(), "capture": capture, "targets": targets])
         return
       }
       guard args.count == 2,
-        let t = try await Target.available().first(where: { $0.key == args[1] })
+        let t = Target.available().first(where: { $0.key == args[1] })
       else {
         reply(["error": "Target unavailable"])
         return

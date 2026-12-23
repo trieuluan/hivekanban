@@ -36,3 +36,10 @@ await esbuild.build({
   entryPoints: ['src/preload.ts'],
   outfile: 'dist/preload.cjs',
 });
+
+await esbuild.build({
+  ...common,
+  entryPoints: ['src/pip-preload.ts'],
+  outfile: 'dist/pip-preload.cjs',
+});
+fs.copyFileSync('src/pip.html', 'dist/pip.html');

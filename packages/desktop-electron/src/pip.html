@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; media-src blob:"
+    />
+    <title>HiveKanban · Computer Use</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: transparent;
+        font:
+          12px -apple-system,
+          BlinkMacSystemFont,
+          sans-serif;
+        color: #f2f2f2;
+        user-select: none;
+        overflow: hidden;
+        --orange: #ff9643;
+        --line: #353535;
+        --muted: #b4b4b4;
+      }
+      main {
+        background: #212121;
+        border-radius: 15px;
+        box-shadow: inset 0 0 0 1px #484848;
+        overflow: hidden;
+      }
+      header,
+      nav,
+      footer,
+      button,
+      .row,
+      #activity {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      header {
+        height: 52px;
+        padding: 0 10px 0 13px;
+        -webkit-app-region: drag;
+      }
+      #icon {
+        display: grid;
+        place-items: center;
+        flex: none;
+        width: 27px;
+        height: 27px;
+        background: #422e20;
+        color: var(--orange);
+        border: 1px solid #694428;
+        border-radius: 7px;
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .grow {
+        flex: 1;
+        min-width: 0;
+      }
+      b,
+      small,
+      button span {
+        display: block;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      b {
+        font-size: 13px;
+      }
+      small {
+        font-size: 11px;
+        color: var(--muted);
+        margin-top: 3px;
+      }
+      #role {
+        background: #412e20;
+        color: #ffb675;
+        border-radius: 5px;
+        font-size: 10px;
+        padding: 2px 5px;
+        font-weight: 600;
+      }
+      button {
+        font: inherit;
+        background: #2d2d2d;
+        color: inherit;
+        border: 1px solid #414141;
+        border-radius: 7px;
+        padding: 0 10px;
+        cursor: pointer;
+        height: 29px;
+        -webkit-app-region: no-drag;
+        white-space: nowrap;
+        justify-content: center;
+      }
+      header button {
+        width: 26px;
+        padding: 0;
+        background: transparent;
+        color: #ccc;
+        border: 0;
+      }
+      button:hover,
+      header button:hover {
+        background: #404040;
+        color: white;
+      }
+      svg {
+        width: 14px;
+        height: 14px;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        fill: none;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        flex: none;
+      }
+      nav {
+        height: 38px;
+        background: #1d1d1d;
+        padding: 0 10px;
+        overflow: auto;
+        scrollbar-width: none;
+      }
+      nav button {
+        height: 26px;
+        font-size: 11px;
+        background: transparent;
+        border-color: transparent;
+        flex: none;
+        color: var(--muted);
+        max-width: 168px;
+      }
+      nav button[aria-pressed='true'] {
+        color: white;
+        border-color: #504035;
+        background: #352a22;
+      }
+      nav button em {
+        font-size: 10px;
+        font-style: normal;
+        color: var(--orange);
+      }
+      figure {
+        margin: 10px 10px 8px;
+        height: 208px;
+        background: #111;
+        border-radius: 9px;
+        overflow: hidden;
+        position: relative;
+        display: grid;
+        place-items: center;
+        color: var(--muted);
+      }
+      video {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        position: absolute;
+        inset: 0;
+      }
+      #live {
+        position: absolute;
+        right: 7px;
+        top: 7px;
+        font-size: 10px;
+        font-weight: 600;
+        color: white;
+        background: #101010dd;
+        padding: 4px 7px;
+        border-radius: 5px;
+      }
+      #live:before,
+      #status:before {
+        content: '';
+        display: inline-block;
+        background: var(--orange);
+        width: 6px;
+        height: 6px;
+        border-radius: 100%;
+        vertical-align: 1px;
+        margin-right: 5px;
+      }
+      #live:before {
+        background: #54ce93;
+      }
+      #activity {
+        height: 32px;
+        margin: 0 10px 8px;
+        padding: 0 9px;
+        border-radius: 7px;
+        background: #191919;
+        color: #ddd;
+      }
+      #activity svg {
+        color: var(--orange);
+      }
+      code,
+      time {
+        font:
+          11px ui-monospace,
+          monospace;
+        color: var(--muted);
+      }
+      footer {
+        border-top: 1px solid var(--line);
+        padding: 0 11px;
+        height: 50px;
+      }
+      #revoke {
+        background: #3b2525;
+        border-color: #663332;
+        color: #ff928d;
+      }
+      #revoke:hover {
+        background: #612e2e;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      .compact #toggle svg {
+        transform: rotate(180deg);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div id="icon"></div>
+        <div class="grow">
+          <div class="row"><b id="name"></b><span id="role"></span></div>
+          <small id="status"></small>
+        </div>
+        <button id="toggle">
+          <svg viewBox="0 0 16 16"><path d="M4 10l4-4 4 4" /></svg>
+        </button>
+        <button id="hide">
+          <svg viewBox="0 0 16 16"><path d="M3 8h10" /></svg>
+        </button>
+      </header>
+      <section>
+        <nav></nav>
+        <figure>
+          <span id="message"></span><video muted playsinline hidden></video
+          ><span id="live" hidden></span>
+        </figure>
+        <div id="activity">
+          <svg viewBox="0 0 16 16"><path d="M2 2l4 12 2-5 5-2z" /></svg
+          ><span class="grow" id="action"></span><code></code>
+        </div>
+        <footer>
+          <time class="grow"></time>
+          <button id="stop">
+            <svg viewBox="0 0 16 16">
+              <rect x="3" y="3" width="10" height="10" rx="2" /></svg
+            ><span></span>
+          </button>
+          <button id="revoke">
+            <svg viewBox="0 0 16 16">
+              <circle cx="8" cy="8" r="6" />
+              <path d="M4 4l8 8" /></svg
+            ><span></span>
+          </button>
+        </footer>
+      </section>
+    </main>
+  </body>
+</html>

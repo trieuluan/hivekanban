@@ -1,3 +1,4 @@
+import { ComputerPip } from './computer-pip';
 import { ComputerHost } from './computer-use';
 import {
   app,
@@ -84,6 +85,7 @@ function applyAppBranding(): void {
         submenu: [
           { role: 'about', label: 'About HiveKanban' },
           { type: 'separator' },
+          { label: 'Show Computer Use PiP', visible: !!computerHost, click: () => computerPip?.show() },
           { label: 'Stop Computer Use', visible: !!computerHost, click: () => computerHost?.stopAll() },
           { role: 'hide', label: 'Hide HiveKanban' },
           { role: 'hideOthers' },
@@ -129,6 +131,7 @@ const computerHost = process.platform === 'darwin' && !standalone && Number(proc
       ? path.join(process.resourcesPath,'bin','hive-computer-use')
       : path.join(__dirname,'hive-computer-use'))
   : undefined;
+let computerPip: ComputerPip | undefined;
 const cdpHost = new CdpDebuggerHost(() => mainWindow, electronSecret);
 
 function findFreePort(): Promise<number> {
@@ -622,6 +625,7 @@ function setupAutoUpdater(): void {
 app.on('before-quit', () => {
   isQuitting = true;
   notifications.stop();
+  computerPip?.dispose();
   computerHost?.shutdown();
   cdpHost.stop();
   if (backendProcess && !backendProcess.killed) {
@@ -653,6 +657,7 @@ if (standalone) {
 void app
   .whenReady()
   .then(async () => {
+    if (computerHost) computerPip = new ComputerPip(computerHost);
     applyAppBranding();
     registerWebviewGuards();
     registerIpcHandlers();

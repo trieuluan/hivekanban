@@ -21,3 +21,13 @@ Use `computer_use` to list grants, open a window, inspect a snapshot or screensh
 - Verify effects with a fresh snapshot. A timeout leaves the effect uncertain. Avoid automatic retries of writes.
 - The bridge keeps frames in memory. Screenshots can contain sensitive information even when the accessibility snapshot excludes secure fields. Executor transcripts and provider retention policies still apply.
 - This is a permission boundary for the built-in tool. Local shell access, other MCP servers and independent OS privileges remain separate. Existing executor eligibility for Captain is unchanged.
+
+## Phase 3 – Owner picture-in-picture
+
+The desktop opens a non-activating macOS panel when the first Computer Use session opens. Select a tab to watch a different window. Drag the header to reposition, collapse it to show only the role and activity, or hide it and reopen it from **HiveKanban → Show Computer Use PiP**. Ending a session keeps its grant available. Revoking it removes that permission as well.
+
+The panel runs a local document with a dedicated sandboxed preload. It receives session metadata and a single validated window source. It never receives typed text, MCP tokens or microphone audio. The live image itself can show confidential material. The preview is visible on other desktops, so hide it before sharing your screen.
+
+Electron streams the selected window directly. A separate native helper checks its identity, background state and OS permissions approximately once per second. The renderer stops capture if validation fails or no update arrives for 2.8 seconds. Switching sessions, collapsing, hiding or closing the panel stops the previous track. Watching does not extend the agent idle timeout. MCP screenshots still use ScreenCaptureKit on demand.
+
+Repeated ScreenCaptureKit enumeration during streaming caused timeouts during macOS integration tests. Window discovery and identity checks now use Core Graphics window metadata. The actual image stays in the desktop panel and is independent of the agent command channel.
