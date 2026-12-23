@@ -30,10 +30,12 @@ import {
 } from '@phosphor-icons/react';
 import {
   getDesktopBridge,
+  isDesktopMac,
   type BrowserIssue,
   type CrewLive,
   type CrewReport,
 } from '@vibe/ui/lib/platform';
+import { useDesktopFullscreen } from '@/shared/hooks/useDesktopFullscreen';
 import { useExecutionProcessesContext } from '@/shared/hooks/useExecutionProcessesContext';
 
 type Filter = 'all' | 'console' | 'network';
@@ -158,6 +160,7 @@ function FullScreen({
   onExit: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const nativeFullscreen = useDesktopFullscreen();
   useEffect(() => {
     const el = ref.current!;
     el.showModal();
@@ -166,6 +169,7 @@ function FullScreen({
   return (
     <dialog
       className="crew-full new-design"
+      data-mac-windowed={isDesktopMac() && !nativeFullscreen}
       onCancel={onExit}
       ref={ref}
       aria-label="Chromium toàn màn hình"
@@ -407,7 +411,11 @@ function Viewer({
     <div className="crew-view" data-live={mode}>
       <header>
         {exit && (
-          <button title="Quay lại (Esc)" onClick={exit}>
+          <button
+            title="Quay lại (Esc)"
+            aria-label="Thoát toàn màn hình (Esc)"
+            onClick={exit}
+          >
             <ArrowLeftIcon /> Esc
           </button>
         )}

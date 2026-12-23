@@ -179,7 +179,7 @@
 @container (max-width:550px) {
   .crew-view > header {
     gap: 2px !important;
-    padding-inline: 4px !important;
+    padding-inline: 4px;
   }
   .crew-view > header .text-low {
     display: none;
@@ -187,6 +187,10 @@
   .crew-tools > div > div:first-child {
     flex-wrap: wrap;
   }
+}
+/* The preview fills the app window, which can still have macOS window controls. */
+.crew-full[data-mac-windowed='true'] .crew-view > header {
+  padding-left: 80px;
 }
 .crew-view > header {
   overflow-x: auto;
