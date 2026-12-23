@@ -1,11 +1,4 @@
-import {
-  app,
-  BrowserWindow,
-  nativeImage,
-  screen,
-  shell,
-  systemPreferences,
-} from 'electron';
+import { BrowserWindow, nativeImage, screen, shell } from 'electron';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import type { ComputerHost } from './computer-use';
@@ -22,24 +15,13 @@ export type GuideState = {
   accessPane: string;
   capture: boolean;
   accessibility: boolean;
-  restart: boolean;
   error?: boolean;
   checked?: boolean;
 };
 
-// The actual executable may be in the stock, branded dev, or installed bundle.
-// Never accept a drag payload or a path from the renderer.
-export function runningBundle(executable: string) {
-  const bin = path.dirname(executable);
-  const contents = path.dirname(bin);
-  const bundle = path.dirname(contents);
-  if (
-    path.basename(bin) !== 'MacOS' ||
-    path.basename(contents) !== 'Contents' ||
-    path.extname(bundle) !== '.app'
-  )
-    throw Error('Unknown macOS app bundle');
-  return bundle;
+// Use the same trusted, main-process path as the LaunchServices launcher.
+export function helperBundle(binary: string) {
+  return path.join(path.dirname(binary), 'HiveKanban Computer Use.app');
 }
 
 export class PermissionGuide {
@@ -48,7 +30,7 @@ export class PermissionGuide {
   private vi = false;
   private refresh?: (manual: boolean) => void;
 
-  constructor(private host: Pick<ComputerHost, 'permissions'>) {}
+  constructor(private host: Pick<ComputerHost, 'permissions' | 'binary'>) {}
 
   dispose() {
     this.win?.destroy();
@@ -70,7 +52,7 @@ export class PermissionGuide {
   }
 
   private async create() {
-    const bundle = runningBundle(realpathSync(process.execPath));
+    const bundle = realpathSync(helperBundle(this.host.binary));
     const icon = nativeImage
       .createFromPath(path.join(__dirname, '../assets/icon.png'))
       .resize({ width: 48 });
@@ -84,7 +66,7 @@ export class PermissionGuide {
     const { workArea } = screen.getDisplayNearestPoint(
       screen.getCursorScreenPoint()
     );
-    const width = 356,
+    const width = 406,
       height = 394;
     const win = new BrowserWindow({
       title: 'HiveKanban · Computer Use',
@@ -120,6 +102,7 @@ export class PermissionGuide {
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
     wc.on('will-navigate', (e) => e.preventDefault());
     let busy = false;
+    let pending: PermissionKind | undefined;
     let ready = false;
     let timer: NodeJS.Timeout | undefined;
     let state: GuideState = {
@@ -129,20 +112,20 @@ export class PermissionGuide {
       accessPane,
       accessibility: false,
       capture: false,
-      restart: false,
     };
-    const update = async (manual: boolean) => {
-      if (!ready || busy || win.isDestroyed()) return;
+    const update = async (manual: boolean, request?: PermissionKind) => {
+      if (!ready || win.isDestroyed()) return;
+      if (busy) {
+        if (request) pending = request;
+        return;
+      }
       busy = true;
       try {
-        const status = await this.host.permissions();
+        const status = await this.host.permissions(request);
         state = {
           ...state,
           ...status,
           error: false,
-          restart:
-            status.capture &&
-            systemPreferences.getMediaAccessStatus('screen') === 'denied',
         };
       } catch {
         state = { ...state, error: true };
@@ -152,6 +135,9 @@ export class PermissionGuide {
       if (win.isDestroyed()) return;
       state = { ...state, kind: this.kind, vi: this.vi, checked: manual };
       wc.send('guide:state', state);
+      const next = pending;
+      pending = undefined;
+      if (next === this.kind && !state[next]) void update(true, next);
     };
     this.refresh = (manual) => void update(manual);
     win.on('closed', () => {
@@ -178,6 +164,9 @@ export class PermissionGuide {
         case 'finder':
           shell.showItemInFolder(bundle);
           break;
+        case 'request':
+          if (!state[this.kind]) void update(true, this.kind);
+          break;
         case 'refresh':
           void update(true);
           break;
@@ -188,25 +177,13 @@ export class PermissionGuide {
               wc.send('guide:state', { ...state, error: true });
           });
           break;
-        case 'restart':
-          if (
-            state.restart &&
-            this.kind === 'capture' &&
-            app.isPackaged &&
-            !state.error
-          ) {
-            state.restart = false;
-            app.relaunch();
-            app.quit();
-          }
-          break;
       }
     });
     try {
       await win.loadFile(path.join(__dirname, 'guide.html'));
       if (win.isDestroyed()) return;
       ready = true;
-      wc.send('guide:init', icon.toDataURL(), app.isPackaged, state);
+      wc.send('guide:init', icon.toDataURL(), state);
       timer = setInterval(() => void update(false), 1800);
     } catch (e) {
       win.destroy();

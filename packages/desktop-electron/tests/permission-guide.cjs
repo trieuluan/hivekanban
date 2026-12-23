@@ -16,21 +16,16 @@ require('esbuild').buildSync({
   external: ['electron'],
   outfile: build,
 });
-const { PermissionGuide, runningBundle } = require(build);
+const { PermissionGuide, helperBundle } = require(build);
 fs.unlinkSync(build);
+const binary = path.join(dir, 'hive-computer-use');
+const bundle = path.join(dir, 'HiveKanban Computer Use.app');
+assert.equal(helperBundle(binary), bundle);
+const packaged = '/Applications/HiveKanban.app/Contents/Resources/bin';
 assert.equal(
-  runningBundle('/dev/Electron.app/Contents/MacOS/Electron'),
-  '/dev/Electron.app'
+  helperBundle(path.join(packaged, 'hive-computer-use')),
+  path.join(packaged, path.basename(bundle))
 );
-assert.equal(
-  runningBundle('/dev/HiveKanban.app/Contents/MacOS/Electron'),
-  '/dev/HiveKanban.app'
-);
-assert.equal(
-  runningBundle('/Applications/HiveKanban.app/Contents/MacOS/HiveKanban'),
-  '/Applications/HiveKanban.app'
-);
-assert.throws(() => runningBundle('/tmp/foo'));
 const urls = [];
 let revealed;
 shell.openExternal = async (url) => urls.push(url);
@@ -38,11 +33,17 @@ shell.showItemInFolder = (file) => {
   revealed = file;
 };
 const status = { capture: false, accessibility: false };
-const guide = new PermissionGuide({ permissions: async () => ({ ...status }) });
+const requests = [];
+const guide = new PermissionGuide({
+  binary,
+  permissions: async (kind) => {
+    if (kind) requests.push(kind);
+    return { ...status };
+  },
+});
 app
   .whenReady()
   .then(async () => {
-    const bundle = runningBundle(fs.realpathSync(process.execPath));
     console.log({ bundle, packaged: app.isPackaged });
     await assert.rejects(guide.open('other', true));
     await guide.open('capture', true);
@@ -61,6 +62,10 @@ app
       true
     );
     assert.equal(await js('document.body.scrollHeight<=innerHeight'), true);
+    assert.deepEqual(requests, []);
+    await click('request');
+    await wait(150);
+    assert.deepEqual(requests, ['capture']);
     await click('finder');
     await wait(100);
     assert.equal(revealed, bundle);
@@ -81,6 +86,9 @@ app
         /Protection Override|Device Control/
       );
     assert.equal(await js('document.body.scrollHeight<=innerHeight'), true);
+    await click('request');
+    await wait(150);
+    assert.deepEqual(requests, ['capture', 'accessibility']);
     status.accessibility = true;
     await click('refresh');
     await wait(180);

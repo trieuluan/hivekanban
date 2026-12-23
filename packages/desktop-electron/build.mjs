@@ -9,10 +9,40 @@ fs.mkdirSync(path.join(__dirname, 'dist'), { recursive: true });
 
 if (process.platform === 'darwin') {
   const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64';
-  execFileSync('xcrun', [
-    'swiftc', '-parse-as-library', '-target', arch + '-apple-macos14.0',
-    'native/ComputerUse.swift', '-o', 'dist/hive-computer-use',
-  ], { cwd: __dirname, stdio: 'inherit' });
+  const name = 'HiveKanban Computer Use';
+  const bundle = path.join(__dirname, 'dist', name + '.app');
+  const contents = path.join(bundle, 'Contents');
+  fs.mkdirSync(path.join(contents, 'MacOS'), { recursive: true });
+  fs.mkdirSync(path.join(contents, 'Resources'), { recursive: true });
+  fs.copyFileSync(
+    path.join(__dirname, 'native/ComputerUse.plist'),
+    path.join(contents, 'Info.plist')
+  );
+  fs.copyFileSync(
+    path.join(__dirname, 'assets/icon.icns'),
+    path.join(contents, 'Resources/icon.icns')
+  );
+  const compile = (...args) =>
+    execFileSync(
+      'xcrun',
+      [
+        'swiftc',
+        '-parse-as-library',
+        '-target',
+        arch + '-apple-macos14.0',
+        'native/ComputerChannel.swift',
+        ...args,
+      ],
+      { cwd: __dirname, stdio: 'inherit' }
+    );
+  compile('-DLAUNCHER', '-o', 'dist/hive-computer-use');
+  compile('native/ComputerUse.swift', '-o', path.join(contents, 'MacOS', name));
+  execFileSync('codesign', [
+    '--force',
+    '--sign',
+    process.env.HIVEKANBAN_HELPER_SIGN_ID || '-',
+    bundle,
+  ]);
 }
 
 const common = {

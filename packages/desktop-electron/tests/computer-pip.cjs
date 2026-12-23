@@ -85,15 +85,27 @@ async function multiple() {
     await click('nav button:last-child');
     assert.equal(streams[0].signal.aborted, true);
     assert.equal(streams[1].id, '2');
-    streams[0].frame('stale');
+    const jpeg = require('electron')
+      .nativeImage.createFromPath(path.join(dir, '../assets/icon.png'))
+      .toJPEG(60)
+      .toString('base64');
+    streams[0].frame(jpeg);
     assert.equal(
-      await js('!!document.querySelector("video").srcObject'),
+      await js('!!document.querySelector("img").getAttribute("src")'),
       false
     );
     assert.equal(
       await js('document.querySelector("#name").textContent'),
       two.name
     );
+    streams[1].frame(jpeg);
+    await until(() =>
+      js(
+        'document.querySelector("img").naturalWidth>0 && !document.querySelector("img").hidden'
+      )
+    );
+    streams[1].frame(null);
+    await until(() => js('document.querySelector("img").hidden'));
     await click('#toggle');
     assert.equal(streams[1].signal.aborted, true);
     await checkPanel();
@@ -160,11 +172,14 @@ async function native(pid) {
     await checkPanel();
     const videoReady = () =>
       js(
-        'document.querySelector("video").videoWidth>0 && !document.querySelector("video").hidden'
+        'document.querySelector("img").naturalWidth>0 && !document.querySelector("img").hidden'
       );
     await until(videoReady);
     await click('#toggle');
-    assert.equal(await js('document.querySelector("video").srcObject'), null);
+    assert.equal(
+      await js('document.querySelector("img").getAttribute("src")'),
+      null
+    );
     await click('#toggle');
     await until(videoReady);
     assert.equal(await idle(), deadline);
@@ -208,12 +223,8 @@ async function native(pid) {
       await until(() =>
         js('document.querySelectorAll("nav button").length===2')
       );
-      await js(
-        'window.previousTrack=document.querySelector("video").srcObject.getVideoTracks()[0];void 0'
-      );
       await click('nav button:last-child');
       await until(videoReady);
-      assert.equal(await js('window.previousTrack.readyState'), 'ended');
       assert.equal(
         await js('document.querySelector("#name").textContent'),
         'HiveCaptain'

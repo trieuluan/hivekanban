@@ -4,7 +4,14 @@ import type { GuideState } from './permission-guide';
 window.addEventListener('DOMContentLoaded', () => {
   const el = (id: string) => document.getElementById(id)!;
   const send = (action: string) => ipcRenderer.send('guide:action', action);
-  for (const id of ['capture', 'accessibility', 'close', 'finder', 'refresh'])
+  for (const id of [
+    'capture',
+    'accessibility',
+    'close',
+    'request',
+    'finder',
+    'refresh',
+  ])
     el(id).onclick = () => send(id);
   el('tile').ondragstart = (e) => {
     e.preventDefault();
@@ -14,7 +21,6 @@ window.addEventListener('DOMContentLoaded', () => {
   document.onkeydown = (e) => {
     if (e.key === 'Escape') send('close');
   };
-  let packaged = false;
   let feedbackUntil = 0;
   let lastKind = '';
   function render(s: GuideState) {
@@ -23,7 +29,7 @@ window.addEventListener('DOMContentLoaded', () => {
     const screen = s.kind === 'capture';
     const other = screen ? 'accessibility' : 'capture';
     const done = s[s.kind] && !s.error;
-    const both = done && s[other] && !s.restart;
+    const both = done && s[other];
     if (lastKind !== s.kind) feedbackUntil = 0;
     lastKind = s.kind;
     if (s.checked) feedbackUntil = Date.now() + 4500;
@@ -60,39 +66,30 @@ window.addEventListener('DOMContentLoaded', () => {
           ) +
           s.accessPane +
           '.';
-    el('hint').classList.toggle('ok', done && !s.restart);
-    const restart = screen && s.restart && !s.error;
+    el('hint').classList.toggle('ok', done);
     const hint = s.error
       ? t(
           'Chưa kiểm tra được quyền. Hãy thử lại.',
           'Could not check access. Please try again.'
         )
-      : restart
+      : both
         ? t(
-            'Mở lại HiveKanban để áp dụng quyền. Hãy lưu công việc trước khi thoát.',
-            'Reopen HiveKanban to apply access. Save your work first.'
+            'Đã cấp cả hai quyền trên macOS.',
+            'Both macOS permissions are granted.'
           )
-        : both
-          ? t(
-              'Đã cấp cả hai quyền trên macOS.',
-              'Both macOS permissions are granted.'
-            )
-          : done
+        : done
+          ? t('Đã cấp quyền. Tiếp tục với ', 'Access granted. Continue with ') +
+            labels[other] +
+            '.'
+          : Date.now() < feedbackUntil
             ? t(
-                'Đã cấp quyền. Tiếp tục với ',
-                'Access granted. Continue with '
-              ) +
-              labels[other] +
-              '.'
-            : Date.now() < feedbackUntil
-              ? t(
-                  'Chưa có quyền. Kiểm tra công tắc và mở lại ứng dụng nếu macOS yêu cầu.',
-                  'Still waiting. Check the switch and reopen the app if macOS asks.'
-                )
-              : t(
-                  'Kéo ứng dụng vào danh sách rồi bật công tắc. Nếu đã có tên, chỉ cần bật công tắc.',
-                  'Drag the app into the list and turn it on. If already listed, just turn it on.'
-                );
+                'Chưa có quyền. Nếu thiếu ứng dụng, chọn “Hiện trong Finder”, nhấn + trong Cài đặt rồi chọn đúng tệp .app.',
+                'If missing, use “Show in Finder”, click + in System Settings, then select that .app.'
+              )
+            : t(
+                'Chọn “Yêu cầu macOS” hoặc kéo ứng dụng vào danh sách. Bật công tắc bên cạnh HiveKanban Computer Use.',
+                'Choose “Ask macOS” or drag the app into the list. Turn on HiveKanban Computer Use.'
+              );
     if (el('hint').textContent !== hint) el('hint').textContent = hint;
     el('name').textContent = s.name;
     el('drag').textContent = t(
@@ -101,26 +98,18 @@ window.addEventListener('DOMContentLoaded', () => {
     );
     el('tile').hidden = done;
     el('next').hidden = !done;
-    el('next').textContent =
-      both || (restart && !packaged)
-        ? t('Đóng', 'Close')
-        : restart
-          ? t('Khởi động lại HiveKanban', 'Restart HiveKanban')
-          : t('Tiếp tục với ', 'Continue with ') + labels[other];
-    el('next').onclick = () =>
-      send(
-        both || (restart && !packaged) ? 'close' : restart ? 'restart' : other
-      );
+    el('next').textContent = both
+      ? t('Đóng', 'Close')
+      : t('Tiếp tục với ', 'Continue with ') + labels[other];
+    el('next').onclick = () => send(both ? 'close' : other);
+    el('request').hidden = done;
+    el('request').textContent = t('Yêu cầu macOS', 'Ask macOS');
     el('finder').textContent = t('Hiện trong Finder', 'Show in Finder');
     el('refresh').textContent = t('Kiểm tra lại', 'Check again');
   }
-  ipcRenderer.on(
-    'guide:init',
-    (_, icon: string, isPackaged: boolean, state: GuideState) => {
-      packaged = isPackaged;
-      for (const id of ['brand', 'icon']) el(id).setAttribute('src', icon);
-      render(state);
-    }
-  );
+  ipcRenderer.on('guide:init', (_, icon: string, state: GuideState) => {
+    for (const id of ['brand', 'icon']) el(id).setAttribute('src', icon);
+    render(state);
+  });
   ipcRenderer.on('guide:state', (_, state: GuideState) => render(state));
 });

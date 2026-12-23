@@ -4,6 +4,8 @@ import Cocoa
 import Security
 import ScreenCaptureKit
 
+private var desktopPID: pid_t = 0
+
 typealias Object = [String: Any]
 
 func reply(_ value: Object) {
@@ -89,7 +91,7 @@ struct Target {
     ]
   }
   // Check window identity without starting another ScreenCaptureKit session
-  // while the owner panel is streaming through Electron.
+  // for each owner preview frame.
   static func available() -> [Target] {
     guard
       let info = CGWindowListCopyWindowInfo(
@@ -97,7 +99,7 @@ struct Target {
     else { return [] }
     var windows = [pid_t: [CGWindowID]]()
     for item in info {
-      guard let pid = item[kCGWindowOwnerPID as String] as? pid_t, pid > 1, pid != getppid(),
+      guard let pid = item[kCGWindowOwnerPID as String] as? pid_t, pid > 1, pid != desktopPID,
         let id = item[kCGWindowNumber as String] as? CGWindowID,
         item[kCGWindowLayer as String] as? Int == 0,
         let bounds = item[kCGWindowBounds as String] as? [String: CGFloat],
@@ -114,16 +116,17 @@ struct Target {
     }.sorted { $0.app.localizedName ?? "" < $1.app.localizedName ?? "" }
   }
 
-  @MainActor func capture() async throws -> Object {
+  @MainActor func captureWindow() async throws -> SCWindow? {
     let share = try await SCShareableContent.excludingDesktopWindows(
       true, onScreenWindowsOnly: true)
-    guard
-      let window = share.windows.first(where: {
-        $0.windowID == windowID && $0.owningApplication?.processID == app.processIdentifier
-      })
-    else { return ["error": "Window unavailable"] }
+    return share.windows.first {
+      $0.windowID == windowID && $0.owningApplication?.processID == app.processIdentifier
+    }
+  }
+
+  @MainActor func capture(_ window: SCWindow, limit: CGFloat) async throws -> Object {
     let config = SCStreamConfiguration()
-    let scale = min(1, 1280 / max(window.frame.width, window.frame.height))
+    let scale = min(1, limit / max(window.frame.width, window.frame.height))
     config.width = max(1, Int(window.frame.width * scale))
     config.height = max(1, Int(window.frame.height * scale))
     config.showsCursor = false
@@ -147,6 +150,7 @@ struct Ref {
 @MainActor final class Session {
   let target: Target
   let root: AXUIElement
+  var previewWindow: SCWindow?
   var window: AXUIElement?
   var refs = [String: Ref]()
 
@@ -251,8 +255,15 @@ struct Ref {
         result["hint"] = "No accessible elements. Use screenshot for observation only. Do not attempt input."
       }
       return result
-    case "watch": return ["windowID": current.windowID]
-    case "screenshot": return try await current.capture()
+    case "watch", "screenshot":
+      let watching = action == "watch"
+      var source = watching ? previewWindow : nil
+      if source == nil { source = try await current.captureWindow() }
+      guard let source else { return ["error": "Window unavailable"] }
+      if watching { previewWindow = source }
+      let frame = try await current.capture(source, limit: watching ? 640 : 1280)
+      _ = validate()
+      return frame
     default: break
     }
     guard let key = request["element"] as? String, let ref = refs[key] else {
@@ -343,16 +354,26 @@ struct Ref {
     do {
       // Initialize the WindowServer connection before creating any ScreenCaptureKit filters.
       _ = CGEvent(source: nil)?.location
-      let args = CommandLine.arguments
-      if args.dropFirst().first == "--status" {
+      NSApplication.shared.finishLaunching()
+      let args = connectLauncher()
+      desktopPID = pid_t(args[0]) ?? 0
+      let mode = args.dropFirst().first
+      if mode == "--request-accessibility" || mode == "--permissions" {
+        // AX schedules its prompt asynchronously. Keep this one-shot app alive
+        // while the main run loop hands the request to macOS.
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+        if !AXIsProcessTrustedWithOptions(options as CFDictionary) {
+          try await Task.sleep(for: .seconds(1))
+        }
+      }
+      if (mode == "--request-capture" || mode == "--permissions") && !CGPreflightScreenCaptureAccess() {
+        _ = CGRequestScreenCaptureAccess()
+      }
+      if mode == "--status" || mode == "--request-capture" || mode == "--request-accessibility" {
         reply(["accessibility": AXIsProcessTrusted(), "capture": CGPreflightScreenCaptureAccess()])
         return
       }
-      if args.count == 1 || args.dropFirst().first == "--permissions" {
-        if args.count > 1 {
-          _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-          if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
-        }
+      if args.count == 1 || mode == "--permissions" {
         let capture = CGPreflightScreenCaptureAccess()
         let targets = capture ? Target.available().map { $0.summary } : []
         reply(["accessibility": AXIsProcessTrusted(), "capture": capture, "targets": targets])

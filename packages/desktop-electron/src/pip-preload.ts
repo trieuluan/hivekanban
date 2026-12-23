@@ -3,7 +3,7 @@ import type { Sessions } from './computer-pip';
 
 window.addEventListener('DOMContentLoaded', () => {
   const el = (s: string) => document.querySelector<HTMLElement>(s)!;
-  const video = document.querySelector('video')!;
+  const frame = document.querySelector('img')!;
   let id = '',
     started = 0,
     vi = false,
@@ -21,66 +21,28 @@ window.addEventListener('DOMContentLoaded', () => {
       .join(':');
   };
   setInterval(updateTime, 1000);
-  let generation = 0;
-  let active = false;
   const reset = (waiting = false) => {
-    generation++;
-    active = false;
     clearTimeout(timeout);
-    video.hidden = el('#live').hidden = true;
-    const previous = video.srcObject as MediaStream | null;
-    video.srcObject = null;
-    previous?.getTracks().forEach((track) => track.stop());
+    frame.hidden = el('#live').hidden = true;
+    frame.removeAttribute('src');
     el('#message').textContent = waiting
       ? t('Đang kết nối…', 'Connecting…')
       : t('Không có hình ảnh · Đang thử lại', 'Preview unavailable · Retrying');
   };
   window.addEventListener('pagehide', () => reset());
-  ipcRenderer.on(
-    'pip:source',
-    async (_, session: string, source: string | null) => {
-      if (session !== id || compact) return;
-      if (!source || !/^window:[1-9]\d*:0$/.test(source)) return reset();
-      clearTimeout(timeout);
-      timeout = setTimeout(() => reset(), 2800);
-      if (active) return;
-      active = true;
-      const request = ++generation;
-      const deadline = setTimeout(() => {
-        if (generation === request) reset();
-      }, 6000);
-      try {
-        const constraints = {
-          mandatory: {
-            chromeMediaSource: 'desktop',
-            chromeMediaSourceId: source,
-            maxFrameRate: 8,
-          },
-        };
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: constraints as MediaTrackConstraints,
-          audio: false,
-        });
-        if (request !== generation) {
-          stream.getTracks().forEach((track) => track.stop());
-          return;
-        }
-        const track = stream.getVideoTracks()[0];
-        track.onended = () => {
-          if (request === generation) reset();
-        };
-        video.srcObject = stream;
-        await video.play();
-        if (request !== generation) return;
-        el('#message').textContent = '';
-        video.hidden = el('#live').hidden = false;
-      } catch {
-        if (request === generation) reset();
-      } finally {
-        clearTimeout(deadline);
-      }
-    }
-  );
+  frame.onerror = () => reset();
+  frame.onload = () => {
+    if (!frame.hasAttribute('src') || compact) return;
+    el('#message').textContent = '';
+    frame.hidden = el('#live').hidden = false;
+  };
+  ipcRenderer.on('pip:source', (_, session: string, jpeg: string | null) => {
+    if (session !== id || compact) return;
+    if (!jpeg?.startsWith('/9j/')) return reset();
+    clearTimeout(timeout);
+    timeout = setTimeout(() => reset(), 2800);
+    frame.src = 'data:image/jpeg;base64,' + jpeg;
+  });
   ipcRenderer.on(
     'pip:state',
     (

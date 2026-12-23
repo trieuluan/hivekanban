@@ -99,7 +99,7 @@ export class ComputerHost {
   private timer?: NodeJS.Timeout;
   private retry?: NodeJS.Timeout;
   constructor(
-    private binary: string,
+    readonly binary: string,
     private ownPid = process.pid,
     private store?: string
   ) {
@@ -253,8 +253,7 @@ export class ComputerHost {
     this.close(g);
   }
 
-  // Only the owner panel receives a validated Chromium source ID. Check the OS
-  // grant independently from the MCP helper, without touching lease.idleUntil.
+  // Only the owner panel gets frames, independently of the MCP lease timer.
   preview(
     id: string,
     signal: AbortSignal,
@@ -276,22 +275,22 @@ export class ComputerHost {
       let value: string | null = null;
       try {
         helper ??= new Helper(this.binary, [g.target.key]);
-        const { windowID } = (await helper.call({ action: 'watch' })) as {
-          windowID: number;
+        const { jpeg } = (await helper.call({ action: 'watch' })) as {
+          jpeg: string;
         };
         if (
-          Number.isSafeInteger(windowID) &&
-          windowID > 0 &&
-          String(windowID) === g.target.key.split('-')[1]
+          typeof jpeg === 'string' &&
+          jpeg.startsWith('/9j/') &&
+          jpeg.length < 2_000_000
         )
-          value = 'window:' + windowID + ':0';
+          value = jpeg;
       } catch {
         helper?.stop();
         helper = undefined;
       }
       if (!valid()) return stop();
       source(value);
-      timer = setTimeout(next, value ? 900 : 2000);
+      timer = setTimeout(next, value ? 250 : 2000);
     };
     void next();
   }
@@ -377,8 +376,12 @@ export class ComputerHost {
     for (const g of this.grants.values())
       if (g.lease && g.lease.idleUntil <= Date.now()) this.close(g);
   }
-  async permissions(): Promise<Pick<Discovery, 'accessibility' | 'capture'>> {
-    const helper = new Helper(this.binary, ['--status']);
+  async permissions(
+    request?: 'accessibility' | 'capture'
+  ): Promise<Pick<Discovery, 'accessibility' | 'capture'>> {
+    const helper = new Helper(this.binary, [
+      request ? '--request-' + request : '--status',
+    ]);
     try {
       const { accessibility, capture } = (await helper.call()) as Discovery;
       return { accessibility, capture };

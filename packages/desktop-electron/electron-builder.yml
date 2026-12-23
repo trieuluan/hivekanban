@@ -5,6 +5,7 @@ directories:
 files:
   - dist/**/*
   - "!dist/hive-computer-use"
+  - "!dist/HiveKanban Computer Use.app{,/**/*}"
   - assets/**/*
   - package.json
 extraResources:
@@ -14,6 +15,8 @@ extraResources:
       - "**/*"
 mac:
   extraResources:
+    - from: dist/HiveKanban Computer Use.app
+      to: bin/HiveKanban Computer Use.app
     - from: dist/hive-computer-use
       to: bin/hive-computer-use
     - from: ../../assets/sounds
