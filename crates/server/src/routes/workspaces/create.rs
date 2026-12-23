@@ -889,7 +889,7 @@ async fn start_captain_loop(
     deployment: &DeploymentImpl,
     workspace_id: Uuid,
     executor_config: &ExecutorConfig,
-    _interval: Option<std::time::Duration>,
+    baseline: Option<crate::captain_loop::BoardState>,
     tick_prompt: String,
 ) -> Result<(), ApiError> {
     let pool = &deployment.db().pool;
@@ -923,6 +923,7 @@ async fn start_captain_loop(
         executor_config.clone(),
         tick_prompt,
         generation,
+        baseline,
     );
     Ok(())
 }
@@ -977,6 +978,9 @@ pub async fn restore_captains(deployment: &DeploymentImpl) -> Result<(), sqlx::E
                 config,
                 body,
                 generation,
+                crate::captain_loop::watch_state(deployment, Some(project))
+                    .await
+                    .ok(),
             );
         }
     }
@@ -1150,7 +1154,7 @@ pub async fn spawn_orchestrator(
         None => None,
     };
     let prompt = scope_prompt(&prompt, scope.as_deref());
-    let (loop_interval, tick_prompt) = crate::captain_loop::split_loop_prompt(&prompt);
+    let (_, tick_prompt) = crate::captain_loop::split_loop_prompt(&prompt);
     let prompt = if backend_loop {
         crate::captain_loop::startup_message(&tick_prompt)
     } else {
@@ -1232,6 +1236,11 @@ pub async fn spawn_orchestrator(
             );
         }
 
+        let baseline = if backend_loop {
+            Some(crate::captain_loop::watch_state(&deployment, project_id).await?)
+        } else {
+            None
+        };
         let start = captain_start(pool, existing.id, executor, payload.new_session).await?;
         let intended_fresh = matches!(start, CaptainStart::Fresh);
         let resumed = if let CaptainStart::Resume(session) = start {
@@ -1278,7 +1287,7 @@ pub async fn spawn_orchestrator(
                 &deployment,
                 existing.id,
                 &executor_config,
-                loop_interval,
+                baseline,
                 tick_prompt,
             )
             .await?;
@@ -1312,6 +1321,13 @@ pub async fn spawn_orchestrator(
         Workspace::set_captain_project_id(pool, workspace.id, pid).await?;
     }
 
+    // Snapshot before dispatch, so a fast Captain or concurrent Owner cannot
+    // race initialization of the event loop.
+    let baseline = if backend_loop {
+        Some(crate::captain_loop::watch_state(&deployment, project_id).await?)
+    } else {
+        None
+    };
     let process = deployment
         .container()
         .start_workspace(&workspace, executor_config.clone(), prompt)
@@ -1321,7 +1337,7 @@ pub async fn spawn_orchestrator(
             &deployment,
             workspace.id,
             &executor_config,
-            loop_interval,
+            baseline,
             tick_prompt,
         )
         .await?;

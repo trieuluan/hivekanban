@@ -1160,6 +1160,14 @@ pub(crate) async fn create_issue_record(
     pool: &SqlitePool,
     req: CreateIssueRequest,
 ) -> Result<DbIssue, ApiError> {
+    create_issue_record_from(pool, req, None).await
+}
+
+pub(crate) async fn create_issue_record_from(
+    pool: &SqlitePool,
+    req: CreateIssueRequest,
+    workspace: Option<Uuid>,
+) -> Result<DbIssue, ApiError> {
     if DbProject::find_by_id(pool, req.project_id).await?.is_none() {
         return Err(ApiError::BadRequest("project not found".into()));
     }
@@ -1223,7 +1231,7 @@ pub(crate) async fn create_issue_record(
     .await?;
     let ext = metadata.to_string();
 
-    let issue = DbIssue::create(
+    let issue = DbIssue::create_from(
         pool,
         NewIssue {
             id,
@@ -1241,6 +1249,7 @@ pub(crate) async fn create_issue_record(
             extension_metadata: &ext,
             key: &key,
         },
+        workspace,
     )
     .await?;
 
@@ -1347,6 +1356,15 @@ pub(crate) async fn merge_and_update_issue(
     pool: &sqlx::SqlitePool,
     id: Uuid,
     req: UpdateIssueRequest,
+) -> Result<Option<DbIssue>, ApiError> {
+    merge_and_update_issue_from(pool, id, req, None).await
+}
+
+pub(crate) async fn merge_and_update_issue_from(
+    pool: &sqlx::SqlitePool,
+    id: Uuid,
+    req: UpdateIssueRequest,
+    workspace: Option<Uuid>,
 ) -> Result<Option<DbIssue>, ApiError> {
     let Some(existing) = DbIssue::find_by_id(pool, id).await? else {
         return Ok(None);
@@ -1459,7 +1477,7 @@ pub(crate) async fn merge_and_update_issue(
     } else {
         Some(existing.status_id)
     };
-    let updated = DbIssue::update(
+    let updated = DbIssue::update_from(
         pool,
         id,
         IssueUpdate {
@@ -1477,6 +1495,7 @@ pub(crate) async fn merge_and_update_issue(
             parent_issue_sort_order,
             extension_metadata: &ext,
         },
+        workspace,
     )
     .await?;
     if updated.is_none() && expected_status_id.is_some() {

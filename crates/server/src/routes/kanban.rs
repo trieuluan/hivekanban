@@ -56,7 +56,8 @@ use utils::response::ApiResponse;
 use uuid::Uuid;
 
 use super::local_kanban::{
-    DeleteIssueQuery, create_issue_record, delete_issue_workspaces, update_issue_record,
+    DeleteIssueQuery, create_issue_record_from, delete_issue_workspaces,
+    merge_and_update_issue_from,
 };
 use crate::{
     DeploymentImpl,
@@ -620,11 +621,22 @@ async fn ensure_dispatch_workspace_is_linked(
     Ok(current_link)
 }
 
+fn mcp_workspace(headers: &axum::http::HeaderMap) -> Option<Uuid> {
+    headers
+        .get("x-hivekanban-mcp-workspace")?
+        .to_str()
+        .ok()?
+        .parse()
+        .ok()
+}
+
 async fn create_issue(
+    headers: axum::http::HeaderMap,
     State(deployment): State<DeploymentImpl>,
     Json(req): Json<CreateIssueRequest>,
 ) -> Result<ResponseJson<ApiResponse<MutationResponse<ApiIssue>>>, ApiError> {
-    let issue = create_issue_record(&deployment.db().pool, req).await?;
+    let issue =
+        create_issue_record_from(&deployment.db().pool, req, mcp_workspace(&headers)).await?;
     Ok(mutated(to_api_issue(issue)))
 }
 
@@ -1212,13 +1224,15 @@ async fn resolve_review(
 }
 
 async fn update_issue(
+    headers: axum::http::HeaderMap,
     State(deployment): State<DeploymentImpl>,
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateIssueRequest>,
 ) -> Result<ResponseJson<ApiResponse<MutationResponse<ApiIssue>>>, ApiError> {
-    let issue = update_issue_record(&deployment.db().pool, id, req)
-        .await?
-        .ok_or_else(|| ApiError::BadRequest("issue not found".into()))?;
+    let issue =
+        merge_and_update_issue_from(&deployment.db().pool, id, req, mcp_workspace(&headers))
+            .await?
+            .ok_or_else(|| ApiError::BadRequest("issue not found".into()))?;
     if super::local_kanban::is_status_finished(&deployment.db().pool, issue.status_id).await {
         let dep = deployment.clone();
         let issue_id = issue.id;

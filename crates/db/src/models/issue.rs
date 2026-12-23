@@ -130,6 +130,46 @@ pub struct IssueUpdate<'a> {
     pub extension_metadata: &'a str,
 }
 
+// Attribute only an MCP write from a live Captain in this project. The
+// revision before a consecutive chain of writes must match the watcher's
+// baseline. A concurrent owner/crew edit therefore always breaks the chain.
+struct CaptainWrite<'a> {
+    tx: sqlx::Transaction<'a, sqlx::Sqlite>,
+    origin: Option<(Uuid, Option<Uuid>, Option<Uuid>)>,
+}
+
+impl CaptainWrite<'_> {
+    async fn begin(pool: &SqlitePool, id: Uuid, workspace: Uuid) -> Result<Self, sqlx::Error> {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let origin = sqlx::query_as(
+            "SELECT ep.id,v.revision,CASE WHEN v.turn=ep.id THEN v.base ELSE v.revision END
+             FROM workspaces w JOIN sessions s ON s.workspace_id=w.id
+             JOIN execution_processes ep ON ep.session_id=s.id
+             LEFT JOIN captain_card_versions v ON v.issue=?1
+             WHERE w.id=?2 AND w.kind='orchestrator' AND w.archived=0
+               AND ep.run_reason='codingagent' AND ep.status='running' AND ep.dropped=0
+             ORDER BY ep.created_at DESC,ep.rowid DESC LIMIT 1",
+        )
+        .bind(id)
+        .bind(workspace)
+        .fetch_optional(&mut *tx)
+        .await?;
+        Ok(Self { tx, origin })
+    }
+
+    async fn finish(mut self, id: Uuid) -> Result<(), sqlx::Error> {
+        if let Some((turn, before, base)) = self.origin {
+            sqlx::query("UPDATE captain_card_versions SET turn=?1,base=?2
+                WHERE issue=?3 AND revision IS NOT ?4 AND EXISTS(
+                  SELECT 1 FROM execution_processes ep JOIN sessions s ON s.id=ep.session_id
+                  JOIN workspaces w ON w.id=s.workspace_id JOIN issues i ON i.id=?3
+                  WHERE ep.id=?1 AND (w.captain_project_id IS NULL OR w.captain_project_id=i.project_id))")
+                .bind(turn).bind(base).bind(id).bind(before).execute(&mut *self.tx).await?;
+        }
+        self.tx.commit().await
+    }
+}
+
 impl Issue {
     pub async fn list_by_project(
         pool: &SqlitePool,
@@ -202,6 +242,14 @@ impl Issue {
     }
 
     pub async fn create(pool: &SqlitePool, new: NewIssue<'_>) -> Result<Self, sqlx::Error> {
+        Self::create_from(pool, new, None).await
+    }
+
+    pub async fn create_from(
+        pool: &SqlitePool,
+        new: NewIssue<'_>,
+        workspace: Option<Uuid>,
+    ) -> Result<Self, sqlx::Error> {
         let next = sqlx::query!(
             r#"SELECT COALESCE(MAX(issue_number), 0) + 1 as "n!: i64"
                FROM issues WHERE project_id = $1"#,
@@ -212,7 +260,7 @@ impl Issue {
         let issue_number = next.n;
         let simple_id = format!("{}-{}", new.key, issue_number);
 
-        let row = sqlx::query_as!(
+        let query = sqlx::query_as!(
             IssueRow,
             r#"INSERT INTO issues (
                    id, project_id, issue_number, simple_id, status_id, title,
@@ -258,9 +306,15 @@ impl Issue {
             new.parent_issue_id,
             new.parent_issue_sort_order,
             new.extension_metadata,
-        )
-        .fetch_one(pool)
-        .await?;
+        );
+        let row = if let Some(ws) = workspace {
+            let mut write = CaptainWrite::begin(pool, new.id, ws).await?;
+            let row = query.fetch_one(&mut *write.tx).await?;
+            write.finish(new.id).await?;
+            row
+        } else {
+            query.fetch_one(pool).await?
+        };
         Ok(Issue::from(row))
     }
 
@@ -269,7 +323,16 @@ impl Issue {
         id: Uuid,
         u: IssueUpdate<'_>,
     ) -> Result<Option<Self>, sqlx::Error> {
-        let row = sqlx::query_as::<_, IssueRow>(
+        Self::update_from(pool, id, u, None).await
+    }
+
+    pub async fn update_from(
+        pool: &SqlitePool,
+        id: Uuid,
+        u: IssueUpdate<'_>,
+        workspace: Option<Uuid>,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let query = sqlx::query_as::<_, IssueRow>(
             r#"UPDATE issues
                SET status_id = $2,
                    title = $4,
@@ -304,9 +367,15 @@ impl Issue {
         .bind(u.sort_order)
         .bind(u.parent_issue_id)
         .bind(u.parent_issue_sort_order)
-        .bind(u.extension_metadata).bind(u.expected_plan)
-        .fetch_optional(pool)
-        .await?;
+        .bind(u.extension_metadata).bind(u.expected_plan);
+        let row = if let Some(ws) = workspace {
+            let mut write = CaptainWrite::begin(pool, id, ws).await?;
+            let row = query.fetch_optional(&mut *write.tx).await?;
+            write.finish(id).await?;
+            row
+        } else {
+            query.fetch_optional(pool).await?
+        };
         Ok(row.map(Issue::from))
     }
 

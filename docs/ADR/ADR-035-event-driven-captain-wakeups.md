@@ -9,19 +9,20 @@ The backend captain loop (ADR-031) sent the captain a tick every 5 minutes. Each
 
 ## Decision
 
-`crates/server/src/captain_loop.rs` wakes the captain on change instead of on a timer. Every 15 s it fingerprints what the captain watches, in its project:
+`crates/server/src/captain_loop.rs` wakes the captain on change instead of on a timer. Every 15 seconds the backend compares a project snapshot with its previous baseline. It waits at least 20 seconds after a Captain turn finishes. The baseline is captured before startup or resume dispatch so concurrent edits remain visible.
 
-- the cards (id, status, `updated_at`),
-- the coding-agent runs on workspaces linked to those cards (id, status, `completed_at`),
-- which of the running ones wait for an approval or an answer (`Approvals::get_pending_execution_process_ids`).
+### Filter Captain writes before dispatch (2026-12-23)
 
-A tick is sent when the fingerprint differs from the one at the last tick, at least 20 s after the previous captain turn ended (so a burst of changes, and the captain's own moves, produce one wakeup). While cards are in Todo or In Progress a 30-minute heartbeat also wakes it. The fingerprint is taken when the loop starts, so the spawn prompt counts as the first tick. A `/loop <interval>` prefix is no longer used as the tick interval; status reports the heartbeat.
+SQLite keeps one revision per card. Substantive changes and comments replace the revision and clear the previous attribution. Cosmetic ordering and timestamp updates alone leave it intact. MCP writes from a running Captain record the execution and the revision preceding its uninterrupted sequence of writes in the same transaction.
+
+The watcher suppresses an already handled edit only when the latest successful execution owns the entire sequence back to the baseline. An intervening Owner or Crew edit breaks that match. New queued work, changed approvals, completed or interrupted runs and due review receipts are checked independently. A dedicated plan review leaves other board changes pending. A sleeping Crew run remains active until its wakeup ends.
 
 ## Consequences
 
-- An idle or unchanged board costs no model calls; a busy board costs one turn per change burst.
-- A captain turn that itself moves cards produces one follow-up tick (it sees its own change); that tick usually ends quickly and the loop settles.
-- An agent that runs silently is only checked on the heartbeat (30 min), not every 15 min as the prompt's "silent agent" rule suggests.
+- An unchanged board has no periodic model heartbeat. Due reviews and Owner grants can still wake Captain. Owner chat follows the direct message path.
+- For up to eight targets the prompt identifies affected cards and event reasons. Dispatch and skipped self-writes are logged without card content.
+- Crew events use a shared path for all executors. Headed Captains manage their own loops.
+- The baseline is in memory. After a backend restart the watcher reads a fresh snapshot. Durable reviews and grants retain their own delivery state.
 
 ### Owner grants (2026-12-14)
 
