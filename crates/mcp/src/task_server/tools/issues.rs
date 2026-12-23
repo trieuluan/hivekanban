@@ -339,6 +339,8 @@ struct IssueDetails {
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 struct McpListIssuesResponse {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    git_results: Vec<String>,
     issues: Vec<IssueSummary>,
     total_count: usize,
     returned_count: usize,
@@ -1045,7 +1047,24 @@ impl McpServer {
         }
 
         // Compact on purpose: a 100-row list pretty-printed is ~35% whitespace (VIBE-23).
+        let git_results = if self.is_captain_dispatch()
+            && let Some(workspace) = self
+                .default_workspace_id
+                .or_else(|| self.scoped_workspace_id())
+        {
+            let url = self.url("/api/git-confirmations/collect");
+            self.send_json::<Vec<String>>(
+                self.client
+                    .post(&url)
+                    .json(&serde_json::json!({"workspace":workspace,"project":project_id})),
+            )
+            .await
+            .unwrap_or_default()
+        } else {
+            vec![]
+        };
         McpServer::success_compact(&McpListIssuesResponse {
+            git_results,
             total_count: response.total_count,
             returned_count: summaries.len(),
             limit: response.limit,
@@ -2833,6 +2852,7 @@ mod tests {
             ));
         }
         let response = McpListIssuesResponse {
+            git_results: vec![],
             total_count: issues.len(),
             returned_count: issues.len(),
             limit: 50,

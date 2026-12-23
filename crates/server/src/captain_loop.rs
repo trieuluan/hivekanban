@@ -31,7 +31,10 @@ use executors::{executors::BaseCodingAgent, profile::ExecutorConfig};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::{DeploymentImpl, routes::sessions::run_follow_up};
+use crate::{
+    DeploymentImpl,
+    routes::{git_confirmations::auto_steer, sessions::run_follow_up},
+};
 
 /// First line of every automatic tick, so the chat can show it as an
 /// automatic turn instead of a message from the owner. An HTML comment: the
@@ -230,20 +233,27 @@ async fn run(
     loop_id: Uuid,
     baseline: Option<BoardState>,
 ) {
+    let mut git = auto_steer::WAKE.subscribe();
     let mut changes = services::services::remediation::subscribe();
     let mut failures = 0u32;
     let mut last_board = baseline;
     let reason = loop {
-        tokio::select! {
+        let git_wake = tokio::select! {
             _ = token.cancelled() => break "stopped",
-            _ = tokio::time::sleep(POLL) => {}
-            _ = changes.recv() => {}
-        }
+            _ = tokio::time::sleep(POLL) => false,
+            _ = changes.recv() => false,
+            _ = async {
+                while let Ok(ws)=git.recv().await {
+                    if ws==info.workspace_id {break;}
+                }
+            } => true,
+        };
         if token.is_cancelled() {
             break "stopped";
         }
         match step(
             loop_id,
+            git_wake,
             &deployment,
             &info,
             &executor_config,
@@ -290,8 +300,18 @@ async fn run(
     }
 }
 
+fn is_current(workspace: Uuid, loop_id: Uuid) -> bool {
+    ACTIVE.lock().ok().is_some_and(|g| {
+        g.as_ref()
+            .and_then(|m| m.get(&workspace))
+            .is_some_and(|(_, token, id)| *id == loop_id && !token.is_cancelled())
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn step(
     loop_id: Uuid,
+    git_wake: bool,
     deployment: &DeploymentImpl,
     info: &LoopInfo,
     executor_config: &ExecutorConfig,
@@ -324,11 +344,13 @@ async fn step(
     {
         return Ok(Step::Wait);
     }
-    match latest.status {
-        ExecutionProcessStatus::Running => return Ok(Step::Wait),
-        ExecutionProcessStatus::Killed => return Ok(Step::Stop("stopped by the owner")),
-        ExecutionProcessStatus::Failed => {}
-        ExecutionProcessStatus::Completed => {}
+    // Only a fresh Git result may attempt live steering. Ordinary polls wait
+    // for the next turn, even if a protocol acknowledgement was inconclusive.
+    if latest.status == ExecutionProcessStatus::Running && !git_wake {
+        return Ok(Step::Wait);
+    }
+    if latest.status == ExecutionProcessStatus::Killed {
+        return Ok(Step::Stop("stopped by the owner"));
     }
     let finished = latest.completed_at.unwrap_or(latest.started_at);
     let since = Utc::now() - finished;
@@ -341,7 +363,21 @@ async fn step(
         .bind(workspace.id).bind(project).bind(loop_id).fetch_one(pool).await? {
         return Ok(Step::Stop("project loop replaced"));
     }
-    if since < chrono::Duration::from_std(DEBOUNCE)? {
+    let git = auto_steer::pending(pool, workspace.id, latest.session_id, project_id).await?;
+    if !git.is_empty() && !is_current(workspace.id, loop_id) {
+        return Ok(Step::Stop("loop cancelled"));
+    }
+    if latest.status == ExecutionProcessStatus::Running {
+        if !git.is_empty()
+            && let Err(error) = auto_steer::try_live(deployment, &latest, &git).await
+        {
+            tracing::warn!(%error,"Deferring Git notification to next Captain turn");
+        }
+        return Ok(Step::Wait);
+    }
+    if (git.is_empty() || latest.status == ExecutionProcessStatus::Failed)
+        && since < chrono::Duration::from_std(DEBOUNCE)?
+    {
         return Ok(Step::Wait);
     }
     // Do not spend a turn on an unchanged board. Scheduled reviews arrive via durable receipts.
@@ -357,7 +393,7 @@ async fn step(
         Some(project) => reviews::due(pool, project).await?,
         None => vec![],
     };
-    if !changed && reviews.is_empty() {
+    if git.is_empty() && !changed && reviews.is_empty() {
         if changes.echoes > 0 {
             tracing::info!(workspace=%info.workspace_id, turn=%latest.id, cards=changes.echoes, "Captain tick skipped: own writes only");
             *last_board = Some(board);
@@ -391,14 +427,10 @@ async fn step(
         reviews.retain(|r| r.reason == "plan");
     }
     reviews::claim(pool, &mut reviews).await?;
-    if !changed && reviews.is_empty() {
+    if git.is_empty() && !changed && reviews.is_empty() {
         return Ok(Step::Wait);
     }
-    if !ACTIVE.lock().ok().is_some_and(|g| {
-        g.as_ref()
-            .and_then(|m| m.get(&workspace.id))
-            .is_some_and(|(_, token, id)| *id == loop_id && !token.is_cancelled())
-    }) {
+    if !is_current(workspace.id, loop_id) {
         return Ok(Step::Stop("loop cancelled"));
     }
     clear_owner_chat_prompt(session.id);
@@ -436,15 +468,17 @@ async fn step(
     .await?
     .filter(|cfg| cfg.executor == executor_config.executor)
     .unwrap_or_else(|| executor_config.clone());
+    let prompt = if git.is_empty() || plan_only {
+        tick_message(&message)
+    } else {
+        let mut result = auto_steer::message(&git);
+        if changed || !reviews.is_empty() {
+            result.push_str(&format!("\n{message}"));
+        }
+        result
+    };
     let tick = run_follow_up(
-        deployment,
-        session,
-        workspace,
-        tick_message(&message),
-        current,
-        None,
-        None,
-        None,
+        deployment, session, workspace, prompt, current, None, None, None,
     )
     .await;
     let Ok(result) = tick else {
@@ -475,6 +509,9 @@ async fn step(
     // A dedicated plan review cannot acknowledge other board work.
     if !plan_only || !changed {
         *last_board = Some(board);
+    }
+    if !plan_only {
+        auto_steer::ack(pool, &git).await?;
     }
     reviews::delivered(pool, &reviews, turn.execution_process.id).await?;
     Ok(Step::Ticked)

@@ -268,7 +268,7 @@ impl PendingGitConfirmation {
     pub async fn claim_executing(pool: &SqlitePool, id: Uuid) -> Result<bool, sqlx::Error> {
         let res = sqlx::query(
             "UPDATE pending_git_confirmations
-             SET status = 'executing', error = NULL
+             SET status = 'executing', error = NULL, notice=NULL, notice_id=NULL
              WHERE id = ?1 AND status = 'pending'",
         )
         .bind(id)
@@ -277,40 +277,34 @@ impl PendingGitConfirmation {
         Ok(res.rows_affected() > 0)
     }
 
-    pub async fn mark_approved(
+    pub async fn resolve_with_notice(
         pool: &SqlitePool,
         id: Uuid,
-        resolved_at: DateTime<Utc>,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "UPDATE pending_git_confirmations
-             SET status = 'approved', error = NULL, resolved_at = ?2
-             WHERE id = ?1",
-        )
-        .bind(id)
-        .bind(resolved_at)
-        .execute(pool)
-        .await?;
-        Ok(())
-    }
-
-    pub async fn mark_denied(
-        pool: &SqlitePool,
-        id: Uuid,
+        approved: bool,
         reason: Option<&str>,
-        resolved_at: DateTime<Utc>,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
+        notice: &str,
+        urgent: bool,
+    ) -> Result<bool, sqlx::Error> {
+        let (before, after) = if approved {
+            ("executing", "approved")
+        } else {
+            ("pending", "denied")
+        };
+        let result = sqlx::query(
             "UPDATE pending_git_confirmations
-             SET status = 'denied', error = ?2, resolved_at = ?3
-             WHERE id = ?1",
+             SET status=?, error=?, resolved_at=?, notice=?, notice_id=randomblob(16), urgent=?
+             WHERE id=? AND status=?",
         )
-        .bind(id)
+        .bind(after)
         .bind(reason)
-        .bind(resolved_at)
+        .bind(Utc::now())
+        .bind(notice)
+        .bind(urgent)
+        .bind(id)
+        .bind(before)
         .execute(pool)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() == 1)
     }
 
     /// Returns a failed `executing` confirmation back to `pending` with the
@@ -323,8 +317,10 @@ impl PendingGitConfirmation {
     ) -> Result<Option<Self>, sqlx::Error> {
         sqlx::query_as::<_, Self>(
             "UPDATE pending_git_confirmations
-             SET status = 'pending', error = ?2, resolved_at = NULL
-             WHERE id = ?1
+             SET status = 'pending', error = ?2, resolved_at = NULL, urgent=1,
+                 notice_id=randomblob(16), notice='[Git Confirmation Failed] ' || action_kind ||
+                 ' failed. The owner can review the error in the confirmation tray. Do NOT retry automatically.'
+             WHERE id = ?1 AND status='executing'
              RETURNING id, project_id, captain_workspace_id, captain_session_id,
                        issue_id, workspace_id, repo_id, action_kind, request_payload_json,
                        summary_json, expected_head_sha, status, error, created_at, resolved_at",

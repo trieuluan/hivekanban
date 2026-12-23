@@ -254,6 +254,32 @@ impl MsgStore {
         (stdout, stderr)
     }
 
+    /// Inspect only the newest meaningful normalized entry, without copying the history.
+    pub fn latest_activity(&self) -> Option<serde_json::Value> {
+        let inner = self.inner.read().ok()?;
+        for item in inner.history.values().rev() {
+            let LogMsg::JsonPatch(patch) = &item.msg else {
+                continue;
+            };
+            for op in patch.0.iter().rev() {
+                let value = match op {
+                    PatchOperation::Add(op) => &op.value,
+                    PatchOperation::Replace(op) => &op.value,
+                    _ => continue,
+                };
+                if value["type"] != "NORMALIZED_ENTRY" {
+                    continue;
+                }
+                let entry = &value["content"];
+                match entry["entry_type"]["type"].as_str() {
+                    Some("token_usage_info" | "heartbeat" | "loading") => continue,
+                    _ => return Some(entry.clone()),
+                }
+            }
+        }
+        None
+    }
+
     pub fn get_history(&self) -> Vec<LogMsg> {
         self.inner
             .read()

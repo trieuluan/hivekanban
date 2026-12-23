@@ -4,17 +4,14 @@ use axum::{
     response::Json as ResponseJson,
     routing::{get, post},
 };
-use chrono::Utc;
 use db::models::{
-    execution_process::{ExecutionProcess, ExecutionProcessError},
     issue::Issue as DbIssue,
     issue_workspace::IssueWorkspace,
     pending_git_confirmation::{
-        CreatePendingGitConfirmationInput, GIT_CONFIRMATION_MARKER, PendingGitActionKind,
-        PendingGitConfirmation, PendingGitConfirmationStatus,
+        CreatePendingGitConfirmationInput, PendingGitActionKind, PendingGitConfirmation,
+        PendingGitConfirmationStatus,
     },
     repo::Repo,
-    scratch::DraftFollowUpData,
     session::Session,
     workspace::Workspace,
     workspace_repo::WorkspaceRepo,
@@ -33,7 +30,6 @@ use crate::{
             CreateReleaseTagRequest, CreateReleaseTagResponse, execute_release_tag_authorized,
             preflight_release_tag,
         },
-        sessions::run_follow_up,
         workspaces::git::{
             PushTarget, PushWorkspaceRequest, ShipIssueWorkspacesRequest,
             execute_merge_workspace_authorized, execute_ship_issue_authorized,
@@ -41,11 +37,12 @@ use crate::{
             validate_issue_revision_approval,
         },
     },
-    wakeup_scheduler::resolve_session_executor_config,
 };
 
+pub(crate) mod auto_steer;
 pub fn router() -> Router<DeploymentImpl> {
     Router::new()
+        .route("/git-confirmations/collect", post(auto_steer::collect))
         .route("/git-confirmations", get(list_pending_git_confirmations))
         .route("/git-confirmations/request", post(request_git_confirmation))
         .route(
@@ -214,6 +211,7 @@ async fn resolve_captain_target(
     let captain_ws = if let Some(ws_id) = provided_captain_ws
         && let Some(ws) = Workspace::find_by_id(pool, ws_id).await?
         && !ws.archived
+        && ws.kind == Some(db::models::workspace::WorkspaceKind::Orchestrator)
     {
         ws
     } else if let Some(pid) = project_id
@@ -830,51 +828,17 @@ fn describe_confirmation(row: &PendingGitConfirmation) -> String {
     row.action_kind.as_str().to_string()
 }
 
-async fn deliver_git_confirmation_notification(
-    deployment: DeploymentImpl,
-    row: PendingGitConfirmation,
+fn notification(
+    row: &PendingGitConfirmation,
     confirmed: bool,
-    partial_warning: Option<String>,
+    partial: bool,
     deny_reason: Option<String>,
-) {
-    let pool = &deployment.db().pool;
-    let Ok(Some(workspace)) = Workspace::find_by_id(pool, row.captain_workspace_id).await else {
-        return;
-    };
-    if workspace.archived {
-        return;
-    }
-
-    let session = if let Some(sid) = row.captain_session_id {
-        Session::find_by_id(pool, sid).await.ok().flatten()
-    } else {
-        None
-    };
-    let session = match session {
-        Some(s) => s,
-        None => {
-            let Ok(Some(latest)) = Session::find_latest_by_workspace_id(pool, workspace.id).await
-            else {
-                return;
-            };
-            latest
-        }
-    };
-
-    let Ok(executor_config) = resolve_session_executor_config(pool, &session, &workspace).await
-    else {
-        tracing::warn!(
-            "Failed to resolve executor config for Captain notification on session {}",
-            session.id
-        );
-        return;
-    };
-
-    let desc = describe_confirmation(&row);
-    let message = if confirmed {
-        if let Some(warning) = partial_warning {
+) -> String {
+    let desc = describe_confirmation(row);
+    if confirmed {
+        if partial {
             format!(
-                "{GIT_CONFIRMATION_MARKER}\n[Git Confirmation Partially Executed] ⚠️ Owner confirmed {desc}. Local merge succeeded, but remote push returned an error: {warning}\nDo NOT merge again; report the push error to the owner or retry push_issue(target='target_branch') if instructed."
+                "[Git Confirmation Partially Executed] ⚠️ Owner confirmed {desc}. Local merge succeeded, but remote push returned an error. See the confirmation result.\nDo NOT merge again; report the push error to the owner or retry push_issue(target='target_branch') if instructed."
             )
         } else {
             let close_hint = if let Ok(v) =
@@ -894,7 +858,7 @@ async fn deliver_git_confirmation_notification(
                 " Summarize the completed release tag briefly for the owner.".to_string()
             };
             format!(
-                "{GIT_CONFIRMATION_MARKER}\n[Git Confirmation Executed] ✓ Owner confirmed and executed {desc}.\nThe git action has already been completed by HiveKanban (do NOT call merge_issue / push_issue / create_release_tag again).{close_hint}"
+                "[Git Confirmation Executed] ✓ Owner confirmed and executed {desc}.\nThe git action has already been completed by HiveKanban (do NOT call merge_issue / push_issue / create_release_tag again).{close_hint}"
             )
         }
     } else {
@@ -904,58 +868,8 @@ async fn deliver_git_confirmation_notification(
             .filter(|s| !s.is_empty())
             .unwrap_or("Không có ghi chú thêm");
         format!(
-            "{GIT_CONFIRMATION_MARKER}\n[Git Confirmation Denied] ✕ Owner denied {desc}.\nReason: {reason_line}\nDo NOT retry the git action automatically; follow the owner's feedback."
+            "[Git Confirmation Denied] ✕ Owner denied {desc}.\nReason: {reason_line}\nDo NOT retry the git action automatically; follow the owner's feedback."
         )
-    };
-
-    let is_running = ExecutionProcess::has_running_coding_agent_for_session(pool, session.id)
-        .await
-        .unwrap_or(false);
-    if is_running {
-        deployment.queued_message_service().enqueue_message(
-            session.id,
-            DraftFollowUpData {
-                message,
-                executor_config,
-            },
-        );
-        return;
-    }
-
-    let message_clone = message.clone();
-    let config_clone = executor_config.clone();
-    let session_id = session.id;
-    let res = run_follow_up(
-        &deployment,
-        session.clone(),
-        workspace,
-        message,
-        executor_config,
-        None,
-        None,
-        None,
-    )
-    .await;
-    crate::captain_loop::clear_owner_chat_prompt(session_id);
-    if let Err(err) = res {
-        if matches!(
-            err,
-            ApiError::ExecutionProcess(ExecutionProcessError::AlreadyRunningCodingAgent { .. })
-        ) {
-            deployment.queued_message_service().enqueue_message(
-                session.id,
-                DraftFollowUpData {
-                    message: message_clone,
-                    executor_config: config_clone,
-                },
-            );
-        } else {
-            tracing::warn!(
-                "Could not notify Captain session {} after git confirmation {}: {err:?}",
-                session.id,
-                row.id
-            );
-        }
     }
 }
 
@@ -986,6 +900,7 @@ async fn confirm_git_confirmation(
             Err(e) => {
                 let msg = format!("Dữ liệu yêu cầu Git bị lỗi: {e}");
                 let _ = PendingGitConfirmation::requeue_pending_with_error(pool, id, &msg).await;
+                auto_steer::wake(row.captain_workspace_id, true);
                 return Err(ApiError::BadRequest(msg));
             }
         };
@@ -1143,6 +1058,7 @@ async fn confirm_git_confirmation(
 
     if let Err(err_msg) = exec_result {
         let _ = PendingGitConfirmation::requeue_pending_with_error(pool, id, &err_msg).await;
+        auto_steer::wake(row.captain_workspace_id, true);
         return Err(ApiError::BadRequest(err_msg));
     }
 
@@ -1157,20 +1073,25 @@ async fn confirm_git_confirmation(
         .await?;
     }
 
-    PendingGitConfirmation::mark_approved(pool, id, Utc::now()).await?;
+    let notice = notification(&row, true, partial_warning.is_some(), None);
+    if !PendingGitConfirmation::resolve_with_notice(
+        pool,
+        id,
+        true,
+        None,
+        &notice,
+        partial_warning.is_some(),
+    )
+    .await?
+    {
+        return Err(ApiError::BadRequest(
+            "Git confirmation already resolved".into(),
+        ));
+    }
+    auto_steer::wake(row.captain_workspace_id, partial_warning.is_some());
 
     let msg = partial_warning
-        .clone()
         .unwrap_or_else(|| "Đã xác nhận và thực thi thao tác Git thành công.".to_string());
-
-    let deployment_bg = deployment.clone();
-    tokio::spawn(deliver_git_confirmation_notification(
-        deployment_bg,
-        row,
-        true,
-        partial_warning,
-        None,
-    ));
 
     Ok(ResponseJson(ApiResponse::success(
         ConfirmGitConfirmationResponse {
@@ -1199,22 +1120,28 @@ async fn deny_git_confirmation(
     }
 
     let reason = body.and_then(|b| b.0.reason);
-    PendingGitConfirmation::mark_denied(pool, id, reason.as_deref(), Utc::now()).await?;
-
-    let deployment_bg = deployment.clone();
-    tokio::spawn(deliver_git_confirmation_notification(
-        deployment_bg,
-        row,
+    let notice = notification(&row, false, false, reason.clone());
+    if !PendingGitConfirmation::resolve_with_notice(
+        pool,
+        id,
         false,
-        None,
-        reason,
-    ));
+        reason.as_deref(),
+        &notice,
+        true,
+    )
+    .await?
+    {
+        return Err(ApiError::BadRequest(
+            "Git confirmation already claimed".into(),
+        ));
+    }
+    auto_steer::wake(row.captain_workspace_id, true);
 
     Ok(ResponseJson(ApiResponse::success(
         ConfirmGitConfirmationResponse {
             confirmation_id: id,
             status: PendingGitConfirmationStatus::Denied,
-            message: "Đã từ chối thao tác Git và báo lại cho Captain.".to_string(),
+            message: "Đã từ chối thao tác Git và lưu kết quả cho Captain.".to_string(),
             release_tag: None,
         },
     )))
@@ -1223,6 +1150,32 @@ async fn deny_git_confirmation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_push_does_not_claim_success_or_close_the_card() {
+        let row = PendingGitConfirmation {
+            id: Uuid::new_v4(),
+            project_id: None,
+            captain_workspace_id: Uuid::new_v4(),
+            captain_session_id: None,
+            issue_id: Some(Uuid::new_v4()),
+            workspace_id: None,
+            repo_id: None,
+            action_kind: PendingGitActionKind::ShipIssue,
+            request_payload_json: "{}".into(),
+            summary_json: r#"{"issue_key":"LAB-1","branch":"test"}"#.into(),
+            expected_head_sha: None,
+            status: PendingGitConfirmationStatus::Pending,
+            error: None,
+            created_at: chrono::Utc::now(),
+            resolved_at: None,
+        };
+        let partial = notification(&row, true, true, None);
+        assert!(partial.contains("Do NOT merge again"));
+        assert!(!partial.contains("finished status"));
+        assert!(notification(&row, true, false, None).contains("finished status"));
+        assert!(notification(&row, false, false, Some("Hold".into())).contains("Reason: Hold"));
+    }
 
     #[test]
     fn check_head_drift_rejects_mismatched_sha_and_accepts_match() {
