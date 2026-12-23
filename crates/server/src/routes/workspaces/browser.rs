@@ -54,7 +54,7 @@ pub fn electron_host_router() -> Router<DeploymentImpl> {
 }
 
 struct ElectronHostBridge {
-    outbound_tx: RwLock<Option<mpsc::UnboundedSender<String>>>,
+    outbound_tx: RwLock<Option<mpsc::UnboundedSender<(Uuid, Value)>>>,
     next_req_id: AtomicU64,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
 }
@@ -93,7 +93,7 @@ impl ElectronHostBridge {
             "project_key": project_key,
             "request": request,
         });
-        if tx.send(payload.to_string()).is_err() {
+        if tx.send((workspace_id, payload)).is_err() {
             self.pending.lock().await.remove(&req_id);
             return Err("Failed to send command to Electron browser host".to_string());
         }
@@ -126,7 +126,11 @@ struct ElectronHostReply {
     error: Option<String>,
 }
 
-async fn electron_host_ws(ws: SignedWsUpgrade, headers: HeaderMap) -> impl IntoResponse {
+async fn electron_host_ws(
+    State(deployment): State<DeploymentImpl>,
+    ws: SignedWsUpgrade,
+    headers: HeaderMap,
+) -> impl IntoResponse {
     if headers.get(axum::http::header::ORIGIN).is_some() {
         return (StatusCode::FORBIDDEN, "Browser origins forbidden").into_response();
     }
@@ -144,7 +148,7 @@ async fn electron_host_ws(ws: SignedWsUpgrade, headers: HeaderMap) -> impl IntoR
 
     ws.on_upgrade(|mut socket| async move {
         let bridge = electron_host_bridge().clone();
-        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let (tx, mut rx) = mpsc::unbounded_channel::<(Uuid, Value)>();
         let sender = tx.downgrade();
         {
             let mut outbound = bridge.outbound_tx.write().await;
@@ -170,8 +174,20 @@ async fn electron_host_ws(ws: SignedWsUpgrade, headers: HeaderMap) -> impl IntoR
                     }
                 }
                 outbound = rx.recv() => {
-                    let Some(outbound) = outbound else { break };
-                    if socket.send(Message::Text(outbound.into())).await.is_err() {
+                    let Some((workspace, mut outbound)) = outbound else { break };
+                    // Attribute browser activity at the trusted bridge, never from tool input.
+                    // Ambiguous concurrent sessions must not attach evidence to another chat.
+                    if outbound["request"]["action"] != "state" {
+                        let runs = sqlx::query_scalar::<_, Uuid>(
+                            "SELECT e.id FROM execution_processes e JOIN sessions s ON s.id=e.session_id
+                             WHERE s.workspace_id=? AND e.status='running' AND e.run_reason='codingagent'
+                             AND e.dropped=0 LIMIT 2"
+                        ).bind(workspace).fetch_all(&deployment.db().pool).await;
+                        if let Ok(ids) = runs && let [id] = ids.as_slice() {
+                            outbound["execution_id"] = json!(id);
+                        }
+                    }
+                    if socket.send(Message::Text(outbound.to_string().into())).await.is_err() {
                         break;
                     }
                 }

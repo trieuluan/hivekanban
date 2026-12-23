@@ -531,6 +531,25 @@ function registerIpcHandlers(): void {
       return cdpHost.inspectPoint(workspace, tab, x, y, full);
     }
   );
+  ipcMain.handle(
+    'browser:crew',
+    (event, workspace: string, execution: string, key?: string) => {
+      if (
+        event.sender !== mainWindow?.webContents ||
+        event.senderFrame !== event.sender.mainFrame
+      )
+        return null;
+      return cdpHost.crewBrowser(workspace, execution, key);
+    }
+  );
+  ipcMain.handle('browser:reports', (event, workspace: string) => {
+    if (
+      event.sender !== mainWindow?.webContents ||
+      event.senderFrame !== event.sender.mainFrame
+    )
+      return [];
+    return cdpHost.crew.history(workspace);
+  });
   ipcMain.handle('browser:issues', (event, workspace: string, tab: string) => {
     if (
       event.sender !== mainWindow?.webContents ||

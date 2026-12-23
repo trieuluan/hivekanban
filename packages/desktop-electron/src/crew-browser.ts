@@ -1,0 +1,179 @@
+import { app, type WebContents } from 'electron';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { join } from 'node:path';
+import { FeedbackLog, scrub } from './browser-feedback';
+import type { CrewReport } from './types';
+
+type Target = {
+  workspaceId: string;
+  tabId: string;
+  webContentsId: number;
+  userTookOver: boolean;
+  awaitingSignIn: boolean;
+};
+type Watch = {
+  target: Target;
+  execution: string;
+  key: string;
+  last: number;
+  log: FeedbackLog;
+  url: string;
+};
+const limit = 80;
+
+// One token identifies one actual WebContents for one execution. Never recover
+// a viewer by URL, navigate a page or select another tab on its behalf.
+export class CrewBrowser {
+  constructor(private readonly notify: (workspace: string) => void) {}
+  private watches = new Map<string, Watch>();
+  private reports = new Map<string, CrewReport>();
+  private timer?: NodeJS.Timeout;
+  private path?: string;
+  private load() {
+    if (this.path) return;
+    this.path = join(app.getPath('userData'), 'crew-browser-reports.json');
+    try {
+      const rows: CrewReport[] = JSON.parse(readFileSync(this.path, 'utf8'));
+      for (const row of rows.slice(-limit))
+        this.reports.set(row.execution, row);
+    } catch {
+      /* A missing or damaged cache must not block Preview. */
+    }
+  }
+  flush() {
+    if (!this.path || !this.timer) return;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    try {
+      writeFileSync(
+        this.path + '.tmp',
+        JSON.stringify([...this.reports.values()]),
+        { mode: 0o600 }
+      );
+      renameSync(this.path + '.tmp', this.path);
+    } catch {
+      console.warn('Could not save Crew browser reports');
+    }
+  }
+  history(workspace: string) {
+    this.load();
+    return [...this.reports.values()].filter(
+      (row) => row.workspace === workspace
+    );
+  }
+  track(target: Target, execution?: string) {
+    if (!execution || target.userTookOver || target.awaitingSignIn) {
+      this.stop(target.workspaceId);
+      return;
+    }
+    const workspace = target.workspaceId;
+    const old = this.watches.get(workspace);
+    if (old?.target === target && old.execution === execution) {
+      old.last = Date.now();
+      this.notify(workspace);
+      return;
+    }
+    this.notify(workspace);
+    this.watches.set(workspace, {
+      target,
+      execution,
+      key: randomUUID(),
+      last: Date.now(),
+      log: new FeedbackLog(false),
+      url: '',
+    });
+  }
+  stop(workspace: string) {
+    if (this.watches.delete(workspace)) this.notify(workspace);
+  }
+  private safe(w: Watch, wc: WebContents) {
+    return (
+      !wc.isDestroyed() &&
+      wc.id === w.target.webContentsId &&
+      !w.target.userTookOver &&
+      !w.target.awaitingSignIn
+    );
+  }
+  event(
+    target: Target,
+    wc: WebContents,
+    method: string,
+    params: unknown,
+    url: string
+  ) {
+    const w = this.watches.get(target.workspaceId);
+    if (!w || w.target !== target || !this.safe(w, wc)) return;
+    w.log.event(wc, method, params, () => {
+      if (!this.safe(w, wc) || this.watches.get(target.workspaceId) !== w)
+        return;
+      this.notify(target.workspaceId);
+      this.load();
+      const old = this.reports.get(w.execution);
+      const rows = w.log.list();
+      // Retain the other tabs visited in this turn. Reports omit frames and response bodies.
+      const issues = [
+        ...rows.map((r) => ({ ...r, id: w.key + '/' + r.id })),
+        ...(old?.issues ?? []).filter((r) => !r.id.startsWith(w.key + '/')),
+      ].slice(0, 40);
+      this.reports.delete(w.execution);
+      this.reports.set(w.execution, {
+        workspace: target.workspaceId,
+        execution: w.execution,
+        url: scrub(url),
+        at: Date.now(),
+        issues,
+      });
+      if (this.reports.size > limit)
+        this.reports.delete(this.reports.keys().next().value!);
+      this.timer ??= setTimeout(() => this.flush(), 400);
+    });
+  }
+  async read(
+    workspace: string,
+    execution: string,
+    key: string | undefined,
+    resolve: (target: Target) => { wc: WebContents; url: string } | undefined
+  ) {
+    const w = this.watches.get(workspace);
+    if (!w || w.execution !== execution || (key && w.key !== key)) return null;
+    if (!key && Date.now() - w.last > 6500) return null;
+    const tab = resolve(w.target);
+    if (!tab && !key && !w.url) return null;
+    if (!tab || !this.safe(w, tab.wc))
+      return {
+        key: w.key,
+        url: w.url,
+        last: w.last,
+        closed: true,
+        issues: w.log.list(),
+      };
+    const { wc, url } = tab;
+    if (!url || url === 'about:blank') return null;
+    w.url = scrub(url);
+    let jpeg: string | undefined;
+    if (key) {
+      const { data } = await wc.debugger.sendCommand('Page.captureScreenshot', {
+        format: 'jpeg',
+        quality: 72,
+        fromSurface: true,
+      });
+      if (
+        this.watches.get(workspace) !== w ||
+        !this.safe(w, wc) ||
+        resolve(w.target)?.wc !== wc
+      )
+        return null;
+      if (!data || data.length > 6000000) throw Error('Frame too large');
+      jpeg = data;
+    }
+    return {
+      key: w.key,
+      url: w.url,
+      last: w.last,
+      closed: false,
+      issues: w.log.list(),
+      jpeg,
+    };
+  }
+}

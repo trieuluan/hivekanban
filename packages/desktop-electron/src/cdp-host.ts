@@ -1,3 +1,4 @@
+import { CrewBrowser } from './crew-browser';
 import { FeedbackLog, inspectPoint } from './browser-feedback';
 import { setNativeZoom, zoomStatus } from './native-zoom';
 import { QaSurface, scaleQaInput } from './qa-surface';
@@ -121,6 +122,7 @@ interface TabSession {
 }
 
 type RpcEnvelope = {
+  execution_id?: string;
   req_id: number;
   workspace_id: string;
   project_key: string;
@@ -197,6 +199,24 @@ function isAuthWallUrl(rawUrl: string): boolean {
 
 export class CdpDebuggerHost {
   private qaTabs = new Map<string, TabSession>();
+  readonly crew = new CrewBrowser((workspaceId) =>
+    this.emitUiEvent({ type: 'crew_preview', workspaceId })
+  );
+  crewBrowser(workspace: string, execution: string, key?: string) {
+    return this.crew.read(workspace, execution, key, (target) => {
+      const tab = this.tabs.get(this.tabKey(workspace, target.tabId));
+      if (
+        !this.live(tab) ||
+        tab !== target ||
+        this.bindings.get(workspace)?.wc !== tab.webContentsId
+      )
+        return;
+      const wc = webContents.fromId(tab.webContentsId);
+      const url = this.tabLocation(tab);
+      if (!wc || !url || isAuthWallUrl(wc.getURL())) return;
+      return { wc, url };
+    });
+  }
   private tabs = new Map<string, TabSession>();
   // Registration order is unrelated to ownership. Keep a logical binding
   // even if React temporarily destroys the underlying WebContents.
@@ -259,10 +279,12 @@ export class CdpDebuggerHost {
     }
     for (const session of this.tabs.values()) {
       clearTimeout(session.continuation);
+      this.crew.stop(session.workspaceId);
       if (session.hiddenWindow && !session.hiddenWindow.isDestroyed()) {
         session.hiddenWindow.close();
       }
     }
+    this.crew.flush();
     this.tabs.clear();
     this.bindings.clear();
     this.activeTabs.clear();
@@ -324,6 +346,8 @@ export class CdpDebuggerHost {
           const wc = webContents.fromId(session.webContentsId);
           if (wc) void session.network.reset(wc).catch(() => {});
         }
+        for (const session of this.tabs.values())
+          this.crew.stop(session.workspaceId);
         this.ws = null;
       }
       this.scheduleReconnect();
@@ -884,6 +908,21 @@ export class CdpDebuggerHost {
           session.feedback?.event(wc, method, params, () => {
             this.emitAgentState(session);
           });
+        if (
+          !session.surface &&
+          !session.awaitingSignIn &&
+          /^(Runtime\.exceptionThrown|Runtime\.consoleAPICalled|Log\.entryAdded|Network\.(requestWillBeSent|responseReceived|loadingFailed|loadingFinished))$/.test(
+            method
+          ) &&
+          !isAuthWallUrl(wc.getURL())
+        )
+          this.crew.event(
+            session,
+            wc,
+            method,
+            params,
+            this.tabLocation(session) ?? ''
+          );
         session.network.event(wc, method, params);
         if (method === 'Runtime.consoleAPICalled') {
           const args = Array.isArray(params?.args) ? params.args : [];
@@ -1733,6 +1772,7 @@ export class CdpDebuggerHost {
     }
 
     if (request.action === 'finish_preview') {
+      this.crew.stop(workspaceId);
       this.closeQaTabs(workspaceId);
       for (const session of this.tabs.values()) {
         if (session.workspaceId !== workspaceId) continue;
@@ -1794,8 +1834,10 @@ export class CdpDebuggerHost {
         });
         for (let i = 0; i < 80; i++) {
           const created = this.tabs.get(this.tabKey(workspaceId, tabId));
-          if (this.live(created, projectKey))
+          if (this.live(created, projectKey)) {
+            this.crew.track(created, msg.execution_id);
             return this.identity(this.bind(created));
+          }
           await new Promise((resolve) => setTimeout(resolve, 50));
         }
         throw Error('Tab did not mount. List tabs before retrying.');
@@ -1807,7 +1849,10 @@ export class CdpDebuggerHost {
         (!tab.tabId.startsWith('agent-') || tabs.length === 1)
       )
         throw Error('Can only close an extra tab opened by preview_control');
-      if (op.kind === 'switch_tab') this.bind(tab);
+      if (op.kind === 'switch_tab') {
+        this.bind(tab);
+        this.crew.track(tab, msg.execution_id);
+      }
       this.emitUiEvent({
         type: 'manage_tab',
         action: op.kind === 'close_tab' ? 'close' : 'switch',
@@ -1858,6 +1903,7 @@ export class CdpDebuggerHost {
       if (!wc || wc.isDestroyed()) throw new Error('WebContents destroyed');
       await this.attachDebugger(session, wc);
       this.ensureNotTakenOver(session);
+      if (!qa) this.crew.track(session, msg.execution_id);
       this.markAgentBusy(session, true);
 
       this.restoreZoom(session, wc);
@@ -1884,6 +1930,7 @@ export class CdpDebuggerHost {
       if (!qa) {
         this.bind(session);
         this.bindings.get(workspaceId)!.opened = new URL(targetUrl).href;
+        this.crew.track(session, msg.execution_id);
         await this.checkSignIn(session, wc);
       }
       if (session.isHiddenFallback && isAuthWallUrl(wc.getURL() || targetUrl)) {
@@ -1924,6 +1971,7 @@ export class CdpDebuggerHost {
 
     if (!qa) {
       this.ensureNotTakenOver(session);
+      this.crew.track(session, msg.execution_id);
       this.markAgentBusy(session, true);
       await this.checkSignIn(session, wc);
       this.ensureNotTakenOver(session);

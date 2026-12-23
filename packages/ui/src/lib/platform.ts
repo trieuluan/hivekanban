@@ -45,6 +45,7 @@ export type ElectronBrowserUiEvent =
       url?: string;
     }
   | { type: 'qa_changed'; workspaceId: string }
+  | { type: 'crew_preview'; workspaceId: string }
   | {
       type: 'open_tab';
       workspaceId: string;
@@ -93,7 +94,28 @@ export interface NotificationTarget {
   issue: string | null;
 }
 
+export interface CrewReport {
+  workspace: string;
+  execution: string;
+  url: string;
+  at: number;
+  issues: BrowserIssue[];
+}
+export interface CrewLive {
+  key: string;
+  url: string;
+  last: number;
+  closed: boolean;
+  issues: BrowserIssue[];
+  jpeg?: string;
+}
 export interface DesktopBridge {
+  crewBrowser?: (
+    workspace: string,
+    execution: string,
+    key?: string
+  ) => Promise<CrewLive | null>;
+  crewReports?: (workspace: string) => Promise<CrewReport[]>;
   onClassicRoute?: (cb: (url: string) => void) => () => void;
   computerPrompts?: () => Promise<import('./computerUse').Prompt[]>;
   computerUse?: import('./computerUse').ComputerUse;

@@ -62,6 +62,7 @@ if (!process.versions.electron) {
       const host = new CdpDebuggerHost(() => null, '');
       const rpc = (action, args = {}) =>
         host.executeRpc({
+          execution_id: 'turn1',
           workspace_id: 'smoke',
           project_key: 'test',
           request: { action, ...args },
@@ -457,12 +458,27 @@ if (!process.versions.electron) {
         assert.equal(afterMount.url, origin + '/background');
         assert.equal(afterMount.web_contents_id, background.web_contents_id);
         assert.equal(afterMount.connection, 'background');
+        const readCrew = (key) => host.crewBrowser('smoke', 'turn1', key);
+        const bg = await readCrew();
+        assert.equal(bg.url, origin + '/background');
+        assert.equal(await host.crewBrowser('smoke', 'turn2'), null);
+        assert.equal(await host.crewBrowser('other', 'turn1'), null);
+        assert.ok((await readCrew(bg.key)).jpeg.length > 200);
+        await evaluate("console.error('test failure token=do-not-keep');true");
+        const report = host.crew
+          .history('smoke')
+          .find((r) => r.execution === 'turn1');
+        assert.ok(report.issues.some((r) => r.title.includes('test failure')));
+        assert.ok(!JSON.stringify(report).includes('do-not-keep'));
         const owner = windows.get('owner').webContents;
         await owner.executeJavaScript(
           "document.body.innerHTML='<button>Signed in</button>'"
         );
         const reused = await rpc('open', { url: origin });
         assert.equal(reused.web_contents_id, owner.id);
+        assert.equal(await readCrew(bg.key), null);
+        const ownerTab = await readCrew();
+        assert.ok((await readCrew(ownerTab.key)).jpeg.length > 200);
         assert.equal((await rpc('snapshot')).elements[0].label, 'Signed in');
         await assert.rejects(
           host.executeRpc({
@@ -481,6 +497,7 @@ if (!process.versions.electron) {
           /No connected/
         );
         host.setUserTakeOver({ workspaceId: 'smoke', active: true });
+        assert.equal((await readCrew(ownerTab.key)).closed, true);
         await assert.rejects(rpc('snapshot'), /took over/);
         host.setUserTakeOver({ workspaceId: 'smoke', active: false });
         host.emitUiEvent = (event) => {
@@ -612,6 +629,14 @@ if (!process.versions.electron) {
         assert.ok(latest.awaitingSignIn);
         windows.get(agentTab).destroy();
         windows.get('owner').destroy();
+        await rpc('finish_preview');
+        assert.equal(await readCrew(), null);
+        host.crew.flush();
+        const restarted = new CdpDebuggerHost(() => null, '');
+        assert.ok(
+          restarted.crew.history('smoke').some((r) => r.execution === 'turn1')
+        );
+        assert.deepEqual(restarted.crew.history('another'), []);
         console.log('Electron preview smoke passed');
       } finally {
         host.stop();

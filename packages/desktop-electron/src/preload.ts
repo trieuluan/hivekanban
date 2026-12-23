@@ -72,6 +72,8 @@ const bridge: DesktopBridge = {
   openExternal: (url) => ipcRenderer.invoke('desktop:open-external', url),
   inspectPoint: (...args) =>
     ipcRenderer.invoke('browser:inspect-point', ...args),
+  crewBrowser: (...args) => ipcRenderer.invoke('browser:crew', ...args),
+  crewReports: (workspace) => ipcRenderer.invoke('browser:reports', workspace),
   browserIssues: (...args) => ipcRenderer.invoke('browser:issues', ...args),
   clearBrowserIssues: (...args) =>
     ipcRenderer.invoke('browser:clear-issues', ...args),

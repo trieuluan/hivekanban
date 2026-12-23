@@ -1,3 +1,4 @@
+import { useExecutionProcessesContext } from '@/shared/hooks/useExecutionProcessesContext';
 import { TaskOriginLinks } from '@/shared/components/TaskOriginLinks';
 import { indexTaskLinks, workspaceTaskLinks } from '@/shared/lib/taskOrigin';
 import {
@@ -18,10 +19,7 @@ import {
 } from '@phosphor-icons/react';
 import { getDesktopBridge } from '@vibe/ui/lib/platform';
 import { openLocalApiWebSocket } from '@/shared/lib/localApiTransport';
-import {
-  preparePreviewTab,
-  useBrowserTabsStore,
-} from '@/shared/stores/useBrowserTabsStore';
+import { useBrowserTabsStore } from '@/shared/stores/useBrowserTabsStore';
 import {
   RIGHT_MAIN_PANEL_MODES,
   useUiPreferencesStore,
@@ -209,10 +207,6 @@ export function WorkspaceSessionPanel({
   const conversationListRef = useRef<ConversationListHandle>(null);
   const [isAtBottom, setIsAtBottom] = useState(true);
   const [hasNewMessages, setHasNewMessages] = useState(false);
-  const [agentBrowserNotice, setAgentBrowserNotice] = useState<{
-    label: string;
-    active: boolean;
-  } | null>(null);
   const { data: workspace, isLoading: isWorkspaceLoading } = useWorkspaceRecord(
     workspaceId,
     { enabled: !!workspaceId }
@@ -233,7 +227,6 @@ export function WorkspaceSessionPanel({
   useEffect(() => {
     setIsAtBottom(true);
     setHasNewMessages(false);
-    setAgentBrowserNotice(null);
   }, [workspaceId, selectedSessionId]);
 
   // Expand smoothly into Full Workspace when user clicks a file/image/artifact inside Kanban drawer
@@ -249,133 +242,6 @@ export function WorkspaceSessionPanel({
       window.removeEventListener('hivekanban:expand-full-workspace', onExpand);
     };
   }, [appNavigation, workspaceId]);
-
-  // Listen passively for Agent Browser activity (non-intrusive notice pill — only navigates on click)
-  useEffect(() => {
-    if (!workspaceId) return;
-
-    const formatUrlLabel = (rawUrl?: string | null) => {
-      const trimmed = rawUrl?.trim();
-      if (!trimmed || trimmed === 'about:blank') return 'Chromium Browser';
-      try {
-        const parsed = new URL(trimmed);
-        if (parsed.pathname && parsed.pathname !== '/') {
-          const seg = parsed.pathname.split('/').filter(Boolean).pop();
-          return seg || parsed.host;
-        }
-        return parsed.host || trimmed;
-      } catch {
-        return trimmed.slice(0, 32);
-      }
-    };
-
-    const bridge = getDesktopBridge();
-    const unsubscribeDesktop = bridge?.onBrowserCommand((event) => {
-      if (event.workspaceId && event.workspaceId !== workspaceId) return;
-      if (event.type === 'open_tab' && event.agentControlled) {
-        if (event.tabId && event.projectKey)
-          preparePreviewTab(workspaceId, event.tabId, event.projectKey, false);
-        else
-          useBrowserTabsStore.getState().openFromAgent(workspaceId, event.url);
-        useUiPreferencesStore
-          .getState()
-          .openAuxiliaryTab(RIGHT_MAIN_PANEL_MODES.PREVIEW, workspaceId);
-        setAgentBrowserNotice({
-          label: formatUrlLabel(event.url),
-          active: true,
-        });
-      } else if (event.type === 'agent_cursor') {
-        setAgentBrowserNotice((prev) => ({
-          label: prev?.label || 'Chromium Browser',
-          active: true,
-        }));
-      } else if (event.type === 'agent_state') {
-        if (event.agentActive) {
-          setAgentBrowserNotice((prev) => ({
-            label: prev?.label || 'Chromium Browser',
-            active: true,
-          }));
-        } else {
-          setAgentBrowserNotice((prev) =>
-            prev ? { ...prev, active: false } : null
-          );
-        }
-      }
-    });
-
-    let disposed = false;
-    let reconnectTimer: number | undefined;
-    let activeSocket: WebSocket | null = null;
-
-    const connectWs = async () => {
-      if (disposed) return;
-      try {
-        const ws = await openLocalApiWebSocket(
-          `/api/workspaces/${workspaceId}/browser/ws`
-        );
-        if (disposed) {
-          ws.close();
-          return;
-        }
-        activeSocket = ws;
-        ws.onmessage = (e) => {
-          if (typeof e.data !== 'string') return;
-          try {
-            const msg = JSON.parse(e.data);
-            if (msg.type === 'reveal_browser_tab') {
-              useUiPreferencesStore
-                .getState()
-                .openAuxiliaryTab(RIGHT_MAIN_PANEL_MODES.PREVIEW, workspaceId);
-              if (typeof msg.url === 'string' && msg.url.trim()) {
-                useBrowserTabsStore
-                  .getState()
-                  .openFromAgent(workspaceId, msg.url.trim());
-              }
-              setAgentBrowserNotice({
-                label: formatUrlLabel(msg.url),
-                active: true,
-              });
-            } else if (msg.type === 'browser_state') {
-              if (msg.agent_active) {
-                setAgentBrowserNotice({
-                  label: formatUrlLabel(msg.url),
-                  active: true,
-                });
-              } else {
-                setAgentBrowserNotice((prev) =>
-                  prev ? { ...prev, active: false } : null
-                );
-              }
-            }
-          } catch {
-            // ignore malformed JSON
-          }
-        };
-        ws.onclose = () => {
-          if (!disposed) {
-            reconnectTimer = window.setTimeout(() => {
-              void connectWs();
-            }, 3000);
-          }
-        };
-      } catch {
-        if (!disposed) {
-          reconnectTimer = window.setTimeout(() => {
-            void connectWs();
-          }, 3000);
-        }
-      }
-    };
-
-    void connectWs();
-
-    return () => {
-      disposed = true;
-      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
-      activeSocket?.close();
-      unsubscribeDesktop?.();
-    };
-  }, [workspaceId]);
 
   const workspaceSummary = useMemo(
     () =>
@@ -520,54 +386,12 @@ export function WorkspaceSessionPanel({
             )}
             <HeadedSessionIds workspace={workspaceWithSession} />
 
-            {agentBrowserNotice && (
-              <div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-md border border-brand/40 bg-secondary/80 px-2.5 py-1.5 text-xs shadow-xs shrink-0 animate-in fade-in-0 slide-in-from-top-1 duration-150">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={`size-2 rounded-full shrink-0 ${
-                      agentBrowserNotice.active
-                        ? 'bg-emerald-400 animate-pulse'
-                        : 'bg-brand'
-                    }`}
-                  />
-                  <GlobeIcon className="size-3.5 text-brand shrink-0" />
-                  <span className="truncate font-medium text-high">
-                    {agentBrowserNotice.active
-                      ? 'Agent đang chạy Browser'
-                      : 'Agent vừa mở Browser'}
-                    <span className="ml-1.5 font-ibm-plex-mono text-low">
-                      {agentBrowserNotice.label}
-                    </span>
-                  </span>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      useUiPreferencesStore
-                        .getState()
-                        .openAuxiliaryTab(
-                          RIGHT_MAIN_PANEL_MODES.PREVIEW,
-                          workspaceId
-                        );
-                      appNavigation.goToWorkspace(workspaceId);
-                    }}
-                    className="rounded-sm bg-brand px-2 py-0.5 text-[11px] font-medium text-white hover:opacity-90 transition-opacity"
-                  >
-                    Xem trực tiếp ↗
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAgentBrowserNotice(null)}
-                    aria-label="Đóng thông báo Browser"
-                    className="p-0.5 rounded-sm text-low hover:text-normal hover:bg-panel transition-colors"
-                  >
-                    <XIcon className="size-3" />
-                  </button>
-                </div>
-              </div>
+            {!getDesktopBridge()?.crewBrowser && (
+              <WebBrowserNotice
+                workspaceId={workspaceId}
+                onView={handleOpenWorkspaceView}
+              />
             )}
-
             {workspaceWithSession ? (
               <div className="flex flex-1 min-h-0 overflow-hidden justify-center">
                 <div className="w-chat max-w-full h-full">
@@ -902,5 +726,141 @@ export function ProjectRightSidebarContainer() {
       }
       onExpectIssueOpen={markExpectedIssue}
     />
+  );
+}
+
+function WebBrowserNotice({
+  workspaceId,
+  onView,
+}: {
+  workspaceId: string;
+  onView: () => void;
+}) {
+  const { executionProcessesVisible, isConnected } =
+    useExecutionProcessesContext();
+  const runId =
+    isConnected &&
+    executionProcessesVisible.find(
+      (p) => p.run_reason === 'codingagent' && p.status === 'running'
+    )?.id;
+  const [agentBrowserNotice, setAgentBrowserNotice] = useState<{
+    label: string;
+    tabId?: string;
+  } | null>(null);
+  // Listen passively for Agent Browser activity (non-intrusive notice pill — only navigates on click)
+  useEffect(() => {
+    setAgentBrowserNotice(null);
+    if (!runId) return;
+
+    const formatUrlLabel = (rawUrl?: string | null) => {
+      const trimmed = rawUrl?.trim();
+      if (!trimmed || trimmed === 'about:blank') return 'Chromium Browser';
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.pathname && parsed.pathname !== '/') {
+          const seg = parsed.pathname.split('/').filter(Boolean).pop();
+          return seg || parsed.host;
+        }
+        return parsed.host || trimmed;
+      } catch {
+        return trimmed.slice(0, 32);
+      }
+    };
+
+    let disposed = false;
+    let reconnectTimer: number | undefined;
+    let activeSocket: WebSocket | null = null;
+
+    const connectWs = async () => {
+      if (disposed) return;
+      try {
+        const ws = await openLocalApiWebSocket(
+          `/api/workspaces/${workspaceId}/browser/ws`
+        );
+        if (disposed) {
+          ws.close();
+          return;
+        }
+        activeSocket = ws;
+        ws.onmessage = (e) => {
+          if (typeof e.data !== 'string') return;
+          try {
+            const msg = JSON.parse(e.data);
+            if (disposed) return;
+            if (
+              msg.type === 'reveal_browser_tab' &&
+              typeof msg.url === 'string' &&
+              msg.url.trim()
+            ) {
+              const { tabId } = useBrowserTabsStore
+                .getState()
+                .openFromAgent(workspaceId, msg.url.trim());
+              setAgentBrowserNotice({ tabId, label: formatUrlLabel(msg.url) });
+            } else if (msg.type === 'browser_state') {
+              setAgentBrowserNotice((prev) =>
+                msg.agent_active
+                  ? { tabId: prev?.tabId, label: formatUrlLabel(msg.url) }
+                  : null
+              );
+            }
+          } catch {
+            // ignore malformed JSON
+          }
+        };
+        ws.onclose = () => {
+          if (!disposed) setAgentBrowserNotice(null);
+          if (!disposed) {
+            reconnectTimer = window.setTimeout(() => {
+              void connectWs();
+            }, 3000);
+          }
+        };
+      } catch {
+        if (!disposed) {
+          reconnectTimer = window.setTimeout(() => {
+            void connectWs();
+          }, 3000);
+        }
+      }
+    };
+
+    void connectWs();
+
+    return () => {
+      disposed = true;
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
+      activeSocket?.close();
+    };
+  }, [workspaceId, runId]);
+
+  useEffect(() => {
+    if (!agentBrowserNotice) return;
+    const timer = setTimeout(() => setAgentBrowserNotice(null), 6500);
+    return () => clearTimeout(timer);
+  }, [agentBrowserNotice]);
+  if (!agentBrowserNotice || !runId) return null;
+  return (
+    <div className="mx-3 my-2 flex items-center gap-2 rounded border p-2 text-xs">
+      <GlobeIcon />
+      {agentBrowserNotice.label}
+      <button
+        type="button"
+        className="ml-auto text-brand"
+        onClick={() => {
+          const tabs = useBrowserTabsStore.getState();
+          const id =
+            agentBrowserNotice.tabId ??
+            tabs.tabsByWorkspace[workspaceId]?.find((t) => t.agentControlled)
+              ?.id;
+          if (id) tabs.setActiveTab(workspaceId, id);
+          useUiPreferencesStore
+            .getState()
+            .openAuxiliaryTab(RIGHT_MAIN_PANEL_MODES.PREVIEW, workspaceId);
+          onView();
+        }}
+      >
+        Xem trực tiếp ↗
+      </button>
+    </div>
   );
 }

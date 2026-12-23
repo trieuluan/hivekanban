@@ -2,7 +2,7 @@ import type { WebContents } from 'electron';
 import type { BrowserIssue, PointTarget } from './types';
 
 // Never forward headers, query strings, fragments or raw API payloads to chat.
-function scrub(text: string) {
+export function scrub(text: string) {
   return text
     .slice(0, 2400)
     .replace(
@@ -58,6 +58,7 @@ export function payloadSummary(raw?: string) {
 }
 
 export class FeedbackLog {
+  constructor(private readonly responses = true) {}
   private rows = new Map<string, BrowserIssue>();
   private pending = new Map<
     string,
@@ -148,7 +149,8 @@ export class FeedbackLog {
         p.response.status + ' ' + req.label,
         req.request ? 'Request { ' + req.request + ' }' : '',
       );
-      if (!/json/i.test(p.response.mimeType)) req.row = undefined;
+      if (!this.responses || !/json/i.test(p.response.mimeType))
+        req.row = undefined;
       changed();
     } else if (
       method === 'Network.loadingFailed' ||
