@@ -1,6 +1,19 @@
 import { describe, it, expect } from 'vitest';
-import { boundPosition, actionLabel } from './crewLiveModel';
+import {
+  boundPosition,
+  actionLabel,
+  pipWaiting,
+  frameDelay,
+} from './crewLiveModel';
 describe('Crew PiP', () => {
+  it('slows only the idle thumbnail and resumes on new activity', () => {
+    expect(pipWaiting(100, 6599)).toBe(false);
+    expect(pipWaiting(100, 6600)).toBe(true);
+    expect(frameDelay('pip', pipWaiting(100, 60100))).toBe(2000);
+    expect(frameDelay('pip', pipWaiting(60100, 60170))).toBe(250);
+    expect(frameDelay('dock', true)).toBe(250);
+    expect(frameDelay('full', true)).toBe(250);
+  });
   it('keeps the title and resize grip reachable after resizing', () => {
     for (const [w, h] of [
       [1440, 860],

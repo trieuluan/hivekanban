@@ -18,7 +18,12 @@ import {
 } from '@phosphor-icons/react';
 import { useWorkspacePanelState } from '@/shared/stores/useUiPreferencesStore';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
-import { boundPosition, actionLabel } from './crewLiveModel';
+import {
+  boundPosition,
+  actionLabel,
+  pipWaiting,
+  frameDelay,
+} from './crewLiveModel';
 import './crewLive.css';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -180,11 +185,13 @@ function FullScreen({
 }
 
 function Floating({
+  waiting,
   children,
   dismiss,
   expand,
 }: {
   children: ReactNode;
+  waiting: boolean;
   dismiss: () => void;
   expand: () => void;
 }) {
@@ -236,7 +243,10 @@ function Floating({
         onDoubleClick={() => setPos(initialPosition(true))}
       >
         <DotsSixVerticalIcon />
-        <LiveBadge /> Chromium
+        <span className="crew-badge" data-waiting={waiting}>
+          ● {waiting ? 'Đang chờ' : 'Đang thao tác'}
+        </span>{' '}
+        Chromium
         <button title="Toàn màn hình" className="ml-auto" onClick={expand}>
           <CornersOutIcon />
         </button>
@@ -276,7 +286,7 @@ function LiveBadge() {
   return <span className="crew-badge">● LIVE</span>;
 }
 
-function useFrame({ workspace, execution, tab }: LiveContext) {
+function useFrame({ workspace, execution, tab }: LiveContext, delay: number) {
   const [frame, setFrame] = useState(tab!);
   const [error, setError] = useState(false);
   const key = tab!.key;
@@ -305,27 +315,29 @@ function useFrame({ workspace, execution, tab }: LiveContext) {
       } catch {
         if (!done) setError(true);
       }
-      if (!done) timer = window.setTimeout(capture, 250);
+      if (!done) timer = window.setTimeout(capture, delay);
     }
     void capture();
     return () => {
       done = true;
       clearTimeout(timer);
     };
-  }, [key, execution, workspace]);
+  }, [key, execution, workspace, delay]);
   return { frame, error };
 }
 
 function Viewer({
+  waiting = false,
   mode,
   live,
   exit,
 }: {
+  waiting?: boolean;
   mode: 'pip' | 'dock' | 'full';
   live: LiveContext;
   exit?: () => void;
 }) {
-  const { frame, error } = useFrame(live);
+  const { frame, error } = useFrame(live, frameDelay(mode, waiting));
   const pip = mode === 'pip';
   const [zoom, setZoom] = useState(1);
   const [cursor, setCursor] = useState(true);
@@ -333,7 +345,7 @@ function Viewer({
   const [collapsed, setCollapsed] = useState(false);
   const [height, setHeight] = useState(240);
   const latest = frame.activity[0];
-  const point = latest?.point;
+  const point = waiting ? undefined : latest?.point;
   const status = frame.closed
     ? 'Tab không còn khả dụng'
     : error
@@ -399,8 +411,7 @@ function Viewer({
           {stage}
         </button>
         <footer>
-          <span className="text-brand">●</span>
-          {status}
+          {(!waiting || error || frame.closed) && <span>{status}</span>}
           <span className="truncate ml-auto">
             {frame.url.replace(/^https?:\/\//, '')}
           </span>
@@ -594,6 +605,7 @@ export function CrewBrowserProvider({
   const [filter, setFilter] = useState<Filter>('all');
   const full = !!execution && expanded === execution;
   const tab = useLiveTab(workspace, execution, docked || full);
+  const waiting = !!tab && pipWaiting(tab.last, Date.now());
   useEffect(() => {
     if (
       workbench &&
@@ -651,11 +663,12 @@ export function CrewBrowserProvider({
             </FullScreen>
           ) : (
             <Floating
+              waiting={waiting}
               key={execution}
               dismiss={() => setDismissed(execution)}
               expand={value.expand}
             >
-              <Viewer key={tab.key} mode="pip" live={value} />
+              <Viewer key={tab.key} mode="pip" waiting={waiting} live={value} />
             </Floating>
           ),
           document.body

@@ -469,6 +469,18 @@ if (!process.versions.electron) {
         assert.equal(await host.crewBrowser('smoke', 'turn2'), null);
         assert.equal(await host.crewBrowser('other', 'turn1'), null);
         assert.ok((await readCrew(bg.key)).jpeg.length > 200);
+        const now = Date.now;
+        try {
+          Date.now = () => now() + 60_000;
+          const idle = await readCrew();
+          assert.equal(idle.key, bg.key);
+          assert.equal(idle.last, latestAction.at);
+          assert.equal(idle.jpeg, undefined);
+          assert.ok((await readCrew(idle.key)).jpeg.length > 200);
+          assert.equal((await readCrew()).last, idle.last);
+        } finally {
+          Date.now = now;
+        }
         await evaluate("console.error('test failure token=do-not-keep');true");
         const report = host.crew
           .history('smoke')

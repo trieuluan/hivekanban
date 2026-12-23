@@ -38,3 +38,11 @@ const actions: Record<string, string> = {
 export function actionLabel(action: string) {
   return actions[action] ?? 'Quan sát trang';
 }
+
+export function pipWaiting(last: number, now: number) {
+  return now - last >= 6500;
+}
+
+export function frameDelay(mode: 'pip' | 'dock' | 'full', waiting: boolean) {
+  return mode === 'pip' && waiting ? 2000 : 250;
+}

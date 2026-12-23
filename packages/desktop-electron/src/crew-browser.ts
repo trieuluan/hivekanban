@@ -157,7 +157,7 @@ export class CrewBrowser {
   ) {
     const w = this.watches.get(workspace);
     if (!w || w.execution !== execution || (key && w.key !== key)) return null;
-    if (!key && Date.now() - w.last > 6500) return null;
+    // Inactivity changes PiP capture cadence, not the lifetime of the binding.
     const tab = resolve(w.target);
     if (!tab && !key && !w.url) return null;
     if (!tab || !this.safe(w, tab.wc))

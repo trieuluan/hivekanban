@@ -64,7 +64,11 @@
   padding-right: 18px !important;
   font-size: 11px !important;
 }
+.crew-badge[data-waiting='true'] {
+  color: #f2bb63;
+}
 .crew-badge {
+  white-space: nowrap;
   color: #66d599;
   font-weight: 600;
   font-size: 11px;

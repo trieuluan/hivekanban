@@ -17,7 +17,10 @@ All executors share this bridge.
 
 The Electron viewer reads frames on demand from the bound WebContents. A
 token pins the viewer to one tab and execution. Changing the binding invalidates
-the viewer. Activity expires after 6.5 seconds of inactivity. A running execution
+the viewer. After 6.5 seconds without Crew activity, PiP keeps the bound tab
+visible and captures every 2 seconds instead of every 250 ms. New activity
+restores the faster cadence. Docked and fullscreen viewers stay at the faster
+cadence. Frame reads do not refresh the activity timestamp. A running execution
 and a connected chat are required to show the bar. The separate QA monitor
 continues to own isolated QA tabs.
 
