@@ -765,6 +765,12 @@ export class CdpDebuggerHost {
     label: string
   ) {
     if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
+    if (!tab.qa && tab.viewportWidth && tab.viewportHeight) {
+      this.crew.record(tab, label, {
+        x: pt.x / tab.viewportWidth,
+        y: pt.y / tab.viewportHeight,
+      });
+    }
     // Only the painted pointer uses physical view coordinates. CDP input
     // stays in CSS pixels even when the native page zoom changes.
     const factor = webContents.fromId(tab.webContentsId)?.getZoomFactor() ?? 1;
@@ -1349,7 +1355,8 @@ export class CdpDebuggerHost {
   private async openPreviewTab(
     workspaceId: string,
     projectKey: string,
-    url: string
+    url: string,
+    crewLive: boolean
   ) {
     // Reuse the exact already-loaded page, without reloading an authenticated SPA.
     const active = this.activeTabs.get(workspaceId);
@@ -1375,6 +1382,7 @@ export class CdpDebuggerHost {
     const key = this.tabKey(workspaceId, tabId);
     this.emitUiEvent({
       type: 'open_tab',
+      crewLive,
       workspaceId,
       projectKey,
       tabId,
@@ -1836,6 +1844,7 @@ export class CdpDebuggerHost {
           const created = this.tabs.get(this.tabKey(workspaceId, tabId));
           if (this.live(created, projectKey)) {
             this.crew.track(created, msg.execution_id);
+            this.crew.record(created, 'open');
             return this.identity(this.bind(created));
           }
           await new Promise((resolve) => setTimeout(resolve, 50));
@@ -1852,6 +1861,7 @@ export class CdpDebuggerHost {
       if (op.kind === 'switch_tab') {
         this.bind(tab);
         this.crew.track(tab, msg.execution_id);
+        this.crew.record(tab, 'switch_tab');
       }
       this.emitUiEvent({
         type: 'manage_tab',
@@ -1897,7 +1907,7 @@ export class CdpDebuggerHost {
     if (request.action === 'open') {
       const targetUrl = request.url || 'about:blank';
       const session =
-        qa ?? (await this.openPreviewTab(workspaceId, projectKey, targetUrl));
+        qa ?? (await this.openPreviewTab(workspaceId, projectKey, targetUrl, !!msg.execution_id));
       session.acknowledgedUrl = undefined;
       const wc = webContents.fromId(session.webContentsId);
       if (!wc || wc.isDestroyed()) throw new Error('WebContents destroyed');
@@ -1931,6 +1941,7 @@ export class CdpDebuggerHost {
         this.bind(session);
         this.bindings.get(workspaceId)!.opened = new URL(targetUrl).href;
         this.crew.track(session, msg.execution_id);
+        this.crew.record(session, 'open');
         await this.checkSignIn(session, wc);
       }
       if (session.isHiddenFallback && isAuthWallUrl(wc.getURL() || targetUrl)) {
@@ -1972,6 +1983,8 @@ export class CdpDebuggerHost {
     if (!qa) {
       this.ensureNotTakenOver(session);
       this.crew.track(session, msg.execution_id);
+      if (!['click','hover','type','scroll'].includes(request.action))
+        this.crew.record(session, request.action);
       this.markAgentBusy(session, true);
       await this.checkSignIn(session, wc);
       this.ensureNotTakenOver(session);

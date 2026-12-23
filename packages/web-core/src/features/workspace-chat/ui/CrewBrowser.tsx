@@ -1,3 +1,25 @@
+import {
+  createContext,
+  useContext,
+  type ReactNode,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import {
+  DotsSixVerticalIcon,
+  CornersOutIcon,
+  XIcon,
+  CursorIcon,
+  MinusIcon,
+  PlusIcon,
+  PictureInPictureIcon,
+  SidebarSimpleIcon,
+  CaretDownIcon,
+  CaretUpIcon,
+} from '@phosphor-icons/react';
+import { useWorkspacePanelState } from '@/shared/stores/useUiPreferencesStore';
+import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
+import { boundPosition, actionLabel } from './crewLiveModel';
+import './crewLive.css';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -26,11 +48,19 @@ function count(rows: BrowserIssue[], kind: Filter) {
 function Inspector({
   rows,
   initial = 'all',
+  activity,
+  collapsed,
+  toggle,
 }: {
   rows: BrowserIssue[];
   initial?: Filter;
+  activity?: CrewLive['activity'];
+  collapsed?: boolean;
+  toggle?: () => void;
 }) {
-  const [filter, setFilter] = useState(initial);
+  const [filter, setFilter] = useState<Filter | 'activity'>(
+    activity && initial === 'all' ? 'activity' : initial
+  );
   const visible = rows.filter((r) => filter === 'all' || filter === r.kind);
   return (
     <div className="flex min-h-0 flex-col text-xs">
@@ -40,7 +70,10 @@ function Inspector({
             key={k}
             type="button"
             aria-pressed={filter === k}
-            onClick={() => setFilter(k)}
+            onClick={() => {
+              setFilter(k);
+              if (collapsed) toggle?.();
+            }}
             className={
               filter === k
                 ? 'rounded bg-brand/15 text-brand px-2 py-1'
@@ -50,244 +83,631 @@ function Inspector({
             {filters[k]} {count(rows, k)}
           </button>
         ))}
-      </div>
-      <div className="min-h-0 overflow-y-auto">
-        {!visible.length && <p className="p-4 text-low">Chưa ghi nhận lỗi.</p>}
-        {visible.map((r) => (
-          <div key={r.id} className="border-b p-3 break-words">
-            <span
-              className={r.kind === 'console' ? 'text-error' : 'text-warning'}
+        {activity && (
+          <>
+            <button
+              aria-pressed={filter === 'activity'}
+              onClick={() => {
+                setFilter('activity');
+                if (collapsed) toggle?.();
+              }}
             >
-              {filters[r.kind]} {r.count > 1 ? '×' + r.count : ''}
-            </span>
-            <div className="mt-1 font-ibm-plex-mono text-high [overflow-wrap:anywhere]">
-              {r.title}
+              Hoạt động
+            </button>
+            <button
+              className="ml-auto"
+              title={collapsed ? 'Mở nhật ký' : 'Thu gọn nhật ký'}
+              onClick={toggle}
+            >
+              {collapsed ? <CaretUpIcon /> : <CaretDownIcon />}
+            </button>
+          </>
+        )}
+      </div>
+      <div className="min-h-0 overflow-y-auto" hidden={collapsed}>
+        {filter === 'activity' ? (
+          activity?.map((a, i) => (
+            <div key={i} className="border-b px-3 py-2 flex gap-4">
+              <time className="text-low">
+                {new Date(a.at).toLocaleTimeString('vi-VN')}
+              </time>
+              {actionLabel(a.action)}
+              {a.point && (
+                <span className="ml-auto text-low">
+                  {Math.round(a.point.x * 100)}%, {Math.round(a.point.y * 100)}%
+                </span>
+              )}
             </div>
-            {r.detail && (
-              <pre className="mt-1 whitespace-pre-wrap text-low [overflow-wrap:anywhere]">
-                {r.detail}
-              </pre>
+          ))
+        ) : (
+          <>
+            {!visible.length && (
+              <p className="p-4 text-low">Chưa ghi nhận lỗi.</p>
             )}
-          </div>
-        ))}
+            {visible.map((r) => (
+              <div key={r.id} className="border-b p-3 break-words">
+                <span
+                  className={
+                    r.kind === 'console' ? 'text-error' : 'text-warning'
+                  }
+                >
+                  {filters[r.kind]} {r.count > 1 ? '×' + r.count : ''}
+                </span>
+                <div className="mt-1 font-ibm-plex-mono text-high [overflow-wrap:anywhere]">
+                  {r.title}
+                </div>
+                {r.detail && (
+                  <pre className="mt-1 whitespace-pre-wrap text-low [overflow-wrap:anywhere]">
+                    {r.detail}
+                  </pre>
+                )}
+              </div>
+            ))}
+          </>
+        )}
       </div>
     </div>
   );
 }
 
-function Viewer({
-  workspace,
-  execution,
-  initial,
-  tab,
-  close,
+function FullScreen({
+  children,
+  onExit,
 }: {
-  workspace: string;
-  execution: string;
-  initial: Filter;
-  tab: CrewLive;
-  close: () => void;
+  children: ReactNode;
+  onExit: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [frame, setFrame] = useState(tab);
-  const [failed, setFailed] = useState(false);
+  const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    const el = dialog.current!;
+    const el = ref.current!;
     el.showModal();
-    let done = false;
-    let timer: number;
-    async function read() {
+    return () => el.close();
+  }, []);
+  return (
+    <dialog
+      className="crew-full new-design"
+      onCancel={onExit}
+      ref={ref}
+      aria-label="Chromium toàn màn hình"
+    >
+      {children}
+    </dialog>
+  );
+}
+
+function Floating({
+  children,
+  dismiss,
+  expand,
+}: {
+  children: ReactNode;
+  dismiss: () => void;
+  expand: () => void;
+}) {
+  const [pos, setPos] = useState(() => initialPosition());
+  useEffect(() => {
+    const fit = () =>
+      setPos((p) => boundPosition(p, window.innerWidth, window.innerHeight));
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, []);
+  function start(e: ReactPointerEvent<HTMLElement>, resize = false) {
+    if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
+    const el = e.currentTarget;
+    const { clientX: x, clientY: y } = e;
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    el.onpointermove = (ev) => {
+      const dx = ev.clientX - x,
+        dy = ev.clientY - y;
+      setPos(
+        boundPosition(
+          resize
+            ? { ...pos, width: pos.width + dx }
+            : { ...pos, left: pos.left + dx, top: pos.top + dy },
+          innerWidth,
+          innerHeight
+        )
+      );
+    };
+    el.onlostpointercapture = () => {
+      el.onpointermove = null;
+    };
+  }
+  useEffect(() => {
+    try {
+      localStorage.setItem('crew-pip-position', JSON.stringify(pos));
+    } catch {
+      /* storage disabled */
+    }
+  }, [pos]);
+  return (
+    <section
+      className="crew-pip new-design"
+      style={pos}
+      aria-label="Chromium PiP"
+    >
+      <header
+        onPointerDown={(e) => start(e)}
+        onDoubleClick={() => setPos(initialPosition(true))}
+      >
+        <DotsSixVerticalIcon />
+        <LiveBadge /> Chromium
+        <button title="Toàn màn hình" className="ml-auto" onClick={expand}>
+          <CornersOutIcon />
+        </button>
+        <button title="Ẩn PiP" onClick={dismiss}>
+          <XIcon />
+        </button>
+      </header>
+      {children}
+      <div className="crew-grip" onPointerDown={(e) => start(e, true)} />
+    </section>
+  );
+}
+
+function initialPosition(reset = false) {
+  const width = 375;
+  const fallback = {
+    left: innerWidth - width - 20,
+    top: innerHeight - 555,
+    width,
+  };
+  try {
+    const saved =
+      !reset && JSON.parse(localStorage.getItem('crew-pip-position') ?? 'null');
+    if (saved && [saved.width, saved.top, saved.left].every(Number.isFinite))
+      return boundPosition(
+        { width: saved.width, left: saved.left, top: saved.top },
+        innerWidth,
+        innerHeight
+      );
+  } catch {
+    /* use defaults */
+  }
+  return boundPosition(fallback, innerWidth, innerHeight);
+}
+
+function LiveBadge() {
+  return <span className="crew-badge">● LIVE</span>;
+}
+
+function useFrame({ workspace, execution, tab }: LiveContext) {
+  const [frame, setFrame] = useState(tab!);
+  const [error, setError] = useState(false);
+  const key = tab!.key;
+  useEffect(() => {
+    let done = false,
+      timer: number;
+    async function capture() {
+      if (done) return;
+      if (document.hidden) {
+        timer = window.setTimeout(capture, 500);
+        return;
+      }
       try {
         const next = await getDesktopBridge()?.crewBrowser?.(
           workspace,
           execution,
-          tab.key
+          key
         );
         if (done) return;
         if (!next?.jpeg || next.closed) {
-          setFrame((prev) => ({ ...prev, closed: true }));
+          setFrame((prev) => ({ ...prev, closed: true, jpeg: undefined }));
           return;
         }
         setFrame(next);
-        setFailed(false);
+        setError(false);
       } catch {
-        if (!done) setFailed(true);
+        if (!done) setError(true);
       }
-      if (!done) timer = window.setTimeout(read, 250);
+      if (!done) timer = window.setTimeout(capture, 250);
     }
-    void read();
+    void capture();
     return () => {
       done = true;
       clearTimeout(timer);
-      el.close();
     };
-  }, [workspace, execution, tab.key]);
-  return createPortal(
-    <dialog
-      ref={dialog}
-      aria-label="Xem trực tiếp Chromium"
-      onCancel={close}
-      className="m-auto h-[90vh] w-[95vw] max-w-none rounded-xl border bg-primary p-0 text-normal backdrop:bg-black/70"
-    >
-      <div className="flex h-full flex-col">
-        <div className="flex items-center gap-4 border-b px-4 py-3 text-sm">
-          <button
-            type="button"
-            onClick={close}
-            className="flex shrink-0 items-center gap-1 hover:text-brand"
-          >
-            <ArrowLeftIcon /> Quay lại
-          </button>
-          <span className="truncate font-ibm-plex-mono">{frame.url}</span>
-          <span className="ml-auto shrink-0 text-low">Chromium · Chỉ xem</span>
-        </div>
-        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-          <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center bg-black/50">
-            {frame.closed ? (
-              'Tab đã đóng hoặc Crew đã chuyển trang.'
-            ) : failed ? (
-              'Đang kết nối lại…'
-            ) : frame.jpeg ? (
-              <img
-                className="h-full w-full object-contain"
-                alt="Trang Chromium của Crew"
-                src={'data:image/jpeg;base64,' + frame.jpeg}
-              />
-            ) : (
-              'Đang kết nối với Chromium…'
-            )}
-          </div>
-          <aside className="flex max-h-[38vh] flex-col border-l md:max-h-full md:w-[32%] md:min-w-[300px]">
-            <h3 className="border-b px-3 py-2 text-sm font-medium">
-              Trình kiểm tra
-            </h3>
-            <Inspector rows={frame.issues} initial={initial} />
-          </aside>
-        </div>
-      </div>
-    </dialog>,
-    document.body
-  );
+  }, [key, execution, workspace]);
+  return { frame, error };
 }
 
-function LiveBar({
-  workspace,
-  execution,
+function Viewer({
+  mode,
+  live,
+  exit,
 }: {
+  mode: 'pip' | 'dock' | 'full';
+  live: LiveContext;
+  exit?: () => void;
+}) {
+  const { frame, error } = useFrame(live);
+  const pip = mode === 'pip';
+  const [zoom, setZoom] = useState(1);
+  const [cursor, setCursor] = useState(true);
+  const [ratio, setRatio] = useState(1.6);
+  const [collapsed, setCollapsed] = useState(false);
+  const [height, setHeight] = useState(240);
+  const latest = frame.activity[0];
+  const point = latest?.point;
+  const status = frame.closed
+    ? 'Tab không còn khả dụng'
+    : error
+      ? 'Đang kết nối lại…'
+      : latest
+        ? actionLabel(latest.action)
+        : 'Đang quan sát';
+  const stage = (
+    <div className="crew-viewport">
+      {frame.closed || error ? (
+        status
+      ) : !frame.jpeg ? (
+        'Đang tải…'
+      ) : (
+        <div
+          className="crew-frame"
+          style={{
+            aspectRatio: ratio,
+            width: 'min(100cqw, ' + ratio * 100 + 'cqh)',
+            zoom,
+          }}
+        >
+          <img
+            draggable={false}
+            onLoad={(e) =>
+              setRatio(
+                e.currentTarget.naturalWidth / e.currentTarget.naturalHeight
+              )
+            }
+            src={'data:image/jpeg;base64,' + frame.jpeg}
+            alt="Chromium trực tiếp"
+          />
+          {cursor && point && (
+            <div
+              className="crew-pointer"
+              style={{ left: point.x * 100 + '%', top: point.y * 100 + '%' }}
+            >
+              <CursorIcon weight="fill" />
+              {!pip && (
+                <b
+                  style={{
+                    right: point.x > 0.8 ? 12 : undefined,
+                    bottom: point.y > 0.8 ? 12 : undefined,
+                  }}
+                >
+                  Crew
+                </b>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+  if (pip)
+    return (
+      <>
+        <button
+          className="crew-thumbnail"
+          title="Mở Browser Live trong Right Workbench"
+          onClick={() => live.open('all')}
+        >
+          {stage}
+        </button>
+        <footer>
+          <span className="text-brand">●</span>
+          {status}
+          <span className="truncate ml-auto">
+            {frame.url.replace(/^https?:\/\//, '')}
+          </span>
+        </footer>
+      </>
+    );
+  return (
+    <div className="crew-view" data-live={mode}>
+      <header>
+        {exit && (
+          <button title="Quay lại (Esc)" onClick={exit}>
+            <ArrowLeftIcon /> Esc
+          </button>
+        )}
+        <LiveBadge />
+        <span className="truncate font-ibm-plex-mono" title={frame.url}>
+          {frame.url}
+        </span>
+        <span className="ml-auto whitespace-nowrap text-low">Chỉ xem</span>
+        <button
+          title="Thu nhỏ"
+          disabled={zoom <= 0.5}
+          onClick={() => setZoom((z) => z - 0.25)}
+        >
+          <MinusIcon />
+        </button>
+        <button title="Vừa khung" onClick={() => setZoom(1)}>
+          {zoom === 1 ? 'Vừa' : zoom * 100 + '%'}
+        </button>
+        <button
+          title="Phóng to"
+          disabled={zoom >= 3}
+          onClick={() => setZoom((z) => z + 0.25)}
+        >
+          <PlusIcon />
+        </button>
+        <button
+          title="Hiện con trỏ Crew"
+          aria-pressed={cursor}
+          onClick={() => setCursor(!cursor)}
+        >
+          <CursorIcon />
+        </button>
+        <button title="Thu về PiP" onClick={live.floating}>
+          <PictureInPictureIcon />
+        </button>
+        {exit ? (
+          <button title="Mở Right Workbench" onClick={() => live.open('all')}>
+            <SidebarSimpleIcon />
+          </button>
+        ) : (
+          <button title="Toàn màn hình" onClick={live.expand}>
+            <CornersOutIcon />
+          </button>
+        )}
+      </header>
+      <footer>
+        <span className="text-brand">● Crew</span>
+        {status}
+      </footer>
+      {stage}
+      {!exit && (
+        <aside
+          className="crew-tools"
+          style={{ height: collapsed ? 'auto' : height }}
+        >
+          <div
+            className="crew-split"
+            onPointerDown={(e) => {
+              const el = e.currentTarget;
+              const bottom = el.parentElement!.getBoundingClientRect().bottom;
+              el.setPointerCapture(e.pointerId);
+              el.onpointermove = (ev) => {
+                setCollapsed(false);
+                setHeight(Math.max(110, bottom - ev.clientY));
+              };
+              el.onlostpointercapture = () => {
+                el.onpointermove = null;
+              };
+            }}
+          />
+          <Inspector
+            rows={frame.issues}
+            key={live.filter}
+            initial={live.filter}
+            activity={frame.activity}
+            collapsed={collapsed}
+            toggle={() => setCollapsed(!collapsed)}
+          />
+        </aside>
+      )}
+    </div>
+  );
+}
+type LiveContext = {
   workspace: string;
   execution: string;
-}) {
-  const [tab, setTab] = useState<CrewLive | null>(null);
-  const [watch, setWatch] = useState<{ tab: CrewLive; filter: Filter } | null>(
-    null
-  );
+  tab: CrewLive | null;
+  filter: Filter;
+  full: boolean;
+  open: (filter: Filter) => void;
+  floating: () => void;
+  expand: () => void;
+};
+const Live = createContext<LiveContext | null>(null);
+
+function useLiveTab(workspace: string, execution: string, pinned: boolean) {
+  const [current, setCurrent] = useState<{
+    execution: string;
+    workspace: string;
+    tab: CrewLive;
+  } | null>(null);
   useEffect(() => {
-    let done = false;
+    if (!execution || !workspace) return;
+    let done = false,
+      pending = false;
     let timer: number;
-    let pending = false;
     async function poll() {
-      if (pending || done) return;
+      if (done || pending) return;
       pending = true;
       clearTimeout(timer);
-      const next = await getDesktopBridge()
+      const tab = await getDesktopBridge()
         ?.crewBrowser?.(workspace, execution)
         .catch(() => null);
       if (done) return;
       pending = false;
-      setTab(next ?? null);
-      timer = window.setTimeout(poll, next ? 650 : 3500);
+      setCurrent((old) =>
+        tab ? { execution, workspace, tab } : pinned ? old : null
+      );
+      timer = window.setTimeout(poll, tab || pinned ? 700 : 2500);
     }
-    const unsubscribe = getDesktopBridge()?.onBrowserCommand((event) => {
+    const off = getDesktopBridge()?.onBrowserCommand((event) => {
       if (
         event.type !== 'crew_preview' ||
         event.workspaceId !== workspace ||
-        done ||
-        pending
+        pending ||
+        done
       )
         return;
       clearTimeout(timer);
-      timer = window.setTimeout(poll, 80);
+      timer = window.setTimeout(poll, 70);
     });
     void poll();
     return () => {
-      unsubscribe?.();
       done = true;
+      off?.();
       clearTimeout(timer);
     };
-  }, [workspace, execution]);
+  }, [workspace, execution, pinned]);
+  return execution &&
+    current?.execution === execution &&
+    current.workspace === workspace
+    ? current.tab
+    : null;
+}
+
+export function CrewBrowserProvider({
+  workspace: id,
+  children,
+  workbench = false,
+}: {
+  workspace?: string | null;
+  children: ReactNode;
+  workbench?: boolean;
+}) {
+  const workspace = id ?? '';
+  const nav = useAppNavigation();
+  const { executionProcessesVisible, isConnected, isLoading } =
+    useExecutionProcessesContext();
+  const execution =
+    (isConnected && getDesktopBridge()?.crewBrowser
+      ? executionProcessesVisible.find(
+          (p) => p.run_reason === 'codingagent' && p.status === 'running'
+        )?.id
+      : undefined) ?? '';
+  const {
+    rightMainPanelMode,
+    openAuxiliaryTab,
+    closeAuxiliaryTab,
+    setLeftMainPanelVisible,
+    setRightMainPanelMode,
+    openTabs,
+  } = useWorkspacePanelState(workspace);
+  const docked = workbench && rightMainPanelMode === 'crew-live';
+  const [expanded, setExpanded] = useState('');
+  const [dismissed, setDismissed] = useState('');
+  const [filter, setFilter] = useState<Filter>('all');
+  const full = !!execution && expanded === execution;
+  const tab = useLiveTab(workspace, execution, docked || full);
+  useEffect(() => {
+    if (
+      workbench &&
+      isConnected &&
+      !isLoading &&
+      !execution &&
+      openTabs.includes('crew-live')
+    )
+      closeAuxiliaryTab('crew-live');
+  }, [
+    workbench,
+    isConnected,
+    isLoading,
+    execution,
+    openTabs,
+    closeAuxiliaryTab,
+  ]);
+  const floating = () => {
+    setDismissed('');
+    setExpanded('');
+    setLeftMainPanelVisible(true);
+    setRightMainPanelMode(null);
+  };
+  const value: LiveContext = {
+    workspace,
+    execution,
+    tab,
+    filter,
+    full,
+    floating,
+    expand: () => setExpanded(execution),
+    open: (f) => {
+      setFilter(f);
+      setExpanded('');
+      setDismissed('');
+      setLeftMainPanelVisible(true);
+      openAuxiliaryTab('crew-live');
+      if (!workbench) nav.goToWorkspace(workspace);
+    },
+  };
   return (
-    <>
-      {tab && (
-        <div className="mx-3 my-2 shrink-0 rounded-lg border bg-secondary px-3 py-2 text-xs">
-          {tab.closed ? (
-            <span className="text-low">
-              Tab Chromium đã đóng hoặc không còn khả dụng.
-            </span>
+    <Live.Provider value={value}>
+      {children}
+      {tab &&
+        (full || (!docked && !tab.closed && dismissed !== execution)) &&
+        createPortal(
+          full ? (
+            <FullScreen onExit={() => setExpanded('')}>
+              <Viewer
+                key={tab.key}
+                mode="full"
+                live={value}
+                exit={() => setExpanded('')}
+              />
+            </FullScreen>
           ) : (
-            <>
-              <div className="flex items-center gap-2">
-                <span className="size-2 shrink-0 rounded-full bg-success" />
-                <GlobeIcon className="size-4 shrink-0" />
-                <span
-                  className="truncate font-ibm-plex-mono text-high"
-                  title={tab.url}
-                >
-                  {tab.url.replace(/^https?:\/\//, '')}
-                </span>
-                <button
-                  type="button"
-                  className="ml-auto flex shrink-0 items-center gap-1 rounded bg-brand px-2 py-1 font-medium text-on-brand"
-                  onClick={() => setWatch({ tab, filter: 'all' })}
-                >
-                  Xem trực tiếp <ArrowUpRightIcon />
-                </button>
-              </div>
-              <div className="mt-2 flex items-center gap-2">
-                {(['console', 'network'] as const).map((k) => (
-                  <button
-                    type="button"
-                    key={k}
-                    onClick={() => setWatch({ tab, filter: k })}
-                    className={
-                      'rounded border px-2 py-0.5 ' +
-                      (!count(tab.issues, k)
-                        ? 'text-low'
-                        : k === 'console'
-                          ? 'text-error border-error/40 bg-error/10'
-                          : 'text-warning border-warning/40 bg-warning/10')
-                    }
-                  >
-                    {filters[k]} {count(tab.issues, k)}
-                  </button>
-                ))}
-                <span className="ml-auto text-low">Chromium</span>
-              </div>
-            </>
-          )}
-        </div>
-      )}
-      {watch && (
-        <Viewer
-          workspace={workspace}
-          execution={execution}
-          initial={watch.filter}
-          tab={watch.tab}
-          close={() => setWatch(null)}
-        />
-      )}
-    </>
+            <Floating
+              key={execution}
+              dismiss={() => setDismissed(execution)}
+              expand={value.expand}
+            >
+              <Viewer key={tab.key} mode="pip" live={value} />
+            </Floating>
+          ),
+          document.body
+        )}
+    </Live.Provider>
   );
 }
 
+export function CrewDock() {
+  const live = useContext(Live);
+  if (!live?.tab || live.full)
+    return (
+      <div className="p-4 text-sm text-low">
+        {live?.full ? 'Đang xem toàn màn hình' : 'Đang chờ Chromium…'}
+      </div>
+    );
+  return <Viewer key={live.tab.key} mode="dock" live={live} />;
+}
+
 export function CrewLiveBar({ workspace }: { workspace: string }) {
-  const { executionProcessesVisible, isConnected } =
-    useExecutionProcessesContext();
-  const run = executionProcessesVisible.find(
-    (p) => p.run_reason === 'codingagent' && p.status === 'running'
+  const live = useContext(Live);
+  if (!live || live.workspace !== workspace || !live.tab) return null;
+  const { tab, open } = live;
+  if (tab.closed) return null;
+  return (
+    <div className="mx-3 my-2 flex flex-wrap items-center gap-2 shrink-0 rounded-lg border bg-secondary px-3 py-2 text-xs">
+      <span className="size-2 shrink-0 rounded-full bg-success" />
+      <GlobeIcon className="size-4 shrink-0" />
+      <span
+        className="min-w-10 flex-1 truncate font-ibm-plex-mono text-high"
+        title={tab.url}
+      >
+        {tab.url.replace(/^https?:\/\//, '')}
+      </span>
+      {(['console', 'network'] as const).map((k) => (
+        <button
+          key={k}
+          type="button"
+          onClick={() => open(k)}
+          className={
+            'rounded px-1.5 py-1 hover:bg-primary ' +
+            (!count(tab.issues, k)
+              ? 'text-low'
+              : k === 'console'
+                ? 'text-error bg-error/10'
+                : 'text-warning bg-warning/10')
+          }
+        >
+          {filters[k]} {count(tab.issues, k)}
+        </button>
+      ))}
+      <button
+        type="button"
+        className="ml-auto flex shrink-0 items-center gap-1 rounded bg-brand px-2 py-1 font-medium text-on-brand"
+        onClick={() => open('all')}
+      >
+        Xem trực tiếp <ArrowUpRightIcon />
+      </button>
+    </div>
   );
-  return isConnected && run && getDesktopBridge()?.crewBrowser ? (
-    <LiveBar key={run.id} workspace={workspace} execution={run.id} />
-  ) : null;
 }
 
 export function CrewReports({ workspace }: { workspace: string }) {

@@ -1,3 +1,4 @@
+import { CrewBrowserProvider } from '@/features/workspace-chat/ui/CrewBrowser';
 import {
   useCallback,
   useEffect,
@@ -506,7 +507,9 @@ export function WorkspacesLayout() {
             {mainContent}
           </CreateModeProvider>
         ) : (
-          mainContent
+          <CrewBrowserProvider workspace={workspaceId} workbench>
+            {mainContent}
+          </CrewBrowserProvider>
         )}
       </div>
       {!isCreateMode && selectedWorkspace && (

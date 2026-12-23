@@ -461,6 +461,11 @@ if (!process.versions.electron) {
         const readCrew = (key) => host.crewBrowser('smoke', 'turn1', key);
         const bg = await readCrew();
         assert.equal(bg.url, origin + '/background');
+        assert.equal(bg.activity[0].action, "snapshot");
+        await rpc("scroll", {delta_x:0, delta_y:20});
+        const latestAction = (await readCrew()).activity[0];
+        assert.equal(latestAction.action, "Scroll");
+        assert.ok(latestAction.point.x > 0 && latestAction.point.x <= 1);
         assert.equal(await host.crewBrowser('smoke', 'turn2'), null);
         assert.equal(await host.crewBrowser('other', 'turn1'), null);
         assert.ok((await readCrew(bg.key)).jpeg.length > 200);

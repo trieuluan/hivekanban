@@ -48,6 +48,7 @@ export type ElectronBrowserUiEvent =
   | { type: 'crew_preview'; workspaceId: string }
   | {
       type: 'open_tab';
+      crewLive?: boolean;
       workspaceId: string;
       url: string;
       tabId?: string;
@@ -101,7 +102,13 @@ export interface CrewReport {
   at: number;
   issues: BrowserIssue[];
 }
+export interface CrewActivity {
+  at: number;
+  action: string;
+  point?: { x: number; y: number };
+}
 export interface CrewLive {
+  activity: CrewActivity[];
   key: string;
   url: string;
   last: number;

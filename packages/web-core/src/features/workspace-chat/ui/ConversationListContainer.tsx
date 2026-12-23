@@ -1128,7 +1128,6 @@ export const ConversationList = forwardRef<
   return (
     <ApprovalFormProvider>
       <div className="relative flex flex-col h-full overflow-hidden">
-        <CrewLiveBar workspace={attempt.id} />
         {showLoader && (
           <div
             className="absolute inset-0 z-10 flex flex-col gap-4 px-double pt-8"
@@ -1359,6 +1358,7 @@ export const ConversationList = forwardRef<
             )}
           </div>
         </div>
+        <CrewLiveBar workspace={attempt.id} />
       </div>
     </ApprovalFormProvider>
   );

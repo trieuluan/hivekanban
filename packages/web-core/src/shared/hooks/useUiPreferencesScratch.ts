@@ -49,7 +49,11 @@ function storeToScratchData(state: {
   const workspacePanelStates: { [key: string]: WorkspacePanelStateData } = {};
   for (const [key, value] of Object.entries(state.workspacePanelStates)) {
     workspacePanelStates[key] = {
-      right_main_panel_mode: value.rightMainPanelMode,
+      // Live views are scoped to a running execution, never restore an empty dock.
+      right_main_panel_mode:
+        value.rightMainPanelMode === 'crew-live'
+          ? null
+          : value.rightMainPanelMode,
       is_left_main_panel_visible: value.isLeftMainPanelVisible,
     };
   }
@@ -114,7 +118,9 @@ function scratchDataToStore(data: UiPreferencesData): {
     for (const [key, value] of Object.entries(data.workspace_panel_states)) {
       if (value) {
         const activeMode =
-          (value.right_main_panel_mode as RightMainPanelMode) ?? null;
+          value.right_main_panel_mode === 'crew-live'
+            ? null
+            : ((value.right_main_panel_mode as RightMainPanelMode) ?? null);
         workspacePanelStates[key] = {
           openTabs: activeMode ? [activeMode] : ['changes'],
           rightMainPanelMode: activeMode,

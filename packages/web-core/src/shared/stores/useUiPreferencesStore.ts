@@ -6,6 +6,7 @@ import type { IssuePriority } from 'shared/remote-types';
 export const RIGHT_MAIN_PANEL_MODES = {
   CHANGES: 'changes',
   QA: 'qa',
+  CREW: 'crew-live',
   LOGS: 'logs',
   PREVIEW: 'preview',
   ARTIFACTS: 'artifacts',

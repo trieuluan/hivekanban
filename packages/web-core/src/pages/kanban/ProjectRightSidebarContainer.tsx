@@ -1,3 +1,4 @@
+import { CrewBrowserProvider } from '@/features/workspace-chat/ui/CrewBrowser';
 import { useExecutionProcessesContext } from '@/shared/hooks/useExecutionProcessesContext';
 import { TaskOriginLinks } from '@/shared/components/TaskOriginLinks';
 import { indexTaskLinks, workspaceTaskLinks } from '@/shared/lib/taskOrigin';
@@ -323,162 +324,164 @@ export function WorkspaceSessionPanel({
       key={`${workspaceId}-${selectedSessionId ?? 'new'}`}
       sessionId={selectedSessionId}
     >
-      <EntriesProvider key={`${workspaceId}-${selectedSessionId ?? 'new'}`}>
-        <MessageEditProvider>
-          {sessionOverlay}
-          <div className="ship-chat relative flex h-full flex-1 flex-col bg-primary">
-            <div
-              className={`flex items-center justify-between px-base py-half border-b shrink-0${hideHeader ? ' hidden' : ''}`}
-            >
-              <div className="flex items-center gap-half min-w-0 font-ibm-plex-mono">
-                <button
-                  type="button"
-                  onClick={handleOpenIssuePanel}
-                  className={`${breadcrumbButtonClass} shrink-0`}
-                  aria-label={t('common:ui.openLinkedIssue')}
-                >
-                  {issueSimpleId ?? 'Issue'}
-                </button>
-                <span className="text-low text-sm shrink-0">/</span>
-                <button
-                  type="button"
-                  onClick={handleOpenWorkspaceView}
-                  className={breadcrumbButtonClass}
-                  aria-label={t('common:ui.openWorkspace')}
-                >
-                  {isDirectFolderBranch(workspaceBranch)
-                    ? workspace?.name ||
-                      workspaceSummary?.name ||
-                      'Folder trực tiếp'
-                    : (workspaceBranch ?? 'Workspace')}
-                </button>
-              </div>
-
-              <div className="flex items-center gap-half">
-                <button
-                  type="button"
-                  onClick={handleOpenWorkspaceView}
-                  className="p-half rounded-sm text-low hover:text-normal hover:bg-panel transition-colors"
-                  aria-label={t('common:ui.openInWorkspaceView')}
-                >
-                  <ArrowsOutIcon className="size-icon-sm" weight="bold" />
-                </button>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="p-half rounded-sm text-low hover:text-normal hover:bg-panel transition-colors"
-                  aria-label={t('common:ui.closeConversationView')}
-                >
-                  <XIcon className="size-icon-sm" weight="bold" />
-                </button>
-              </div>
-            </div>
-
-            {projectId && linkedIssueId && (
-              <TaskOriginLinks
-                surface="workspace"
-                links={workspaceTaskLinks(
-                  taskLinks.get(linkedIssueId),
-                  workspaceId
-                )}
-                onOpen={(id) => appNavigation.goToProjectIssue(projectId, id)}
-              />
-            )}
-            <HeadedSessionIds workspace={workspaceWithSession} />
-
-            {!getDesktopBridge()?.crewBrowser && (
-              <WebBrowserNotice
-                workspaceId={workspaceId}
-                onView={handleOpenWorkspaceView}
-              />
-            )}
-            {workspaceWithSession ? (
-              <div className="flex flex-1 min-h-0 overflow-hidden justify-center">
-                <div className="w-chat max-w-full h-full">
-                  <RetryUiProvider workspaceId={workspaceWithSession.id}>
-                    <ConversationList
-                      key={`${workspaceId}-${selectedSessionId ?? 'new'}`}
-                      ref={conversationListRef}
-                      attempt={workspaceWithSession}
-                      onAtBottomChange={handleAtBottomChange}
-                      onNewMessages={handleNewMessages}
-                      sessionScopeId={selectedSessionId}
-                    />
-                  </RetryUiProvider>
-                </div>
-              </div>
-            ) : (
-              <div className="flex-1" />
-            )}
-
-            {workspaceWithSession && !isAtBottom && (
-              <div className="flex justify-center pointer-events-none">
-                <div className="w-chat max-w-full relative">
+      <CrewBrowserProvider workspace={workspaceId}>
+        <EntriesProvider key={`${workspaceId}-${selectedSessionId ?? 'new'}`}>
+          <MessageEditProvider>
+            {sessionOverlay}
+            <div className="ship-chat relative flex h-full flex-1 flex-col bg-primary">
+              <div
+                className={`flex items-center justify-between px-base py-half border-b shrink-0${hideHeader ? ' hidden' : ''}`}
+              >
+                <div className="flex items-center gap-half min-w-0 font-ibm-plex-mono">
                   <button
                     type="button"
-                    onClick={() => {
-                      setHasNewMessages(false);
-                      handleScrollToBottom('auto');
-                    }}
-                    className="hd-scroll-end absolute bottom-2 right-4 z-10 pointer-events-auto flex min-h-10 max-w-full items-center justify-center gap-half rounded-full border border-brand/40 bg-panel px-base py-half text-base font-medium text-normal shadow-lg transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                    aria-label={t('common:ui.scrollToBottom')}
+                    onClick={handleOpenIssuePanel}
+                    className={`${breadcrumbButtonClass} shrink-0`}
+                    aria-label={t('common:ui.openLinkedIssue')}
                   >
-                    <ArrowDownIcon className="size-icon-base" weight="bold" />
-                    {hasNewMessages ? (
-                      <span className="flex items-center gap-half">
-                        <span className="size-1.5 animate-pulse rounded-full bg-brand motion-reduce:animate-none" />
-                        <span>{t('common:ui.newMessages')}</span>
-                      </span>
-                    ) : (
-                      <span>{t('common:ui.scrollToBottom')}</span>
-                    )}
+                    {issueSimpleId ?? 'Issue'}
+                  </button>
+                  <span className="text-low text-sm shrink-0">/</span>
+                  <button
+                    type="button"
+                    onClick={handleOpenWorkspaceView}
+                    className={breadcrumbButtonClass}
+                    aria-label={t('common:ui.openWorkspace')}
+                  >
+                    {isDirectFolderBranch(workspaceBranch)
+                      ? workspace?.name ||
+                        workspaceSummary?.name ||
+                        'Folder trực tiếp'
+                      : (workspaceBranch ?? 'Workspace')}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-half">
+                  <button
+                    type="button"
+                    onClick={handleOpenWorkspaceView}
+                    className="p-half rounded-sm text-low hover:text-normal hover:bg-panel transition-colors"
+                    aria-label={t('common:ui.openInWorkspaceView')}
+                  >
+                    <ArrowsOutIcon className="size-icon-sm" weight="bold" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="p-half rounded-sm text-low hover:text-normal hover:bg-panel transition-colors"
+                    aria-label={t('common:ui.closeConversationView')}
+                  >
+                    <XIcon className="size-icon-sm" weight="bold" />
                   </button>
                 </div>
               </div>
-            )}
 
-            <div className="flex justify-center @container pl-px">
-              <SessionComposer staged={selectCachedOnMount}>
-                <SessionChatBoxContainer
-                  handoff={handoff}
-                  disableSuggestions={disableSuggestions}
-                  {...(isSessionsLoading || isWorkspaceLoading
-                    ? {
-                        mode: 'placeholder' as const,
-                      }
-                    : isNewSessionMode
-                      ? {
-                          mode: 'new-session' as const,
-                          workspaceId,
-                          onSelectSession: selectSession,
-                        }
-                      : selectedSession
-                        ? {
-                            mode: 'existing-session' as const,
-                            session: selectedSession,
-                            onSelectSession: selectSession,
-                            onStartNewSession: startNewSession,
-                          }
-                        : {
-                            mode: 'placeholder' as const,
-                          })}
-                  sessions={sessions}
-                  filesChanged={workspaceSummary?.filesChanged ?? 0}
-                  linesAdded={workspaceSummary?.linesAdded ?? 0}
-                  linesRemoved={workspaceSummary?.linesRemoved ?? 0}
-                  fallbackRepoIds={fallbackRepoIds}
-                  disableViewCode
-                  showOpenWorkspaceButton
-                  onScrollToPreviousMessage={handleScrollToPreviousMessage}
-                  onScrollToBottom={handleScrollToBottom}
-                  onScrollToUserMessage={handleScrollToUserMessage}
-                  getActiveTurnPatchKey={handleGetActiveTurnPatchKey}
+              {projectId && linkedIssueId && (
+                <TaskOriginLinks
+                  surface="workspace"
+                  links={workspaceTaskLinks(
+                    taskLinks.get(linkedIssueId),
+                    workspaceId
+                  )}
+                  onOpen={(id) => appNavigation.goToProjectIssue(projectId, id)}
                 />
-              </SessionComposer>
+              )}
+              <HeadedSessionIds workspace={workspaceWithSession} />
+
+              {!getDesktopBridge()?.crewBrowser && (
+                <WebBrowserNotice
+                  workspaceId={workspaceId}
+                  onView={handleOpenWorkspaceView}
+                />
+              )}
+              {workspaceWithSession ? (
+                <div className="flex flex-1 min-h-0 overflow-hidden justify-center">
+                  <div className="w-chat max-w-full h-full">
+                    <RetryUiProvider workspaceId={workspaceWithSession.id}>
+                      <ConversationList
+                        key={`${workspaceId}-${selectedSessionId ?? 'new'}`}
+                        ref={conversationListRef}
+                        attempt={workspaceWithSession}
+                        onAtBottomChange={handleAtBottomChange}
+                        onNewMessages={handleNewMessages}
+                        sessionScopeId={selectedSessionId}
+                      />
+                    </RetryUiProvider>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex-1" />
+              )}
+
+              {workspaceWithSession && !isAtBottom && (
+                <div className="flex justify-center pointer-events-none">
+                  <div className="w-chat max-w-full relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHasNewMessages(false);
+                        handleScrollToBottom('auto');
+                      }}
+                      className="hd-scroll-end absolute bottom-2 right-4 z-10 pointer-events-auto flex min-h-10 max-w-full items-center justify-center gap-half rounded-full border border-brand/40 bg-panel px-base py-half text-base font-medium text-normal shadow-lg transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                      aria-label={t('common:ui.scrollToBottom')}
+                    >
+                      <ArrowDownIcon className="size-icon-base" weight="bold" />
+                      {hasNewMessages ? (
+                        <span className="flex items-center gap-half">
+                          <span className="size-1.5 animate-pulse rounded-full bg-brand motion-reduce:animate-none" />
+                          <span>{t('common:ui.newMessages')}</span>
+                        </span>
+                      ) : (
+                        <span>{t('common:ui.scrollToBottom')}</span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-center @container pl-px">
+                <SessionComposer staged={selectCachedOnMount}>
+                  <SessionChatBoxContainer
+                    handoff={handoff}
+                    disableSuggestions={disableSuggestions}
+                    {...(isSessionsLoading || isWorkspaceLoading
+                      ? {
+                          mode: 'placeholder' as const,
+                        }
+                      : isNewSessionMode
+                        ? {
+                            mode: 'new-session' as const,
+                            workspaceId,
+                            onSelectSession: selectSession,
+                          }
+                        : selectedSession
+                          ? {
+                              mode: 'existing-session' as const,
+                              session: selectedSession,
+                              onSelectSession: selectSession,
+                              onStartNewSession: startNewSession,
+                            }
+                          : {
+                              mode: 'placeholder' as const,
+                            })}
+                    sessions={sessions}
+                    filesChanged={workspaceSummary?.filesChanged ?? 0}
+                    linesAdded={workspaceSummary?.linesAdded ?? 0}
+                    linesRemoved={workspaceSummary?.linesRemoved ?? 0}
+                    fallbackRepoIds={fallbackRepoIds}
+                    disableViewCode
+                    showOpenWorkspaceButton
+                    onScrollToPreviousMessage={handleScrollToPreviousMessage}
+                    onScrollToBottom={handleScrollToBottom}
+                    onScrollToUserMessage={handleScrollToUserMessage}
+                    getActiveTurnPatchKey={handleGetActiveTurnPatchKey}
+                  />
+                </SessionComposer>
+              </div>
             </div>
-          </div>
-        </MessageEditProvider>
-      </EntriesProvider>
+          </MessageEditProvider>
+        </EntriesProvider>
+      </CrewBrowserProvider>
     </ExecutionProcessesProvider>
   );
 }

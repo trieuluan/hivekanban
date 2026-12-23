@@ -28,3 +28,16 @@ or focus the target. Chat filters the local error cache by workspace and visible
 execution IDs. The cache retains up to 80 reports with 40 entries each. It
 excludes frames and response bodies. Reports are local to the Electron profile
 and may be evicted independently of the conversation.
+
+## Desktop viewing modes (2026-12-24)
+
+The active session shows a draggable PiP inside the app. Closing it suppresses
+automatic display for the current execution. Only position and width persist
+locally. Opening the feed selects a transient Browser Live tab in the right
+workbench. Fullscreen covers the application window and Escape restores the
+previous view. Only one viewer polls for frames, and polling pauses while the
+document is hidden. An explicitly opened viewer can stay open during idle time.
+
+The host keeps up to 40 recent action names and normalized cursor positions
+in memory for the execution. It excludes typed strings and command arguments.
+Console and network reports retain their separate lifecycle.

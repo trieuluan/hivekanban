@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { FeedbackLog, scrub } from './browser-feedback';
-import type { CrewReport } from './types';
+import type { CrewReport, CrewActivity } from './types';
 
 type Target = {
   workspaceId: string;
@@ -18,6 +18,7 @@ type Watch = {
   key: string;
   last: number;
   log: FeedbackLog;
+  activity: CrewActivity[];
   url: string;
 };
 const limit = 80;
@@ -81,8 +82,27 @@ export class CrewBrowser {
       key: randomUUID(),
       last: Date.now(),
       log: new FeedbackLog(false),
+      activity: old?.execution === execution ? old.activity : [],
       url: '',
     });
+  }
+  record(target: Target, action: string, point?: CrewActivity['point']) {
+    const w = this.watches.get(target.workspaceId);
+    if (
+      !w ||
+      w.target !== target ||
+      target.userTookOver ||
+      target.awaitingSignIn
+    )
+      return;
+    const at = Date.now();
+    const previous = w.activity[0];
+    // Store action names and normalized coordinates only. Never record input text.
+    if (previous?.action === action && at - previous.at < 200)
+      w.activity.shift();
+    w.activity.unshift({ at, action, point });
+    w.activity.length = Math.min(40, w.activity.length);
+    w.last = at;
   }
   stop(workspace: string) {
     if (this.watches.delete(workspace)) this.notify(workspace);
@@ -146,6 +166,7 @@ export class CrewBrowser {
         url: w.url,
         last: w.last,
         closed: true,
+        activity: [],
         issues: w.log.list(),
       };
     const { wc, url } = tab;
@@ -172,6 +193,7 @@ export class CrewBrowser {
       url: w.url,
       last: w.last,
       closed: false,
+      activity: w.activity,
       issues: w.log.list(),
       jpeg,
     };

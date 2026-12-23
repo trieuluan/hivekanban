@@ -26,6 +26,7 @@ import { Tooltip } from './Tooltip';
 export type AuxiliaryPaneTabId =
   | 'preview'
   | 'qa'
+  | 'crew-live'
   | 'changes'
   | 'artifacts'
   | 'logs'
@@ -137,6 +138,7 @@ const TABS: TabDef[] = [
 ];
 
 const TAB_BY_ID: Record<Exclude<AuxiliaryPaneTabId, 'inspector'>, TabDef> = {
+  'crew-live': { id: 'crew-live', label: 'Browser Live', menuLabel: 'Browser Live', icon: GlobeIcon },
   qa: { id: 'qa', label: 'QA', menuLabel: 'QA Browser', icon: TestTubeIcon },
   preview: TABS[0],
   changes: TABS[1],

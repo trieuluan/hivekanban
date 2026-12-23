@@ -1,3 +1,4 @@
+import { CrewDock } from '@/features/workspace-chat/ui/CrewBrowser';
 import { QaWorkbench, useQaStore } from './QaWorkbench';
 import { useWorkspaceChanges } from '@/shared/hooks/WorkspaceChangesContext';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -506,6 +507,7 @@ export const AuxiliaryPaneContainer = memo(function AuxiliaryPaneContainer({
       )}
 
       {/* Changes Tab: Diff view + collapsible File Tree + internal Diff controls */}
+      {effectiveActiveMode === 'crew-live' && <CrewDock />}
       {effectiveActiveMode === 'qa' && (
         <QaWorkbench workspaceId={workspace.id} />
       )}

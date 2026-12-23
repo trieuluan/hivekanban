@@ -42,6 +42,7 @@ export function useManagedPreview(
         )
           return;
         preparePreviewTab(id, event.tabId, event.projectKey, visible);
+        if (event.crewLive && !isMobile) return;
       } else useBrowserTabsStore.getState().openFromAgent(id, event.url);
       if (isMobile) setMobileTab('preview');
       else ui.openAuxiliaryTab('preview', id);
