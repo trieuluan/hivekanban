@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   isClickableHref,
   parseArtifactHref,
+  parseArtifactImage,
   parseWorkspaceFileHref,
   sanitizeHref,
 } from './ReadOnlyLinkPlugin';
@@ -42,12 +43,16 @@ describe('ReadOnlyLinkPlugin href policy', () => {
   it('blocks non-artifact file:// URLs and dangerous protocols', () => {
     expect(sanitizeHref('file:///etc/passwd')).toBeUndefined();
     expect(sanitizeHref('javascript:alert(1)')).toBeUndefined();
-    expect(sanitizeHref('data:text/html,<script>alert(1)</script>')).toBeUndefined();
+    expect(
+      sanitizeHref('data:text/html,<script>alert(1)</script>')
+    ).toBeUndefined();
   });
 
   it('allows https and localhost http URLs', () => {
     expect(isClickableHref(sanitizeHref('https://example.com'))).toBe(true);
-    expect(isClickableHref(sanitizeHref('http://localhost:3001/foo'))).toBe(true);
+    expect(isClickableHref(sanitizeHref('http://localhost:3001/foo'))).toBe(
+      true
+    );
   });
 
   it('parses workspace file:// URLs with #L line ranges and rejects traversal', () => {
@@ -79,4 +84,34 @@ describe('ReadOnlyLinkPlugin href policy', () => {
       )
     ).toBeUndefined();
   });
+});
+
+describe('chat artifact images', () => {
+  const base =
+    '/api/issues/81c2f344-be88-4208-93a2-52b6aca17ade/artifacts/file?path=';
+  it('uses the decoded filename while retaining the artifact URL', () => {
+    const imageUrl = base + 'run%2FTh%E1%BB%AD%20nghi%E1%BB%87m.PNG&v=1';
+    expect(parseArtifactImage(imageUrl)).toEqual({
+      imageUrl,
+      fileName: 'Thử nghiệm.PNG',
+    });
+  });
+  it('supports local artifact links from older messages', () => {
+    expect(
+      parseArtifactImage(
+        'file:///Users/dev/.hivedeck/artifacts/81c2f344-be88-4208-93a2-52b6aca17ade/run/test.webp'
+      )
+    ).toEqual({ imageUrl: base + 'run%2Ftest.webp', fileName: 'test.webp' });
+  });
+  it.each([
+    'https://example.com' + base + 'test.png',
+    base + 'report.html#image.png',
+    base + '..%2Ftest.png',
+    base + 'image.svg',
+    base + '',
+    '/api/attachments/test.png',
+    '.vibe-attachments/test.png',
+  ])('does not embed %s as an artifact', (src) =>
+    expect(parseArtifactImage(src)).toBeUndefined()
+  );
 });

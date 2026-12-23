@@ -104,7 +104,11 @@ export function ChatMessageBody({
     const measure = () => {
       const rectHeight = element.getBoundingClientRect().height;
       const measuredHeight = rectHeight > 0 ? rectHeight : element.scrollHeight;
-      const nextOverflows = deferred || measuredHeight > MAX_COLLAPSED_HEIGHT;
+      // Keep image captions and download controls visible in short replies.
+      const nextOverflows =
+        deferred ||
+        (measuredHeight > MAX_COLLAPSED_HEIGHT &&
+          !element.querySelector("[data-artifact-image]"));
 
       const buttonEl = toggleButtonRef.current;
       if (buttonEl) {
@@ -114,6 +118,10 @@ export function ChatMessageBody({
 
       const wrapperEl = bodyWrapperRef.current;
       if (wrapperEl) {
+        wrapperEl.classList.toggle(
+          "max-h-[320px]",
+          nextOverflows && !expandedRef.current,
+        );
         wrapperEl.classList.toggle(
           "[mask-image:linear-gradient(to_bottom,black_75%,transparent)]",
           nextOverflows && !expandedRef.current,
@@ -137,7 +145,7 @@ export function ChatMessageBody({
         id={bodyId}
         className={cn(
           "min-w-0 max-w-full overflow-x-clip rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current",
-          !expanded && "max-h-[320px] overflow-y-hidden",
+          collapsed && "max-h-[320px] overflow-y-hidden",
           collapsed &&
             "[mask-image:linear-gradient(to_bottom,black_75%,transparent)]",
         )}

@@ -117,6 +117,22 @@ export function parseArtifactHref(href?: string): ArtifactLinkInfo | undefined {
   };
 }
 
+// Only embed local artifact files. Ordinary links keep their existing behavior.
+export function parseArtifactImage(src: string) {
+  const artifact = parseArtifactHref(sanitizeHref(src));
+  if (!artifact) return;
+  const parts = artifact.path.split('/');
+  const fileName = parts.at(-1);
+  if (
+    !fileName ||
+    !/\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(fileName) ||
+    parts.some((part) => !part || part === '.' || part === '..') ||
+    artifact.path.includes('\\')
+  )
+    return;
+  return { imageUrl: artifact.href, fileName };
+}
+
 const WORKSPACE_FILE_URL_RE = /^file:\/\/([^?#]+)(?:\?[^#]*)?(#.*)?$/i;
 
 export function parseWorkspaceFileHref(

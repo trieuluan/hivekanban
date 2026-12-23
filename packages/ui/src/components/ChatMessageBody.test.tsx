@@ -18,6 +18,29 @@ describe("collapsed transcript", () => {
       "line\n".repeat(32) + "…",
     );
   });
+  it("keeps image controls visible when previews make a short answer tall", () => {
+    const height = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockReturnValue(720);
+    try {
+      const { container } = render(
+        <ChatAssistantMessage
+          content="![desktop](image)"
+          renderMarkdown={() => <span data-artifact-image="" />}
+        />,
+      );
+      expect(
+        container.querySelector("button")!.classList.contains("hidden"),
+      ).toBe(true);
+      expect(
+        container
+          .querySelector(".ship-message-body")!
+          .parentElement!.classList.contains("max-h-[320px]"),
+      ).toBe(false);
+    } finally {
+      height.mockRestore();
+    }
+  });
   for (const Message of [ChatAssistantMessage, ChatUserMessage]) {
     it(
       Message.name + " expands the latest snapshot and can collapse again",

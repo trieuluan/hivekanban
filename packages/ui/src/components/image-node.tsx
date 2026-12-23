@@ -1,4 +1,5 @@
-import { useCallback, useMemo } from 'react';
+import { parseArtifactImage } from './ReadOnlyLinkPlugin';
+import { useCallback, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { NodeKey, SerializedLexicalNode, Spread, $getNodeByKey } from 'lexical';
@@ -26,6 +27,7 @@ interface ImageMetadataLike {
 
 export interface OpenImagePreviewOptions {
   imageUrl: string;
+  preferLightbox?: boolean;
   altText: string;
   fileName?: string;
   format?: string;
@@ -144,6 +146,69 @@ function useImageMetadata(
   };
 }
 
+function ArtifactImage({
+  imageUrl,
+  fileName,
+  altText,
+  openImagePreview,
+}: Required<
+  Pick<OpenImagePreviewOptions, 'imageUrl' | 'fileName' | 'altText'>
+> &
+  CreateImageNodeOptions) {
+  const { t } = useTranslation('common');
+  const [failed, setFailed] = useState(false);
+  const label = altText || fileName;
+  return (
+    <span
+      data-artifact-image=""
+      className="relative inline-flex max-w-full flex-col overflow-hidden rounded-lg border border-border bg-panel align-bottom"
+    >
+      <button
+        type="button"
+        className="flex cursor-zoom-in justify-center focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-brand"
+        aria-label={t('kanban.previewFile') + ' ' + label}
+        onClick={(event) => {
+          event.stopPropagation();
+          openImagePreview({
+            imageUrl,
+            fileName,
+            altText: label,
+            preferLightbox: true,
+          });
+        }}
+      >
+        {failed ? (
+          <span className="p-3 text-sm text-low">{fileName}</span>
+        ) : (
+          <img
+            src={imageUrl}
+            alt={label}
+            loading="lazy"
+            draggable={false}
+            className="block h-auto max-h-80 max-w-full object-contain"
+            onError={() => setFailed(true)}
+          />
+        )}
+      </button>
+      <span className="flex min-w-0 items-center gap-2 border-t border-border px-2 py-1 text-xs text-normal">
+        <span className="min-w-0 flex-1 truncate" title={fileName}>
+          {label}
+        </span>
+        <a
+          href={imageUrl}
+          download={fileName}
+          className="rounded p-1.5 hover:bg-secondary hover:text-high"
+          aria-label={t('kanban.downloadAttachment') + ' ' + fileName}
+          title={t('kanban.downloadAttachment')}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <Download className="h-4 w-4" />
+        </a>
+      </span>
+    </span>
+  );
+}
+
 export function createImageNode(options: CreateImageNodeOptions) {
   function ImageComponent({
     data,
@@ -237,6 +302,18 @@ export function createImageNode(options: CreateImageNodeOptions) {
       },
       [editor, nodeKey]
     );
+
+    const artifact = !editor.isEditable() && parseArtifactImage(src);
+    if (artifact) {
+      return (
+        <ArtifactImage
+          key={artifact.imageUrl}
+          {...artifact}
+          altText={altText}
+          openImagePreview={options.openImagePreview}
+        />
+      );
+    }
 
     if (isImage) {
       const imageUrl = isDirectAttachmentUrl ? src : metadata?.proxy_url;
@@ -356,6 +433,7 @@ export function createImageNode(options: CreateImageNodeOptions) {
     component: ImageComponent,
     domStyle: {
       display: 'inline-block',
+      maxWidth: '100%',
       paddingLeft: '2px',
       paddingRight: '2px',
       verticalAlign: 'bottom',

@@ -576,7 +576,12 @@ const WYSIWYGEditor = forwardRef<WYSIWYGEditorRef, WysiwygProps>(
         createImageNode({
           openImagePreview: (options) => {
             const wsId = workspaceIdRef.current;
-            if (disabledRef.current && wsId && options.imageUrl) {
+            if (
+              !options.preferLightbox &&
+              disabledRef.current &&
+              wsId &&
+              options.imageUrl
+            ) {
               openInWorkbench(wsId, {
                 type: 'image',
                 imageUrl: options.imageUrl,
