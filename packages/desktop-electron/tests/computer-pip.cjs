@@ -134,7 +134,7 @@ async function multiple() {
   }
 }
 async function native(pid) {
-  const host = new ComputerHost(path.join(dir, 'hive-computer-use'));
+  const host = new ComputerHost(path.join(dir, 'computer-test','hive-computer-use'));
   const pip = new ComputerPip(host);
   const { WebSocketServer } = require('ws');
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });

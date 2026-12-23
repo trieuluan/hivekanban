@@ -127,10 +127,13 @@ const electronSecret =
   process.env.HIVEDECK_ELECTRON_SECRET ||
   crypto.randomBytes(24).toString('hex');
 
+declare const HIVE_COMPUTER_DIR: string;
 const computerHost = process.platform === 'darwin' && !standalone && Number(process.getSystemVersion().split('.')[0]) >= 14
   ? new ComputerHost(app.isPackaged
       ? path.join(process.resourcesPath,'bin','hive-computer-use')
-      : path.join(__dirname,'hive-computer-use'), process.pid, path.join(app.getPath('userData'), 'computer-trust.json'))
+      : HIVE_COMPUTER_DIR === 'computer-dev'
+        ? path.join(app.getPath('home'),'Applications','HiveKanban Dev','hive-computer-use')
+        : path.join(__dirname,HIVE_COMPUTER_DIR,'hive-computer-use'), process.pid, path.join(app.getPath('userData'), 'computer-trust.json'))
   : undefined;
 const permissionGuide = computerHost ? new PermissionGuide(computerHost) : undefined;
 let computerPip: ComputerPip | undefined;

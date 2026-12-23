@@ -32,6 +32,16 @@ A separate helper instance validates the selected window and captures a preview 
 
 ## macOS permission guide
 
-Both dev and packaged apps use HiveKanban Computer Use.app (dev.hivekanban.computer-use) for Accessibility, Screen Recording and PiP. A small launcher uses LaunchServices to start a non-activating instance so macOS evaluates the helper independently of the terminal or desktop shell. The launcher bridges private pipes over a one-use Unix socket, checks the launched PID and unlinks the socket after connection. The helper checks the peer executable path and rejects standalone launches. The app lives next to the launcher in dist or Contents/Resources/bin outside ASAR. Dev builds default to ad hoc signing. Set HIVEKANBAN_HELPER_SIGN_ID to use a local signing identity. Changes to the signature can require renewed consent.
+LaunchServices starts a non-activating helper for Accessibility, Screen Recording and PiP. The launcher checks its PID and bundle path, then relays private pipes over a one-use Unix socket. The helper checks the peer executable path and rejects standalone launches.
+
+| Build | Identity | Location |
+| --- | --- | --- |
+| Desktop dev | dev.hivekanban.computer-use.dev | `~/Applications/HiveKanban Dev/HiveKanban Computer Use Dev.app` |
+| Worktrees, isolated runs, CI and `pnpm run build:test` | dev.hivekanban.computer-use.test | `dist/computer-test/HiveKanban Computer Use Test.app` |
+| Distribution via `pnpm run dist` or `pnpm run pack:app` | dev.hivekanban.computer-use | `Contents/Resources/bin/HiveKanban Computer Use.app` outside ASAR |
+
+A disposable worktree can disappear from LaunchServices. The normal dev build installs in the user's Applications directory. Grant permissions once to the Dev entry after migration. Local builds use a valid Apple Development certificate. If more than one is available, put its SHA-1 identity from `security find-identity -v -p codesigning` in `~/.config/hivekanban/computer-use-sign-id` or set `HIVEKANBAN_HELPER_SIGN_ID`. A missing pinned identity stops the build. CI without a pin uses ad hoc signing for its Test helper. Distribution retains its existing signing pipeline.
+
+The build cache checks native inputs, toolchain, SDK, architecture, signer and output integrity. Use `node build.mjs --rebuild-helper` to force compilation. From the desktop package, `node tests/computer-helper.mjs dev` probes two fresh instances without requesting permissions. The guide records a digest of the designated requirement after a successful preflight and can warn when a previously granted permission is missing after a signature change.
 
 The floating guide resolves the helper from the main process launcher path for native dragging and Finder. The renderer supplies no file paths. Status polling never prompts or enumerates windows. The owner can explicitly request just the selected permission if the system pane rejects a drop. Only macOS grants access. Per-execution approvals remain separate.

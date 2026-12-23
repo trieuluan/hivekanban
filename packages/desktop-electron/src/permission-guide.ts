@@ -1,5 +1,9 @@
-import { BrowserWindow, nativeImage, screen, shell } from 'electron';
+import { app, BrowserWindow, nativeImage, screen, shell } from 'electron';
 import { realpathSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { promisify } from 'node:util';
 import path from 'node:path';
 import type { ComputerHost } from './computer-use';
 
@@ -17,11 +21,59 @@ export type GuideState = {
   accessibility: boolean;
   error?: boolean;
   checked?: boolean;
+  signatureChanged?: boolean;
 };
 
 // Use the same trusted, main-process path as the LaunchServices launcher.
 export function helperBundle(binary: string) {
-  return path.join(path.dirname(binary), 'HiveKanban Computer Use.app');
+  const dir = path.dirname(binary);
+  const suffix =
+    path.basename(dir) === 'HiveKanban Dev'
+      ? ' Dev'
+      : path.basename(dir) === 'computer-test'
+        ? ' Test'
+        : '';
+  return path.join(dir, 'HiveKanban Computer Use' + suffix + '.app');
+}
+
+// Compare the designated requirement, never the build hash of signed code.
+// This is a diagnostic only. OS preflight is the sole authority for grants.
+async function signatureHistory(bundle: string) {
+  const file = path.join(
+    app.getPath('userData'),
+    path.basename(bundle) + '.permissions.json'
+  );
+  const { stderr, stdout } = await promisify(execFile)('/usr/bin/codesign', [
+    '-dr',
+    '-',
+    bundle,
+  ]);
+  const requirement = (stderr + stdout).match(/^#? ?designated => .+$/m)?.[0];
+  if (!requirement) return;
+  const current = createHash('sha256').update(requirement).digest('hex');
+  const previous: Partial<Record<PermissionKind, string>> = await readFile(
+    file,
+    'utf8'
+  )
+    .then(JSON.parse)
+    .catch(() => ({}));
+  return async (
+    status: Record<PermissionKind, boolean>,
+    kind: PermissionKind
+  ) => {
+    let dirty = false;
+    for (const key of ['capture', 'accessibility'] as const) {
+      if (status[key] && previous[key] !== current) {
+        previous[key] = current;
+        dirty = true;
+      }
+    }
+    if (dirty)
+      await writeFile(file, JSON.stringify(previous), { mode: 0o600 }).catch(
+        () => {}
+      );
+    return !!previous[kind] && previous[kind] !== current && !status[kind];
+  };
 }
 
 export class PermissionGuide {
@@ -53,6 +105,7 @@ export class PermissionGuide {
 
   private async create() {
     const bundle = realpathSync(helperBundle(this.host.binary));
+    const history = signatureHistory(bundle).catch(() => undefined);
     const icon = nativeImage
       .createFromPath(path.join(__dirname, '../assets/icon.png'))
       .resize({ width: 48 });
@@ -125,6 +178,7 @@ export class PermissionGuide {
         state = {
           ...state,
           ...status,
+          signatureChanged: await (await history)?.(status, this.kind),
           error: false,
         };
       } catch {

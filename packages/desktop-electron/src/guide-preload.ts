@@ -72,24 +72,32 @@ window.addEventListener('DOMContentLoaded', () => {
           'Chưa kiểm tra được quyền. Hãy thử lại.',
           'Could not check access. Please try again.'
         )
-      : both
+      : s.signatureChanged && !done
         ? t(
-            'Đã cấp cả hai quyền trên macOS.',
-            'Both macOS permissions are granted.'
+            'Chữ ký đã thay đổi. Dùng “Hiện trong Finder” để chọn lại đúng ứng dụng trong Cài đặt.',
+            'Signature changed. Use “Show in Finder” to select the current app in Settings.'
           )
-        : done
-          ? t('Đã cấp quyền. Tiếp tục với ', 'Access granted. Continue with ') +
-            labels[other] +
-            '.'
-          : Date.now() < feedbackUntil
+        : both
+          ? t(
+              'Đã cấp cả hai quyền trên macOS.',
+              'Both macOS permissions are granted.'
+            )
+          : done
             ? t(
-                'Chưa có quyền. Nếu thiếu ứng dụng, chọn “Hiện trong Finder”, nhấn + trong Cài đặt rồi chọn đúng tệp .app.',
-                'If missing, use “Show in Finder”, click + in System Settings, then select that .app.'
-              )
-            : t(
-                'Chọn “Yêu cầu macOS” hoặc kéo ứng dụng vào danh sách. Bật công tắc bên cạnh HiveKanban Computer Use.',
-                'Choose “Ask macOS” or drag the app into the list. Turn on HiveKanban Computer Use.'
-              );
+                'Đã cấp quyền. Tiếp tục với ',
+                'Access granted. Continue with '
+              ) +
+              labels[other] +
+              '.'
+            : Date.now() < feedbackUntil
+              ? t(
+                  'Chưa có quyền. Nếu thiếu ứng dụng, chọn “Hiện trong Finder”, nhấn + trong Cài đặt rồi chọn đúng tệp .app.',
+                  'If missing, use “Show in Finder”, click + in System Settings, then select that .app.'
+                )
+              : t(
+                  'Chọn “Yêu cầu macOS” hoặc kéo ứng dụng vào danh sách. Bật đúng ứng dụng bên dưới.',
+                  'Choose “Ask macOS” or drag the app into the list. Turn on the app shown below.'
+                );
     if (el('hint').textContent !== hint) el('hint').textContent = hint;
     el('name').textContent = s.name;
     el('drag').textContent = t(

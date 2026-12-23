@@ -24,7 +24,7 @@ let host;
 const connect = async () => {
   host?.shutdown();
   host = new ComputerHost(
-    resolve('dist/hive-computer-use'),
+    resolve('dist/computer-test/hive-computer-use'),
     process.pid,
     resolve(dir, 'rules')
   );

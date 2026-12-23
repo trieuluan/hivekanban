@@ -1,13 +1,22 @@
 // macOS smoke test. Only probe existing rights, never request them.
+import os from 'node:os';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const dir = resolve(process.argv[2] || 'dist');
+const mode = process.argv[2] || 'test';
+assert.ok(['test', 'dev', 'release'].includes(mode));
+const dir = resolve(
+  process.argv[3] ||
+    (mode === 'dev'
+      ? join(os.userInfo().homedir, 'Applications/HiveKanban Dev')
+      : 'dist/computer-' + mode)
+);
+const suffix = mode === 'test' ? ' Test' : mode === 'dev' ? ' Dev' : '';
 const launcher = join(dir, 'hive-computer-use');
-const bundle = join(dir, 'HiveKanban Computer Use.app');
+const bundle = join(dir, 'HiveKanban Computer Use' + suffix + '.app');
 await run('/usr/bin/codesign', ['--verify', '--strict', bundle]);
 const { stdout } = await run('/usr/bin/plutil', [
   '-extract',
@@ -15,7 +24,10 @@ const { stdout } = await run('/usr/bin/plutil', [
   'raw',
   join(bundle, 'Contents/Info.plist'),
 ]);
-assert.equal(stdout.trim(), 'dev.hivekanban.computer-use');
+assert.equal(
+  stdout.trim(),
+  'dev.hivekanban.computer-use' + (mode === 'release' ? '' : '.' + mode)
+);
 const probe = async () => {
   const { stdout } = await run(launcher, ['--status'], { timeout: 8500 });
   const status = JSON.parse(stdout);

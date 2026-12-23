@@ -4,6 +4,8 @@ directories:
   output: release
 files:
   - dist/**/*
+  - "!dist/computer-*/**/*"
+  - "!dist/.cu-*/**/*"
   - "!dist/hive-computer-use"
   - "!dist/HiveKanban Computer Use.app{,/**/*}"
   - assets/**/*
@@ -15,9 +17,9 @@ extraResources:
       - "**/*"
 mac:
   extraResources:
-    - from: dist/HiveKanban Computer Use.app
+    - from: dist/computer-release/HiveKanban Computer Use.app
       to: bin/HiveKanban Computer Use.app
-    - from: dist/hive-computer-use
+    - from: dist/computer-release/hive-computer-use
       to: bin/hive-computer-use
     - from: ../../assets/sounds
       to: .

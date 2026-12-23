@@ -18,13 +18,17 @@ require('esbuild').buildSync({
 });
 const { PermissionGuide, helperBundle } = require(build);
 fs.unlinkSync(build);
-const binary = path.join(dir, 'hive-computer-use');
-const bundle = path.join(dir, 'HiveKanban Computer Use.app');
+const binary = path.join(dir, 'computer-test', 'hive-computer-use');
+const bundle = path.join(
+  dir,
+  'computer-test',
+  'HiveKanban Computer Use Test.app'
+);
 assert.equal(helperBundle(binary), bundle);
 const packaged = '/Applications/HiveKanban.app/Contents/Resources/bin';
 assert.equal(
   helperBundle(path.join(packaged, 'hive-computer-use')),
-  path.join(packaged, path.basename(bundle))
+  path.join(packaged, 'HiveKanban Computer Use.app')
 );
 const urls = [];
 let revealed;
@@ -44,6 +48,14 @@ const guide = new PermissionGuide({
 app
   .whenReady()
   .then(async () => {
+    const history = path.join(
+      app.getPath('userData'),
+      path.basename(bundle) + '.permissions.json'
+    );
+    fs.writeFileSync(
+      history,
+      JSON.stringify({ capture: 'previous-signature' })
+    );
     console.log({ bundle, packaged: app.isPackaged });
     await assert.rejects(guide.open('other', true));
     await guide.open('capture', true);
@@ -53,6 +65,16 @@ app
       js('document.getElementById(' + JSON.stringify(id) + ').click()');
     await wait(450);
     assert.ok(win.isAlwaysOnTop());
+    assert.match(
+      await js('document.querySelector("#hint").innerText'),
+      /Chữ ký đã thay đổi/
+    );
+    assert.equal(
+      await js(
+        'document.querySelector("#name").scrollWidth <= document.querySelector("#name").clientWidth'
+      ),
+      true
+    );
     assert.equal(
       await js('document.querySelector("#name").textContent'),
       path.basename(bundle)
@@ -105,6 +127,10 @@ app
     assert.equal(
       await js('document.querySelector("#progress").innerText'),
       '2/2 quyền'
+    );
+    assert.notEqual(
+      JSON.parse(fs.readFileSync(history, 'utf8')).capture,
+      'previous-signature'
     );
     await click('close');
     await wait(150);

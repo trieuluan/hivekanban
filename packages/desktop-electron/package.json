@@ -9,12 +9,13 @@
   "main": "dist/main.cjs",
   "scripts": {
     "build": "node build.mjs",
+    "build:test": "node build.mjs --test",
     "check": "tsc --noEmit",
     "test:notifications": "node tests/notifications.mjs",
     "dev": "node dev-runner.mjs",
     "dev:window-only": "pnpm run build && ELECTRON_DEV=1 electron .",
-    "pack:app": "pnpm run build && electron-builder --dir",
-    "dist": "pnpm run build && electron-builder"
+    "pack:app": "node build.mjs --release && electron-builder --dir",
+    "dist": "node build.mjs --release && electron-builder"
   },
   "dependencies": {
     "electron-updater": "^6.3.9",

@@ -19,7 +19,7 @@ const { ComputerHost } = createRequire(import.meta.url)(file);
 unlinkSync(file);
 const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
 await once(server, 'listening');
-const host = new ComputerHost(resolve('dist/hive-computer-use'));
+const host = new ComputerHost(resolve('dist/computer-test/hive-computer-use'));
 try {
   const secret = randomUUID();
   host.start(server.address().port, secret);

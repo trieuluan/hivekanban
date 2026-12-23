@@ -45,7 +45,13 @@ func peer(_ fd: Int32) -> pid_t {
     let listener = channel(path, server: true)
     defer { unlink(path) }
     guard listen(listener, 1) == 0 else { return }
+    #if HIVE_TEST
+    let bundle = directory.appendingPathComponent("HiveKanban Computer Use Test.app")
+    #elseif HIVE_DEV
+    let bundle = directory.appendingPathComponent("HiveKanban Computer Use Dev.app")
+    #else
     let bundle = directory.appendingPathComponent("HiveKanban Computer Use.app")
+    #endif
     let config = NSWorkspace.OpenConfiguration()
     config.activates = false
     config.createsNewApplicationInstance = true
