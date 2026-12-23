@@ -1,0 +1,20 @@
+{
+  "productName": "Hive AX Tauri",
+  "identifier": "local.hivekanban.probe",
+  "build": { "frontendDist": "../web" },
+  "app": {
+    "windows": [
+      {
+        "title": "Hive AX Tauri",
+        "focus": false,
+        "visible": false,
+        "width": 480,
+        "height": 340
+      }
+    ]
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["../../../packages/desktop-electron/assets/icon.png"]
+  }
+}

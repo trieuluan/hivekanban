@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="UTF-8" />
+<title>Hive AX probe</title>
+<label><input type="checkbox" />Probe click</label>
+<input aria-label="Probe text" autocomplete="off" />
+<div
+  style="height: 160px; overflow: scroll"
+  tabindex="0"
+  aria-label="Probe scroll"
+>
+  <script>
+    for (let i = 0; i < 50; i++) document.write("<p>Probe row " + i + "</p>");
+  </script>
+</div>
+<script>
+  // Only aggregate fixture state, never the entered text.
+  for (const event of ["input", "scroll"]) {
+    document.addEventListener(
+      event,
+      () => {
+        console.log(
+          "probe",
+          document.querySelector("input").checked,
+          document.querySelector('[aria-label="Probe text"]').value.length,
+          document.querySelector("div").scrollTop,
+        );
+      },
+      true,
+    );
+  }
+</script>
