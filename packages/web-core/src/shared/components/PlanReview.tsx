@@ -1,3 +1,4 @@
+import { PlanMockup, type PlanMockupSnapshot } from './PlanMockup';
 import { writeClipboardViaBridge } from '@/shared/lib/clipboard';
 import { usePlanAgent } from '@/shared/components/PlanAgent';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -7,7 +8,6 @@ import {
   CaretDownIcon,
   CopyIcon,
   DownloadSimpleIcon,
-  FileTextIcon,
   GlobeIcon,
   ArrowSquareOutIcon,
   ArrowsClockwiseIcon,
@@ -52,6 +52,7 @@ interface PlanReviewProps {
   initialFocus?: 'approve' | 'replan';
   openInitially?: boolean;
   inline?: boolean;
+  onOpenMockup?: (preview: PlanMockupSnapshot) => void;
   initialVersion?: number;
   links?: Pick<
     React.ComponentProps<typeof MarkdownPreview>,
@@ -167,6 +168,7 @@ export function PlanReview({
   radioViewOnly,
   initialFocus = 'approve',
   inline = false,
+  onOpenMockup,
   initialVersion,
   links,
   openInitially = false,
@@ -185,9 +187,15 @@ export function PlanReview({
   const [review, setReview] = useState<PlanReviewResponse>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [viewMode, setViewMode] = useState<'rendered' | 'raw' | 'mockup'>(
-    'rendered'
-  );
+  const [viewMode, setViewMode] = useState<'rendered' | 'raw'>('rendered');
+  const [preview, setPreview] = useState<PlanMockupSnapshot>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  function returnToPlan() {
+    setPreview(undefined);
+    requestAnimationFrame(() =>
+      trigger.current?.focus({ preventScroll: true })
+    );
+  }
   const decision = usePlanChoices(issue, review);
   const { note, setNote } = decision;
   const [clearQueue, setClearQueue] = useState(false);
@@ -199,6 +207,7 @@ export function PlanReview({
     if (dialog.current && !dialog.current.open) dialog.current.showModal();
     setError('');
     setExpanded(false);
+    setPreview(undefined);
     setReview(undefined);
     setSelected(initialVersion);
     setViewMode('rendered');
@@ -359,6 +368,7 @@ export function PlanReview({
     if (dialog.current?.open) {
       dialog.current.close();
     }
+    setPreview(undefined);
     setOpen(false);
     setConfirmDisable(false);
     onClose?.();
@@ -484,7 +494,9 @@ export function PlanReview({
                     ? '🟣 Captain đang rà Plan'
                     : '🟣 Captain reviewing'
                   : vi
-                    ? '🟡 Chờ bạn duyệt Plan'
+                    ? inline
+                      ? 'Chờ duyệt'
+                      : '🟡 Chờ bạn duyệt Plan'
                     : '🟡 Awaiting approval'}
       </span>
     </>
@@ -504,20 +516,50 @@ export function PlanReview({
       {latest.isError && <p role="alert">{latest.error.message}</p>}
     </>
   );
+  const mockupButton = mockup && review && (!inline || onOpenMockup) && (
+    <button
+      type="button"
+      ref={trigger}
+      disabled={busy}
+      onClick={() => {
+        const snapshot = {
+          html: mockup,
+          notes: archive.data?.notes,
+          version,
+          revision:
+            (version != null
+              ? archive.data?.snapshot.revision
+              : review.snapshot.revision) ||
+            review.snapshot.execution ||
+            '',
+          label: resolvedLabel,
+          vi,
+        };
+        if (inline && onOpenMockup) onOpenMockup(snapshot);
+        else setPreview(snapshot);
+      }}
+      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-xs font-semibold text-sky-300 hover:bg-sky-500/20"
+    >
+      <GlobeIcon className="size-3.5" />
+      {vi ? 'Mở mockup' : 'Open mockup'}
+      <ArrowSquareOutIcon className="size-3" />
+    </button>
+  );
   const versionControls = review && (
     <>
-      <div className="flex flex-wrap gap-2 items-center text-xs">
-        {(!inline ||
-          historical ||
+      <div className="flex min-w-0 flex-wrap gap-2 items-center text-xs empty:hidden">
+        {(historical ||
           stale ||
-          (versions.data?.length ?? 0) > 1) && (
+          versions.data?.some(
+            (v) => v.version !== review.snapshot.version
+          )) && (
           <select
             aria-label={vi ? 'Phiên bản' : 'Version'}
             disabled={busy}
-            className={cn(
-              'min-w-0 max-w-full bg-secondary rounded border border-border',
-              inline ? 'px-1 py-0.5' : 'p-2'
-            )}
+            title={
+              versions.data?.find((v) => v.version === version)?.published_at
+            }
+            className="min-w-0 max-w-full rounded-md border border-border bg-secondary px-1 py-1 text-xs text-normal"
             value={version ?? ''}
             onChange={(e) => {
               const n = Number(e.target.value);
@@ -533,7 +575,11 @@ export function PlanReview({
               </option>
             )}
             {versions.data?.map((v) => (
-              <option key={v.version} value={v.version}>
+              <option
+                key={v.version}
+                value={v.version}
+                title={v.published_at.slice(0, 16) + ' UTC'}
+              >
                 {vi ? 'Bản' : 'Version'} {v.version} ·{' '}
                 {v.version === current?.snapshot.version
                   ? vi
@@ -541,8 +587,7 @@ export function PlanReview({
                     : 'Current'
                   : vi
                     ? 'Chỉ xem'
-                    : 'Read only'}{' '}
-                · {v.published_at.slice(0, 16)} UTC
+                    : 'Read only'}
               </option>
             ))}
           </select>
@@ -559,23 +604,27 @@ export function PlanReview({
             {vi ? 'Mở bản mới nhất' : 'Open latest'}
           </button>
         )}
-        {version != null &&
-          archive.data &&
-          !historical &&
-          review.snapshot.revision &&
-          archive.data.markdown.trim() !== review.markdown.trim() && (
-            <span role="alert">
-              Nội dung không khớp với bản đã lưu. Hãy tải lại.
-            </span>
-          )}
-        {archive.isError && <span role="alert">{archive.error.message}</span>}
-        {version != null && archive.data && !mockup && (
-          <span className="text-low">
-            {vi ? 'Không có mockup cho bản này' : 'No mockup for this version'}
+      </div>
+    </>
+  );
+  const versionAlerts = review && (
+    <>
+      {version != null &&
+        archive.data &&
+        !historical &&
+        review.snapshot.revision &&
+        archive.data.markdown.trim() !== review.markdown.trim() && (
+          <span role="alert">
+            Nội dung không khớp với bản đã lưu. Hãy tải lại.
           </span>
         )}
-        {versions.isError && <span>{versions.error.message}</span>}
-      </div>
+      {archive.isError && <span role="alert">{archive.error.message}</span>}
+      {version != null && archive.data && !mockup && (
+        <span className="text-low">
+          {vi ? 'Không có mockup cho bản này' : 'No mockup for this version'}
+        </span>
+      )}
+      {versions.isError && <span>{versions.error.message}</span>}
     </>
   );
   const assessment = review && (
@@ -674,12 +723,13 @@ export function PlanReview({
   const viewer = (
     <>
       <div
+        key={version ?? shortRevision}
         className={cn(
           inline
             ? 'min-h-0 flex-1 overflow-auto bg-primary text-sm select-text [overflow-wrap:anywhere]'
             : 'overflow-y-auto rounded-xl border border-border bg-primary p-3.5 text-xs sm:text-sm select-text',
-          inline && viewMode !== 'mockup' && 'p-4',
-          expanded ? 'fixed inset-0 z-50' : !inline && 'max-h-72'
+          inline && 'p-4',
+          expanded ? 'fixed inset-0 z-50 pt-12' : !inline && 'min-h-32 max-h-72'
         )}
       >
         {expanded && (
@@ -690,17 +740,7 @@ export function PlanReview({
             {vi ? 'Thu nhỏ' : 'Exit fullscreen'}
           </button>
         )}
-        {viewMode === 'mockup' && mockup ? (
-          <>
-            <iframe
-              className={inline ? 'block h-full w-full' : 'w-full h-[60vh]'}
-              title="Mockup"
-              sandbox="allow-scripts"
-              srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'">${mockup}`}
-            />
-            <p>{archive.data?.notes}</p>
-          </>
-        ) : documentText ? (
+        {documentText ? (
           viewMode === 'rendered' ? (
             <MarkdownPreview
               {...links}
@@ -745,7 +785,11 @@ export function PlanReview({
       </div>
     </>
   );
-  const choices = <PlanChoices decision={decision} vi={vi} disabled={busy} />;
+  const choices = (
+    <div className="empty:hidden [&_fieldset]:flex [&_fieldset]:flex-wrap [&_fieldset]:items-center [&_fieldset]:gap-x-2 [&_fieldset_label]:max-w-full [&_fieldset_label]:py-1">
+      <PlanChoices decision={decision} vi={vi} disabled={busy} />
+    </div>
+  );
   const feedback = review && isOwnerDecisionStage && (
     <>
       {(review.queued_count ?? 0) > 0 && (
@@ -875,7 +919,7 @@ export function PlanReview({
               : 'Re-plan on current base'
             : vi
               ? inline
-                ? 'Yêu cầu chỉnh Plan'
+                ? 'Yêu cầu sửa'
                 : 'Yêu cầu sửa lại Plan'
               : 'Request Plan Revision'}
         </span>
@@ -884,7 +928,6 @@ export function PlanReview({
   );
 
   if (inline) {
-    const showMockup = viewMode === 'mockup' && !!mockup;
     const canConfigure = !readOnly && review && review.status !== 'approved';
     const settingsTitle = vi
       ? 'Agent, quyền và Git'
@@ -917,52 +960,12 @@ export function PlanReview({
                       : 'from-secondary'
                 )}
               >
-                <div className="flex flex-col items-start gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {statusBadge}
-                    {!historical && (
-                      <button
-                        aria-expanded={settings}
-                        onClick={() => setSettings(!settings)}
-                        title={checkoutInfo.detail}
-                        className={cn(
-                          'rounded-full border px-2 py-0.5 font-semibold',
-                          checkoutReady
-                            ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-300'
-                            : 'border-border text-normal'
-                        )}
-                      >
-                        <GitBranchIcon className="mr-1 inline size-3.5" />
-                        {checkoutReady
-                          ? vi
-                            ? 'Worktree sạch'
-                            : 'Clean worktree'
-                          : checkoutInfo.title}
-                      </button>
-                    )}
-                  </div>
-                  {mockup && (
-                    <div className="flex rounded-md border border-border bg-secondary p-0.5 font-semibold">
-                      <button
-                        aria-pressed={!showMockup}
-                        className="flex items-center gap-1 rounded px-2 py-0.5 text-high aria-pressed:bg-primary"
-                        onClick={() => setViewMode('rendered')}
-                      >
-                        <FileTextIcon />
-                        {vi ? 'Bản Plan' : 'Plan'}
-                      </button>
-                      <button
-                        aria-pressed={showMockup}
-                        className="flex items-center gap-1 rounded px-2 py-0.5 text-sky-300 aria-pressed:bg-primary"
-                        onClick={() => setViewMode('mockup')}
-                      >
-                        <GlobeIcon />
-                        {vi ? 'Xem Live Mockup' : 'Live Mockup'}
-                      </button>
-                    </div>
-                  )}
-                </div>
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  {statusBadge}
+                  {versionControls}
+                  {mockupButton}
+                </div>
+                <div className="ml-auto flex min-w-0 flex-wrap items-center gap-1.5">
                   {replan}
                   {isOwnerDecisionStage && hasRevision && !waitingForCaptain ? (
                     <div className="flex min-w-0">
@@ -1029,27 +1032,45 @@ export function PlanReview({
                   <span className="rounded border border-border px-1.5">
                     {resolvedLabel}
                   </span>
-                  {versionControls}
+                  {!historical && (
+                    <button
+                      aria-expanded={settings}
+                      onClick={() => setSettings(!settings)}
+                      title={checkoutInfo.detail}
+                      className={cn(
+                        'rounded-full border px-2 py-0.5 font-semibold',
+                        checkoutReady
+                          ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-300'
+                          : 'border-border text-normal'
+                      )}
+                    >
+                      <GitBranchIcon className="mr-1 inline size-3.5" />
+                      {checkoutReady
+                        ? vi
+                          ? 'Worktree sạch'
+                          : 'Clean worktree'
+                        : checkoutInfo.title}
+                    </button>
+                  )}
+                  {versionAlerts}
                 </div>
                 <div className="flex items-center gap-2">
-                  {!showMockup && (
-                    <div className="flex rounded border border-border">
-                      <button
-                        className="rounded px-2 py-0.5 aria-pressed:bg-brand aria-pressed:text-on-brand"
-                        aria-pressed={viewMode === 'rendered'}
-                        onClick={() => setViewMode('rendered')}
-                      >
-                        {vi ? 'Xem đẹp' : 'Preview'}
-                      </button>
-                      <button
-                        className="rounded px-2 py-0.5 aria-pressed:bg-brand aria-pressed:text-on-brand"
-                        aria-pressed={viewMode === 'raw'}
-                        onClick={() => setViewMode('raw')}
-                      >
-                        Raw
-                      </button>
-                    </div>
-                  )}
+                  <div className="flex rounded border border-border">
+                    <button
+                      className="rounded px-2 py-0.5 aria-pressed:bg-brand aria-pressed:text-on-brand"
+                      aria-pressed={viewMode === 'rendered'}
+                      onClick={() => setViewMode('rendered')}
+                    >
+                      {vi ? 'Xem đẹp' : 'Preview'}
+                    </button>
+                    <button
+                      className="rounded px-2 py-0.5 aria-pressed:bg-brand aria-pressed:text-on-brand"
+                      aria-pressed={viewMode === 'raw'}
+                      onClick={() => setViewMode('raw')}
+                    >
+                      Raw
+                    </button>
+                  </div>
                   <button
                     className="flex items-center gap-1 hover:text-high"
                     disabled={!documentText}
@@ -1096,7 +1117,7 @@ export function PlanReview({
     );
   }
   const panel = (
-    <div className="flex flex-col min-w-0 max-h-[86vh]">
+    <div className="flex flex-col min-w-0 max-h-[90vh]">
       {/* Modal Header */}
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-b border-border px-4 py-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -1104,6 +1125,7 @@ export function PlanReview({
             {resolvedLabel}
           </span>
           {statusBadge}
+          {versionControls}
           {shortRevision && (
             <span className="rounded-full border border-brand/35 bg-brand/10 px-2.5 py-0.5 font-ibm-plex-mono text-xs text-brand">
               rev {shortRevision}
@@ -1111,6 +1133,7 @@ export function PlanReview({
           )}
         </div>
         <div className="flex items-center gap-2 shrink-0 self-start">
+          {mockupButton}
           {onOpenWorkbench && resolvedWorkspaceId && (
             <button
               type="button"
@@ -1150,11 +1173,11 @@ export function PlanReview({
         )}
       </div>
       {/* Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3">
+      <div className="flex flex-col flex-1 min-h-0 overflow-y-auto px-4 py-2.5 gap-2 [&>*:not(.select-text)]:shrink-0">
         {alerts}
         {review ? (
           <>
-            {versionControls}
+            {versionAlerts}
             {!historical && (
               <div className="grid gap-2 text-xs [grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr))] [overflow-wrap:anywhere]">
                 <div className="rounded-lg border border-border bg-secondary/40 p-2.5 space-y-0.5">
@@ -1261,17 +1284,6 @@ export function PlanReview({
                 >
                   {vi ? 'Kế hoạch' : 'Plan'}
                 </button>
-                {mockup && (
-                  <button
-                    className={cn(
-                      'rounded-md px-2',
-                      viewMode === 'mockup' && 'bg-brand text-on-brand'
-                    )}
-                    onClick={() => setViewMode('mockup')}
-                  >
-                    Mockup
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => setViewMode('raw')}
@@ -1290,7 +1302,9 @@ export function PlanReview({
             {viewer} {/* Owner decision / revision note */}
             {isOwnerDecisionStage && (
               <div className="space-y-2 pt-1">
-                {agentSettings}
+                <div className="flex flex-wrap items-center justify-between gap-2 [&_select]:min-w-0 [&>div]:min-w-0">
+                  {agentSettings}
+                </div>
                 {feedback}
               </div>
             )}
@@ -1427,11 +1441,26 @@ export function PlanReview({
           aria-label={resolvedLabel}
           onClose={close}
           onCancel={(e) => {
-            if (busy) e.preventDefault();
+            if (preview) {
+              e.preventDefault();
+              returnToPlan();
+            } else if (busy) e.preventDefault();
           }}
-          className="m-auto w-[min(860px,94vw)] rounded-xl border border-border bg-panel p-0 text-normal shadow-2xl backdrop:bg-black/60"
+          className={cn(
+            'm-auto border border-border bg-panel p-0 text-normal shadow-2xl backdrop:bg-black/60',
+            preview
+              ? 'fixed inset-x-0 bottom-0 top-10 h-[calc(100dvh-2.5rem)] max-h-none w-full max-w-none'
+              : 'w-[min(860px,94vw)] rounded-xl'
+          )}
         >
-          {panel}
+          <div hidden={!!preview}>{panel}</div>
+          {preview && (
+            <PlanMockup
+              snapshot={preview}
+              onBack={returnToPlan}
+              onClose={returnToPlan}
+            />
+          )}
         </dialog>
       )}
     </>

@@ -1,3 +1,4 @@
+import type { PlanMockupSnapshot } from '@/shared/components/PlanMockup';
 import { create } from 'zustand';
 import {
   RIGHT_MAIN_PANEL_MODES,
@@ -12,6 +13,7 @@ import type { BackgroundTaskGroup } from '@/shared/lib/backgroundTasks';
 import type { WorkspacePlanExecutionSummary } from '@/shared/lib/planLifecycle';
 
 export type WorkbenchInspectorKind =
+  | 'plan_mockup'
   | 'artifact'
   | 'file'
   | 'image'
@@ -78,6 +80,7 @@ export interface WorkbenchInspectorTab {
   planStatus?: 'pending_approval' | 'approved' | 'handed_off';
   planMilestones?: PlanMilestoneItem[];
   planVersion?: number;
+  mockup?: PlanMockupSnapshot;
   activeMilestoneKey?: string;
   subagent?: SubagentInspectorPayload;
   todos?: TodoInspectorPayload;
@@ -333,7 +336,12 @@ export const useWorkbenchInspectorStore = create<WorkbenchInspectorState>(
       const currentActive = get().activeTabIdByWorkspace[workspaceId];
       const nextActive =
         currentActive === tabId
-          ? (remaining[Math.min(idx, Math.max(remaining.length - 1, 0))]?.id ??
+          ? ((current[idx].kind === 'plan_mockup'
+              ? remaining.find(
+                  (t) => t.isPlanDoc && t.issueId === current[idx].issueId
+                )?.id
+              : undefined) ??
+            remaining[Math.min(idx, Math.max(remaining.length - 1, 0))]?.id ??
             '')
           : currentActive;
 

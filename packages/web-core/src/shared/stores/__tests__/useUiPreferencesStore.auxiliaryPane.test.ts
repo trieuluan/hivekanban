@@ -57,6 +57,44 @@ describe('useUiPreferencesStore & useBrowserTabsStore', () => {
     });
   });
 
+  it('keeps versioned mockups separate and returns to the Plan on close', () => {
+    const ws = 'mockup-workspace';
+    const store = useWorkbenchInspectorStore.getState;
+    const plan = store().openInspectorTab(ws, {
+      kind: 'artifact',
+      path: 'plan.md',
+      title: 'Plan',
+      issueId: 'issue',
+      isPlanDoc: true,
+    });
+    const open = (version: number) =>
+      store().openInspectorTab(ws, {
+        kind: 'plan_mockup',
+        id: 'mock-' + version,
+        issueId: 'issue',
+        path: 'mockup.html',
+        title: 'Mockup ' + version,
+        mockup: {
+          html: 'version ' + version,
+          revision: 'r' + version,
+          version,
+          label: 'TEST',
+          vi: true,
+        },
+      });
+    open(1);
+    const second = open(2);
+    open(2);
+    expect(
+      store().tabsByWorkspace[ws].map((tab) => tab.mockup?.version)
+    ).toEqual([undefined, 1, 2]);
+    store().closeInspectorTab(ws, second);
+    expect(store().activeTabIdByWorkspace[ws]).toBe(plan);
+    expect(store().tabsByWorkspace[ws][1].mockup?.html).toBe('version 1');
+    store().closeInspectorTab(ws, 'mock-1');
+    store().closeInspectorTab(ws, plan);
+  });
+
   it('defines all unified auxiliary pane modes including inspector', () => {
     expect(RIGHT_MAIN_PANEL_MODES).toEqual({
       CHANGES: 'changes',

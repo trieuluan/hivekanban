@@ -36,6 +36,7 @@ it('keeps compact Workbench controls separate from the Board dialog while sharin
   const host = document.createElement('div');
   const root = createRoot(host);
   const client = new QueryClient();
+  const launch = vi.fn();
   const show = (inline: boolean) =>
     act(() =>
       root.render(
@@ -48,6 +49,7 @@ it('keeps compact Workbench controls separate from the Board dialog while sharin
             vi
             openInitially
             inline={inline}
+            onOpenMockup={launch}
           />
         </QueryClientProvider>
       )
@@ -74,10 +76,11 @@ it('keeps compact Workbench controls separate from the Board dialog while sharin
     expect(button('Duyệt & Chạy Codex').disabled).toBe(true);
     act(() => host.querySelector('input')!.click());
     expect(button('Duyệt & Chạy Codex').disabled).toBe(false);
-    act(() => button('Xem Live Mockup').click());
-    expect(host.querySelector('iframe')?.getAttribute('sandbox')).toBe(
-      'allow-scripts'
+    act(() => button('Mở mockup').click());
+    expect(launch).toHaveBeenCalledWith(
+      expect.objectContaining({ html: '<p>test</p>', revision: 'rev' })
     );
+    expect(host.querySelector('iframe')).toBeNull();
     act(() => button('Worktree sạch').click());
     expect(button('Auto')).toBeTruthy();
     show(false);
@@ -85,6 +88,13 @@ it('keeps compact Workbench controls separate from the Board dialog while sharin
     expect(host.querySelector('dialog')?.textContent).toContain(
       'Kiểm tra Git Preflight'
     );
+    act(() => button('Mở mockup').click());
+    expect(host.querySelector('iframe')?.getAttribute('sandbox')).toBe(
+      'allow-scripts'
+    );
+    expect(launch).toHaveBeenCalledTimes(1);
+    act(() => button('Về hộp duyệt').click());
+    expect(host.querySelector('iframe')).toBeNull();
     expect(button('Phê duyệt & Chạy code').disabled).toBe(false);
     expect(host.querySelector('textarea')).toBeTruthy();
   } finally {

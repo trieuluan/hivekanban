@@ -1,3 +1,4 @@
+import { PlanMockup, mockupTitle } from '@/shared/components/PlanMockup';
 import { ImagePreviewError } from '@/shared/components/ImagePreviewError';
 import { MediaPreview, type MediaKind } from '@/shared/components/MediaPreview';
 import { mediaKind, previewText } from '@/shared/lib/mediaPreview';
@@ -944,6 +945,21 @@ function InlineArtifactDocViewer({
         inline
         openInitially
         initialVersion={tab.planVersion}
+        onOpenMockup={(mockup) =>
+          useWorkbenchInspectorStore.getState().openInspectorTab(workspaceId, {
+            id: JSON.stringify([
+              'plan-mockup',
+              linkedIssueId,
+              mockup.version,
+              mockup.revision,
+            ]),
+            kind: 'plan_mockup',
+            issueId: linkedIssueId,
+            path: 'mockup.html',
+            title: mockupTitle(mockup),
+            mockup,
+          })
+        }
         issue={linkedIssueId}
         label={linkedIssue?.simple_id ?? 'Plan'}
         title={linkedIssue?.title}
@@ -2778,6 +2794,8 @@ export function WorkbenchInspectorContainer({
   const tabs = useWorkbenchInspectorStore(
     (s) => s.tabsByWorkspace[workspaceId]
   );
+  const { isLeftMainPanelVisible, setLeftMainPanelVisible } =
+    useWorkspacePanelState(workspaceId);
   const rawActiveTabId = useWorkbenchInspectorStore(
     (s) => s.activeTabIdByWorkspace[workspaceId]
   );
@@ -2808,7 +2826,42 @@ export function WorkbenchInspectorContainer({
 
   return (
     <div className={cn('h-full min-h-0 min-w-0 flex flex-col', className)}>
-      {activeTab.kind === 'subagent' ? (
+      {/* Keep the Plan mounted while inspecting its mockup so switching tabs
+          preserves the pinned snapshot, reading position and decision settings. */}
+      {tabs?.map((tab) => {
+        const active = tab.id === activeTab.id;
+        if (tab.kind === 'plan_mockup' && tab.mockup)
+          return (
+            <div key={tab.id} hidden={!active} className="h-full min-h-0">
+              <PlanMockup
+                snapshot={tab.mockup}
+                expanded={!isLeftMainPanelVisible}
+                onToggleExpand={() =>
+                  setLeftMainPanelVisible(!isLeftMainPanelVisible)
+                }
+                onClose={() =>
+                  useWorkbenchInspectorStore
+                    .getState()
+                    .closeInspectorTab(workspaceId, tab.id)
+                }
+              />
+            </div>
+          );
+        if (
+          tab.isPlanDoc &&
+          tab.kind === 'artifact' &&
+          (active || activeTab.kind === 'plan_mockup')
+        )
+          return (
+            <div key={tab.id} hidden={!active} className="h-full min-h-0">
+              <InlineArtifactDocViewer workspaceId={workspaceId} tab={tab} />
+            </div>
+          );
+        return null;
+      })}
+      {activeTab.kind === 'plan_mockup' ||
+      (activeTab.kind === 'artifact' &&
+        activeTab.isPlanDoc) ? null : activeTab.kind === 'subagent' ? (
         <InlineSubagentInspector key={activeTab.id} tab={activeTab} />
       ) : activeTab.kind === 'todos' ? (
         <InlineTodoChecklistInspector key={activeTab.id} tab={activeTab} />
