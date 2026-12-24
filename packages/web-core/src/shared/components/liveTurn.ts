@@ -1,0 +1,51 @@
+import type { BaseCodingAgent, ExecutionProcess } from 'shared/types';
+import { getAgentName } from './AgentIcon';
+
+export type LiveTurn = {
+  process_id: string;
+  executor: BaseCodingAgent | null;
+  started_at: string;
+  phase?: string | null;
+  profile?: string | null;
+};
+
+export type WorkspaceTurn = LiveTurn & { context_percent: number | null };
+
+export function runningSummary(
+  turn: WorkspaceTurn | undefined,
+  running: string
+) {
+  return [
+    turn ? turnLabel(turn).label : 'Agent',
+    running,
+    turn?.context_percent != null ? 'Ctx ' + turn.context_percent + '%' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+export function processTurn(process?: ExecutionProcess): LiveTurn | undefined {
+  const action = process?.executor_action.typ;
+  if (!process || !action || !('executor_config' in action)) return;
+  const config = action.executor_config;
+  return {
+    process_id: process.id,
+    started_at: process.started_at,
+    executor: config.executor,
+    phase: action.type === 'ReviewRequest' ? 'review' : config.crew_phase,
+    profile: config.variant,
+  };
+}
+
+const phases = new Map([
+  ['review', 'Review'],
+  ['implementation', 'Implementation'],
+  ['qa', 'QA'],
+  ['design', 'Design'],
+]);
+
+export function turnLabel(turn: LiveTurn, captain = false) {
+  const agent = getAgentName(turn.executor);
+  const phase = phases.get(turn.phase ?? '') ?? (captain ? 'Planner' : null);
+  return { agent, phase, label: phase ? agent + ' · ' + phase : agent };
+}

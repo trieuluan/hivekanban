@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { ElapsedTime } from './AgentActivityIndicator';
 import { cn } from '../lib/cn';
 import { useTranslation } from 'react-i18next';
 import {
@@ -53,8 +53,6 @@ export interface WorkspaceWithStats {
   latestProcessStartedAt?: string;
   latestProcessStatus?: 'running' | 'completed' | 'failed' | 'killed';
   currentPipelineStage?: number | null;
-  executor?: string | null;
-  contextPercent?: number | null;
   branch?: string | null;
   targetBranch?: string | null;
   parentWorkspaceId?: string | null;
@@ -81,6 +79,7 @@ export interface IssueWorkspaceCardProps {
   parentLabel?: string;
   showNoPrText?: boolean;
   compact?: boolean;
+  liveStatus?: React.ReactNode;
   flat?: boolean;
   /** Current 1-based pipeline stage reported by the running agent. */
   pipelineStage?: number | null;
@@ -165,38 +164,6 @@ export function pipelineProgressPercent(
   return Math.max(0, Math.min(100, Math.round((stage / total) * 100)));
 }
 
-function formatElapsedShort(startedAtIso?: string | null): string | null {
-  if (!startedAtIso) return null;
-  const startedMs = Date.parse(startedAtIso);
-  if (Number.isNaN(startedMs)) return null;
-  const sec = Math.max(0, Math.floor((Date.now() - startedMs) / 1000));
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-}
-
-function formatExecutorShort(executor?: string | null): string | null {
-  if (!executor) return null;
-  switch (executor.toUpperCase()) {
-    case 'CLAUDE_CODE':
-    case 'CLAUDE_CODE_HEADED':
-      return 'Claude Code';
-    case 'CODEX':
-      return 'Codex';
-    case 'OPENCODE':
-    case 'OPENCODE_HEADED':
-      return 'OpenCode';
-    case 'GEMINI':
-      return 'Gemini';
-    case 'CURSOR_AGENT':
-      return 'Cursor';
-    case 'ANTIGRAVITY':
-      return 'Antigravity';
-    default:
-      return executor;
-  }
-}
-
 export function IssueWorkspaceCard({
   workspace,
   onClick,
@@ -209,6 +176,7 @@ export function IssueWorkspaceCard({
   parentLabel,
   showNoPrText = true,
   compact = false,
+  liveStatus,
   flat = false,
   pipelineStage,
   pipelineTotal,
@@ -228,12 +196,6 @@ export function IssueWorkspaceCard({
     isFailed ||
     isRunning ||
     (!flat && hasUnseenActivity && !isRunning);
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    if (!isRunning || !workspace.latestProcessStartedAt) return;
-    const id = window.setInterval(() => setTick((t) => t + 1), 1000);
-    return () => window.clearInterval(id);
-  }, [isRunning, workspace.latestProcessStartedAt]);
 
   if (compact) {
     const hasStage =
@@ -241,15 +203,8 @@ export function IssueWorkspaceCard({
       pipelineStage != null &&
       pipelineTotal != null &&
       pipelineTotal > 0;
-    const elapsedLabel = isRunning
-      ? formatElapsedShort(workspace.latestProcessStartedAt)
-      : null;
-    const executorLabel = formatExecutorShort(workspace.executor);
     const showLiveStrip =
-      isRunning &&
-      Boolean(
-        executorLabel || elapsedLabel || workspace.contextPercent != null
-      );
+      isRunning && (liveStatus || workspace.latestProcessStartedAt);
 
     return (
       <div
@@ -289,17 +244,13 @@ export function IssueWorkspaceCard({
         {showLiveStrip && (
           <div className="mb-1.5 flex items-center gap-1.5 rounded border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-300">
             <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-pulse shrink-0" />
-            <span className="truncate">
-              {[
-                executorLabel,
-                elapsedLabel ? `running ${elapsedLabel}` : 'running',
-                workspace.contextPercent != null
-                  ? `Context ${workspace.contextPercent}%`
-                  : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </span>
+            {liveStatus ??
+              (workspace.latestProcessStartedAt && (
+                <span>
+                  {t('workspaces.running')}{' '}
+                  <ElapsedTime startedAt={workspace.latestProcessStartedAt} />
+                </span>
+              ))}
           </div>
         )}
         {workspace.prs.length > 0 && (

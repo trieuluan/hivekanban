@@ -1016,9 +1016,13 @@ export const workspacesApi = {
 export const executionProcessesApi = {
   getDetails: async (processId: string) => {
     const response = await makeRequest(`/api/execution-processes/${processId}`);
-    return handleApiResponse<ExecutionProcess & { observed_models: string[] }>(
-      response
-    );
+    return handleApiResponse<
+      ExecutionProcess & {
+        observed_models: string[];
+        hive_router?: boolean | null;
+        combo?: string | null;
+      }
+    >(response);
   },
 
   getRepoStates: async (

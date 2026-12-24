@@ -692,7 +692,10 @@ pub async fn update_workspace_skills(
 
 #[derive(Debug, Serialize)]
 pub struct WorkspaceLiveTelemetry {
-    pub executor: Option<String>,
+    pub process_id: Uuid,
+    pub phase: Option<String>,
+    pub profile: Option<String>,
+    pub executor: Option<executors::executors::BaseCodingAgent>,
     pub started_at: chrono::DateTime<chrono::Utc>,
     pub context_percent: Option<u32>,
 }
@@ -704,27 +707,46 @@ pub async fn get_live_workspace_telemetry(
     ResponseJson<ApiResponse<std::collections::HashMap<Uuid, WorkspaceLiveTelemetry>>>,
     ApiError,
 > {
-    let pool = &deployment.db().pool;
-    let running = ExecutionProcess::find_running(pool).await?;
+    let live = live_turns(&deployment.db().pool, deployment.llm_inspector()).await?;
+    Ok(ResponseJson(ApiResponse::success(live)))
+}
+
+async fn live_turns(
+    pool: &sqlx::SqlitePool,
+    inspector: &services::services::llm_inspector::LlmInspector,
+) -> sqlx::Result<std::collections::HashMap<Uuid, WorkspaceLiveTelemetry>> {
+    use db::models::execution_process::ExecutorActionField;
+    #[derive(sqlx::FromRow)]
+    struct RunningTurn {
+        workspace_id: Uuid,
+        id: Uuid,
+        session_id: Uuid,
+        started_at: chrono::DateTime<chrono::Utc>,
+        executor_action: sqlx::types::Json<ExecutorActionField>,
+    }
+    let running = sqlx::query_as::<_, RunningTurn>(
+        "SELECT s.workspace_id, ep.id, ep.session_id, ep.started_at, ep.executor_action
+         FROM execution_processes ep JOIN sessions s ON s.id=ep.session_id
+         WHERE ep.run_reason='codingagent' AND ep.status='running' AND ep.dropped=0
+         ORDER BY ep.created_at ASC, ep.rowid ASC",
+    )
+    .fetch_all(pool)
+    .await?;
     let mut out = std::collections::HashMap::new();
-    for proc in running {
-        if proc.run_reason != db::models::execution_process::ExecutionProcessRunReason::CodingAgent
-        {
-            continue;
-        }
-        let Ok(Some(session)) =
-            db::models::session::Session::find_by_id(pool, proc.session_id).await
-        else {
+    for turn in running {
+        let ExecutorActionField::ExecutorAction(action) = turn.executor_action.0 else {
             continue;
         };
-        let executor = proc
-            .executor_action()
-            .ok()
-            .and_then(|a| a.base_executor())
-            .map(|e| e.to_string());
-        let context_percent = deployment
-            .llm_inspector()
-            .get_session_telemetry(proc.session_id)
+        let executor = action.base_executor();
+        let config = action.executor_config();
+        let profile = config.and_then(|c| c.variant.clone());
+        let phase = if action.is_review() {
+            Some("review".into())
+        } else {
+            config.and_then(|c| c.crew_phase.clone())
+        };
+        let context_percent = inspector
+            .get_session_telemetry(turn.session_id)
             .and_then(|b| {
                 let win = b.model_context_window?;
                 if win == 0 || b.payload_tokens == 0 {
@@ -736,15 +758,64 @@ pub async fn get_live_workspace_telemetry(
                 )
             });
         out.insert(
-            session.workspace_id,
+            turn.workspace_id,
             WorkspaceLiveTelemetry {
+                process_id: turn.id,
+                phase,
+                profile,
                 executor,
-                started_at: proc.started_at,
+                started_at: turn.started_at,
                 context_percent,
             },
         );
     }
-    Ok(ResponseJson(ApiResponse::success(out)))
+    Ok(out)
+}
+
+#[tokio::test]
+async fn live_turns_reports_latest_active_agent_per_workspace() {
+    let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+    sqlx::raw_sql("CREATE TABLE sessions(id BLOB,workspace_id BLOB);
+        CREATE TABLE execution_processes(id BLOB,session_id BLOB,started_at TEXT,executor_action TEXT,run_reason TEXT,status TEXT,dropped INTEGER,created_at INTEGER);")
+        .execute(&pool).await.unwrap();
+    let workspace = Uuid::new_v4();
+    let mut active = Uuid::nil();
+    for (index, (reason, status, dropped)) in [
+        ("codingagent", "running", false),
+        ("codingagent", "running", false),
+        ("codingagent", "completed", false),
+        ("codingagent", "running", true),
+        ("devserver", "running", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = Uuid::new_v4();
+        if index == 1 {
+            active = id;
+        }
+        sqlx::query("INSERT INTO sessions VALUES(?,?)")
+            .bind(id)
+            .bind(workspace)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO execution_processes VALUES(?1,?1,?2,?3,?4,?5,?6,?7)")
+            .bind(id).bind(chrono::Utc::now())
+            .bind(serde_json::json!({"typ":{"type":"ReviewRequest","executor_config":{"executor":"CLAUDE_CODE","variant":"FAST"},"prompt":"test"}}).to_string())
+            .bind(reason).bind(status).bind(dropped).bind(index as i64)
+            .execute(&pool).await.unwrap();
+    }
+    let turns = live_turns(&pool, &Default::default()).await.unwrap();
+    assert_eq!(turns.len(), 1);
+    let turn = &turns[&workspace];
+    assert_eq!(turn.process_id, active);
+    assert_eq!(turn.phase.as_deref(), Some("review"));
+    assert_eq!(turn.profile.as_deref(), Some("FAST"));
+    assert_eq!(
+        serde_json::to_value(turn).unwrap()["executor"],
+        "CLAUDE_CODE"
+    );
 }
 
 // Presentation only. Never display command arguments, environment, or full paths.

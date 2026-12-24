@@ -1,7 +1,8 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AgentActivityIndicator,
+  ElapsedTime,
   formatElapsed,
   isStale,
 } from './AgentActivityIndicator';
@@ -16,6 +17,29 @@ vi.mock('react-i18next', () => ({
 afterEach(cleanup);
 
 describe('AgentActivityIndicator', () => {
+  it('ticks all cards together and stops when the last one unmounts', () => {
+    vi.useFakeTimers();
+    try {
+      const startedAt = new Date(Date.now() - 99000).toISOString();
+      const view = render(
+        <>
+          {Array.from({ length: 30 }, (_, i) => (
+            <ElapsedTime key={i} startedAt={startedAt} />
+          ))}
+        </>
+      );
+      expect(vi.getTimerCount()).toBe(1);
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(view.container.textContent).toBe('01:42'.repeat(30));
+      view.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('formats elapsed', () => {
     expect(formatElapsed(65_000)).toBe('1:05');
     expect(formatElapsed(3_725_000)).toBe('1:02:05');

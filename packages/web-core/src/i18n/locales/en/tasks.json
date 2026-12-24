@@ -1,4 +1,12 @@
 {
+  "liveTurn": {
+    "details": "Status details",
+    "phase": "Phase",
+    "connection": "Connection",
+    "direct": "Direct",
+    "model": "Observed model",
+    "elapsed": "Elapsed"
+  },
   "dropzone": {
     "dropImagesHere": "Drop images here",
     "supportedFormats": "PNG, JPG, GIF, WebP, SVG supported"

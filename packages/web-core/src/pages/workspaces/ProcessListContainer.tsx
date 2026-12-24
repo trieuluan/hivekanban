@@ -1,3 +1,4 @@
+import { processTurn } from '@/shared/components/liveTurn';
 import { useEffect, useMemo, useCallback, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -57,13 +58,7 @@ export function ProcessListContainer() {
     enabled: !!selected,
     refetchInterval: selected?.status === 'running' ? 15000 : false,
   });
-  const action = selected?.executor_action.typ;
-  const phase =
-    action?.type === 'ReviewRequest'
-      ? 'review'
-      : action && 'executor_config' in action
-        ? action.executor_config.crew_phase
-        : null;
+  const phase = processTurn(selected)?.phase;
   const [showAgentHistory, setShowAgentHistory] = useState(false);
 
   const dismissedIds = useDismissedProcessesStore(

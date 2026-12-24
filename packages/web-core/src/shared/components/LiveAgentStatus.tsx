@@ -1,0 +1,185 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import * as Popover from '@radix-ui/react-popover';
+import { useQuery } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
+import { ElapsedTime } from '@vibe/ui/components/AgentActivityIndicator';
+import { executionProcessesApi } from '@/shared/lib/api';
+import { turnLabel, type LiveTurn } from './liveTurn';
+
+type Props = { turn: LiveTurn; captain?: boolean };
+
+function RunDetails({ turn, captain }: Props) {
+  const { t } = useTranslation('tasks');
+  const { agent, phase } = turnLabel(turn, captain);
+  const { data } = useQuery({
+    queryKey: ['processDetails', turn.process_id, 'running'],
+    queryFn: () => executionProcessesApi.getDetails(turn.process_id),
+    staleTime: 5000,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const combo = data?.hive_router ? data.combo : null;
+  const models = data?.observed_models?.filter(
+    (m) => !combo || (m !== combo && m.replace(/-r\d+$/, '') !== combo)
+  );
+  const rows: [string, ReactNode][] = [
+    ['Agent', agent],
+    [
+      t('liveTurn.phase'),
+      [phase, captain ? t('captain.title') : 'Crew']
+        .filter(Boolean)
+        .join(' · '),
+    ],
+    ['Profile', turn.profile || 'DEFAULT'],
+    [
+      t('liveTurn.connection'),
+      data?.hive_router == null
+        ? '—'
+        : data.hive_router
+          ? 'HiveRouter'
+          : t('liveTurn.direct'),
+    ],
+    ['Combo', combo],
+    [t('liveTurn.model'), models?.join(', ') || '—'],
+    [t('liveTurn.elapsed'), <ElapsedTime startedAt={turn.started_at} />],
+  ];
+  return (
+    <>
+      <div className="mb-2 border-b border-border pb-2 font-medium text-high">
+        {t('liveTurn.details')}
+        {phase && ' · ' + phase}
+      </div>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
+        {rows
+          .filter(([, value]) => value != null)
+          .map(([name, value]) => (
+            <div className="contents" key={name}>
+              <dt className="text-low">{name}</dt>
+              <dd className="text-right [overflow-wrap:anywhere]">
+                {name === 'Combo' ? (
+                  <span className="rounded bg-brand/10 px-1.5 py-0.5 text-brand">
+                    {value}
+                  </span>
+                ) : (
+                  value
+                )}
+              </dd>
+            </div>
+          ))}
+      </dl>
+    </>
+  );
+}
+
+export function LiveAgentStatus({
+  turn,
+  captain,
+  fallback,
+  card,
+  contextPercent,
+}: Props & {
+  fallback?: string;
+  card?: boolean;
+  contextPercent?: number | null;
+}) {
+  const { t } = useTranslation('tasks');
+  const { label, phase } = turnLabel(turn, captain);
+  const [mode, setMode] = useState<'preview' | 'pinned' | null>(null);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const timer = useRef<number>();
+  const clear = () => window.clearTimeout(timer.current);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  function leave() {
+    clear();
+    timer.current = window.setTimeout(
+      () => setMode((current) => (current === 'preview' ? null : current)),
+      150
+    );
+  }
+  return (
+    <Popover.Root
+      open={!!mode}
+      onOpenChange={(open) => {
+        clear();
+        setMode(open ? 'pinned' : null);
+      }}
+    >
+      <Popover.Anchor asChild>
+        <button
+          ref={anchor}
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded={!!mode}
+          className="flex min-w-0 items-center gap-1.5 text-left hover:underline focus-visible:outline-brand"
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+          onMouseEnter={() => {
+            clear();
+            timer.current = window.setTimeout(
+              () => setMode((current) => current ?? 'preview'),
+              250
+            );
+          }}
+          onMouseLeave={leave}
+          onFocus={() => {
+            clear();
+            setMode((current) => current ?? 'preview');
+          }}
+          onBlur={leave}
+          onClick={(e) => {
+            e.stopPropagation();
+            clear();
+            setMode((current) => (current === 'pinned' ? null : 'pinned'));
+          }}
+        >
+          <span className="truncate">
+            {!phase && fallback ? (
+              fallback
+            ) : (
+              <>
+                {captain && (
+                  <span className="hidden @[360px]:inline">
+                    {t('captain.title')} ·{' '}
+                  </span>
+                )}
+                {label}
+              </>
+            )}
+          </span>
+          {card && (
+            <span className="shrink-0 tabular-nums">
+              · {!phase && t('common:workspaces.running') + ' '}
+              <ElapsedTime startedAt={turn.started_at} />
+            </span>
+          )}
+          {contextPercent != null && (
+            <span className="truncate">· Context {contextPercent}%</span>
+          )}
+        </button>
+      </Popover.Anchor>
+      <Popover.Portal>
+        <Popover.Content
+          aria-label={t('liveTurn.details')}
+          side="top"
+          align="start"
+          sideOffset={8}
+          collisionPadding={10}
+          className="z-[100] w-72 max-w-[90vw] rounded-lg border border-border bg-panel p-3 text-xs text-normal shadow-xl"
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+          onInteractOutside={(e) => {
+            if (e.target instanceof Node && anchor.current?.contains(e.target))
+              e.preventDefault();
+          }}
+          onMouseEnter={clear}
+          onMouseLeave={leave}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <RunDetails turn={turn} captain={captain} />
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}

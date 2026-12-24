@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import { WarningIcon } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '../lib/cn';
@@ -31,6 +31,37 @@ export function isStale(
   return now - activity.lastActivityAt >= thresholdMs;
 }
 
+// One local clock for all visible timers. No card or board data is fetched here.
+const listeners = new Set<() => void>();
+let interval: number | undefined;
+let now = Date.now();
+function subscribe(listener: () => void) {
+  if (!listeners.size) {
+    now = Date.now();
+    interval = window.setInterval(() => {
+      now = Date.now();
+      listeners.forEach((notify) => notify());
+    }, 1000);
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) window.clearInterval(interval);
+  };
+}
+const snapshot = () => now;
+function useClock() {
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+export function ElapsedTime({ startedAt }: { startedAt: string }) {
+  const current = useClock();
+  const start = Date.parse(startedAt);
+  return Number.isFinite(start)
+    ? formatElapsed(current - start).padStart(5, '0')
+    : '—';
+}
+
 /** Elapsed run time + time since last entry; warns when the agent is silent. */
 export function AgentActivityIndicator({
   activity,
@@ -42,14 +73,7 @@ export function AgentActivityIndicator({
   className?: string;
 }) {
   const { t } = useTranslation('tasks');
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    setNow(Date.now());
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-
+  const now = useClock();
   const elapsed = formatElapsed(now - activity.startedAt);
   const minutesAgo = Math.max(
     0,
@@ -76,7 +100,9 @@ export function AgentActivityIndicator({
           ·
         </span>
         {!stale && <ThinkingIndicator />}
-        <span className="font-ibm-plex-mono tabular-nums">{elapsed}</span>
+        <span className="font-ibm-plex-mono tabular-nums">
+          {elapsed.padStart(5, '0')}
+        </span>
         {stale && (
           <span role="status" className="flex shrink-0 items-center gap-1">
             <WarningIcon aria-hidden="true" className="size-icon-xs" />

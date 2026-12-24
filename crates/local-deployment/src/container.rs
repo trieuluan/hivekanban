@@ -405,6 +405,7 @@ impl LocalContainerService {
     /// Apply model choices to the launch copy only, never the saved session config.
     async fn route_agent(
         &self,
+        launch: &mut services::services::llm_inspector::LaunchRoute,
         workspace: &Workspace,
         session_id: Uuid,
         executor_action: &ExecutorAction,
@@ -450,10 +451,11 @@ impl LocalContainerService {
         if !routed {
             return Ok(selected.and_then(with_model));
         }
-        if let Some(combos) = nine_router::reachable_combos(router.port).await {
+        let catalog = nine_router::reachable_combos(router.port).await;
+        if let Some(combos) = &catalog {
             router
                 .roles
-                .validate_launch(&combos, selected.as_deref())
+                .validate_launch(combos, selected.as_deref())
                 .map_err(ContainerError::Other)?;
         } else {
             // A Codex conversation started on a combo keeps that combo as its
@@ -506,6 +508,16 @@ impl LocalContainerService {
         }) else {
             return Ok(None);
         };
+        let model = selected
+            .clone()
+            .or_else(|| route.model.clone())
+            .or_else(|| config.model_id.clone())
+            .or_else(|| {
+                executors::profile::ExecutorConfigs::get_cached()
+                    .get_coding_agent_with_fallback(&config.profile_id())
+                    .and_then(|agent| agent.get_preset_options().model_id)
+            });
+        *launch = services::services::llm_inspector::LaunchRoute::routed(model, catalog.as_deref());
         for (key, value) in &route.env {
             env.insert(key, value);
         }
@@ -1244,6 +1256,7 @@ impl LocalContainerService {
         let db = &self.db;
         let container = self;
 
+        self.llm_inspector.live_launches.remove(&exec_id);
         // Resolve any approvals still parked on this execution (e.g. a headed
         // session that exited while a tool approval was pending) so the headed
         // bridge's blocked HTTP request returns promptly rather than timing out.
@@ -4328,8 +4341,10 @@ impl ContainerService for LocalContainerService {
             env.insert("TELEGRAM_DEV", "1");
         }
 
+        let mut launch = Default::default();
         let routed_action = self
             .route_agent(
+                &mut launch,
                 workspace,
                 execution_process.session_id,
                 executor_action,
@@ -4798,6 +4813,9 @@ impl ContainerService for LocalContainerService {
                 }
                 _ => current_dir.clone(),
             };
+            self.llm_inspector
+                .live_launches
+                .insert(execution_process.id, launch);
             let result = executors::versions::SESSION
                 .scope(
                     binding,
@@ -4811,6 +4829,11 @@ impl ContainerService for LocalContainerService {
                     ),
                 )
                 .await;
+            if result.is_err() {
+                self.llm_inspector
+                    .live_launches
+                    .remove(&execution_process.id);
+            }
             if result.is_err()
                 && !terminal::tmux_has_session(&interactive::tmux_session_name(
                     execution_process.id,
@@ -4884,6 +4907,11 @@ impl ContainerService for LocalContainerService {
         // Spawn unified exit monitor: watches OS exit and optional executor signal
         let is_coding_agent =
             execution_process.run_reason == ExecutionProcessRunReason::CodingAgent;
+        if is_coding_agent {
+            self.llm_inspector
+                .live_launches
+                .insert(execution_process.id, launch);
+        }
         let generic_bg_idle_watchdog = !matches!(
             executor_action.base_executor(),
             Some(BaseCodingAgent::ClaudeCode | BaseCodingAgent::ClaudeCodeHeaded)
@@ -4922,6 +4950,9 @@ impl ContainerService for LocalContainerService {
         execution_process: &ExecutionProcess,
         status: ExecutionProcessStatus,
     ) -> Result<(), ContainerError> {
+        self.llm_inspector
+            .live_launches
+            .remove(&execution_process.id);
         // Detached tmux execution: kill the tmux session instead of a child
         // process group. Status is written BEFORE cancelling the poller so a
         // racing liveness tick sees `was_stopped() == true` and does nothing.

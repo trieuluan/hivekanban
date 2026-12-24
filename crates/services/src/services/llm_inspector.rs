@@ -270,9 +270,48 @@ impl SseUsageExtractor {
     }
 }
 
+/// Routing decision for a live execution, independent of later settings edits.
+#[derive(Debug, Clone, Default)]
+pub struct LaunchRoute {
+    pub hive_router: bool,
+    pub combo: Option<String>,
+}
+
+impl LaunchRoute {
+    pub fn routed(model: Option<String>, catalog: Option<&[String]>) -> Self {
+        Self {
+            hive_router: true,
+            combo: model.filter(|m| catalog.is_some_and(|names| names.contains(m))),
+        }
+    }
+}
+
+#[test]
+fn live_route_uses_only_catalog_combos() {
+    let catalog = vec!["custom".to_string()];
+    assert!(!LaunchRoute::default().hive_router);
+    assert_eq!(
+        LaunchRoute::routed(Some("custom".into()), Some(&catalog))
+            .combo
+            .as_deref(),
+        Some("custom")
+    );
+    assert!(
+        LaunchRoute::routed(Some("reviewer".into()), Some(&catalog))
+            .combo
+            .is_none()
+    );
+    assert!(
+        LaunchRoute::routed(Some("custom".into()), None)
+            .combo
+            .is_none()
+    );
+}
+
 /// Shared registry for live LLM proxy routing and per-session context breakdown telemetry.
 #[derive(Debug, Default, Clone)]
 pub struct LlmInspector {
+    pub live_launches: Arc<DashMap<Uuid, LaunchRoute>>,
     /// Key: (execution_id, provider_slot) where provider_slot is "anthropic" | "openai" | "gemini"
     routes: Arc<DashMap<(Uuid, String), LlmProxyRoute>>,
     /// Key: session_id

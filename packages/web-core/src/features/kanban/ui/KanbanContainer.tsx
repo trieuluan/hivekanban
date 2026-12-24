@@ -1,3 +1,8 @@
+import { LiveAgentStatus } from '@/shared/components/LiveAgentStatus';
+import {
+  runningSummary,
+  type WorkspaceTurn,
+} from '@/shared/components/liveTurn';
 import {
   usePlanRuns,
   type PlanRunContinuation,
@@ -701,17 +706,6 @@ export function KanbanContainer({
   const boardStatusesFiltered = boardStatuses;
 
   const [columnLimits, setColumnLimits] = useState<Record<string, number>>({});
-  const [liveTelemetry, setLiveTelemetry] = useState<
-    Record<
-      string,
-      {
-        executor: string | null;
-        started_at: string;
-        context_percent: number | null;
-      }
-    >
-  >({});
-
   const defaultCreateStatusId = useMemo(() => {
     if (listViewStatusFilter) {
       return listViewStatusFilter;
@@ -1235,34 +1229,16 @@ export function KanbanContainer({
     [workspacesByIssueId]
   );
 
-  useEffect(() => {
-    let cancelled = false;
-    const fetchTelemetry = async () => {
-      try {
-        const resp = await fetch('/api/workspaces/live-telemetry');
-        const data = await handleApiResponse<
-          Record<
-            string,
-            {
-              executor: string | null;
-              started_at: string;
-              context_percent: number | null;
-            }
-          >
-        >(resp);
-        if (!cancelled) setLiveTelemetry(data ?? {});
-      } catch {
-        // Non-fatal
-      }
-    };
-    void fetchTelemetry();
-    if (!hasAnyRunningWorkspace) return;
-    const timer = window.setInterval(() => void fetchTelemetry(), 5000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [hasAnyRunningWorkspace]);
+  const { data: liveTelemetry = {} } = useQuery({
+    queryKey: ['workspaces', 'live-telemetry'],
+    queryFn: async () =>
+      handleApiResponse<Record<string, WorkspaceTurn>>(
+        await fetch('/api/workspaces/live-telemetry')
+      ),
+    enabled: hasAnyRunningWorkspace,
+    refetchInterval: hasAnyRunningWorkspace ? 5000 : false,
+    retry: false,
+  });
 
   // Calculate sort_order based on column index and issue position
   // Formula: 1000 * [COLUMN_INDEX] + [ISSUE_INDEX] (both 1-based)
@@ -1756,15 +1732,7 @@ export function KanbanContainer({
       const telemetryLabel = primaryWs?.isRunning
         ? primaryWs.hasPendingApproval
           ? 'Chờ duyệt quyền'
-          : [
-              live?.executor ?? 'Agent',
-              'đang chạy',
-              live?.context_percent != null
-                ? `Ctx ${live.context_percent}%`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(' · ')
+          : runningSummary(live, t('workspaces.running'))
         : (primaryWs?.name ?? primaryWs?.branch ?? null);
       return {
         issueKey: target.simple_id,
@@ -1781,6 +1749,7 @@ export function KanbanContainer({
       issuesById,
       allEnrichedWorkspacesByIssueId,
       liveTelemetry,
+      t,
       statusNameById,
       doneStatusIds,
     ]
@@ -3212,17 +3181,10 @@ export function KanbanContainer({
                                                 <>
                                                   <span className="size-1.5 rounded-full bg-sky-400 animate-pulse shrink-0" />
                                                   <span className="truncate">
-                                                    {[
-                                                      childLive?.executor ??
-                                                        'Agent',
-                                                      'đang chạy',
-                                                      childLive?.context_percent !=
-                                                      null
-                                                        ? `Ctx ${childLive.context_percent}%`
-                                                        : null,
-                                                    ]
-                                                      .filter(Boolean)
-                                                      .join(' · ')}
+                                                    {runningSummary(
+                                                      childLive,
+                                                      t('workspaces.running')
+                                                    )}
                                                   </span>
                                                 </>
                                               )}
@@ -3479,16 +3441,21 @@ export function KanbanContainer({
                                     return (
                                       <IssueWorkspaceCard
                                         key={workspace.id}
-                                        workspace={{
-                                          ...workspace,
-                                          executor: live?.executor ?? null,
-                                          contextPercent:
-                                            live?.context_percent ?? null,
-                                          latestProcessStartedAt:
-                                            workspace.latestProcessStartedAt ??
-                                            live?.started_at,
-                                        }}
+                                        workspace={workspace}
                                         compact
+                                        liveStatus={
+                                          live?.process_id &&
+                                          workspace.isRunning ? (
+                                            <LiveAgentStatus
+                                              key={live.process_id}
+                                              turn={live}
+                                              card
+                                              contextPercent={
+                                                live.context_percent
+                                              }
+                                            />
+                                          ) : undefined
+                                        }
                                         onClick={
                                           workspace.localWorkspaceId
                                             ? () =>

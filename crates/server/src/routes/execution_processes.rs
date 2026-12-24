@@ -54,8 +54,15 @@ async fn get_execution_process_by_id(
             None
         };
 
+    let launch = deployment
+        .llm_inspector()
+        .live_launches
+        .get(&execution_process.id)
+        .map(|item| item.clone());
     Ok(ResponseJson(ApiResponse::success(
         GetExecutionProcessResponse {
+            hive_router: launch.as_ref().map(|l| l.hive_router),
+            combo: launch.and_then(|l| l.combo),
             observed_models: if execution_process.run_reason
                 == db::models::execution_process::ExecutionProcessRunReason::CodingAgent
             {
@@ -482,5 +489,7 @@ pub struct GetExecutionProcessResponse {
     #[serde(flatten)]
     pub execution_process: ExecutionProcess,
     pub latest_session_execution_id: Option<Uuid>,
+    pub hive_router: Option<bool>,
+    pub combo: Option<String>,
     pub observed_models: Vec<String>,
 }

@@ -1,3 +1,6 @@
+import { LiveAgentStatus } from '@/shared/components/LiveAgentStatus';
+import { processTurn } from '@/shared/components/liveTurn';
+import { useExecutionProcessesContext } from '@/shared/hooks/useExecutionProcessesContext';
 import { CrewReports, CrewLiveBar } from './CrewBrowser';
 import { CrewTranscript } from './crewTranscript';
 import { parseBackgroundWait } from '@vibe/ui/lib/backgroundWait';
@@ -229,6 +232,38 @@ function renderRowContent(
   }
 
   return null;
+}
+
+function ConversationStatus({
+  sessionId,
+  captain,
+}: {
+  sessionId?: string;
+  captain: boolean;
+}) {
+  const { t } = useTranslation('tasks');
+  const { executionProcessesVisible } = useExecutionProcessesContext();
+  const turn = processTurn(
+    executionProcessesVisible.find(
+      (p) =>
+        p.session_id === sessionId &&
+        p.status === 'running' &&
+        p.run_reason === 'codingagent'
+    )
+  );
+  const fallback = captain
+    ? t('captain.listening')
+    : t('conversation.agentWorking');
+  return turn ? (
+    <LiveAgentStatus
+      key={turn.process_id}
+      turn={turn}
+      captain={captain}
+      fallback={fallback}
+    />
+  ) : (
+    <span className="truncate">{fallback}</span>
+  );
 }
 
 export const ConversationList = forwardRef<
@@ -1270,7 +1305,7 @@ export const ConversationList = forwardRef<
           />
           {(hasEntries || hasRunningProcess) && (
             <div
-              className="flex h-10 items-center gap-1.5 px-double text-[13px] text-low"
+              className="@container flex h-10 items-center gap-1.5 px-double text-[13px] text-low"
               role="status"
             >
               {hasRunningProcess && (
@@ -1320,14 +1355,15 @@ export const ConversationList = forwardRef<
                         </span>
                       )}
                     </>
-                  ) : (
+                  ) : isWaitingForModel ? (
                     <span className="truncate">
-                      {isWaitingForModel
-                        ? t('tasks:conversation.waitingForModel')
-                        : attempt.kind === 'orchestrator'
-                          ? t('tasks:captain.listening')
-                          : t('tasks:conversation.agentWorking')}
+                      {t('tasks:conversation.waitingForModel')}
                     </span>
+                  ) : (
+                    <ConversationStatus
+                      sessionId={attempt.session?.id}
+                      captain={isCaptain}
+                    />
                   )}
                   {runningActivity && (
                     <AgentActivityIndicator

@@ -1,4 +1,12 @@
 {
+  "liveTurn": {
+    "details": "Chi tiết trạng thái",
+    "phase": "Giai đoạn",
+    "connection": "Kết nối",
+    "direct": "Trực tiếp",
+    "model": "Model thực tế",
+    "elapsed": "Thời gian"
+  },
   "dropzone": {
     "dropImagesHere": "Thả ảnh vào đây",
     "supportedFormats": "Hỗ trợ PNG, JPG, GIF, WebP, SVG"
