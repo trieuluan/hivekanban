@@ -31,6 +31,35 @@ pub struct RoleCombos {
 }
 
 impl RoleCombos {
+    /// Filter a launch copy only. Never replace a user's explicit phase choice.
+    pub fn validate_launch(
+        &mut self,
+        combos: &[String],
+        selected: Option<&str>,
+    ) -> anyhow::Result<()> {
+        if let Some(name) = selected
+            && !combos.iter().any(|id| id == name)
+        {
+            anyhow::bail!(
+                "HiveRouter combo '{name}' is unavailable. Choose another combo or Auto in Captain settings."
+            );
+        }
+        for slot in [
+            &mut self.planner,
+            &mut self.coder,
+            &mut self.reviewer,
+            &mut self.fast,
+        ] {
+            if let Some(name) = slot.as_deref()
+                && !combos.iter().any(|id| id == name.trim())
+            {
+                tracing::warn!(combo = name, "Ignoring unavailable HiveRouter role mapping");
+                *slot = None;
+            }
+        }
+        Ok(())
+    }
+
     pub fn get(&self, role: ComboRole) -> Option<&str> {
         match role {
             ComboRole::Planner => self.planner.as_deref(),
@@ -170,6 +199,26 @@ mod tests {
     #[test]
     fn off_means_no_route() {
         assert!(claude_route(&settings(false), ComboRole::Coder, false).is_none());
+    }
+
+    #[test]
+    fn launch_uses_only_live_mappings_and_preserves_shared_combos() {
+        let mut roles = RoleCombos {
+            planner: Some("team-a".into()),
+            coder: Some(" team-a ".into()),
+            reviewer: Some("deleted".into()),
+            fast: None,
+        };
+        let live = ["team-a".into(), "reviewer".into(), "fast".into()];
+        assert!(roles.validate_launch(&live, Some("deleted")).is_err());
+        roles.validate_launch(&live, Some("team-a")).unwrap();
+        assert_eq!(roles.get(ComboRole::Planner), Some("team-a"));
+        assert_eq!(roles.get(ComboRole::Coder), Some("team-a"));
+        assert_eq!(roles.get(ComboRole::Reviewer), None);
+        assert_eq!(roles.get(ComboRole::Fast), None);
+        roles.validate_launch(&[], None).unwrap();
+        assert_eq!(roles, RoleCombos::default());
+        assert!(roles.validate_launch(&[], Some("team-a")).is_err());
     }
 
     #[test]

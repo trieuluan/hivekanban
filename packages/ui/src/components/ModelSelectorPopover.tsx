@@ -333,7 +333,7 @@ export function ModelSelectorPopover({
   const popoverWidth = getPopoverWidth(
     hasProviders,
     hasReasoning,
-    Boolean(hiveRouterRoleCombo)
+    hiveRouterCombos !== undefined
   );
   const popoverHeightClass = hasProviders ? 'h-[280px]' : '';
 
@@ -415,7 +415,7 @@ export function ModelSelectorPopover({
           )}
           <div className="flex items-center justify-between gap-2 pr-base">
             <DropdownMenuLabel>{t('modelSelector.model')}</DropdownMenuLabel>
-            {hiveRouterRoleCombo && (
+            {hiveRouterCombos !== undefined && (
               <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
                 <span className="size-1.5 rounded-full bg-emerald-400" aria-hidden />
                 HiveRouter

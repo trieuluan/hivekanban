@@ -10,7 +10,11 @@ import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { isEqual } from 'lodash';
 import { CaptainProfileFields } from '../../orchestrator/CaptainProfileFields';
-import { launchPolicyKey } from '../../orchestrator/captainProfile';
+import { useUserSystem } from '@/shared/hooks/useUserSystem';
+import {
+  profileModel,
+  launchPolicyKey,
+} from '../../orchestrator/captainProfile';
 import {
   SpawnOrchestratorDialog,
   orchestratorExecutorsKey,
@@ -75,11 +79,13 @@ const heading = 'text-xs font-semibold uppercase tracking-wide text-brand';
 function PhaseModelField({
   agent,
   phase,
+  variant,
   models,
   onChange,
 }: {
   agent: BaseCodingAgent | null;
   phase: string;
+  variant: string;
   models?: PhaseModels;
   onChange: (models: PhaseModels) => void;
 }) {
@@ -89,7 +95,7 @@ function PhaseModelField({
   const mode = router.isRouted ? 'router' : 'native';
   const value = agent ? (models?.[phase]?.[agent]?.[mode] ?? '') : '';
   const options = router.isRouted
-    ? (router.availableCombos ?? router.combos).map((id) => ({ id, name: id }))
+    ? router.combos.map((id) => ({ id, name: id }))
     : (native.config?.models ?? [])
         .filter((m) => m.id !== 'default')
         .map((m) => ({
@@ -97,13 +103,31 @@ function PhaseModelField({
           name: m.provider_id ? m.provider_id + ' / ' + m.name : m.name || m.id,
         }));
   const loaded = router.isRouted
-    ? router.availableCombos !== undefined
+    ? router.available
     : native.isInitialized && !native.loadingModels && !native.error;
+  const { profiles, config } = useUserSystem();
+  const pinned =
+    agent &&
+    profileModel(profiles, { executor: agent, variant: variant || 'DEFAULT' });
+  const review = phase === 'review';
+  const combo = review ? router.defaultReviewerCombo : router.defaultCoderCombo;
+  const mapped =
+    config?.nine_router.roles[review ? 'reviewer' : 'coder']?.trim();
+  const fallback = pinned || combo || t('cliDefault');
+  const auto =
+    !agent || (router.isRouted && !loaded && !pinned)
+      ? t('auto')
+      : [
+          t('auto'),
+          router.isRouted && !pinned && mapped && !combo
+            ? mapped + ' (' + t('missing') + ') → ' + fallback
+            : fallback,
+        ].join(' · ');
   const missing = value && !options.some((m) => m.id === value);
   return (
     <select
       aria-label={t(phase) + ' model'}
-      title={value || t('modelHint')}
+      title={value || auto}
       disabled={!agent || (!value && !options.length)}
       className={
         field + ' col-span-2 min-w-0 truncate disabled:opacity-50 sm:col-span-1'
@@ -114,7 +138,7 @@ function PhaseModelField({
         onChange(setPhaseModel(models, phase, agent, mode, e.target.value))
       }
     >
-      <option value="">{t('auto')}</option>
+      <option value="">{auto}</option>
       {missing && (
         <option disabled value={value}>
           {value}
@@ -520,6 +544,7 @@ export function CaptainSettingsSection({
                       key={agent}
                       agent={agent}
                       phase={role}
+                      variant={selected}
                       models={rules.models}
                       onChange={(models) => patchRules({ models })}
                     />

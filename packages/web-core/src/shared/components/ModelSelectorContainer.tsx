@@ -395,12 +395,16 @@ export function ModelSelectorContainer({
     ) {
       return undefined;
     }
-    return {
-      haiku: `→ ${hiveRouter.defaultFastCombo}`,
-      opus: `→ ${hiveRouter.defaultPlannerCombo}`,
-      'opus[1m]': `→ ${hiveRouter.defaultPlannerCombo}`,
-      sonnet: `→ ${hiveRouter.defaultCoderCombo}`,
-    };
+    const aliases: Record<string, string> = {};
+    if (hiveRouter.defaultFastCombo)
+      aliases.haiku = '→ ' + hiveRouter.defaultFastCombo;
+    if (hiveRouter.defaultPlannerCombo) {
+      aliases.opus = '→ ' + hiveRouter.defaultPlannerCombo;
+      aliases['opus[1m]'] = aliases.opus;
+    }
+    if (hiveRouter.defaultCoderCombo)
+      aliases.sonnet = '→ ' + hiveRouter.defaultCoderCombo;
+    return aliases;
   }, [
     agent,
     hiveRouter.isRouted,

@@ -11,7 +11,7 @@ import {
   WarningCircleIcon,
 } from '@phosphor-icons/react';
 import type { Config, SuggestionProvider } from 'shared/types';
-import { nineRouterApi } from '@/shared/lib/api';
+import { liveCombo, useRouterCombos } from '@/shared/lib/hiveRouterRouting';
 import { cn } from '@/shared/lib/utils';
 import {
   SettingsField,
@@ -98,13 +98,11 @@ export function ChatSuggestionSettings({
   const [testResult, setTestResult] = useState<TestResult | null>(null);
   const [removingKey, setRemovingKey] = useState(false);
 
-  const { data: routerStatus } = useQuery({
-    queryKey: ['router', 'status', 'for-selector'],
-    queryFn: () => nineRouterApi.getStatus(),
-    enabled: enabled && p === 'router',
-    staleTime: 60000,
-    retry: false,
-  });
+  const { combos, available } = useRouterCombos(
+    enabled && p === 'router',
+    d.nine_router.port
+  );
+  const fastCombo = liveCombo(combos, d.nine_router.roles.fast);
 
   const { data: keyStatus } = useQuery<KeyStatus>({
     queryKey: ['chat-suggestions', 'key-status'],
@@ -169,10 +167,7 @@ export function ChatSuggestionSettings({
   };
 
   const models = {
-    router: [
-      ...Object.values(d.nine_router.roles),
-      ...(routerStatus?.combos ?? []),
-    ],
+    router: combos,
     openai: ['gpt-4.1-mini', 'gpt-4o-mini'],
     ollama: ['llama3.2', 'qwen3:4b'],
     claude: ['haiku', 'sonnet', 'opus'],
@@ -375,7 +370,7 @@ export function ChatSuggestionSettings({
                   value={d.suggestion_model}
                   placeholder={
                     p === 'router'
-                      ? d.nine_router.roles.fast ||
+                      ? fastCombo ||
                         t('settings.chat.suggestions.modelRequired')
                       : cli
                         ? t('settings.chat.suggestions.modelDefault')
@@ -544,7 +539,8 @@ export function ChatSuggestionSettings({
           {/* Router / Validation hints & privacy */}
           {p === 'router' &&
             !d.suggestion_model.trim() &&
-            !d.nine_router.roles.fast && (
+            available &&
+            !fastCombo && (
               <p className="text-xs text-warning">
                 {t('settings.chat.suggestions.routerNoFast')}
               </p>

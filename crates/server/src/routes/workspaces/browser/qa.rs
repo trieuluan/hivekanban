@@ -428,10 +428,7 @@ impl Tab<'_> {
 }
 
 async fn review(cfg: &NineRouterSettings, goal: &str, reports: &[Value]) -> Option<String> {
-    if !cfg.route_agents {
-        return None;
-    }
-    let model = cfg.roles.get(ComboRole::Reviewer)?;
+    let model = cfg.live_role(ComboRole::Reviewer).await?;
     let evidence: Vec<_> = reports
         .iter()
         .map(|r| {
@@ -672,7 +669,9 @@ mod tests {
         };
         cfg.roles.reviewer = Some("qa-test".into());
         tokio::spawn(async move {
-            let app = axum::Router::new().route(
+            let app = axum::Router::new()
+            .route("/v1/models", axum::routing::get(|| async { Json(json!({"data":[{"id":"qa-test","owned_by":"combo"},{"id":"direct","owned_by":"provider"}]})) }))
+            .route(
                 "/v1/chat/completions",
                 post(|Json(body): Json<Value>| async move {
                     assert_eq!(body["model"], "qa-test");
@@ -690,6 +689,11 @@ mod tests {
             review(&cfg, "dialog", &reports).await.as_deref(),
             Some("Check keyboard")
         );
+        cfg.roles.reviewer = Some("direct".into());
+        assert_eq!(review(&cfg, "dialog", &reports).await, None);
+        cfg.roles.reviewer = Some("deleted".into());
+        assert_eq!(review(&cfg, "dialog", &reports).await, None);
+        cfg.roles.reviewer = Some("qa-test".into());
         cfg.route_agents = false;
         assert_eq!(review(&cfg, "dialog", &reports).await, None);
     }

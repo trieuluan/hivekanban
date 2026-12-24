@@ -450,8 +450,8 @@ export function ExecutorConfigForm({
       ui.model = hiveRouter.isRouted
         ? {
             'ui:widget': 'ModelComboboxWidget',
-            'ui:placeholder': `Mặc định · Theo HiveRouter (${hiveRouter.defaultCoderCombo})`,
-            'ui:help': `Để trống = tự dùng combo ${hiveRouter.defaultCoderCombo} (task) / ${hiveRouter.defaultPlannerCombo} (Thuyền trưởng). Nhập tên combo hoặc model ID để ghi đè.`,
+            'ui:placeholder': 'Mặc định theo vai trò',
+            'ui:help': 'Nhập tên combo hoặc model ID để ghi đè.',
           }
         : {
             'ui:widget': 'ModelComboboxWidget',
@@ -484,12 +484,7 @@ export function ExecutorConfigForm({
       }
     }
     return ui;
-  }, [
-    schema,
-    hiveRouter.isRouted,
-    hiveRouter.defaultCoderCombo,
-    hiveRouter.defaultPlannerCombo,
-  ]);
+  }, [schema, hiveRouter.isRouted]);
 
   // Pass the env update handler and model combobox options via formContext
   const formContext = useMemo(
@@ -592,13 +587,15 @@ export function ExecutorConfigForm({
             </button>
           </div>
           <p className="mt-1 text-low">
-            Nếu để trống <strong>Model</strong>, lượt chạy tự dùng combo{' '}
+            Nếu để trống <strong>Model</strong>, model mặc định là{' '}
             <code className="rounded bg-secondary px-1 py-0.5 text-high">
-              {hiveRouter.defaultCoderCombo}
+              {hiveRouter.defaultCoderCombo ??
+                (hiveRouter.available ? 'mặc định của CLI' : 'chưa xác minh')}
             </code>{' '}
             (workspace/task) hoặc{' '}
             <code className="rounded bg-secondary px-1 py-0.5 text-high">
-              {hiveRouter.defaultPlannerCombo}
+              {hiveRouter.defaultPlannerCombo ??
+                (hiveRouter.available ? 'mặc định của CLI' : 'chưa xác minh')}
             </code>{' '}
             (Thuyền trưởng).
           </p>

@@ -409,11 +409,16 @@ impl LocalContainerService {
         session_id: Uuid,
         executor_action: &ExecutorAction,
         env: &mut ExecutionEnv,
-    ) -> Option<ExecutorAction> {
+    ) -> Result<Option<ExecutorAction>, ContainerError> {
         use executors::executors::{claude, codex};
         use services::services::nine_router::{self, ComboRole, routing};
 
-        let base = executor_action.base_executor()?;
+        let (Some(base), Some(config)) = (
+            executor_action.base_executor(),
+            executor_action.executor_config(),
+        ) else {
+            return Ok(None);
+        };
         let supported = matches!(
             base,
             BaseCodingAgent::ClaudeCode
@@ -426,9 +431,8 @@ impl LocalContainerService {
                 | BaseCodingAgent::MimoCode
                 | BaseCodingAgent::Droid
         );
-        let router = self.config.read().await.nine_router.clone();
+        let mut router = self.config.read().await.nine_router.clone();
         let routed = supported && router.is_agent_routed(base);
-        let config = executor_action.executor_config()?;
         let selected = config
             .crew_phase
             .as_deref()
@@ -444,9 +448,14 @@ impl LocalContainerService {
             Some(action)
         };
         if !routed {
-            return selected.and_then(with_model);
+            return Ok(selected.and_then(with_model));
         }
-        if !nine_router::is_reachable(router.port).await {
+        if let Some(combos) = nine_router::reachable_combos(router.port).await {
+            router
+                .roles
+                .validate_launch(&combos, selected.as_deref())
+                .map_err(ContainerError::Other)?;
+        } else {
             // A Codex conversation started on a combo keeps that combo as its
             // model; resuming it without the router sends e.g. "planner" to
             // ChatGPT ("model is not supported"). Route it anyway so a real
@@ -461,7 +470,7 @@ impl LocalContainerService {
                     "9router routing is on but nothing answers on port {}; running without it",
                     router.port
                 );
-                return None;
+                return Ok(None);
             }
             tracing::warn!(
                 "9router does not answer on port {}; routing this Codex follow-up anyway",
@@ -475,12 +484,12 @@ impl LocalContainerService {
         } else {
             ComboRole::Coder
         };
-        let route = match base {
+        let Some(route) = (match base {
             BaseCodingAgent::Codex => {
-                routing::codex_route(&router, role, codex::has_explicit_model(config))?
+                routing::codex_route(&router, role, codex::has_explicit_model(config))
             }
             BaseCodingAgent::ClaudeCode | BaseCodingAgent::ClaudeCodeHeaded => {
-                routing::claude_route(&router, role, claude::has_explicit_model(config))?
+                routing::claude_route(&router, role, claude::has_explicit_model(config))
             }
             _ => {
                 let explicit = config
@@ -492,8 +501,10 @@ impl LocalContainerService {
                         .get_coding_agent_with_fallback(&config.profile_id())
                         .and_then(|agent| agent.get_preset_options().model_id)
                         .is_some_and(|id| !id.trim().is_empty());
-                routing::openai_compat_route(&router, role, explicit || pinned)?
+                routing::openai_compat_route(&router, role, explicit || pinned)
             }
+        }) else {
+            return Ok(None);
         };
         for (key, value) in &route.env {
             env.insert(key, value);
@@ -508,9 +519,11 @@ impl LocalContainerService {
                 .unwrap_or("unchanged")
         );
         if let Some(model) = selected {
-            return with_model(model);
+            return Ok(with_model(model));
         }
-        let mut model = route.model?;
+        let Some(mut model) = route.model else {
+            return Ok(None);
+        };
         // ADR-036: pin this session to one rotation of the combo, so it
         // keeps one provider (warm cache) while sessions spread over all.
         if router.rotate_per_session
@@ -520,7 +533,7 @@ impl LocalContainerService {
             model = nine_router::rotation::model_for_session(&router, &model, session_id).await;
             tracing::info!("session {session_id} pinned to {model}");
         }
-        with_model(model)
+        Ok(with_model(model))
     }
 
     async fn attach_llm_inspector_proxy(
@@ -4322,7 +4335,7 @@ impl ContainerService for LocalContainerService {
                 executor_action,
                 &mut env,
             )
-            .await;
+            .await?;
         let mut artifact_action = routed_action.as_ref().unwrap_or(executor_action).clone();
         // Resolve before injecting tags, memories or MCP instructions. Persisted chat stays Markdown.
         if artifact_action.interactive_config().is_none()

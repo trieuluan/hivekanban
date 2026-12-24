@@ -269,9 +269,7 @@ async fn try_distill_via_9router(
     models: &[String],
     context: &str,
 ) -> Option<DistilledJsonPayload> {
-    if !nine_router::is_reachable(port).await {
-        return None;
-    }
+    let combos = nine_router::reachable_combos(port).await?;
     if context.trim().is_empty() {
         return None;
     }
@@ -282,7 +280,7 @@ async fn try_distill_via_9router(
         .build()
         .ok()?;
 
-    for model in models {
+    for model in models.iter().filter(|m| combos.contains(m)) {
         let Ok(resp) = client
             .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
             .json(&serde_json::json!({
@@ -719,9 +717,6 @@ pub async fn learn_from_workspace(
         {
             candidate_models.push(m.to_string());
         }
-    }
-    if !candidate_models.iter().any(|m| m == "fast") {
-        candidate_models.push("fast".to_string());
     }
 
     if let Some(distilled) =

@@ -101,10 +101,7 @@ pub(super) async fn fast_completion(
     system: &str,
     text: &str,
 ) -> Option<String> {
-    if !router.route_agents {
-        return None;
-    }
-    let model = router.roles.get(ComboRole::Fast)?;
+    let model = router.live_role(ComboRole::Fast).await?;
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -700,6 +697,21 @@ mod tests {
         };
         router.roles.fast = Some("fast-test".into());
         let server = tokio::spawn(async move {
+            let (mut catalog, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 1024];
+            let len = catalog.read(&mut buf).await.unwrap();
+            assert!(buf[..len].starts_with(b"GET /v1/models "));
+            let body = json!({"data":[{"id":"fast-test","owned_by":"combo"}]}).to_string();
+            catalog
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = vec![];
             while !String::from_utf8_lossy(&request).contains("fast-test") {

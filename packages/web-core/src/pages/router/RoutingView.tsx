@@ -5,7 +5,6 @@ import {
   type ComboRole,
   type NineRouterSettings,
   type NineRouterStatus,
-  type RoleCombos,
 } from 'shared/types';
 import { Switch } from '@vibe/ui/components/Switch';
 import {
@@ -104,15 +103,6 @@ const CLI_ROUTING_ENTRIES: CliRoutingEntry[] = [
   },
 ];
 
-/** Fill unset roles with a combo of the same name when one exists. */
-function withDefaultRoles(roles: RoleCombos, combos: string[]): RoleCombos {
-  const next = { ...roles };
-  for (const role of ROLES) {
-    if (!next[role] && combos.includes(role)) next[role] = role;
-  }
-  return next;
-}
-
 export function RoutingView({
   status,
   settings,
@@ -136,9 +126,6 @@ export function RoutingView({
     onSave({
       ...settings,
       route_agents: enabled,
-      roles: enabled
-        ? withDefaultRoles(settings.roles, combos)
-        : settings.roles,
     });
 
   const setRole = (role: ComboRole, value: string) =>

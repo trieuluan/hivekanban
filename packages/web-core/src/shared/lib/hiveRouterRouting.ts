@@ -22,23 +22,6 @@ export function isRoutedExecutor(
   return Boolean(executor && ROUTED_EXECUTORS.has(executor));
 }
 
-export interface HiveRouterRoutingState {
-  /** Whether this executor currently routes through HiveRouter. */
-  isRouted: boolean;
-  /** Whether this executor is capable of routing through HiveRouter. */
-  supportsHiveRouter: boolean;
-  /** Default combo name used for workspace/task runs when Model is left default. */
-  defaultCoderCombo: string;
-  /** Default combo name used for Captain runs. */
-  defaultPlannerCombo: string;
-  /** Default combo name used for fast/haiku background runs. */
-  defaultFastCombo: string;
-  /** Available HiveRouter combo names (status combos + configured role combos). */
-  combos: string[];
-  /** Confirmed list when connected. Configured roles may refer to deleted combos. */
-  availableCombos?: string[];
-}
-
 export function isAgentBypassed(
   executor: BaseCodingAgent | null | undefined,
   bypassedAgents: readonly BaseCodingAgent[] | null | undefined
@@ -58,7 +41,7 @@ export function isAgentBypassed(
 
 export function useHiveRouterRouting(
   executor: BaseCodingAgent | null | undefined
-): HiveRouterRoutingState {
+) {
   const { config } = useUserSystem();
   const nineRouter = config?.nine_router;
   const supportsHiveRouter = isRoutedExecutor(executor);
@@ -66,44 +49,41 @@ export function useHiveRouterRouting(
   const bypassed = isAgentBypassed(executor, nineRouter?.bypassed_agents);
   const isRouted = supportsHiveRouter && routeAgents && !bypassed;
 
-  const { data: status } = useQuery({
-    queryKey: ['router', 'status', 'for-selector'],
-    queryFn: () => nineRouterApi.getStatus(false),
-    enabled: isRouted,
-    staleTime: 15_000,
-  });
-
-  const defaultCoderCombo = nineRouter?.roles?.coder?.trim() || 'coder';
-  const defaultPlannerCombo = nineRouter?.roles?.planner?.trim() || 'planner';
-  const defaultFastCombo = nineRouter?.roles?.fast?.trim() || 'fast';
-
-  const combos = useMemo(() => {
-    if (!isRouted) return [];
-    const seen = new Set<string>();
-    const add = (value?: string | null) => {
-      const trimmed = value?.trim();
-      if (trimmed) seen.add(trimmed);
-    };
-    add(nineRouter?.roles?.coder);
-    add(nineRouter?.roles?.planner);
-    add(nineRouter?.roles?.reviewer);
-    add(nineRouter?.roles?.fast);
-    for (const c of status?.combos ?? []) {
-      add(c);
-    }
-    return Array.from(seen);
-  }, [isRouted, nineRouter?.roles, status?.combos]);
-
+  const { available, combos } = useRouterCombos(isRouted, nineRouter?.port);
+  const roles = nineRouter?.roles;
   return {
     isRouted,
     supportsHiveRouter,
-    defaultCoderCombo,
-    defaultPlannerCombo,
-    defaultFastCombo,
+    available,
     combos,
-    availableCombos:
-      status?.state === 'running' || status?.state === 'external'
-        ? status.combos
-        : undefined,
+    defaultCoderCombo: liveCombo(combos, roles?.coder),
+    defaultPlannerCombo: liveCombo(combos, roles?.planner),
+    defaultFastCombo: liveCombo(combos, roles?.fast),
+    defaultReviewerCombo: liveCombo(combos, roles?.reviewer),
   };
+}
+
+export function liveCombo(combos: readonly string[], name?: string | null) {
+  const id = name?.trim();
+  return id && combos.includes(id) ? id : null;
+}
+
+export function useRouterCombos(enabled: boolean, port?: number) {
+  const { data: status, isError } = useQuery({
+    queryKey: ['router', 'status', 'for-selector', port],
+    queryFn: () => nineRouterApi.getStatus(false),
+    enabled,
+    staleTime: 15_000,
+    retry: false,
+  });
+
+  const available =
+    enabled &&
+    !isError &&
+    (status?.state === 'running' || status?.state === 'external');
+  const combos = useMemo(
+    () => (available ? [...new Set(status.combos)] : []),
+    [available, status]
+  );
+  return { available, combos };
 }

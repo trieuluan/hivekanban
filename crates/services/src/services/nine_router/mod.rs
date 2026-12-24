@@ -101,6 +101,20 @@ impl Default for NineRouterSettings {
 }
 
 impl NineRouterSettings {
+    /// Optional background work must not send deleted combo names to the proxy.
+    pub async fn live_role(&self, role: ComboRole) -> Option<&str> {
+        if !self.route_agents {
+            return None;
+        }
+        let name = self.roles.get(role)?;
+        probe(self.port)
+            .await?
+            .combos
+            .iter()
+            .any(|id| id == name)
+            .then_some(name)
+    }
+
     /// Returns true if `agent` should route through HiveRouter.
     /// Antigravity (`agy`) always connects directly without proxy routing.
     pub fn is_agent_routed(&self, agent: executors::executors::BaseCodingAgent) -> bool {
@@ -344,16 +358,17 @@ pub async fn is_running(port: u16) -> bool {
 /// `is_running` with retries, for decisions that must not flip on one slow
 /// answer (9router can be busy, e.g. while testing models). Up to three
 /// probes, half a second apart.
-pub async fn is_reachable(port: u16) -> bool {
+/// A live router with no combos returns Some(empty), distinct from an outage.
+pub async fn reachable_combos(port: u16) -> Option<Vec<String>> {
     for attempt in 0..3 {
-        if is_running(port).await {
-            return true;
+        if let Some(status) = probe(port).await {
+            return Some(status.combos);
         }
         if attempt < 2 {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }
-    false
+    None
 }
 
 /// `GET /v1/models` — unauthenticated on 9router. `None` when nothing answers.
