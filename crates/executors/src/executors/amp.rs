@@ -171,6 +171,7 @@ impl StandardCodingAgentExecutor for Amp {
         ExecutorConfig {
             executor: BaseCodingAgent::Amp,
             variant: None,
+            crew_phase: None,
             model_id: None,
             agent_id: None,
             reasoning_id: None,

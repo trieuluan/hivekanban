@@ -202,6 +202,7 @@ pub(super) async fn execute_steer_for_session(
     if let Some(running_proc) =
         ExecutionProcess::find_latest_running_coding_agent_for_session(pool, session.id).await?
     {
+        super::check_live_phase(&data.executor_config, running_proc.executor_action().ok())?;
         match deployment
             .container()
             .try_steer_running_process(&running_proc, &data.message)
@@ -261,6 +262,10 @@ pub(super) async fn execute_steer_for_session(
                     ExecutionProcess::find_latest_running_coding_agent_for_session(pool, session.id)
                         .await?
                 {
+                    super::check_live_phase(
+                        &data.executor_config,
+                        newer_proc.executor_action().ok(),
+                    )?;
                     match deployment
                         .container()
                         .try_steer_running_process(&newer_proc, &data.message)

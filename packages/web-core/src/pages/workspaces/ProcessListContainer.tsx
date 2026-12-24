@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useCallback, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useExecutionProcessesContext } from '@/shared/hooks/useExecutionProcessesContext';
 import { useLogsPanel } from '@/shared/hooks/useLogsPanel';
@@ -47,6 +48,22 @@ export function ProcessListContainer() {
   const { getTabsForWorkspace, createTab, clearWorkspaceTabs } = useTerminal();
   const terminalTabs = workspaceId ? getTabsForWorkspace(workspaceId) : [];
   const { executionProcessesVisible } = useExecutionProcessesContext();
+  const selected = executionProcessesVisible.find(
+    (p) => p.id === selectedProcessId && p.run_reason === 'codingagent'
+  );
+  const { data: details } = useQuery({
+    queryKey: ['processDetails', selected?.id, selected?.status],
+    queryFn: () => executionProcessesApi.getDetails(selected!.id),
+    enabled: !!selected,
+    refetchInterval: selected?.status === 'running' ? 15000 : false,
+  });
+  const action = selected?.executor_action.typ;
+  const phase =
+    action?.type === 'ReviewRequest'
+      ? 'review'
+      : action && 'executor_config' in action
+        ? action.executor_config.crew_phase
+        : null;
   const [showAgentHistory, setShowAgentHistory] = useState(false);
 
   const dismissedIds = useDismissedProcessesStore(
@@ -87,9 +104,7 @@ export function ProcessListContainer() {
 
   const stoppedPrimaryIds = useMemo(
     () =>
-      primaryProcesses
-        .filter((p) => p.status !== 'running')
-        .map((p) => p.id),
+      primaryProcesses.filter((p) => p.status !== 'running').map((p) => p.id),
     [primaryProcesses]
   );
 
@@ -129,11 +144,7 @@ export function ProcessListContainer() {
   );
 
   const handleOpenTerminal = useCallback(() => {
-    if (
-      workspace?.id &&
-      workspace.container_ref &&
-      terminalTabs.length === 0
-    ) {
+    if (workspace?.id && workspace.container_ref && terminalTabs.length === 0) {
       createTab(workspace.id, workspace.container_ref);
     }
     expandTerminal();
@@ -314,6 +325,16 @@ export function ProcessListContainer() {
     <div className="flex flex-col flex-1 w-full bg-secondary">
       <div className="flex-1 overflow-y-auto pt-half px-base pb-2 space-y-1">
         {terminalItem}
+        {selected && (phase || !!details?.observed_models?.length) && (
+          <div className="break-words px-half text-xs text-low">
+            {[
+              phase && t('settings:settings.captain.' + phase),
+              ...(details?.observed_models ?? []),
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </div>
+        )}
 
         {stoppedPrimaryIds.length > 0 && (
           <div className="flex items-center justify-between px-half pt-1 pb-0.5 text-[11px] text-low">

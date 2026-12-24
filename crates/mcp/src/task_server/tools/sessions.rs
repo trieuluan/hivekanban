@@ -79,6 +79,10 @@ struct ListSessionsResponse {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct RunCodingAgentInSessionRequest {
     #[schemars(
+        description = "Captain phase: design, implementation, review (evaluate only, no edits), or qa (execute checks). Use implementation for fixes."
+    )]
+    phase: Option<String>,
+    #[schemars(
         description = "Configured target executor profile (e.g. PLAN, FAST, DEFAULT). Use after handoff or escalation on an idle session."
     )]
     variant: Option<String>,
@@ -216,6 +220,8 @@ struct DispatchToWorkspacePayload {
 
 #[derive(Debug, Serialize)]
 struct ExecutorConfigPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crew_phase: Option<String>,
     executor: String,
     variant: Option<String>,
     model_id: Option<String>,
@@ -351,6 +357,9 @@ impl From<SessionWakeup> for PendingWakeupInfo {
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 struct GetExecutionResponse {
+    /// Models reported by the proxy or CLI for this execution, including fallbacks.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    observed_models: Vec<String>,
     execution_id: String,
     session_id: String,
     status: String,
@@ -586,6 +595,7 @@ impl McpServer {
         Parameters(RunCodingAgentInSessionRequest {
             session_id,
             prompt,
+            phase,
             variant,
         }): Parameters<RunCodingAgentInSessionRequest>,
     ) -> Result<CallToolResult, ErrorData> {
@@ -617,6 +627,9 @@ impl McpServer {
             Err(error_result) => return Ok(Self::tool_error(error_result)),
         };
 
+        if self.is_captain_dispatch() {
+            executor_config.crew_phase = phase;
+        }
         if let Some(raw) = variant {
             let key = executors::profile::canonical_variant_key(raw.trim());
             let Ok(agent) = Self::parse_executor_agent(&executor_config.executor) else {
@@ -722,6 +735,8 @@ impl McpServer {
     ) -> Result<CallToolResult, ErrorData> {
         #[derive(Debug, Deserialize)]
         struct BackendExecutionResponse {
+            #[serde(default)]
+            observed_models: Vec<String>,
             #[serde(flatten)]
             execution_process: ExecutionProcess,
             latest_session_execution_id: Option<Uuid>,
@@ -801,6 +816,7 @@ impl McpServer {
             .unwrap_or_default();
 
         Self::success(&GetExecutionResponse {
+            observed_models: backend_resp.observed_models,
             execution_id: execution_process.id.to_string(),
             session_id: execution_process.session_id.to_string(),
             status: Self::execution_process_status_label(&execution_process.status).to_string(),
@@ -1039,6 +1055,7 @@ impl McpServer {
         session: &Session,
     ) -> Result<ExecutorConfigPayload, super::ToolError> {
         Ok(ExecutorConfigPayload {
+            crew_phase: None,
             executor: Self::normalize_executor_name(session.executor.as_deref())?,
             variant: None,
             model_id: None,
@@ -1443,6 +1460,7 @@ mod tests {
             tmux_session_name: Some("vk-exec-1".to_string()),
             claude_transcript_path: Some("/tmp/transcript.jsonl".to_string()),
             pending_approvals: vec![pending_approval],
+            observed_models: vec![],
             latest_session_execution_id: None,
             pending_wakeup: None,
             queue: SessionQueueSummary::default(),
@@ -1478,6 +1496,7 @@ mod tests {
             tmux_session_name: None,
             claude_transcript_path: None,
             pending_approvals: vec![],
+            observed_models: vec![],
             latest_session_execution_id: None,
             pending_wakeup: None,
             queue: SessionQueueSummary::default(),
@@ -1556,6 +1575,7 @@ mod tests {
                 "completed_at": "2026-01-01T00:00:01Z",
                 "created_at": "2026-01-01T00:00:00Z",
                 "updated_at": "2026-01-01T00:00:01Z",
+                "observed_models": ["first","fallback"],
                 "latest_session_execution_id": codingagent_id
             },
             "message": null
@@ -1674,6 +1694,7 @@ mod tests {
             exec_json["latest_session_execution_id"],
             codingagent_id.to_string()
         );
+        assert_eq!(exec_json["observed_models"], json!(["first", "fallback"]));
         assert_eq!(exec_json["queue"]["queued_count"], 0);
     }
 

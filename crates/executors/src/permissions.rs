@@ -146,14 +146,22 @@ pub fn resolve(
     if let Some(last) = previous.filter(|p| {
         p.executor == cfg.executor && !explicit_variant && cfg.permission_policy.is_none() && !plan
     }) {
-        cfg.variant = last.variant.clone();
-        cfg.permission_policy = last.permission_policy.clone();
-        if cfg.model_id.is_none() {
-            cfg.model_id = last.model_id.clone();
-            cfg.reasoning_id = last.reasoning_id.clone();
-        }
-        if cfg.agent_id.is_none() {
-            cfg.agent_id = last.agent_id.clone();
+        // A phase starts with its own profile. Do not carry FAST or a model
+        // pin into review, or silently relax an existing approval requirement.
+        if cfg.crew_phase.is_some() {
+            if last.permission_policy == Some(Mode::Supervised) {
+                cfg.permission_policy = Some(Mode::Supervised);
+            }
+        } else {
+            cfg.variant = last.variant.clone();
+            cfg.permission_policy = last.permission_policy.clone();
+            if cfg.model_id.is_none() {
+                cfg.model_id = last.model_id.clone();
+                cfg.reasoning_id = last.reasoning_id.clone();
+            }
+            if cfg.agent_id.is_none() {
+                cfg.agent_id = last.agent_id.clone();
+            }
         }
     }
 
@@ -293,6 +301,23 @@ mod tests {
         assert_eq!(next.permission_policy, Some(Mode::Plan));
         assert_eq!(next.model_id, None);
     }
+    #[test]
+    fn changing_phase_drops_fast_but_preserves_supervision() {
+        let profiles = ExecutorConfigs::from_defaults();
+        let mut last = ExecutorConfig::new(Agent::Codex);
+        last.variant = Some("FAST".into());
+        last.model_id = Some("fast".into());
+        last.permission_policy = Some(Mode::Supervised);
+        for phase in ["review", "implementation"] {
+            let mut next = ExecutorConfig::new(last.executor);
+            next.crew_phase = Some(phase.into());
+            resolve(&mut next, Some(&last), false, &profiles).unwrap();
+            assert_eq!(next.permission_policy, Some(Mode::Supervised));
+            assert!(next.variant.is_none() && next.model_id.is_none());
+            last = next;
+        }
+    }
+
     #[test]
     fn follow_up_preserves_policy_and_model() {
         let mut last = ExecutorConfig::new(Agent::Codex);

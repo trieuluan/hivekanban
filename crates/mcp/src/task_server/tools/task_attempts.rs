@@ -436,6 +436,7 @@ impl McpServer {
                 } else {
                     variant
                 },
+                crew_phase: phase.filter(|_| self.is_captain_dispatch() && !issue_plan_first),
                 model_id: None,
                 agent_id: None,
                 reasoning_id: None,

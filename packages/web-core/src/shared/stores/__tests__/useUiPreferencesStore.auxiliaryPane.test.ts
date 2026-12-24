@@ -61,6 +61,7 @@ describe('useUiPreferencesStore & useBrowserTabsStore', () => {
     expect(RIGHT_MAIN_PANEL_MODES).toEqual({
       CHANGES: 'changes',
       QA: 'qa',
+      CREW: 'crew-live',
       LOGS: 'logs',
       PREVIEW: 'preview',
       ARTIFACTS: 'artifacts',

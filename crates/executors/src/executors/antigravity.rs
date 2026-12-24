@@ -249,6 +249,7 @@ impl StandardCodingAgentExecutor for Antigravity {
         ExecutorConfig {
             executor: BaseCodingAgent::Antigravity,
             variant: None,
+            crew_phase: None,
             model_id: self.model.clone(),
             agent_id: None,
             reasoning_id: self.effort.clone(),

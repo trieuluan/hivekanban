@@ -747,6 +747,7 @@ impl StandardCodingAgentExecutor for ClaudeCode {
         ExecutorConfig {
             executor: BaseCodingAgent::ClaudeCode,
             variant: None,
+            crew_phase: None,
             model_id: self.model.clone().or_else(|| {
                 default_discovered_options()
                     .model_selector
@@ -4448,6 +4449,7 @@ mod tests {
         ExecutorConfig {
             executor: BaseCodingAgent::ClaudeCode,
             variant: None,
+            crew_phase: None,
             model_id: model_id.map(str::to_string),
             agent_id: None,
             reasoning_id: None,

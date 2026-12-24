@@ -172,6 +172,21 @@ fn should_deliver_to_live_session(
             .unwrap_or(false)
 }
 
+// In-place delivery cannot change the live model or its commit policy.
+fn check_live_phase(cfg: &ExecutorConfig, live: Option<&ExecutorAction>) -> Result<(), ApiError> {
+    if let Some(phase) = cfg.crew_phase.as_deref()
+        && live
+            .and_then(ExecutorAction::executor_config)
+            .and_then(|c| c.crew_phase.as_deref())
+            != Some(phase)
+    {
+        return Err(ApiError::Conflict(
+            "Wait for the live turn to finish before switching Crew phase.".into(),
+        ));
+    }
+    Ok(())
+}
+
 async fn enforce_planning_executor_config(
     pool: &sqlx::SqlitePool,
     executor_config: &mut ExecutorConfig,
@@ -673,6 +688,7 @@ pub(crate) async fn dispatch_follow_up(
             .await;
         let candidate_action = candidate.executor_action().ok();
         if should_deliver_to_live_session(want_interactive, candidate_action, tmux_alive) {
+            check_live_phase(&executor_config, candidate_action)?;
             match deployment
                 .container()
                 .send_interactive_message(&candidate, &prompt)
@@ -1085,6 +1101,20 @@ mod tests {
             }),
             None,
         )
+    }
+
+    #[test]
+    fn live_phase_switch_waits_without_blocking_ordinary_steering() {
+        let mut action = follow_up_action(true);
+        let mut cfg = action.executor_config().unwrap().clone();
+        assert!(check_live_phase(&cfg, Some(&action)).is_ok());
+        cfg.crew_phase = Some("review".into());
+        assert!(check_live_phase(&cfg, Some(&action)).is_err());
+        action.executor_config_mut().unwrap().crew_phase = cfg.crew_phase.clone();
+        assert!(action.is_review());
+        assert!(check_live_phase(&cfg, Some(&action)).is_ok());
+        cfg.crew_phase = Some("implementation".into());
+        assert!(check_live_phase(&cfg, Some(&action)).is_err());
     }
 
     #[test]

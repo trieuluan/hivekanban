@@ -1014,9 +1014,11 @@ export const workspacesApi = {
 
 // Execution Process APIs
 export const executionProcessesApi = {
-  getDetails: async (processId: string): Promise<ExecutionProcess> => {
+  getDetails: async (processId: string) => {
     const response = await makeRequest(`/api/execution-processes/${processId}`);
-    return handleApiResponse<ExecutionProcess>(response);
+    return handleApiResponse<ExecutionProcess & { observed_models: string[] }>(
+      response
+    );
   },
 
   getRepoStates: async (

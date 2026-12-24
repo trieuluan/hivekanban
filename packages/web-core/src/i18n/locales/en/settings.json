@@ -90,6 +90,7 @@
       },
       "planningPriority": "Your explicit instructions take priority.",
       "mockupHint": "When enabled, Captain waits for your design approval before coding, even when planning is skipped.",
+      "modelHint": "Choose an agent to set a native model or HiveRouter combo for this phase. A selected model overrides the profile model. Select Auto to use the defaults.",
       "autoHint": "Select Auto to follow the planning mode. An explicit profile takes priority.",
       "economy": "Economy · FAST",
       "max_files": "File limit",

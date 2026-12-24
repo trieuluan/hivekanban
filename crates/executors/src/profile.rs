@@ -129,6 +129,10 @@ pub struct ExecutorConfig {
     /// Optional variant/preset name (e.g., "PLAN", "ROUTER")
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
+    /// Per-turn Captain intent. Never inherited by another turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub crew_phase: Option<String>,
     /// Model override (e.g., "anthropic/claude-sonnet-4-20250514")
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
@@ -149,6 +153,7 @@ impl ExecutorConfig {
         Self {
             executor,
             variant: None,
+            crew_phase: None,
             model_id: None,
             agent_id: None,
             reasoning_id: None,
@@ -178,6 +183,7 @@ impl From<ExecutorProfileId> for ExecutorConfig {
         Self {
             executor: id.executor,
             variant: id.variant,
+            crew_phase: None,
             model_id: None,
             agent_id: None,
             reasoning_id: None,

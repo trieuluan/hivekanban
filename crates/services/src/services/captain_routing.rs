@@ -15,6 +15,9 @@ pub const PHASES: [&str; 4] = ["design", "implementation", "review", "qa"];
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rules {
+    /// Phase -> executor -> native/router model. Absent entries mean automatic.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, BTreeMap<String, PhaseModels>>,
     pub variants: BTreeMap<String, String>,
     pub economy: bool,
     pub max_files: u8,
@@ -25,9 +28,19 @@ pub struct Rules {
     pub run_log: bool,
     pub notes: bool,
 }
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PhaseModels {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub router: Option<String>,
+}
+
 impl Default for Rules {
     fn default() -> Self {
         Self {
+            models: BTreeMap::new(),
             variants: BTreeMap::new(),
             economy: true,
             max_files: 3,
@@ -60,7 +73,7 @@ pub fn profiles() -> BTreeMap<String, Vec<String>> {
 impl Rules {
     pub fn instructions(&self, handoff: bool) -> String {
         let mut out = String::from(
-            "\n## Captain dispatch rules\nUse these structured rules over conflicting legacy global tier instructions. Preserve owner approvals and project restrictions. Choose the best eligible executor and method. Pass phase (design, implementation, review, qa) to request configured defaults, or omit it for an explicit choice. Card directives and owner limits still apply. On run_session_prompt send the intended variant explicitly, including after handoff. On every phase (design, implementation, review, qa), match installed On-Demand Skills for Crew against the card's actual work surface rather than attaching skills only on design cards, and pass fitting `skills` to `start_workspace`.\n",
+            "\n## Captain dispatch rules\nUse these structured rules over conflicting legacy global tier instructions. Preserve owner approvals and project restrictions. Choose the best eligible executor and method. Pass phase (design, implementation, review, qa) to request configured defaults, or omit it for an explicit choice. Card directives and owner limits still apply. On run_session_prompt pass phase and the intended variant (DEFAULT for the base profile), including after handoff. Use review only to assess existing code or evidence without editing, qa to collect evidence, implementation for changes or fixes. Separate assessment from edits when needed. Model selection is automatic. Check get_execution.observed_models when diagnosing repeated failures. Switching CLI alone may reuse the same model. On every phase (design, implementation, review, qa), match installed On-Demand Skills for Crew against the card's actual work surface rather than attaching skills only on design cards, and pass fitting `skills` to `start_workspace`.\n",
         );
         if self.overrides {
             out.push_str("Read standalone card lines Execution agent: X [variant] before Tier: fast/design/design-plan/strong. Respect these explicit directives over automatic choices.\n");
@@ -125,6 +138,19 @@ fn directive(text: &str, key: &str) -> Option<String> {
     })
 }
 impl Policy {
+    pub fn phase_model(&self, phase: &str, agent: Agent, routed: bool) -> Option<&str> {
+        let name = agent.to_string();
+        if !self.enabled || self.phase_agent(phase)? != name {
+            return None;
+        }
+        let models = self.rules.models.get(phase)?.get(&name)?;
+        if routed {
+            models.router.as_deref()
+        } else {
+            models.native.as_deref()
+        }
+    }
+
     pub fn phase_agent(&self, key: &str) -> Option<&str> {
         match key {
             "design" => &self.design,
@@ -319,6 +345,42 @@ mod tests {
     fn input() -> Dispatch {
         serde_json::from_value(json!({"executor":"CLAUDE_CODE","phase":"implementation","file_count":3,"simple_verified":true})).unwrap()
     }
+    #[test]
+    fn phase_models_are_scoped_to_executor_transport_and_phase() {
+        let mut policy = Policy::default();
+        let rules: Rules = serde_json::from_value(json!({"models":{"review":{
+            "CLAUDE_CODE":{"native":"sonnet","router":"quality"},
+            "CODEX":{"native":"another"}
+        }}}))
+        .unwrap();
+        policy.rules = rules;
+        let policy_json = serde_json::to_string(&policy).unwrap();
+        let mut p: Policy = serde_json::from_str(&policy_json).unwrap();
+        assert_eq!(
+            p.phase_model("review", Agent::ClaudeCode, true),
+            Some("quality")
+        );
+        assert_eq!(
+            p.phase_model("review", Agent::ClaudeCode, false),
+            Some("sonnet")
+        );
+        assert_eq!(p.phase_model("review", Agent::Codex, false), None);
+        assert_eq!(
+            p.phase_model("implementation", Agent::ClaudeCode, true),
+            None
+        );
+        p.review = None;
+        assert_eq!(p.phase_model("review", Agent::ClaudeCode, true), None);
+        p.review = Some("CODEX".into());
+        assert_eq!(p.phase_model("review", Agent::Codex, true), None);
+        assert_eq!(
+            p.phase_model("review", Agent::Codex, false),
+            Some("another")
+        );
+        p.enabled = false;
+        assert_eq!(p.phase_model("review", Agent::Codex, false), None);
+    }
+
     #[test]
     fn old_settings_and_all_targets() {
         let mut old = serde_json::to_value(Policy::default()).unwrap();

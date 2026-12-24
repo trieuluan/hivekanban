@@ -88,6 +88,25 @@ impl Policy {
         );
         ensure!((1..=10).contains(&self.limit), "Limit must be 1–10");
         let targets = super::context_handoff::targets();
+        for (phase, agents) in &self.rules.models {
+            ensure!(
+                super::captain_routing::PHASES.contains(&phase.as_str()),
+                "Invalid model phase"
+            );
+            for (agent, models) in agents {
+                ensure!(targets.contains(agent), "Unknown model executor");
+                for id in [&models.native, &models.router].into_iter().flatten() {
+                    ensure!(
+                        !id.is_empty()
+                            && id.len() <= 512
+                            && id.trim() == id
+                            && !id.starts_with('-')
+                            && !id.chars().any(char::is_control),
+                        "Invalid phase model"
+                    );
+                }
+            }
+        }
         for name in [&self.design, &self.implementation, &self.review, &self.qa]
             .into_iter()
             .flatten()
@@ -270,6 +289,23 @@ mod tests {
         assert_eq!(handoffs(&mut conn, workspaces[1]).await.unwrap(), 2);
         assert_eq!(handoffs(&mut conn, workspaces[2]).await.unwrap(), 1);
     }
+    #[test]
+    fn validates_phase_model_keys_and_identifiers() {
+        let mut p = Policy::default();
+        for (phase, agent, model, valid) in [
+            ("qa", "CODEX", "provider/model", true),
+            ("invalid", "CODEX", "model", false),
+            ("review", "UNKNOWN", "model", false),
+            ("review", "CODEX", "--invalid", false),
+            ("review", "CODEX", "a\nb", false),
+        ] {
+            p.rules.models =
+                serde_json::from_value(serde_json::json!({(phase):{(agent):{"native":model}}}))
+                    .unwrap();
+            assert_eq!(p.validate().is_ok(), valid);
+        }
+    }
+
     #[test]
     fn owner_controls() {
         let mut p = Policy::default();

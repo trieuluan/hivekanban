@@ -1627,7 +1627,17 @@ pub trait ContainerService {
             }
             _ => false,
         };
-        let review = matches!(stored_action.typ(), ExecutorActionType::ReviewRequest(_));
+        if let Some(cfg) = stored_action.executor_config_mut()
+            && let Some(phase) = cfg.crew_phase.as_deref()
+        {
+            if !super::captain_routing::PHASES.contains(&phase) {
+                return Err(ContainerError::Other(anyhow!("Unknown Captain phase")));
+            }
+            if workspace.kind.is_some() || !super::captain_policy::Policy::current().enabled {
+                cfg.crew_phase = None;
+            }
+        }
+        let review = stored_action.is_review();
         if let Some(cfg) = stored_action.executor_config_mut() {
             let previous = if cfg.permission_policy.is_none() && cfg.variant.is_none() {
                 ExecutionProcess::latest_config(&self.db().pool, session.id).await?

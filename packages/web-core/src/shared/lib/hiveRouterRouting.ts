@@ -9,6 +9,7 @@ const ROUTED_EXECUTORS = new Set<BaseCodingAgent>([
   BaseCodingAgent.CLAUDE_CODE_HEADED,
   BaseCodingAgent.CODEX,
   BaseCodingAgent.OPENCODE,
+  BaseCodingAgent.OPENCODE_HEADED,
   BaseCodingAgent.GEMINI,
   BaseCodingAgent.QWEN_CODE,
   BaseCodingAgent.MIMO_CODE,
@@ -34,7 +35,8 @@ export interface HiveRouterRoutingState {
   defaultFastCombo: string;
   /** Available HiveRouter combo names (status combos + configured role combos). */
   combos: string[];
-  routerRunning: boolean;
+  /** Confirmed list when connected. Configured roles may refer to deleted combos. */
+  availableCombos?: string[];
 }
 
 export function isAgentBypassed(
@@ -99,6 +101,9 @@ export function useHiveRouterRouting(
     defaultPlannerCombo,
     defaultFastCombo,
     combos,
-    routerRunning: status?.state === 'running',
+    availableCombos:
+      status?.state === 'running' || status?.state === 'external'
+        ? status.combos
+        : undefined,
   };
 }

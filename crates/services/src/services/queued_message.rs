@@ -178,6 +178,23 @@ mod tests {
     }
 
     #[test]
+    fn phase_survives_queue_without_pinning_a_model() {
+        let svc = QueuedMessageService::new();
+        let session = Uuid::new_v4();
+        for phase in [Some("review"), Some("implementation"), None] {
+            let mut draft = sample_data("check");
+            draft.executor_config.crew_phase = phase.map(str::to_owned);
+            let wire = serde_json::to_value(draft).unwrap();
+            svc.enqueue_message(session, serde_json::from_value(wire).unwrap());
+        }
+        for expected in [Some("review"), Some("implementation"), None] {
+            let cfg = svc.pop_front(session).unwrap().data.executor_config;
+            assert_eq!(cfg.crew_phase.as_deref(), expected);
+            assert!(cfg.model_id.is_none());
+        }
+    }
+
+    #[test]
     fn fifo_enqueue_and_pop_front_preserve_order() {
         let svc = QueuedMessageService::new();
         let sid = Uuid::new_v4();

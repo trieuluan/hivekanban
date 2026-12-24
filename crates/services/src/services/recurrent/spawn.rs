@@ -55,6 +55,7 @@ pub fn build_executor_config(routine: &Routine) -> ExecutorConfig {
     ExecutorConfig {
         executor,
         variant: None,
+        crew_phase: None,
         model_id: None,
         agent_id: routine.agent.clone(),
         reasoning_id: None,

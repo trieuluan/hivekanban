@@ -771,6 +771,7 @@ fn orchestrator_executor_config(executor: BaseCodingAgent) -> ExecutorConfig {
     ExecutorConfig {
         executor,
         variant: None,
+        crew_phase: None,
         model_id: None,
         agent_id: is_claude.then(|| services::services::captain::AGENT_ID.to_string()),
         reasoning_id: None,
@@ -1837,6 +1838,7 @@ mod captain_executor_tests {
         let mut claude_cfg = ExecutorConfig {
             executor: BaseCodingAgent::ClaudeCode,
             variant: None,
+            crew_phase: None,
             model_id: None,
             agent_id: None,
             reasoning_id: None,
@@ -1848,6 +1850,7 @@ mod captain_executor_tests {
         let mut agy_cfg = ExecutorConfig {
             executor: BaseCodingAgent::Antigravity,
             variant: None,
+            crew_phase: None,
             model_id: None,
             agent_id: None,
             reasoning_id: None,
@@ -1859,6 +1862,7 @@ mod captain_executor_tests {
         let mut explicit_model_cfg = ExecutorConfig {
             executor: BaseCodingAgent::Antigravity,
             variant: None,
+            crew_phase: None,
             model_id: Some("custom-model".to_string()),
             agent_id: None,
             reasoning_id: None,
@@ -1877,6 +1881,7 @@ mod captain_executor_tests {
         let mut approved_cfg = ExecutorConfig {
             executor: BaseCodingAgent::ClaudeCode,
             variant: None,
+            crew_phase: None,
             model_id: None,
             agent_id: None,
             reasoning_id: None,
@@ -1914,6 +1919,7 @@ mod captain_executor_tests {
         let mut claude_plan_with_pending = ExecutorConfig {
             executor: BaseCodingAgent::ClaudeCode,
             variant: Some("PLAN".to_string()),
+            crew_phase: None,
             model_id: None,
             agent_id: None,
             reasoning_id: None,
@@ -1936,6 +1942,7 @@ mod captain_executor_tests {
         let mut claude_plan_without_meta = ExecutorConfig {
             executor: BaseCodingAgent::ClaudeCode,
             variant: Some("PLAN".to_string()),
+            crew_phase: None,
             model_id: None,
             agent_id: None,
             reasoning_id: None,
@@ -1959,6 +1966,7 @@ mod captain_executor_tests {
         let mut claude_directive = ExecutorConfig {
             executor: BaseCodingAgent::ClaudeCode,
             variant: None,
+            crew_phase: None,
             model_id: None,
             agent_id: None,
             reasoning_id: None,
@@ -1982,6 +1990,7 @@ mod captain_executor_tests {
         let mut claude_approved = ExecutorConfig {
             executor: BaseCodingAgent::ClaudeCode,
             variant: None,
+            crew_phase: None,
             model_id: None,
             agent_id: None,
             reasoning_id: None,
@@ -2018,6 +2027,7 @@ mod captain_executor_tests {
         let mut codex_fast = ExecutorConfig {
             executor: BaseCodingAgent::Codex,
             variant: Some("FAST".to_string()),
+            crew_phase: None,
             model_id: None,
             agent_id: None,
             reasoning_id: None,

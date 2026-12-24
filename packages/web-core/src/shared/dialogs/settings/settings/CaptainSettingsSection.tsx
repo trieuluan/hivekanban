@@ -20,6 +20,9 @@ import { PlayIcon } from '@phosphor-icons/react';
 import { BaseCodingAgent, type ExecutorProfileId } from 'shared/types';
 import { getAgentName } from '@/shared/components/AgentIcon';
 import { useSettingsDirty } from './SettingsDirtyContext';
+import { useModelSelectorConfig } from '@/shared/hooks/useExecutorDiscovery';
+import { useHiveRouterRouting } from '@/shared/lib/hiveRouterRouting';
+import { setPhaseModel, type PhaseModels } from './phaseModels';
 
 const roles = ['design', 'implementation', 'review', 'qa'] as const;
 type Toggle = 'enabled' | 'proactive' | 'handoff' | 'quota' | 'mockup_approval';
@@ -30,6 +33,7 @@ type Remediation = Record<
 const tabs = ['routing', 'cards', 'contextTab', 'repair'] as const;
 export type CaptainSettingsTab = (typeof tabs)[number];
 type Rules = {
+  models?: PhaseModels;
   variants: Partial<Record<(typeof roles)[number], string>>;
   max_files: number;
   followups: number;
@@ -67,6 +71,64 @@ const row = 'flex items-center justify-between gap-3 py-2';
 const field =
   'rounded-md border border-border bg-primary px-2 py-1.5 text-normal';
 const heading = 'text-xs font-semibold uppercase tracking-wide text-brand';
+
+function PhaseModelField({
+  agent,
+  phase,
+  models,
+  onChange,
+}: {
+  agent: BaseCodingAgent | null;
+  phase: string;
+  models?: PhaseModels;
+  onChange: (models: PhaseModels) => void;
+}) {
+  const { t } = useTranslation('settings', { keyPrefix: 'settings.captain' });
+  const router = useHiveRouterRouting(agent);
+  const native = useModelSelectorConfig(router.isRouted ? null : agent);
+  const mode = router.isRouted ? 'router' : 'native';
+  const value = agent ? (models?.[phase]?.[agent]?.[mode] ?? '') : '';
+  const options = router.isRouted
+    ? (router.availableCombos ?? router.combos).map((id) => ({ id, name: id }))
+    : (native.config?.models ?? [])
+        .filter((m) => m.id !== 'default')
+        .map((m) => ({
+          id: m.provider_id ? m.provider_id + '/' + m.id : m.id,
+          name: m.provider_id ? m.provider_id + ' / ' + m.name : m.name || m.id,
+        }));
+  const loaded = router.isRouted
+    ? router.availableCombos !== undefined
+    : native.isInitialized && !native.loadingModels && !native.error;
+  const missing = value && !options.some((m) => m.id === value);
+  return (
+    <select
+      aria-label={t(phase) + ' model'}
+      title={value || t('modelHint')}
+      disabled={!agent || (!value && !options.length)}
+      className={
+        field + ' col-span-2 min-w-0 truncate disabled:opacity-50 sm:col-span-1'
+      }
+      value={value}
+      onChange={(e) =>
+        agent &&
+        onChange(setPhaseModel(models, phase, agent, mode, e.target.value))
+      }
+    >
+      <option value="">{t('auto')}</option>
+      {missing && (
+        <option disabled value={value}>
+          {value}
+          {loaded ? ' · ' + t('missing') : ''}
+        </option>
+      )}
+      {options.map((m) => (
+        <option key={m.id} value={m.id}>
+          {m.name}
+        </option>
+      ))}
+    </select>
+  );
+}
 
 export function CaptainSettingsSection({
   initialState,
@@ -383,10 +445,11 @@ export function CaptainSettingsSection({
           </section>
           <h3 className="font-semibold text-high">{t('phases')}</h3>
           <section className={card}>
-            <div className="hidden grid-cols-3 gap-2 py-2 text-xs text-low sm:grid">
+            <div className="hidden grid-cols-4 gap-2 py-2 text-xs text-low sm:grid">
               <span>{t('phase')}</span>
               <span>Agent</span>
               <span>Profile</span>
+              <span>Model</span>
             </div>
             {roles.map((role, i) => {
               const agent = form[role];
@@ -399,7 +462,7 @@ export function CaptainSettingsSection({
               return (
                 <div
                   key={role}
-                  className="grid grid-cols-2 items-center gap-2 py-1.5 sm:grid-cols-3"
+                  className="grid grid-cols-2 items-center gap-2 py-1.5 sm:grid-cols-4"
                 >
                   <span className="col-span-2 flex items-center gap-2 font-medium sm:col-span-1">
                     <span className="rounded bg-brand/10 p-1 font-mono text-xs text-brand">
@@ -452,10 +515,21 @@ export function CaptainSettingsSection({
                       </option>
                     ))}
                   </select>
+                  {tab === 'routing' && (
+                    <PhaseModelField
+                      key={agent}
+                      agent={agent}
+                      phase={role}
+                      models={rules.models}
+                      onChange={(models) => patchRules({ models })}
+                    />
+                  )}
                 </div>
               );
             })}
-            <p className="py-2 text-xs text-low">{t('autoHint')}</p>
+            <p className="py-2 text-xs text-low">
+              {t('autoHint')} {t('modelHint')}
+            </p>
           </section>
           <div className="grid gap-3">
             {(['economy', 'escalate'] as const).map((key) => {

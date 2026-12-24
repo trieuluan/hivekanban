@@ -262,6 +262,7 @@ impl StandardCodingAgentExecutor for Copilot {
         ExecutorConfig {
             executor: BaseCodingAgent::Copilot,
             variant: None,
+            crew_phase: None,
             model_id: self.model.clone(),
             agent_id: None,
             reasoning_id: None,

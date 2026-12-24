@@ -484,6 +484,7 @@ impl StandardCodingAgentExecutor for MimoCode {
         ExecutorConfig {
             executor: BaseCodingAgent::MimoCode,
             variant: self.variant.clone(),
+            crew_phase: None,
             model_id: self.model.clone(),
             agent_id: self.agent.clone(),
             reasoning_id: None,

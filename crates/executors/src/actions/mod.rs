@@ -80,6 +80,12 @@ impl ExecutorAction {
         }
     }
 
+    /// Evidence-only Crew turns retain ordinary prompt/image delivery.
+    pub fn is_review(&self) -> bool {
+        matches!(self.typ(), ExecutorActionType::ReviewRequest(_))
+            || self.executor_config().and_then(|c| c.crew_phase.as_deref()) == Some("review")
+    }
+
     /// Executor identity + overrides of a coding-agent action.
     pub fn executor_config(&self) -> Option<&ExecutorConfig> {
         match self.typ() {

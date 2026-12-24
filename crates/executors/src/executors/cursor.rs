@@ -651,6 +651,7 @@ impl StandardCodingAgentExecutor for CursorAgent {
         ExecutorConfig {
             executor: BaseCodingAgent::CursorAgent,
             variant: None,
+            crew_phase: None,
             model_id: self.model.clone(),
             agent_id: None,
             reasoning_id: self.reasoning.clone(),

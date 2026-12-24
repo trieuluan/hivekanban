@@ -56,10 +56,51 @@ async fn get_execution_process_by_id(
 
     Ok(ResponseJson(ApiResponse::success(
         GetExecutionProcessResponse {
+            observed_models: if execution_process.run_reason
+                == db::models::execution_process::ExecutionProcessRunReason::CodingAgent
+            {
+                observed_models(pool, execution_process.id).await?
+            } else {
+                vec![]
+            },
             execution_process,
             latest_session_execution_id,
         },
     )))
+}
+
+// A proxy observation wins over CLI aliases. Preserve every fallback model.
+async fn observed_models(pool: &sqlx::SqlitePool, id: Uuid) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar("SELECT DISTINCT trim(model) FROM usage_events
+        WHERE execution=?1 AND trim(model) NOT IN ('','unknown','multiple','default','DEFAULT','auto','<synthetic>')
+        AND (source='proxy' OR (source='cli' AND model NOT IN ('planner','coder','fast','reviewer')
+            AND NOT EXISTS (SELECT 1 FROM usage_events WHERE execution=?1 AND source='proxy')))
+        ORDER BY 1").bind(id).fetch_all(pool).await
+}
+
+#[tokio::test]
+async fn observed_models_prefers_proxy_and_retains_fallbacks() {
+    let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let id = Uuid::new_v4();
+    sqlx::query("CREATE TABLE usage_events(execution BLOB, source TEXT, model TEXT)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(observed_models(&pool, id).await.unwrap().is_empty());
+    sqlx::query("INSERT INTO usage_events VALUES (?1,'cli','reviewer'),(?1,'cli','native')")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(observed_models(&pool, id).await.unwrap(), ["native"]);
+    sqlx::query(
+        "INSERT INTO usage_events VALUES (?1,'proxy','b'),(?1,'proxy','a'),(?1,'proxy','a')",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(observed_models(&pool, id).await.unwrap(), ["a", "b"]);
 }
 
 async fn stream_raw_logs_ws(
@@ -441,4 +482,5 @@ pub struct GetExecutionProcessResponse {
     #[serde(flatten)]
     pub execution_process: ExecutionProcess,
     pub latest_session_execution_id: Option<Uuid>,
+    pub observed_models: Vec<String>,
 }

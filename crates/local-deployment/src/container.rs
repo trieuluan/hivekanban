@@ -402,11 +402,8 @@ impl LocalContainerService {
         AgentInput::prepare(prompt.to_owned(), allowed).await
     }
 
-    /// ADR-028: when routing is on and 9router answers, point a Claude Code
-    /// or Codex run at it through its environment and, unless a model was
-    /// chosen, run it on its role's combo. Returns the action with the model
-    /// override applied, or `None` to keep the original.
-    async fn route_through_9router(
+    /// Apply model choices to the launch copy only, never the saved session config.
+    async fn route_agent(
         &self,
         workspace: &Workspace,
         session_id: Uuid,
@@ -417,7 +414,7 @@ impl LocalContainerService {
         use services::services::nine_router::{self, ComboRole, routing};
 
         let base = executor_action.base_executor()?;
-        if !matches!(
+        let supported = matches!(
             base,
             BaseCodingAgent::ClaudeCode
                 | BaseCodingAgent::ClaudeCodeHeaded
@@ -428,12 +425,26 @@ impl LocalContainerService {
                 | BaseCodingAgent::QwenCode
                 | BaseCodingAgent::MimoCode
                 | BaseCodingAgent::Droid
-        ) {
-            return None;
-        }
+        );
         let router = self.config.read().await.nine_router.clone();
-        if !router.is_agent_routed(base) {
-            return None;
+        let routed = supported && router.is_agent_routed(base);
+        let config = executor_action.executor_config()?;
+        let selected = config
+            .crew_phase
+            .as_deref()
+            .filter(|_| !captain_plan(executor_action) && config.model_id.is_none())
+            .and_then(|phase| {
+                services::services::captain_policy::Policy::current()
+                    .phase_model(phase, base, routed)
+                    .map(str::to_owned)
+            });
+        let with_model = |model| {
+            let mut action = executor_action.clone();
+            action.executor_config_mut()?.model_id = Some(model);
+            Some(action)
+        };
+        if !routed {
+            return selected.and_then(with_model);
         }
         if !nine_router::is_reachable(router.port).await {
             // A Codex conversation started on a combo keeps that combo as its
@@ -457,12 +468,13 @@ impl LocalContainerService {
                 router.port
             );
         }
-        let role = match executor_action.typ() {
-            ExecutorActionType::ReviewRequest(_) => ComboRole::Reviewer,
-            _ if workspace.kind == Some(WorkspaceKind::Orchestrator) => ComboRole::Planner,
-            _ => ComboRole::Coder,
+        let role = if executor_action.is_review() {
+            ComboRole::Reviewer
+        } else if workspace.kind == Some(WorkspaceKind::Orchestrator) {
+            ComboRole::Planner
+        } else {
+            ComboRole::Coder
         };
-        let config = executor_action.executor_config()?;
         let route = match base {
             BaseCodingAgent::Codex => {
                 routing::codex_route(&router, role, codex::has_explicit_model(config))?
@@ -475,7 +487,12 @@ impl LocalContainerService {
                     .model_id
                     .as_deref()
                     .is_some_and(|m| !m.trim().is_empty());
-                routing::openai_compat_route(&router, role, explicit)?
+                let pinned = config.crew_phase.is_some()
+                    && executors::profile::ExecutorConfigs::get_cached()
+                        .get_coding_agent_with_fallback(&config.profile_id())
+                        .and_then(|agent| agent.get_preset_options().model_id)
+                        .is_some_and(|id| !id.trim().is_empty());
+                routing::openai_compat_route(&router, role, explicit || pinned)?
             }
         };
         for (key, value) in &route.env {
@@ -485,8 +502,14 @@ impl LocalContainerService {
             "routing {:?} run through 9router as {} (model: {})",
             base,
             role.combo_name(),
-            route.model.as_deref().unwrap_or("unchanged")
+            selected
+                .as_deref()
+                .or(route.model.as_deref())
+                .unwrap_or("unchanged")
         );
+        if let Some(model) = selected {
+            return with_model(model);
+        }
         let mut model = route.model?;
         // ADR-036: pin this session to one rotation of the combo, so it
         // keeps one provider (warm cache) while sessions spread over all.
@@ -497,9 +520,7 @@ impl LocalContainerService {
             model = nine_router::rotation::model_for_session(&router, &model, session_id).await;
             tracing::info!("session {session_id} pinned to {model}");
         }
-        let mut routed = executor_action.clone();
-        routed.executor_config_mut()?.model_id = Some(model);
-        Some(routed)
+        with_model(model)
     }
 
     async fn attach_llm_inspector_proxy(
@@ -1285,10 +1306,13 @@ impl LocalContainerService {
                 status = ExecutionProcessStatus::Failed;
                 exit_code = Some(1);
                 if let Some(message) = fix
-                    && !matches!(action.typ(), ExecutorActionType::ReviewRequest(_))
-                    && let Some(executor_config) = action.executor_config().cloned()
+                    && !action.is_review()
+                    && let Some(mut executor_config) = action.executor_config().cloned()
                     && verification::active(&db.pool, &ctx).await.ok().flatten() == Some(config)
                 {
+                    if executor_config.crew_phase.is_some() {
+                        executor_config.crew_phase = Some("implementation".into());
+                    }
                     repair = Some(DraftFollowUpData {
                         message,
                         executor_config,
@@ -3802,6 +3826,7 @@ impl ContainerService for LocalContainerService {
                 ExecutorActionType::CodingAgentInitialRequest(_)
                     | ExecutorActionType::CodingAgentFollowUpRequest(_)
             )
+            && !executor_action.is_review()
             && !captain_plan(executor_action);
         let commit_reminder_prompt = config
             .commit_reminder_prompt
@@ -4290,9 +4315,8 @@ impl ContainerService for LocalContainerService {
             env.insert("TELEGRAM_DEV", "1");
         }
 
-        // ADR-028: route Claude Code through the embedded 9router by role.
         let routed_action = self
-            .route_through_9router(
+            .route_agent(
                 workspace,
                 execution_process.session_id,
                 executor_action,
@@ -5479,6 +5503,9 @@ impl ContainerService for LocalContainerService {
         let Some(cfg) = action.executor_config() else {
             return Ok(false);
         };
+        if action.is_review() {
+            return Ok(false);
+        }
         let enabled = self.config.read().await.auto_commit_enabled;
         if !services::services::container::auto_commit_allowed(
             &self.db.pool,

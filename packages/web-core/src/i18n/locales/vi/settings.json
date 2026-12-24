@@ -90,6 +90,7 @@
       },
       "planningPriority": "Chỉ định của bạn được ưu tiên.",
       "mockupHint": "Khi bật, Captain gửi thiết kế để bạn duyệt trước khi viết code, kể cả khi bỏ qua Plan.",
+      "modelHint": "Chọn Agent để đặt model trực tiếp hoặc combo HiveRouter cho giai đoạn này. Model đã chọn được ưu tiên hơn model của Profile. Chọn Tự động để dùng cấu hình mặc định.",
       "autoHint": "Chọn Tự động để áp dụng chế độ lập kế hoạch. Profile cụ thể sẽ được ưu tiên.",
       "economy": "Tiết kiệm · FAST",
       "max_files": "Tối đa số tệp",

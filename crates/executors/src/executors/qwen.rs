@@ -201,6 +201,7 @@ impl StandardCodingAgentExecutor for QwenCode {
         ExecutorConfig {
             executor: BaseCodingAgent::QwenCode,
             variant: None,
+            crew_phase: None,
             model_id: self.model.clone(),
             agent_id: self.agent.clone(),
             reasoning_id: None,

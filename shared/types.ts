@@ -1311,6 +1311,10 @@ executor: BaseCodingAgent,
  */
 variant?: string | null, 
 /**
+ * Per-turn Captain intent. Never inherited by another turn.
+ */
+crew_phase?: string, 
+/**
  * Model override (e.g., "anthropic/claude-sonnet-4-20250514")
  */
 model_id?: string | null, 
