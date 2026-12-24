@@ -215,6 +215,14 @@ pub(super) async fn execute_steer_for_session(
                     .mark_interrupt_steering(session.id);
                 let _guard = InterruptSteerGuard(deployment.queued_message_service(), session.id);
 
+                services::services::plan_first::activity::stop_request(
+                    &deployment.db().pool,
+                    None,
+                    Some(running_proc.id),
+                    "system",
+                    "steer",
+                )
+                .await;
                 if let Err(err) = deployment
                     .container()
                     .stop_execution(&running_proc, ExecutionProcessStatus::Killed)
@@ -282,6 +290,14 @@ pub(super) async fn execute_steer_for_session(
                                 deployment.queued_message_service(),
                                 session.id,
                             );
+                            services::services::plan_first::activity::stop_request(
+                                &deployment.db().pool,
+                                None,
+                                Some(newer_proc.id),
+                                "system",
+                                "steer",
+                            )
+                            .await;
                             let _ = deployment
                                 .container()
                                 .stop_execution(&newer_proc, ExecutionProcessStatus::Killed)

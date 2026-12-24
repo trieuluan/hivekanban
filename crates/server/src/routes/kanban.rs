@@ -416,6 +416,7 @@ async fn search_issues(
 }
 
 async fn get_issue(
+    headers: axum::http::HeaderMap,
     State(deployment): State<DeploymentImpl>,
     Path(id): Path<Uuid>,
 ) -> Result<ResponseJson<ApiResponse<ApiIssue>>, ApiError> {
@@ -424,6 +425,16 @@ async fn get_issue(
         .ok_or_else(|| ApiError::BadRequest("issue not found".into()))?;
     let mut issue = to_api_issue(issue);
     add_plan_review_ref(id, &mut issue.extension_metadata);
+    if headers.contains_key("x-hivekanban-plan-activity")
+        && let Some(fields) = issue
+            .extension_metadata
+            .get_mut("plan_workflow")
+            .and_then(|v| v.as_object_mut())
+    {
+        let events =
+            services::services::plan_first::activity::recent(&deployment.db().pool, id).await?;
+        fields.insert("recent_activity".into(), serde_json::json!(events));
+    }
     Ok(ok(issue))
 }
 
@@ -741,12 +752,15 @@ async fn plan_review(
     let mut review = services::services::plan_first::review(pool, id)
         .await
         .map_err(|e| ApiError::Conflict(e.to_string()))?;
-    if let Some(proc) = ExecutionProcess::find_by_id(pool, review.snapshot.execution).await?
-        && let Ok(action) = proc.executor_action()
-        && let Some(cfg) = action.executor_config()
-    {
-        review.planner_running =
-            proc.status == db::models::execution_process::ExecutionProcessStatus::Running;
+    review.recent_activity = services::services::plan_first::activity::recent(pool, id).await?;
+    if let Some(proc) = ExecutionProcess::find_by_id(pool, review.snapshot.execution).await? {
+        use db::models::execution_process::ExecutionProcessStatus;
+        review.planner_running = proc.status == ExecutionProcessStatus::Running;
+        review.planner_interrupted = review.status == "planning"
+            && matches!(
+                proc.status,
+                ExecutionProcessStatus::Killed | ExecutionProcessStatus::Failed
+            );
         let pending = deployment.approvals().pending_infos_for_execution(proc.id);
         review.planner_waiting = review.planner_running
             && pending.len() == 1
@@ -754,8 +768,12 @@ async fn plan_review(
                 pending[0].kind,
                 utils::approvals::ApprovalKind::PlanApproval
             );
-        review.planner = Some(cfg.executor);
-        review.planner_model = planner_model(pool, review.snapshot.execution, cfg).await?;
+        if let Ok(action) = proc.executor_action()
+            && let Some(cfg) = action.executor_config()
+        {
+            review.planner = Some(cfg.executor);
+            review.planner_model = planner_model(pool, review.snapshot.execution, cfg).await?;
+        }
     }
     services::services::plan_first::history::load_previous_mirror(pool, id, &mut review, None)
         .await;
@@ -932,6 +950,14 @@ async fn stop_plan_pause(
         .map_err(conflict)?;
     let after = pending();
     let result = if after.len() == 1 && after[0].approval_id == entry.approval_id {
+        plan_first::activity::stop_request(
+            pool,
+            None,
+            Some(process.id),
+            "system",
+            "release_plan_approval",
+        )
+        .await;
         deployment
             .container()
             .stop_execution(process, ExecutionProcessStatus::Killed)

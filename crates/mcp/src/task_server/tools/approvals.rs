@@ -74,6 +74,10 @@ struct RespondApprovalResponse {
 struct StopExecutionRequest {
     #[schemars(description = "Execution process id to stop")]
     execution_id: Uuid,
+    #[schemars(
+        description = "Brief reason for stopping this turn, recorded in plan history. Omit sensitive data."
+    )]
+    reason: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -193,7 +197,13 @@ impl McpServer {
             "/api/execution-processes/{}/stop",
             req.execution_id
         ));
-        if let Err(error) = self.send_empty_json(self.client.post(&url)).await {
+        if let Err(error) = self
+            .send_empty_json(
+                self.with_caller(self.client.post(&url))
+                    .json(&serde_json::json!({"reason":req.reason})),
+            )
+            .await
+        {
             return Ok(Self::tool_error(error));
         }
         Self::success(&StopExecutionResponse {

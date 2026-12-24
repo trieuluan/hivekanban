@@ -266,6 +266,14 @@ pub(super) async fn prepare_plan_follow_up(
                     utils::approvals::ApprovalKind::PlanApproval
                 )
             {
+                services::services::plan_first::activity::stop_request(
+                    pool,
+                    None,
+                    Some(exec_id),
+                    "system",
+                    "release_plan_approval",
+                )
+                .await;
                 deployment
                     .container()
                     .stop_execution(
@@ -381,13 +389,14 @@ where
         stop_parked(exec_id).await?;
     }
 
-    services::services::plan_first::begin_replan_with_root(
+    services::services::plan_first::begin_replan_from(
         pool,
         issue_id,
         None,
         count_captain_round,
         None,
         artifact_root,
+        super::plan_actor(headers),
     )
     .await
     .map_err(|e| ApiError::Conflict(e.to_string()))?;
@@ -1284,11 +1293,13 @@ mod tests {
         assert!(matches!(sec_res, Err(ApiError::Conflict(_))));
 
         // 2. Owner UI on bound workspace reopens awaiting_approval -> planning without counting rounds.
+        let mut owner_headers = axum::http::HeaderMap::new();
+        owner_headers.insert("x-hivekanban-plan-source", "owner_ui".parse().unwrap());
         prepare_plan_follow_up_with_stopper(
             &pool,
             &bound_session,
             &mut cfg,
-            None,
+            Some(&owner_headers),
             Some(tmp.path()),
             |_| async { Ok(()) },
         )
@@ -1326,6 +1337,7 @@ mod tests {
         assert!(matches!(unattended_res, Err(ApiError::Conflict(_))));
 
         // 4. Unattended MCP caller in captain_review counts rounds up to MAX (2), fails on round >= 2.
+        mcp_headers.insert("x-hivekanban-plan-source", "captain".parse().unwrap());
         set_state("captain_review", 1).await;
         prepare_plan_follow_up_with_stopper(
             &pool,
@@ -1345,6 +1357,14 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(rounds_after, 2);
+        let events = services::services::plan_first::activity::recent(&pool, issue)
+            .await
+            .unwrap();
+        let events = serde_json::to_value(events).unwrap();
+        assert_eq!(events.as_array().unwrap().len(), 2);
+        assert_eq!(events[0]["actor"], "captain");
+        assert_eq!(events[1]["actor"], "owner_ui");
+        assert_eq!(events[1]["reason"], "chat_follow_up");
 
         set_state("captain_review", 2).await;
         let cap_hit = prepare_plan_follow_up_with_stopper(

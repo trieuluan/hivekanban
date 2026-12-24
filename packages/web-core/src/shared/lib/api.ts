@@ -367,6 +367,7 @@ export const sessionsApi = {
   ): Promise<ExecutionProcess> => {
     const response = await makeRequest(`/api/sessions/${sessionId}/follow-up`, {
       method: 'POST',
+      headers: { 'x-hivekanban-plan-source': 'owner_ui' },
       body: JSON.stringify(data),
     });
     return handleApiResponse<ExecutionProcess>(response);
@@ -627,6 +628,7 @@ export const workspacesApi = {
       `/api/workspaces/${workspaceId}/execution/stop`,
       {
         method: 'POST',
+        headers: { 'x-hivekanban-plan-source': 'owner_ui' },
       }
     );
     return handleApiResponse<void>(response);
@@ -1039,6 +1041,7 @@ export const executionProcessesApi = {
       `/api/execution-processes/${processId}/stop`,
       {
         method: 'POST',
+        headers: { 'x-hivekanban-plan-source': 'owner_ui' },
       }
     );
     return handleApiResponse<void>(response);
@@ -1958,6 +1961,7 @@ export const queueApi = {
   ): Promise<QueueStatus> => {
     const response = await makeRequest(`/api/sessions/${sessionId}/queue`, {
       method: 'POST',
+      headers: { 'x-hivekanban-plan-source': 'owner_ui' },
       body: JSON.stringify(data),
     });
     return handleApiResponse<QueueStatus>(response);
@@ -2001,6 +2005,7 @@ export const queueApi = {
       `/api/sessions/${sessionId}/queue/${itemId}/steer`,
       {
         method: 'POST',
+        headers: { 'x-hivekanban-plan-source': 'owner_ui' },
       }
     );
     return handleApiResponse<SteerQueueResponse>(response);
@@ -2318,6 +2323,14 @@ export interface ArchivedPlan {
 export interface PlanReviewResponse {
   queued_ids?: string[];
   planner_running?: boolean;
+  planner_interrupted?: boolean;
+  recent_activity?: {
+    execution: string;
+    action: string;
+    actor: string;
+    reason: string;
+    occurred_at: string;
+  }[];
   planner_waiting?: boolean;
   legacy_mockup?: string | null;
   choices?: {

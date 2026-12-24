@@ -269,10 +269,32 @@ async fn handle_normalized_logs_ws(
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+struct StopDetails {
+    reason: Option<String>,
+}
+
 async fn stop_execution_process(
     Extension(execution_process): Extension<ExecutionProcess>,
     State(deployment): State<DeploymentImpl>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
 ) -> Result<ResponseJson<ApiResponse<()>>, ApiError> {
+    let details = serde_json::from_slice::<StopDetails>(&body).ok();
+    let reason = details
+        .as_ref()
+        .and_then(|d| d.reason.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("execution_stop");
+    services::services::plan_first::activity::stop_request(
+        &deployment.db().pool,
+        None,
+        Some(execution_process.id),
+        super::plan_actor(Some(&headers)),
+        reason,
+    )
+    .await;
     deployment
         .container()
         .stop_execution(&execution_process, ExecutionProcessStatus::Killed)

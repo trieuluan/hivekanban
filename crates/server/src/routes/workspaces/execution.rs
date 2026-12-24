@@ -130,7 +130,16 @@ pub async fn start_dev_server(
 pub async fn stop_workspace_execution(
     Extension(workspace): Extension<Workspace>,
     State(deployment): State<DeploymentImpl>,
+    headers: axum::http::HeaderMap,
 ) -> Result<ResponseJson<ApiResponse<()>>, ApiError> {
+    services::services::plan_first::activity::stop_request(
+        &deployment.db().pool,
+        Some(workspace.id),
+        None,
+        super::super::plan_actor(Some(&headers)),
+        "workspace_stop",
+    )
+    .await;
     deployment.container().try_stop(&workspace, false).await;
 
     Ok(ResponseJson(ApiResponse::success(())))

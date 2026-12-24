@@ -38,6 +38,16 @@ vi.mock('@/shared/lib/api', () => ({
             },
             markdown: '',
             status: 'planning',
+            planner_interrupted: true,
+            recent_activity: [
+              {
+                actor: 'owner_ui',
+                action: 'stop_requested',
+                reason: 'workspace_stop',
+                execution: 'new',
+                occurred_at: '2026-12-25T00:00:00Z',
+              },
+            ],
             captain_note: 'Old endorsement',
             choices: [],
             planner: 'CODEX',
@@ -145,6 +155,10 @@ it('keeps compact Workbench controls separate from the Board dialog while sharin
       expect(host.textContent).toContain('# Archived');
     });
     expect(host.textContent).toContain('Bản trước · Chỉ xem');
+    expect(host.textContent).toContain('Lập Plan bị gián đoạn');
+    expect(host.textContent).not.toContain('Đang lập Plan');
+    expect(host.textContent).toContain('Chủ dự án · Yêu cầu dừng');
+    expect(host.textContent).toContain('Lệnh dừng Workspace');
     expect(host.textContent).not.toContain('Old endorsement');
     expect(button('Duyệt & Chạy')).toBeUndefined();
   } finally {

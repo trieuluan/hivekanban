@@ -1,4 +1,5 @@
 //! Revision-bound Plan-First handoff. Only the host writes the artifact.
+pub mod activity;
 pub mod choices;
 pub mod history;
 use super::{pipeline_stage::resolve_workspace_artifacts_dir, remediation};
@@ -469,6 +470,8 @@ pub struct Review {
     pub queued_ids: Vec<Uuid>,
     pub planner_waiting: bool,
     pub planner_running: bool,
+    pub planner_interrupted: bool,
+    pub recent_activity: Vec<activity::Event>,
     pub legacy_mockup: Option<String>,
     #[serde(skip)]
     raw: String,
@@ -672,6 +675,8 @@ pub(crate) async fn review_with_root(
                 queued_ids: vec![],
                 planner_waiting: false,
                 planner_running: false,
+                planner_interrupted: false,
+                recent_activity: vec![],
                 legacy_mockup: None,
             });
         }
@@ -711,6 +716,8 @@ pub(crate) async fn review_with_root(
             queued_ids: vec![],
             planner_waiting: false,
             planner_running: false,
+            planner_interrupted: false,
+            recent_activity: vec![],
             legacy_mockup: None,
         });
     }
@@ -783,6 +790,8 @@ pub(crate) async fn review_with_root(
         queued_ids: vec![],
         planner_waiting: false,
         planner_running: false,
+        planner_interrupted: false,
+        recent_activity: vec![],
         legacy_mockup: None,
     })
 }
@@ -1087,6 +1096,16 @@ async fn decide_recorded(
         result.rows_affected() == 1,
         "Plan changed or another execution is active"
     );
+    if !approve {
+        activity::replan(
+            &mut tx,
+            issue,
+            r.snapshot.execution,
+            "owner_ui",
+            receipt["note"].as_str().unwrap_or("review_revision"),
+        )
+        .await?;
+    }
     history::record(&mut tx, issue, &r, None, Some(receipt)).await?;
     tx.commit().await?;
     remediation::changed_card(issue);
@@ -1114,6 +1133,7 @@ pub async fn reset_for_denied_exit_plan(pool: &SqlitePool, execution: Uuid) -> R
     .await?;
 
     for issue in issues {
+        let mut tx = pool.begin().await?;
         let res = sqlx::query(
             "UPDATE issues
                 SET extension_metadata=json_patch(
@@ -1124,9 +1144,11 @@ pub async fn reset_for_denied_exit_plan(pool: &SqlitePool, execution: Uuid) -> R
                 AND json_extract(extension_metadata,'$.plan_workflow.status') IN ('captain_review','awaiting_approval')",
         )
         .bind(issue)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
         if res.rows_affected() == 1 {
+            activity::replan(&mut tx, issue, execution, "system", "plan_denied").await?;
+            tx.commit().await?;
             remediation::changed_card(issue);
         }
     }
@@ -1161,6 +1183,31 @@ pub async fn begin_replan_with_root(
     count_captain_round: bool,
     captain_feedback_note: Option<&str>,
     root: Option<&std::path::Path>,
+) -> Result<Review> {
+    begin_replan_from(
+        pool,
+        issue,
+        expected_revision,
+        count_captain_round,
+        captain_feedback_note,
+        root,
+        if count_captain_round {
+            "captain"
+        } else {
+            "owner_ui"
+        },
+    )
+    .await
+}
+
+pub async fn begin_replan_from(
+    pool: &SqlitePool,
+    issue: Uuid,
+    expected_revision: Option<&str>,
+    count_captain_round: bool,
+    captain_feedback_note: Option<&str>,
+    root: Option<&std::path::Path>,
+    actor: &str,
 ) -> Result<Review> {
     let mut r = review_with_root(pool, issue, root).await?;
     ensure!(
@@ -1243,6 +1290,14 @@ pub async fn begin_replan_with_root(
         result.rows_affected() == 1,
         "Plan changed or another execution is active"
     );
+    activity::replan(
+        &mut tx,
+        issue,
+        r.snapshot.execution,
+        actor,
+        captain_feedback_note.unwrap_or("chat_follow_up"),
+    )
+    .await?;
     history::record(
         &mut tx,
         issue,
@@ -1495,6 +1550,8 @@ mod tests {
         let review = review_with_root(&pool, id, root).await?;
         decide_with_root(&pool, id, &review.snapshot, None, root).await?;
         let mut pending = review_with_root(&pool, id, root).await?;
+        let events = activity::recent(&pool, id).await?;
+        assert_eq!(serde_json::to_value(events)?[0]["actor"], "owner_ui");
         history::load_previous_mirror(&pool, id, &mut pending, root).await;
         assert!(pending.markdown.is_empty());
         sqlx::query("DELETE FROM plan_versions WHERE issue=?")

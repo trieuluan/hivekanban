@@ -147,3 +147,24 @@ pub fn router(deployment: DeploymentImpl) -> IntoMakeService<Router> {
         .layer(CompressionLayer::new())
         .into_make_service()
 }
+
+// Source labels describe the calling surface, never an authorization check.
+fn plan_actor(headers: Option<&axum::http::HeaderMap>) -> &'static str {
+    let Some(h) = headers else { return "unknown" };
+    if h.get("x-hivekanban-plan-source")
+        .is_some_and(|v| v == "captain")
+    {
+        "captain"
+    } else if h.contains_key("x-hivekanban-mcp-workspace")
+        || h.contains_key("x-hivekanban-mcp-caller")
+    {
+        "mcp"
+    } else if h
+        .get("x-hivekanban-plan-source")
+        .is_some_and(|v| v == "owner_ui")
+    {
+        "owner_ui"
+    } else {
+        "unknown"
+    }
+}

@@ -1,3 +1,4 @@
+import { PlanActivity } from './PlanActivity';
 import { PlanMockup, type PlanMockupSnapshot } from './PlanMockup';
 import { writeClipboardViaBridge } from '@/shared/lib/clipboard';
 import { usePlanAgent } from '@/shared/components/PlanAgent';
@@ -485,13 +486,15 @@ export function PlanReview({
       <span
         className={cn(
           'rounded-full border px-2.5 py-0.5 text-xs font-semibold',
-          review?.status === 'approved'
-            ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
-            : review?.status === 'planning'
-              ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
-              : review?.status === 'captain_review'
-                ? 'border-indigo-500/45 bg-indigo-500/15 text-indigo-200'
-                : 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+          review?.planner_interrupted && !historical
+            ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+            : review?.status === 'approved'
+              ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+              : review?.status === 'planning'
+                ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
+                : review?.status === 'captain_review'
+                  ? 'border-indigo-500/45 bg-indigo-500/15 text-indigo-200'
+                  : 'border-amber-500/45 bg-amber-500/15 text-amber-200'
         )}
       >
         {historical
@@ -507,9 +510,13 @@ export function PlanReview({
                 ? '🟢 Plan đã duyệt'
                 : '🟢 Approved'
               : review?.status === 'planning'
-                ? vi
-                  ? '🔵 Đang lập Plan'
-                  : '🔵 Planning'
+                ? review.planner_interrupted
+                  ? vi
+                    ? 'Lập Plan bị gián đoạn'
+                    : 'Planning interrupted'
+                  : vi
+                    ? '🔵 Đang lập Plan'
+                    : '🔵 Planning'
                 : review?.status === 'captain_review'
                   ? vi
                     ? '🟣 Captain đang rà Plan'
@@ -651,6 +658,7 @@ export function PlanReview({
   );
   const assessment = review && (
     <>
+      {!historical && <PlanActivity review={review} vi={vi} />}
       {planning && !historical ? (
         documentText && (
           <p className="bg-sky-500/10 px-3 py-2 text-xs text-sky-200">

@@ -187,10 +187,7 @@ impl McpServer {
         )])
     }
 
-    async fn send_json<T: DeserializeOwned>(
-        &self,
-        rb: reqwest::RequestBuilder,
-    ) -> Result<T, ToolError> {
+    fn with_caller(&self, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         let rb = if let Some(ws) = self
             .default_workspace_id
             .or_else(|| self.scoped_workspace_id())
@@ -199,6 +196,18 @@ impl McpServer {
         } else {
             rb.header("x-hivekanban-mcp-caller", "1")
         };
+        if self.is_captain_dispatch() {
+            rb.header("x-hivekanban-plan-source", "captain")
+        } else {
+            rb
+        }
+    }
+
+    async fn send_json<T: DeserializeOwned>(
+        &self,
+        rb: reqwest::RequestBuilder,
+    ) -> Result<T, ToolError> {
+        let rb = self.with_caller(rb);
         let resp = rb.send().await.map_err(|error| {
             ToolError::new("Failed to connect to VK API", Some(error.to_string()))
         })?;
