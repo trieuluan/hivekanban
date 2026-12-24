@@ -49,6 +49,7 @@ use crate::{
 };
 
 struct PendingPlan {
+    text: String,
     item_id: String,
 }
 
@@ -832,11 +833,28 @@ impl AppServerClient {
             .as_ref()
             .ok_or(ExecutorApprovalError::ServiceUnavailable)?;
 
+        if approval_service.publish_managed_plan(&plan.text).await? {
+            return Ok(true);
+        }
+        crate::logs::mirror_plan_to_artifacts_dir(self.artifacts_dir.as_deref(), &plan.text);
         let approval_id = approval_service
-            .create_plan_approval("plan", None)
+            .create_plan_approval("plan", Some(plan.text))
             .or_else(|err| async {
-                self.handle_approval_error("codex.plan", &plan.item_id)
-                    .await;
+                if !matches!(err, ExecutorApprovalError::Cancelled) {
+                    self.log_writer
+                        .log_raw(
+                            &Approval::approval_response(
+                                plan.item_id.clone(),
+                                "codex.plan".into(),
+                                ApprovalStatus::Denied {
+                                    reason: Some(format!("Plan approval unavailable: {err}")),
+                                },
+                            )
+                            .raw(),
+                        )
+                        .await
+                        .ok();
+                }
                 Err(err)
             })
             .await?;
@@ -856,8 +874,21 @@ impl AppServerClient {
         let status = approval_service
             .wait_tool_approval(&approval_id, self.cancel.clone())
             .or_else(|err| async {
-                self.handle_approval_error("codex.plan", &plan.item_id)
-                    .await;
+                if !matches!(err, ExecutorApprovalError::Cancelled) {
+                    self.log_writer
+                        .log_raw(
+                            &Approval::approval_response(
+                                plan.item_id.clone(),
+                                "codex.plan".into(),
+                                ApprovalStatus::Denied {
+                                    reason: Some(format!("Plan approval unavailable: {err}")),
+                                },
+                            )
+                            .raw(),
+                        )
+                        .await
+                        .ok();
+                }
                 Err(err)
             })
             .await
@@ -1165,9 +1196,10 @@ impl JsonRpcCallbacks for AppServerClient {
                 serde_json::from_value::<ItemCompletedNotification>(params.clone())
             && let ThreadItem::Plan { id, text } = completed.item
         {
-            crate::logs::mirror_plan_to_artifacts_dir(self.artifacts_dir.as_deref(), &text);
             if self.plan_mode {
-                *self.pending_plan.lock().await = Some(PendingPlan { item_id: id });
+                *self.pending_plan.lock().await = Some(PendingPlan { item_id: id, text });
+            } else {
+                crate::logs::mirror_plan_to_artifacts_dir(self.artifacts_dir.as_deref(), &text);
             }
         }
 
@@ -1176,10 +1208,11 @@ impl JsonRpcCallbacks for AppServerClient {
             *self.active_turn_id.lock().await = None;
             let mut keep_alive = false;
 
-            if let Some(params) = notification.params
-                && let Ok(completed) = serde_json::from_value::<TurnCompletedNotification>(params)
-                && completed.turn.status == TurnStatus::Interrupted
-            {
+            let terminal = notification
+                .params
+                .and_then(|p| serde_json::from_value::<TurnCompletedNotification>(p).ok())
+                .map(|n| n.turn.status);
+            if terminal == Some(TurnStatus::Interrupted) {
                 tracing::debug!("codex turn interrupted; flushing feedback queue");
                 if self.flush_pending_feedback().await {
                     keep_alive = true;
@@ -1192,7 +1225,9 @@ impl JsonRpcCallbacks for AppServerClient {
             } else {
                 None
             };
-            if let Some(plan) = pending {
+            if let Some(plan) = pending
+                && terminal == Some(TurnStatus::Completed)
+            {
                 return self.handle_plan_completed(plan).await;
             }
 
@@ -1291,6 +1326,70 @@ impl LogWriter {
 #[cfg(test)]
 mod permission_tests {
     use super::*;
+
+    struct ManagedPlan;
+
+    #[async_trait::async_trait]
+    impl ExecutorApprovalService for ManagedPlan {
+        async fn publish_managed_plan(&self, text: &str) -> Result<bool, ExecutorApprovalError> {
+            if text == "# Complete" {
+                Ok(true)
+            } else {
+                Err(ExecutorApprovalError::request_failed("write failed"))
+            }
+        }
+        async fn create_tool_approval(&self, _: &str) -> Result<String, ExecutorApprovalError> {
+            panic!("must not park a managed turn")
+        }
+        async fn create_question_approval(
+            &self,
+            _: &str,
+            _: usize,
+        ) -> Result<String, ExecutorApprovalError> {
+            unreachable!()
+        }
+        async fn wait_tool_approval(
+            &self,
+            _: &str,
+            _: CancellationToken,
+        ) -> Result<ApprovalStatus, ExecutorApprovalError> {
+            unreachable!()
+        }
+        async fn wait_question_answer(
+            &self,
+            _: &str,
+            _: CancellationToken,
+        ) -> Result<QuestionStatus, ExecutorApprovalError> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_plan_finishes_only_after_publication() {
+        let client = AppServerClient::new(
+            LogWriter::new(tokio::io::sink()),
+            Some(Arc::new(ManagedPlan)),
+            false,
+            true,
+            None,
+            None,
+            RepoContext::default(),
+            false,
+            String::new(),
+            CancellationToken::new(),
+        );
+        let item = |text: &str| PendingPlan {
+            item_id: "1".into(),
+            text: text.into(),
+        };
+        assert!(
+            client
+                .handle_plan_completed(item("# Complete"))
+                .await
+                .unwrap()
+        );
+        assert!(client.handle_plan_completed(item("failed")).await.is_err());
+    }
 
     #[test]
     fn mcp_confirmation_does_not_supply_user_input() {

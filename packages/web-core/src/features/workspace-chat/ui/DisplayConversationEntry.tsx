@@ -1,3 +1,6 @@
+import { useQuery } from '@tanstack/react-query';
+import { kanbanApi } from '@/shared/lib/api';
+import { WorkspacesContext } from '@/shared/hooks/useWorkspacesContext';
 import {
   Bot as RadioBot,
   Crown as RadioCrown,
@@ -74,6 +77,7 @@ import {
   useUniversalPlanStore,
 } from '@/shared/stores/useUniversalPlanStore';
 import {
+  getPlanWorkflowMeta,
   parsePlanTransitionMessage,
   type PlanTransitionInfo,
 } from '@/shared/lib/planWorkflow';
@@ -371,6 +375,7 @@ function renderToolUseEntry(
     }
     return (
       <PlanEntry
+        executionProcessId={executionProcessId}
         plan={action_type.plan}
         toolName={entryType.tool_name}
         expansionKey={expansionKey}
@@ -1057,6 +1062,7 @@ function SimpleEnterPlanPill({
  * Plan & Orchestrator-Executor Handoff entry with expandable content + unified Workbench view
  */
 function PlanEntry({
+  executionProcessId,
   plan,
   toolName,
   expansionKey,
@@ -1064,6 +1070,7 @@ function PlanEntry({
   sessionId,
   status,
 }: {
+  executionProcessId: string;
   plan: string;
   toolName: string;
   expansionKey: string;
@@ -1143,32 +1150,76 @@ function PlanEntry({
     ? canonicalPlanTabId(workspaceId)
     : `plan:${expansionKey}`;
 
-  useEffect(() => {
-    if (!workspaceId) return;
-    const tabs =
-      useWorkbenchInspectorStore.getState().tabsByWorkspace[workspaceId];
-    const openPlanTab = tabs?.find(
-      (tab) => tab.id === planTabId || tab.isPlanDoc
+  const workspaces = useContext(WorkspacesContext)?.workspaces ?? [];
+  const issue = workspaces.find(
+    (w) => w.local_workspace_id === workspaceId
+  )?.issue_id;
+  const linked = useQuery({
+    queryKey: ['issue', issue],
+    queryFn: () => kanbanApi.getIssue(issue!),
+    enabled: !!issue,
+  });
+  const workflow = getPlanWorkflowMeta(linked.data?.extension_metadata);
+  const versions = useQuery({
+    queryKey: ['plan-versions', issue, workflow?.version],
+    queryFn: () => kanbanApi.planVersions(issue!),
+    enabled: !!issue && !!workflow?.enabled,
+  });
+  if (
+    workspaceId &&
+    issue &&
+    (workflow?.enabled || !linked.data) &&
+    !currentMilestone.semanticKind.startsWith('enter_')
+  ) {
+    const candidates = versions.data?.filter(
+      (v) =>
+        v.snapshot.execution === executionProcessId &&
+        v.snapshot.workspace === workspaceId
     );
-    if (!openPlanTab) return;
-    useWorkbenchInspectorStore
-      .getState()
-      .updateInspectorTab(workspaceId, openPlanTab.id, {
-        inlineContent: plan,
-        planStatus: resolvedPlanStatus,
-        planMilestones: allMilestones,
-        planApprovalId: pendingApproval ? status.approval_id : undefined,
-      });
-  }, [
-    allMilestones,
-    pendingApproval,
-    plan,
-    planTabId,
-    resolvedPlanStatus,
-    status,
-    workspaceId,
-  ]);
-
+    const match = candidates?.length === 1 ? candidates[0] : undefined;
+    const current = match && workflow?.version === match.version;
+    return (
+      <div className="my-2 rounded-lg border border-border bg-secondary p-3 text-xs">
+        <div className="flex flex-wrap gap-2 items-center">
+          <strong className="truncate">{title}</strong>
+          <span className="text-low">
+            {match ? 'Bản ' + match.version : 'Lịch sử chat'} ·{' '}
+            {current
+              ? ((
+                  {
+                    captain_review: 'Captain đang rà',
+                    planning: 'Đang lập kế hoạch',
+                    approved: 'Đã duyệt',
+                    awaiting_approval: 'Chờ bạn duyệt',
+                  } as Record<string, string>
+                )[workflow?.status ?? ''] ?? 'Chỉ xem')
+              : 'Chỉ xem'}
+          </span>
+          {match && (
+            <button
+              className="ml-auto text-brand"
+              onClick={() =>
+                openInWorkbench(workspaceId, {
+                  type: 'plan',
+                  issueId: issue,
+                  planVersion: match.version,
+                  sessionId,
+                })
+              }
+            >
+              Xem bản {match.version}
+            </button>
+          )}
+          <button onClick={() => toggle()}>
+            {expanded ? 'Thu gọn' : 'Xem nhanh'}
+          </button>
+        </div>
+        {expanded && (
+          <pre className="whitespace-pre-wrap break-words">{plan}</pre>
+        )}
+      </div>
+    );
+  }
   if (workspaceId) {
     const handleOpenInWorkbench = () =>
       openInWorkbench(workspaceId, {
@@ -1382,29 +1433,6 @@ function PlanEntry({
             >
               Xem trên Workbench →
             </button>
-            {!isApproved && !isAutoHandedOff && (
-              <button
-                type="button"
-                onClick={() =>
-                  window.dispatchEvent(
-                    new CustomEvent('hivekanban:approve-and-execute-plan', {
-                      detail: {
-                        workspaceId,
-                        planKey,
-                        planPath: 'plan.md',
-                        isInlinePlan: true,
-                        approvalId: pendingApproval
-                          ? status.approval_id
-                          : undefined,
-                      },
-                    })
-                  )
-                }
-                className="rounded border border-emerald-500/45 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/30 transition-colors"
-              >
-                ✅ Duyệt &amp; Code
-              </button>
-            )}
             <button
               type="button"
               onClick={() => toggle()}

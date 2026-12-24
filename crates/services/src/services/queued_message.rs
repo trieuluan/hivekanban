@@ -37,7 +37,37 @@ pub struct QueuedMessageService {
     interrupt_steering: Arc<DashSet<Uuid>>,
 }
 
+/// Temporarily remove exactly the FIFO items confirmed by the Owner. New arrivals
+/// remain queued. Any early return or cancelled dispatch restores the original order.
+pub struct QueueReservation {
+    service: QueuedMessageService,
+    items: Vec<QueuedMessage>,
+}
+impl Drop for QueueReservation {
+    fn drop(&mut self) {
+        for item in self.items.drain(..).rev() {
+            self.service.requeue_front(item.session_id, item);
+        }
+    }
+}
+impl QueueReservation {
+    pub fn commit(mut self) {
+        self.items.clear();
+    }
+}
+
 impl QueuedMessageService {
+    pub fn reserve_confirmed(&self, session: Uuid, ids: &[Uuid]) -> Option<QueueReservation> {
+        let mut entry = self.queue.entry(session).or_default();
+        if !entry.iter().map(|m| m.id).eq(ids.iter().copied()) {
+            return None;
+        }
+        Some(QueueReservation {
+            service: self.clone(),
+            items: entry.drain(..).collect(),
+        })
+    }
+
     pub fn new() -> Self {
         Self {
             queue: Arc::new(DashMap::new()),
@@ -76,7 +106,7 @@ impl QueuedMessageService {
         let item = entry.pop_front();
         if entry.is_empty() {
             drop(entry);
-            self.queue.remove(&session_id);
+            self.queue.remove_if(&session_id, |_, q| q.is_empty());
         }
         item
     }
@@ -94,7 +124,7 @@ impl QueuedMessageService {
         let removed = entry.remove(pos);
         if entry.is_empty() {
             drop(entry);
-            self.queue.remove(&session_id);
+            self.queue.remove_if(&session_id, |_, q| q.is_empty());
         }
         removed
     }
@@ -175,6 +205,23 @@ mod tests {
             message: msg.to_string(),
             executor_config: ExecutorConfig::new(BaseCodingAgent::ClaudeCode),
         }
+    }
+
+    #[test]
+    fn confirmed_queue_survives_conflicts_and_failed_dispatch() {
+        let svc = QueuedMessageService::new();
+        let session = Uuid::new_v4();
+        let a = svc.enqueue_message(session, sample_data("A")).id;
+        let b = svc.enqueue_message(session, sample_data("B")).id;
+        assert!(svc.reserve_confirmed(session, &[a]).is_none());
+        let reservation = svc.reserve_confirmed(session, &[a, b]).unwrap();
+        let c = svc.enqueue_message(session, sample_data("C")).id;
+        drop(reservation);
+        let reservation = svc.reserve_confirmed(session, &[a, b, c]).unwrap();
+        let d = svc.enqueue_message(session, sample_data("D")).id;
+        reservation.commit();
+        assert_eq!(svc.pop_front(session).unwrap().id, d);
+        assert!(!svc.has_queued(session));
     }
 
     #[test]

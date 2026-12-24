@@ -115,6 +115,14 @@ pub async fn get_workspace_summaries(
         .approvals()
         .get_pending_execution_process_ids(&running_ep_ids);
 
+    // A completed native planner can leave the Owner a decision without a live tool.
+    let owner_reviews: HashSet<Uuid> = sqlx::query_scalar::<_,Uuid>(
+        "SELECT l.workspace_id FROM issues i JOIN issue_workspaces l ON l.issue_id=i.id
+         WHERE i.completed_at IS NULL AND json_extract(i.extension_metadata,'$.plan_workflow.enabled')=1
+         AND json_extract(i.extension_metadata,'$.plan_workflow.status')='awaiting_approval'
+         AND lower(hex(l.workspace_id))=replace(lower(json_extract(i.extension_metadata,'$.plan_workflow.snapshot.workspace')),'-','')"
+    ).fetch_all(pool).await?.into_iter().collect();
+
     // 5. Check which workspaces have unseen coding agent turns
     let unseen_workspaces = CodingAgentTurn::find_workspaces_with_unseen(pool, archived).await?;
 
@@ -162,9 +170,11 @@ pub async fn get_workspace_summaries(
         .map(|ws| {
             let id = ws.id;
             let latest = latest_processes.get(&id);
-            let has_pending = latest
-                .map(|p| pending_approval_eps.contains(&p.execution_process_id))
-                .unwrap_or(false);
+            let has_pending = (owner_reviews.contains(&id)
+                && latest.is_none_or(|p| p.status != ExecutionProcessStatus::Running))
+                || latest
+                    .map(|p| pending_approval_eps.contains(&p.execution_process_id))
+                    .unwrap_or(false);
             let stats = diff_stats.get(&id);
 
             WorkspaceSummary {

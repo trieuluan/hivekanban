@@ -1593,10 +1593,11 @@ export function KanbanIssuePanelContainer({
           vi={isVi}
           variant="modal_only"
           openInitially
-          onOpenWorkbench={(wsId, issId) => {
+          onOpenWorkbench={(wsId, issId, planVersion) => {
             openInWorkbench(wsId, {
               type: 'artifact',
               issueId: issId,
+              planVersion,
               path: issuePlanArtifact?.path ?? `${wsId}/plan.md`,
               name: issuePlanArtifact?.name ?? 'plan.md',
               mime: issuePlanArtifact?.mime,

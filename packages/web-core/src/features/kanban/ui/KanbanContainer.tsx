@@ -3886,10 +3886,11 @@ export function KanbanContainer({
           vi={isVi}
           variant="modal_only"
           openInitially
-          onOpenWorkbench={(wsId, issId) => {
+          onOpenWorkbench={(wsId, issId, planVersion) => {
             openInWorkbench(wsId, {
               type: 'artifact',
               issueId: issId,
+              planVersion,
               path: `${wsId}/plan.md`,
               name: 'plan.md',
             });

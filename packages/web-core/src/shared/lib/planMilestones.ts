@@ -74,7 +74,14 @@ function extractSummaryLine(markdown: string): string {
 }
 
 function extractPlanTitle(markdown: string, fallback: string): string {
-  const firstLine = markdown.split('\n')[0] ?? '';
+  const lines = markdown
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .split('\n')
+    .map((line) => line.trim());
+  const firstLine =
+    lines.find((line) => /^#{1,3}\s/.test(line))?.replace(/^#+\s+/, '') ??
+    lines.find(Boolean) ??
+    '';
   const cleaned = cleanNoisePrefix(firstLine);
   return cleaned || fallback;
 }

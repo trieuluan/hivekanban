@@ -1,23 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useWorkspacesContext } from '@/shared/hooks/useWorkspacesContext';
 import { kanbanApi } from '@/shared/lib/api';
-import {
-  getPlanWorkflowMeta,
-  isPlanArtifactPath,
-} from '@/shared/lib/planWorkflow';
+import { getPlanWorkflowMeta } from '@/shared/lib/planWorkflow';
 import { extractPlanMilestones } from '@/shared/lib/planMilestones';
 import { computeWorkspacePlanExecutionSummary } from '@/shared/lib/planLifecycle';
 import {
   canonicalPlanTabId,
-  openInWorkbench,
   useWorkbenchInspectorStore,
 } from '@/shared/stores/useWorkbenchInspectorStore';
 import {
   isCanonicalPrimaryPlanKey,
   useUniversalPlanStore,
 } from '@/shared/stores/useUniversalPlanStore';
-import type { ArtifactSummary } from '@/shared/hooks/useArtifacts';
+
 import type { PatchTypeWithKey } from '@/shared/hooks/useConversationHistory/types';
 
 interface UsePlanWorkbenchSyncOptions {
@@ -42,17 +38,13 @@ export function usePlanWorkbenchSync({
   sessionId,
   entries,
   processes,
-  isAttemptRunning,
+
   pendingApproval,
 }: UsePlanWorkbenchSyncOptions): void {
-  const queryClient = useQueryClient();
   const { workspaces: remoteWorkspaces } = useWorkspacesContext();
   const approvedPlanKeys = useUniversalPlanStore((s) =>
     workspaceId ? s.approvedPlanKeysByWorkspace[workspaceId] : undefined
   );
-  const lastOpenedPlanSigRef = useRef<string | null>(null);
-  const lastOpenedArtifactSigRef = useRef<string | null>(null);
-
   const hasLocalPlanApproval = useCallback(
     (planKey: string): boolean => {
       const keys = approvedPlanKeys ?? [];
@@ -82,38 +74,6 @@ export function usePlanWorkbenchSync({
     refetchInterval: 5000,
   });
 
-  const { data: artifactFiles = [] } = useQuery<
-    (ArtifactSummary & { created_at?: string })[]
-  >({
-    queryKey: ['artifacts', effectiveIssueId],
-    queryFn: async () => {
-      if (!effectiveIssueId) return [];
-      const response = await fetch(`/api/issues/${effectiveIssueId}/artifacts`);
-      if (!response.ok) return [];
-      const body = await response.json();
-      return body?.success && Array.isArray(body.data) ? body.data : [];
-    },
-    enabled: Boolean(effectiveIssueId),
-    refetchInterval: isAttemptRunning ? 2500 : 5000,
-  });
-
-  const boundWorkspace = getPlanWorkflowMeta(
-    linkedIssue?.extension_metadata
-  )?.workspace;
-  const planArtifact = useMemo(() => {
-    if (boundWorkspace && boundWorkspace !== workspaceId) return null;
-    if (boundWorkspace)
-      return (
-        artifactFiles.find((f) => f.path === boundWorkspace + '/plan.md') ??
-        null
-      );
-    return (
-      artifactFiles.find((f) => /(^|\/)plan\.md$/i.test(f.path)) ??
-      artifactFiles.find((f) => isPlanArtifactPath(f.path)) ??
-      null
-    );
-  }, [artifactFiles, boundWorkspace, workspaceId]);
-
   const executionSummary = useMemo(
     () =>
       computeWorkspacePlanExecutionSummary({
@@ -131,54 +91,6 @@ export function usePlanWorkbenchSync({
       .setWorkspacePlanExecutionSummary(workspaceId, executionSummary);
   }, [executionSummary, workspaceId]);
 
-  // 1. Auto-open artifact `plan.md` only when newly written or genuinely awaiting approval
-  useEffect(() => {
-    if (!workspaceId || !effectiveIssueId || !planArtifact) return;
-    const sig = `${effectiveIssueId}:${planArtifact.path}:${planArtifact.size}:${planArtifact.created_at ?? ''}`;
-    if (lastOpenedArtifactSigRef.current === sig) return;
-
-    const alreadyInitialized = lastOpenedArtifactSigRef.current !== null;
-    const planWorkflow = getPlanWorkflowMeta(linkedIssue?.extension_metadata);
-    const isApprovedAnywhere = planWorkflow
-      ? planWorkflow.status === 'approved'
-      : hasLocalPlanApproval(
-          `artifact:${effectiveIssueId}:${planArtifact.path}`
-        );
-    const shouldAutoOpenOnMount =
-      planWorkflow?.status === 'awaiting_approval' ||
-      planWorkflow?.status === 'captain_review' ||
-      (!isApprovedAnywhere && !executionSummary.hasExecutionWorkAfterPlan);
-
-    lastOpenedArtifactSigRef.current = sig;
-
-    if (alreadyInitialized || shouldAutoOpenOnMount) {
-      void queryClient.invalidateQueries({
-        queryKey: [
-          'workbench-artifact-text',
-          effectiveIssueId,
-          planArtifact.path,
-        ],
-      });
-      openInWorkbench(workspaceId, {
-        type: 'artifact',
-        issueId: effectiveIssueId,
-        path: planArtifact.path,
-        name: planArtifact.name,
-        mime: planArtifact.mime,
-        sizeBytes: planArtifact.size,
-      });
-    }
-  }, [
-    effectiveIssueId,
-    executionSummary.hasExecutionWorkAfterPlan,
-    hasLocalPlanApproval,
-    linkedIssue?.extension_metadata,
-    planArtifact,
-    queryClient,
-    workspaceId,
-  ]);
-
-  // 2. Sync open inline plan tabs & auto-open inline `plan_presentation` ONLY when awaiting approval
   const inlinePlanKey = `artifact:${effectiveIssueId ?? ''}:plan.md`;
   const isInlineApprovedLocally = workspaceId
     ? hasLocalPlanApproval(inlinePlanKey)
@@ -193,23 +105,17 @@ export function usePlanWorkbenchSync({
     if (!workspaceId || !latestMilestone) return;
 
     const planWorkflow = getPlanWorkflowMeta(linkedIssue?.extension_metadata);
-    const isUnapprovedIssuePlanFirst = Boolean(
-      planWorkflow?.enabled && planWorkflow.status !== 'approved'
-    );
+    if (planWorkflow?.enabled) return;
     const planTabId = canonicalPlanTabId(workspaceId);
     const approvalId =
-      latestMilestone.status.status === 'pending_approval'
-        ? latestMilestone.status.approval_id
-        : pendingApproval?.approvalId;
+      latestMilestone.status.status === 'pending_approval' &&
+      latestMilestone.status.approval_id === pendingApproval?.approvalId
+        ? pendingApproval.approvalId
+        : undefined;
     const executionProcessId = pendingApproval?.executionProcessId;
-    const resolvedPlanStatus: 'pending_approval' | 'approved' | 'handed_off' =
-      latestMilestone.semanticKind === 'exit_approval' ||
-      isUnapprovedIssuePlanFirst
-        ? (
-            planWorkflow
-              ? planWorkflow.status === 'approved'
-              : isInlineApprovedLocally
-          )
+    const resolvedPlanStatus =
+      latestMilestone.semanticKind === 'exit_approval'
+        ? isInlineApprovedLocally && !approvalId
           ? 'approved'
           : 'pending_approval'
         : 'handed_off';
@@ -246,51 +152,13 @@ export function usePlanWorkbenchSync({
         });
       }
     }
-
-    if (planArtifact) return;
-
-    const shouldAutoOpenInline =
-      (latestMilestone.semanticKind === 'exit_approval' ||
-        isUnapprovedIssuePlanFirst) &&
-      (latestMilestone.status.status === 'pending_approval' ||
-        planWorkflow?.status === 'awaiting_approval' ||
-        planWorkflow?.status === 'captain_review' ||
-        (!isInlineApprovedLocally &&
-          planWorkflow?.status !== 'approved' &&
-          !executionSummary.hasExecutionWorkAfterPlan));
-
-    if (!shouldAutoOpenInline) return;
-
-    const sig = `${workspaceId}:${latestMilestone.key}:${latestMilestone.markdown.length}:${approvalId ?? ''}`;
-    if (lastOpenedPlanSigRef.current === sig) return;
-    lastOpenedPlanSigRef.current = sig;
-
-    openInWorkbench(workspaceId, {
-      type: 'plan',
-      id: planTabId,
-      title: 'plan.md',
-      path: 'plan.md',
-      issueId: effectiveIssueId,
-      sessionId,
-      inlineContent: latestMilestone.markdown,
-      planApprovalId: approvalId,
-      planExecutionProcessId: executionProcessId,
-      planStatus: 'pending_approval',
-      planMilestones: milestones,
-      activeMilestoneKey:
-        milestones.length > 1 ? latestMilestone.key : undefined,
-    });
   }, [
-    effectiveIssueId,
-    executionSummary.hasExecutionWorkAfterPlan,
     isInlineApprovedLocally,
     latestMilestone,
     linkedIssue?.extension_metadata,
     milestones,
     pendingApproval?.approvalId,
     pendingApproval?.executionProcessId,
-    planArtifact,
-    sessionId,
     workspaceId,
   ]);
 }

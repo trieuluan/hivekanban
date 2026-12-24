@@ -77,6 +77,7 @@ export interface WorkbenchInspectorTab {
   planExecutionProcessId?: string;
   planStatus?: 'pending_approval' | 'approved' | 'handed_off';
   planMilestones?: PlanMilestoneItem[];
+  planVersion?: number;
   activeMilestoneKey?: string;
   subagent?: SubagentInspectorPayload;
   todos?: TodoInspectorPayload;
@@ -87,6 +88,7 @@ export interface WorkbenchInspectorTab {
 export type WorkbenchOpenAction =
   | {
       type: 'artifact';
+      planVersion?: number;
       issueId: string;
       path: string;
       name?: string;
@@ -125,6 +127,7 @@ export type WorkbenchOpenAction =
       planExecutionProcessId?: string;
       planStatus?: 'pending_approval' | 'approved' | 'handed_off';
       planMilestones?: PlanMilestoneItem[];
+      planVersion?: number;
       activeMilestoneKey?: string;
     }
   | {
@@ -238,9 +241,7 @@ export const useWorkbenchInspectorStore = create<WorkbenchInspectorState>(
                   : !isSyntheticInlinePlanPath(t.path)
                     ? t.path
                     : 'plan.md';
-                const mergedTitle = !isSyntheticInlinePlanPath(mergedPath)
-                  ? baseName(mergedPath)
-                  : 'plan.md';
+                const mergedTitle = 'Kế hoạch';
                 nextList.push({
                   ...t,
                   ...tabInput,
@@ -251,13 +252,12 @@ export const useWorkbenchInspectorStore = create<WorkbenchInspectorState>(
                   issueId: tabInput.issueId ?? t.issueId,
                   sessionId: tabInput.sessionId ?? t.sessionId,
                   inlineContent: tabInput.inlineContent ?? t.inlineContent,
-                  planApprovalId: tabInput.planApprovalId ?? t.planApprovalId,
-                  planExecutionProcessId:
-                    tabInput.planExecutionProcessId ?? t.planExecutionProcessId,
+                  planApprovalId: tabInput.planApprovalId,
+                  planExecutionProcessId: tabInput.planExecutionProcessId,
                   planStatus: tabInput.planStatus ?? t.planStatus,
+                  planVersion: tabInput.planVersion,
                   planMilestones: tabInput.planMilestones ?? t.planMilestones,
-                  activeMilestoneKey:
-                    tabInput.activeMilestoneKey ?? t.activeMilestoneKey,
+                  activeMilestoneKey: tabInput.activeMilestoneKey,
                   mime: tabInput.mime ?? t.mime,
                   sizeBytes: tabInput.sizeBytes ?? t.sizeBytes,
                   codeSubMode: tabInput.codeSubMode ?? t.codeSubMode,
@@ -294,11 +294,7 @@ export const useWorkbenchInspectorStore = create<WorkbenchInspectorState>(
             ? tabInput.path
             : 'plan.md'
           : tabInput.path;
-        const nextTitle = isPlanTabInput
-          ? !isSyntheticInlinePlanPath(nextPath)
-            ? baseName(nextPath)
-            : 'plan.md'
-          : tabInput.title;
+        const nextTitle = isPlanTabInput ? 'Kế hoạch' : tabInput.title;
         const nextTab: WorkbenchInspectorTab = {
           ...tabInput,
           id,
@@ -562,6 +558,7 @@ export function openInWorkbench(
       kind: 'artifact',
       title,
       path: action.path,
+      planVersion: action.planVersion,
       issueId: action.issueId,
       mime: action.mime,
       sizeBytes: action.sizeBytes,
@@ -582,8 +579,9 @@ export function openInWorkbench(
     useWorkbenchInspectorStore.getState().openInspectorTab(workspaceId, {
       id: canonicalPlanTabId(workspaceId),
       kind: 'artifact',
-      title: 'plan.md',
+      title: 'Kế hoạch',
       path: planPath,
+      planVersion: action.planVersion,
       issueId: action.issueId,
       sessionId: action.sessionId,
       inlineContent: action.inlineContent,

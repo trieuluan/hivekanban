@@ -2265,6 +2265,7 @@ export interface ShipIssueWorkspacesResponse {
 }
 
 export interface PlanSnapshot {
+  version?: number;
   workspace: string;
   execution: string;
   revision: string;
@@ -2295,7 +2296,30 @@ export interface PlanCheckoutInspection {
   repos: PlanCheckoutRepoStatus[];
 }
 
+export interface PlanVersionSummary {
+  version: number;
+  snapshot: PlanSnapshot;
+  published_at: string;
+}
+export interface ArchivedPlan {
+  snapshot: PlanSnapshot;
+  markdown: string;
+  mockup: string | null;
+  notes: string | null;
+  captain_note: string | null;
+  decision: {
+    action: string;
+    note?: string;
+    executor?: string;
+    selections?: number[][];
+  } | null;
+}
+
 export interface PlanReviewResponse {
+  queued_ids?: string[];
+  planner_running?: boolean;
+  planner_waiting?: boolean;
+  legacy_mockup?: string | null;
   choices?: {
     label: string;
     options: string[];
@@ -2324,6 +2348,7 @@ export interface PlanReviewResponse {
 export type PlanDecisionAction = 'approve' | 'replan' | 'disable';
 
 export interface PlanDecisionPayload {
+  queued_ids?: string[];
   selections?: number[][];
   execution_agent?: BaseCodingAgent | null;
   snapshot?: PlanSnapshot | null;
@@ -2334,6 +2359,18 @@ export interface PlanDecisionPayload {
 }
 
 export const kanbanApi = {
+  planVersions: async (id: string) =>
+    handleApiResponse<PlanVersionSummary[]>(
+      await makeRequest('/api/issues/' + id + '/plan-versions', {
+        cache: 'no-store',
+      })
+    ),
+  planVersion: async (id: string, version: number) =>
+    handleApiResponse<ArchivedPlan>(
+      await makeRequest('/api/issues/' + id + '/plan-versions/' + version, {
+        cache: 'no-store',
+      })
+    ),
   planReview: async (id: string) =>
     handleApiResponse<PlanReviewResponse>(
       await makeRequest('/api/issues/' + id + '/plan-review', {
@@ -2358,7 +2395,9 @@ export const kanbanApi = {
             ? { selections: decision.selections }
             : {}),
           ...(trimmedNote ? { note: trimmedNote } : {}),
-          ...(decision.clear_queue ? { clear_queue: true } : {}),
+          ...(decision.clear_queue
+            ? { clear_queue: true, queued_ids: decision.queued_ids }
+            : {}),
           ...(decision.action === 'approve' && decision.execution_agent
             ? { execution_agent: decision.execution_agent }
             : {}),

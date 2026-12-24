@@ -12,6 +12,7 @@ use crate::services::approvals::Approvals;
 type ApprovalWaiter = futures::future::Shared<futures::future::BoxFuture<'static, ApprovalOutcome>>;
 
 pub struct ExecutorApprovalBridge {
+    managed: Option<(sqlx::SqlitePool, Uuid)>,
     policy: Option<executors::command_guard::CrewPolicy>,
     approvals: Approvals,
     execution_process_id: Uuid,
@@ -24,9 +25,11 @@ impl ExecutorApprovalBridge {
         policy: Option<executors::command_guard::CrewPolicy>,
         approvals: Approvals,
         execution_process_id: Uuid,
+        managed: Option<(sqlx::SqlitePool, Uuid)>,
     ) -> Arc<Self> {
         Arc::new(Self {
             policy,
+            managed,
             approvals,
             execution_process_id,
             waiters: Mutex::new(HashMap::new()),
@@ -89,6 +92,27 @@ impl ExecutorApprovalBridge {
 
 #[async_trait]
 impl ExecutorApprovalService for ExecutorApprovalBridge {
+    fn manages_plan_artifacts(&self) -> bool {
+        self.managed.is_some()
+    }
+    async fn publish_managed_plan(&self, text: &str) -> Result<bool, ExecutorApprovalError> {
+        let Some((pool, ws)) = &self.managed else {
+            return Ok(false);
+        };
+        crate::services::plan_first::publish(pool, *ws, self.execution_process_id, text, None)
+            .await
+            .map_err(ExecutorApprovalError::request_failed)?;
+        let saved:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM plan_versions v JOIN issues i ON i.id=v.issue
+          WHERE json_extract(i.extension_metadata,'$.plan_workflow.snapshot.version')=v.version
+          AND json_extract(v.snapshot,'$.execution')=? AND json_extract(v.snapshot,'$.workspace')=?)")
+          .bind(self.execution_process_id.to_string()).bind(ws.to_string()).fetch_one(pool).await.map_err(ExecutorApprovalError::request_failed)?;
+        if !saved {
+            return Err(ExecutorApprovalError::request_failed(
+                "Plan was superseded or not published",
+            ));
+        }
+        Ok(true)
+    }
     fn crew_policy(&self) -> Option<&executors::command_guard::CrewPolicy> {
         self.policy.as_ref()
     }
@@ -113,6 +137,9 @@ impl ExecutorApprovalService for ExecutorApprovalBridge {
         tool_name: &str,
         plan_content: Option<String>,
     ) -> Result<String, ExecutorApprovalError> {
+        if let Some(body) = plan_content.as_deref() {
+            self.publish_managed_plan(body).await?;
+        }
         self.create_internal(
             tool_name,
             crate::services::approvals::ApprovalDetails::plan(None, plan_content),

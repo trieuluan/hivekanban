@@ -249,7 +249,7 @@ describe('useUiPreferencesStore & useBrowserTabsStore', () => {
       useWorkbenchInspectorStore.getState().tabsByWorkspace[wsId] ?? [];
     expect(tabs.length).toBe(1);
     expect(tabs[0].id).toBe(`plan:${wsId}`);
-    expect(tabs[0].title).toBe('plan.md');
+    expect(tabs[0].title).toBe('Kế hoạch');
     expect(tabs[0].planApprovalId).toBe('appr-1');
 
     // 2. Disk plan.md artifact opens afterwards -> merges into the same single tab
@@ -263,12 +263,12 @@ describe('useUiPreferencesStore & useBrowserTabsStore', () => {
     tabs = useWorkbenchInspectorStore.getState().tabsByWorkspace[wsId] ?? [];
     expect(tabs.length).toBe(1);
     expect(tabs[0].id).toBe(`plan:${wsId}`);
-    expect(tabs[0].title).toBe('plan.md');
+    expect(tabs[0].title).toBe('Kế hoạch');
     expect(tabs[0].path).toBe(`${wsId}/plan.md`);
-    expect(tabs[0].planApprovalId).toBe('appr-1');
+    expect(tabs[0].planApprovalId).toBeUndefined();
     expect(tabs[0].inlineContent).toBe('# Inline snapshot');
 
-    // 3. Subsequent inline plan click preserves real disk path & title 'plan.md'
+    // 3. Subsequent inline plan click preserves real disk path & title 'Kế hoạch'
     openInWorkbench(wsId, {
       type: 'plan',
       id: `plan-flow:sess-1`,
@@ -282,7 +282,7 @@ describe('useUiPreferencesStore & useBrowserTabsStore', () => {
     tabs = useWorkbenchInspectorStore.getState().tabsByWorkspace[wsId] ?? [];
     expect(tabs.length).toBe(1);
     expect(tabs[0].id).toBe(`plan:${wsId}`);
-    expect(tabs[0].title).toBe('plan.md');
+    expect(tabs[0].title).toBe('Kế hoạch');
     expect(tabs[0].path).toBe(`${wsId}/plan.md`);
   });
 });

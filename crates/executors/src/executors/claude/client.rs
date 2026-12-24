@@ -368,11 +368,19 @@ impl ClaudeAgentClient {
                 });
             }
         }
+        let managed = self
+            .approvals
+            .as_ref()
+            .is_some_and(|svc| svc.manages_plan_artifacts());
         let mut resolved_plan_content: Option<String> = None;
         if tool_name == EXIT_PLAN_MODE_NAME {
             let hint = self.last_claude_plan_file.lock().await.clone();
             resolved_plan_content = crate::logs::resolve_and_mirror_exit_plan(
-                self.artifacts_dir.as_deref(),
+                if managed {
+                    None
+                } else {
+                    self.artifacts_dir.as_deref()
+                },
                 &input,
                 hint.as_deref(),
             );
@@ -401,7 +409,8 @@ impl ClaudeAgentClient {
             {
                 if crate::logs::is_claude_plans_markdown_path(p) {
                     *self.last_claude_plan_file.lock().await = Some(PathBuf::from(p.trim()));
-                    if tool_name == "Write"
+                    if !managed
+                        && tool_name == "Write"
                         && let Some(content) = input.get("content").and_then(|v| v.as_str())
                     {
                         crate::logs::mirror_plan_to_artifacts_dir(

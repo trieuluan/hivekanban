@@ -1,5 +1,6 @@
 //! Revision-bound Plan-First handoff. Only the host writes the artifact.
 pub mod choices;
+pub mod history;
 use super::{pipeline_stage::resolve_workspace_artifacts_dir, remediation};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -203,6 +204,8 @@ pub fn digest(body: &str) -> String {
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<i64>,
     pub workspace: Uuid,
     pub execution: Uuid,
     pub revision: String,
@@ -307,9 +310,10 @@ pub async fn publish(
     .bind(exec)
     .fetch_all(pool)
     .await?;
-    let (plan, preview) = unpack_design(body)?;
+    let (plan, preview) = unpack_design(markdown(body).unwrap_or(body))?;
     let body = plan.trim();
-    let snap = Snapshot {
+    let mut snap = Snapshot {
+        version: None,
         workspace: ws,
         execution: exec,
         revision: digest(body),
@@ -331,7 +335,26 @@ pub async fn publish(
     } else {
         (None, None)
     };
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let claimed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM plan_stop_claims WHERE issue=? AND expires>unixepoch())",
+    )
+    .bind(issue)
+    .fetch_one(&mut *tx)
+    .await?;
+    ensure!(!claimed, "Plan decision in progress");
+    if !history::save(
+        &mut tx,
+        issue,
+        &mut snap,
+        body,
+        preview,
+        current_status == "planning",
+    )
+    .await?
+    {
+        return Ok(());
+    }
     let result = sqlx::query(
         "UPDATE issues
             SET extension_metadata=json_set(
@@ -347,6 +370,10 @@ pub async fn publish(
             WHERE id=?7
             AND completed_at IS NULL
             AND coalesce(json_extract(extension_metadata,'$.plan_workflow.status'),'planning')=?8
+            AND json_extract(extension_metadata,'$.plan_workflow.enabled')=1
+            AND NOT EXISTS (SELECT 1 FROM execution_processes newer JOIN sessions ns ON ns.id=newer.session_id
+              WHERE ns.workspace_id=?9 AND newer.run_reason='codingagent' AND newer.dropped=0
+              AND newer.created_at>(SELECT created_at FROM execution_processes WHERE id=?11))
             AND EXISTS(SELECT 1
             FROM workspaces
             WHERE id=?9
@@ -365,20 +392,57 @@ pub async fn publish(
     .bind(issue)
     .bind(&current_status)
     .bind(ws)
-    .bind(session)
+    .bind(session).bind(exec)
     .execute(&mut *tx)
     .await?;
     if result.rows_affected() != 1 {
         return Ok(());
     }
     tokio::fs::create_dir_all(&dir).await?;
-    if let Some(parts) = preview {
-        for (name, text) in PREVIEW_FILES.into_iter().zip(parts) {
-            write_artifact(&dir, name, text).await?;
+    let mut backups = Vec::new();
+    let publication: Result<()> = async {
+        for name in PREVIEW_FILES
+            .into_iter()
+            .filter(|_| preview.is_some())
+            .chain(["plan.md"])
+        {
+            let path = dir.join(name);
+            let backup = dir.join(format!(".plan-backup-{}", Uuid::new_v4()));
+            match tokio::fs::symlink_metadata(&path).await {
+                Ok(meta) => {
+                    ensure!(meta.is_file(), "Unexpected plan artifact type");
+                    tokio::fs::hard_link(&path, &backup).await?;
+                    backups.push((path, Some(backup)));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => backups.push((path, None)),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if let Some(parts) = preview {
+            for (name, text) in PREVIEW_FILES.into_iter().zip(parts) {
+                write_artifact(&dir, name, text).await?;
+            }
+        }
+        write_artifact(&dir, "plan.md", &format!("{body}\n")).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    .await;
+    for (path, backup) in backups {
+        match (publication.is_ok(), backup) {
+            (false, Some(saved)) => {
+                tokio::fs::rename(saved, path).await?;
+            }
+            (false, None) => {
+                let _ = tokio::fs::remove_file(path).await;
+            }
+            (true, Some(saved)) => {
+                let _ = tokio::fs::remove_file(saved).await;
+            }
+            (true, None) => {}
         }
     }
-    write_artifact(&dir, "plan.md", &format!("{body}\n")).await?;
-    tx.commit().await?;
+    publication?;
     remediation::changed_card(issue);
     Ok(())
 }
@@ -402,6 +466,10 @@ pub struct Review {
     pub captain_note_kind: Option<String>,
     pub captain_review_started_at: Option<String>,
     pub queued_count: usize,
+    pub queued_ids: Vec<Uuid>,
+    pub planner_waiting: bool,
+    pub planner_running: bool,
+    pub legacy_mockup: Option<String>,
     #[serde(skip)]
     raw: String,
     #[serde(skip)]
@@ -428,6 +496,7 @@ pub fn captain_review_ref(issue: Uuid, workflow: &Value) -> Option<String> {
         snapshot["execution"].as_str()?,
         revision,
         snapshot["bases"],
+        snapshot["version"],
         workflow["captain_rounds"],
         workflow["decision_id"]
     ]);
@@ -580,6 +649,7 @@ pub(crate) async fn review_with_root(
                 prior: wf,
                 decision: None,
                 snapshot: Snapshot {
+                    version: None,
                     workspace,
                     execution,
                     revision: String::new(),
@@ -599,6 +669,10 @@ pub(crate) async fn review_with_root(
                 captain_review_started_at,
                 choices: vec![],
                 queued_count: 0,
+                queued_ids: vec![],
+                planner_waiting: false,
+                planner_running: false,
+                legacy_mockup: None,
             });
         }
         // Legacy plans have no trustworthy association with a base. Offer a
@@ -612,6 +686,7 @@ pub(crate) async fn review_with_root(
             prior: wf,
             decision: None,
             snapshot: Snapshot {
+                version: None,
                 workspace,
                 execution,
                 revision: String::new(),
@@ -633,6 +708,10 @@ pub(crate) async fn review_with_root(
             captain_review_started_at,
             choices: vec![],
             queued_count: 0,
+            queued_ids: vec![],
+            planner_waiting: false,
+            planner_running: false,
+            legacy_mockup: None,
         });
     }
     let mut snapshot: Snapshot =
@@ -701,6 +780,10 @@ pub(crate) async fn review_with_root(
         captain_note_kind,
         captain_review_started_at,
         queued_count: 0,
+        queued_ids: vec![],
+        planner_waiting: false,
+        planner_running: false,
+        legacy_mockup: None,
     })
 }
 
@@ -858,29 +941,54 @@ pub async fn check_implementation_agent(
     Ok(())
 }
 
-pub async fn decide(
-    pool: &SqlitePool,
-    issue: Uuid,
-    expected: &Snapshot,
-    implementation: Option<executors::executors::BaseCodingAgent>,
-) -> Result<Review> {
-    decide_with_root(pool, issue, expected, implementation, None).await
+/// Serialize native stops with publication, without holding a SQLite writer
+/// while the process supervisor updates execution state.
+pub async fn claim_stop(pool: &SqlitePool, issue: Uuid, r: &Review) -> Result<Uuid> {
+    let token = Uuid::new_v4();
+    let result = sqlx::query(
+        "INSERT INTO plan_stop_claims(issue,token,expires)
+        SELECT id,?,unixepoch()+60 FROM issues
+        WHERE id=? AND completed_at IS NULL
+        AND json(json_extract(extension_metadata,'$.plan_workflow'))=json(?)
+        AND NOT EXISTS(SELECT 1 FROM execution_processes e JOIN sessions s ON s.id=e.session_id
+        JOIN issue_workspaces l ON l.workspace_id=s.workspace_id
+        WHERE l.issue_id=issues.id AND e.status='running' AND e.id<>?)
+        ON CONFLICT(issue) DO UPDATE SET token=excluded.token,expires=excluded.expires
+        WHERE expires<=unixepoch()",
+    )
+    .bind(token)
+    .bind(issue)
+    .bind(&r.raw)
+    .bind(r.snapshot.execution)
+    .execute(pool)
+    .await?;
+    ensure!(
+        result.rows_affected() == 1,
+        "Plan changed or another execution is active"
+    );
+    Ok(token)
 }
 
-async fn decide_with_root(
+pub fn matches_submission(r: &Review, body: &str) -> bool {
+    let text = markdown(body).unwrap_or(body);
+    digest(text) == r.snapshot.revision
+        || unpack_design(text).is_ok_and(|(plan, _)| digest(&plan) == r.snapshot.revision)
+}
+
+pub async fn preflight(
     pool: &SqlitePool,
     issue: Uuid,
-    expected: &Snapshot,
-    implementation: Option<executors::executors::BaseCodingAgent>,
-    root: Option<&std::path::Path>,
-) -> Result<Review> {
-    let approve = implementation.is_some();
-    let mut r = review_with_root(pool, issue, root).await?;
-    ensure!(
-        matches!(r.status.as_str(), "awaiting_approval" | "captain_review")
-            && r.snapshot == *expected,
-        "Plan is stale or already handled"
-    );
+    r: &Review,
+    approve: bool,
+    captain_revision: bool,
+) -> Result<()> {
+    let expected = &r.snapshot;
+    if captain_revision {
+        ensure!(
+            r.captain_rounds < MAX_CAPTAIN_PLAN_ROUNDS,
+            "Captain revision limit reached"
+        );
+    }
     let boundary = remediation::admission(pool, expected.workspace, true).await?;
     ensure!(!boundary.held && !boundary.scoped, "Owner hold");
     ensure!(
@@ -901,10 +1009,49 @@ async fn decide_with_root(
                 ),
             "Captain endorsement required"
         );
-        design_evidence(pool, issue, &r).await?;
+        design_evidence(pool, issue, r).await?;
         ensure!(!expected.revision.is_empty(), "Re-plan first");
         validate_checkout(pool, expected).await?;
     }
+    Ok(())
+}
+
+pub async fn decide(
+    pool: &SqlitePool,
+    issue: Uuid,
+    expected: &Snapshot,
+    implementation: Option<executors::executors::BaseCodingAgent>,
+    receipt: Value,
+) -> Result<Review> {
+    decide_recorded(pool, issue, expected, implementation, None, receipt).await
+}
+
+#[cfg(test)]
+async fn decide_with_root(
+    pool: &SqlitePool,
+    issue: Uuid,
+    expected: &Snapshot,
+    implementation: Option<executors::executors::BaseCodingAgent>,
+    root: Option<&std::path::Path>,
+) -> Result<Review> {
+    decide_recorded(pool, issue, expected, implementation, root, json!({})).await
+}
+async fn decide_recorded(
+    pool: &SqlitePool,
+    issue: Uuid,
+    expected: &Snapshot,
+    implementation: Option<executors::executors::BaseCodingAgent>,
+    root: Option<&std::path::Path>,
+    receipt: Value,
+) -> Result<Review> {
+    let approve = implementation.is_some();
+    let mut r = review_with_root(pool, issue, root).await?;
+    ensure!(
+        matches!(r.status.as_str(), "awaiting_approval" | "captain_review")
+            && r.snapshot == *expected,
+        "Plan is stale or already handled"
+    );
+    preflight(pool, issue, &r, approve, false).await?;
     let mut patch = if approve {
         json!({
             "status":"approved","implementation_executor":implementation,
@@ -923,6 +1070,7 @@ async fn decide_with_root(
     let token = Uuid::new_v4();
     patch["decision_id"] = json!(token);
     r.decision = Some(token);
+    let mut tx = pool.begin().await?;
     let result=sqlx::query("UPDATE issues
             SET extension_metadata=json_patch(extension_metadata,json_object('plan_workflow',json(?))),updated_at=datetime('now','subsec')
             WHERE id=?
@@ -934,11 +1082,13 @@ async fn decide_with_root(
             JOIN sessions s ON s.id=e.session_id
             JOIN issue_workspaces l ON l.workspace_id=s.workspace_id
             WHERE l.issue_id=issues.id
-            AND e.status='running')").bind(patch.to_string()).bind(issue).bind(&r.raw).execute(pool).await?;
+            AND e.status='running')").bind(patch.to_string()).bind(issue).bind(&r.raw).execute(&mut *tx).await?;
     ensure!(
         result.rows_affected() == 1,
         "Plan changed or another execution is active"
     );
+    history::record(&mut tx, issue, &r, None, Some(receipt)).await?;
+    tx.commit().await?;
     remediation::changed_card(issue);
     Ok(r)
 }
@@ -1069,6 +1219,7 @@ pub async fn begin_replan_with_root(
     let token = Uuid::new_v4();
     patch["decision_id"] = json!(token);
     r.decision = Some(token);
+    let mut tx = pool.begin().await?;
     let result = sqlx::query(
         "UPDATE issues
             SET extension_metadata=json_patch(extension_metadata,json_object('plan_workflow',json(?))),updated_at=datetime('now','subsec')
@@ -1086,12 +1237,21 @@ pub async fn begin_replan_with_root(
     .bind(patch.to_string())
     .bind(issue)
     .bind(&r.raw)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     ensure!(
         result.rows_affected() == 1,
         "Plan changed or another execution is active"
     );
+    history::record(
+        &mut tx,
+        issue,
+        &r,
+        captain_feedback_note,
+        Some(json!({"action":"replan","captain":count_captain_round})),
+    )
+    .await?;
+    tx.commit().await?;
     remediation::changed_card(issue);
     Ok(r)
 }
@@ -1130,6 +1290,7 @@ async fn endorse_with_root(
         "captain_note_kind": "endorsed",
         "captain_review_started_at": null,
     });
+    let mut tx = pool.begin().await?;
     let result = sqlx::query(
         "UPDATE issues
             SET extension_metadata=json_patch(extension_metadata,json_object('plan_workflow',json(?))),updated_at=datetime('now','subsec')
@@ -1141,12 +1302,14 @@ async fn endorse_with_root(
     .bind(patch.to_string())
     .bind(issue)
     .bind(&r.raw)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     ensure!(
         result.rows_affected() == 1,
         "Plan state changed concurrently"
     );
+    history::record(&mut tx, issue, &r, Some(trimmed), None).await?;
+    tx.commit().await?;
     remediation::changed_card(issue);
     review_with_root(pool, issue, root).await
 }
@@ -1187,9 +1350,8 @@ pub async fn disable(pool: &SqlitePool, issue: Uuid, expected: Option<&Snapshot>
     .context("Plan-First is not enabled on this card")?;
     let wf: Value = serde_json::from_str(&raw)?;
     ensure!(wf["status"] != "approved", "Plan is already approved");
-    if !wf["snapshot"].is_null()
-        && let Some(exp) = expected
-    {
+    if !wf["snapshot"].is_null() {
+        let exp = expected.context("Missing plan snapshot")?;
         let cur: Snapshot =
             serde_json::from_value(wf["snapshot"].clone()).context("Missing plan revision")?;
         ensure!(cur == *exp, "Plan is stale or already handled");
@@ -1252,6 +1414,7 @@ pub async fn disable(pool: &SqlitePool, issue: Uuid, expected: Option<&Snapshot>
 /// or a published replacement always wins over this rollback.
 pub async fn restore_failed_dispatch(pool: &SqlitePool, issue: Uuid, r: &Review) -> Result<()> {
     let token = r.decision.context("Missing decision")?;
+    let mut tx = pool.begin().await?;
     let result=sqlx::query("UPDATE issues
             SET extension_metadata=json_set(extension_metadata,'$.plan_workflow',json(?)),updated_at=datetime('now','subsec')
             WHERE id=?
@@ -1261,11 +1424,22 @@ pub async fn restore_failed_dispatch(pool: &SqlitePool, issue: Uuid, r: &Review)
             FROM execution_processes e
             JOIN sessions s ON s.id=e.session_id
             WHERE s.workspace_id=?
-            AND e.status='running')").bind(r.prior.to_string()).bind(issue).bind(token.to_string()).bind(r.snapshot.workspace).execute(pool).await?;
+            AND (e.status='running' OR (e.run_reason='codingagent' AND e.created_at>(SELECT created_at FROM execution_processes WHERE id=?))))").bind(r.prior.to_string()).bind(issue).bind(token.to_string()).bind(r.snapshot.workspace).bind(r.snapshot.execution).execute(&mut *tx).await?;
     ensure!(
         result.rows_affected() == 1,
         "Check plan state before retrying"
     );
+    if let Some(v) = r.snapshot.version {
+        sqlx::query(
+            "UPDATE plan_versions SET decision=NULL,captain_note=? WHERE issue=? AND version=?",
+        )
+        .bind(r.captain_note.as_deref())
+        .bind(issue)
+        .bind(v)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
     remediation::changed_card(issue);
     Ok(())
 }
@@ -1772,6 +1946,7 @@ mod tests {
         let check = inspect_checkout(
             &pool,
             &Snapshot {
+                version: None,
                 workspace: id,
                 execution: id,
                 revision: "abc".into(),

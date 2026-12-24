@@ -169,7 +169,7 @@ export function resolvePlanLifecycleStage(opts: {
   diffFilesChanged: number;
   executionSummary: WorkspacePlanExecutionSummary | null;
 }): PlanLifecycleStage {
-  if (opts.isPendingToolApproval) {
+  if (opts.isPendingToolApproval && !opts.planWorkflowStatus) {
     return 'awaiting_approval';
   }
 

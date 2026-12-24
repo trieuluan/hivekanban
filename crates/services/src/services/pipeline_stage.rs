@@ -255,7 +255,12 @@ async fn run_plan_artifact_mirror_watcher(
                         cached_dir.as_ref().and_then(|d| d.as_deref())
                     }
                 };
-                executors::logs::mirror_plan_to_artifacts_dir(dir, &plan);
+                // Never replace an unpacked, revision-bound plan with the raw
+                // presentation when the same patch is replayed.
+                let managed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM issues i JOIN issue_workspaces l ON i.id=l.issue_id WHERE l.workspace_id=? AND json_extract(i.extension_metadata,'$.plan_workflow.enabled')=1)").bind(workspace_id).fetch_one(&db.pool).await.unwrap_or(false);
+                if !managed {
+                    executors::logs::mirror_plan_to_artifacts_dir(dir, &plan);
+                }
                 if let Err(error) = super::plan_first::publish(
                     &db.pool,
                     workspace_id,
@@ -306,8 +311,8 @@ async fn run_plan_artifact_mirror_watcher(
             && meta.len() > 0
             && meta.len() <= 1024 * 1024
         {
-            let started_secs = sqlx::query_scalar::<_, i64>(
-                "SELECT unixepoch(started_at) FROM execution_processes WHERE id=?1",
+            let started_ms = sqlx::query_scalar::<_, i64>(
+                "SELECT CAST(unixepoch(started_at,'subsec')*1000 AS INTEGER) FROM execution_processes WHERE id=?1",
             )
             .bind(execution)
             .fetch_optional(&db.pool)
@@ -315,13 +320,14 @@ async fn run_plan_artifact_mirror_watcher(
             .ok()
             .flatten()
             .unwrap_or(0);
-            let modified_secs = meta
+            let modified_ms = meta
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .and_then(|d| i64::try_from(d.as_secs()).ok())
+                .and_then(|d| i64::try_from(d.as_millis()).ok())
                 .unwrap_or(0);
-            if modified_secs + 2 >= started_secs
+            if started_ms > 0
+                && modified_ms >= started_ms
                 && let Ok(disk_body) = tokio::fs::read_to_string(&plan_path).await
                 && !disk_body.trim().is_empty()
             {

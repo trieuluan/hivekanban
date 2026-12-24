@@ -440,8 +440,10 @@ function InlineArtifactDocViewer({
     const match = remoteWorkspaces.find(
       (w) => w.local_workspace_id === workspaceId
     );
-    return match?.issue_id ?? null;
-  }, [remoteWorkspaces, workspaceId]);
+    return (
+      match?.issue_id ?? (tab.issueId !== workspaceId ? tab.issueId : null)
+    );
+  }, [remoteWorkspaces, workspaceId, tab.issueId]);
 
   const issueId = tab.issueId ?? linkedIssueId ?? workspaceId;
   const docSubMode = tab.docSubMode ?? 'rendered';
@@ -461,7 +463,7 @@ function InlineArtifactDocViewer({
     refetchInterval: 5000,
   });
 
-  const { data: linkedIssue } = useQuery({
+  const { data: linkedIssue, isError: issueError } = useQuery({
     queryKey: ['issue', linkedIssueId],
     queryFn: () => kanbanApi.getIssue(linkedIssueId!),
     enabled: isPlanTab && Boolean(linkedIssueId),
@@ -502,8 +504,11 @@ function InlineArtifactDocViewer({
       (planReviewPreflight?.queued_count ?? 0) > 0
   );
   const htmlMockup = useMemo(
-    () => artifactFiles.find((f) => /\.html?$/i.test(f.name)) ?? null,
-    [artifactFiles]
+    () =>
+      planWorkflow?.enabled
+        ? null
+        : (artifactFiles.find((f) => f.name === 'mockup.html') ?? null),
+    [artifactFiles, planWorkflow?.enabled]
   );
 
   const matchedPlanArtifact = useMemo(() => {
@@ -542,8 +547,8 @@ function InlineArtifactDocViewer({
   });
 
   const milestones = useMemo(
-    () => tab.planMilestones ?? [],
-    [tab.planMilestones]
+    () => (planWorkflow?.enabled ? [] : (tab.planMilestones ?? [])),
+    [tab.planMilestones, planWorkflow?.enabled]
   );
   const activeMilestone = useMemo(() => {
     if (milestones.length === 0) return null;
@@ -793,7 +798,7 @@ function InlineArtifactDocViewer({
           execution_policy: selectedExecutionPolicy,
           execution_agent: agent,
           ...(clearApproveQueue && (preflight.queued_count ?? 0) > 0
-            ? { clear_queue: true }
+            ? { clear_queue: true, queued_ids: preflight.queued_ids }
             : {}),
         });
         const targetWs = preflight.snapshot.workspace || workspaceId;
@@ -919,8 +924,45 @@ function InlineArtifactDocViewer({
     [tab.sessionId, workspaceId]
   );
 
+  if (isPlanTab && linkedIssueId && (!linkedIssue || issueError))
+    return (
+      <div className="p-3 text-low">
+        {issueError
+          ? 'Không tải được trạng thái kế hoạch'
+          : 'Đang tải kế hoạch…'}
+      </div>
+    );
+  if (
+    isPlanTab &&
+    linkedIssueId &&
+    planWorkflow?.enabled &&
+    (planWorkflow.status !== 'approved' || tab.planVersion != null)
+  ) {
+    return (
+      <PlanReview
+        key={linkedIssueId + ':' + tab.planVersion}
+        inline
+        openInitially
+        initialVersion={tab.planVersion}
+        issue={linkedIssueId}
+        label={linkedIssue?.simple_id ?? 'Plan'}
+        title={linkedIssue?.title}
+        workspaceId={workspaceId}
+        vi={isVi}
+        links={{ resolveCodeFile, onOpenCodeFile: handleOpenCodeFile }}
+      />
+    );
+  }
   return (
     <div className="flex h-full min-w-0 flex-col overflow-hidden bg-primary">
+      {isPlanTab && planWorkflow?.status === 'approved' && (
+        <button
+          className="text-xs text-low p-2"
+          onClick={() => setShowPlanApproveModal(true)}
+        >
+          {isVi ? 'Xem lịch sử kế hoạch' : 'Plan history'}
+        </button>
+      )}
       {isPlanTab && (
         <div
           className={cn(
@@ -1162,6 +1204,8 @@ function InlineArtifactDocViewer({
                         <button
                           type="button"
                           disabled={
+                            !tab.planApprovalId ||
+                            isViewingHistoricalMilestone ||
                             isFinishingPlanTurn ||
                             isStartingExecution ||
                             isApprovingInline ||
@@ -1178,22 +1222,24 @@ function InlineArtifactDocViewer({
                         >
                           <CheckIcon className="size-3.5" weight="bold" />
                           <span>
-                            {isFinishingPlanTurn || isApprovingInline
-                              ? 'Đang duyệt & chạy…'
-                              : needsOptions &&
-                                  !showApproveOptions &&
-                                  planWorkflow?.enabled
-                                ? isVi
-                                  ? 'Xem lựa chọn & duyệt'
-                                  : 'Review options'
-                                : planWorkflow?.enabled
-                                  ? !selectedExecutionPolicy
-                                    ? `Duyệt & Chạy ${agentLabel ?? ''} (DEFAULT)`
-                                    : selectedExecutionPolicy ===
-                                        PermissionPolicy.AUTO
-                                      ? `Duyệt & Chạy ${agentLabel ?? ''} (Auto)`
-                                      : `Duyệt & Chạy ${agentLabel ?? ''} (Hỏi quyền)`
-                                  : '✅ Duyệt & Thực thi ngay'}
+                            {isFinishingPlanTurn
+                              ? 'Đang kết thúc lượt lập kế hoạch…'
+                              : isApprovingInline
+                                ? 'Đang duyệt & chạy…'
+                                : needsOptions &&
+                                    !showApproveOptions &&
+                                    planWorkflow?.enabled
+                                  ? isVi
+                                    ? 'Xem lựa chọn & duyệt'
+                                    : 'Review options'
+                                  : planWorkflow?.enabled
+                                    ? !selectedExecutionPolicy
+                                      ? `Duyệt & Chạy ${agentLabel ?? ''} (DEFAULT)`
+                                      : selectedExecutionPolicy ===
+                                          PermissionPolicy.AUTO
+                                        ? `Duyệt & Chạy ${agentLabel ?? ''} (Auto)`
+                                        : `Duyệt & Chạy ${agentLabel ?? ''} (Hỏi quyền)`
+                                    : '✅ Duyệt & Thực thi ngay'}
                           </span>
                         </button>
                         {planWorkflow?.enabled && linkedIssueId && (

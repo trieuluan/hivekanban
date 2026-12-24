@@ -663,6 +663,8 @@ struct PlanDecision {
     #[serde(default)]
     clear_queue: Option<bool>,
     #[serde(default)]
+    queued_ids: Vec<Uuid>,
+    #[serde(default)]
     execution_policy: Option<executors::model_selector::PermissionPolicy>,
     execution_agent: Option<BaseCodingAgent>,
 }
@@ -706,6 +708,30 @@ async fn planner_model(
     }))
 }
 
+async fn plan_versions(
+    State(deployment): State<DeploymentImpl>,
+    Path(id): Path<Uuid>,
+) -> Result<ResponseJson<ApiResponse<Vec<serde_json::Value>>>, ApiError> {
+    Ok(ok(services::services::plan_first::history::list(
+        &deployment.db().pool,
+        id,
+    )
+    .await
+    .map_err(|e| ApiError::Conflict(e.to_string()))?))
+}
+async fn plan_version(
+    State(deployment): State<DeploymentImpl>,
+    Path((id, version)): Path<(Uuid, i64)>,
+) -> Result<ResponseJson<ApiResponse<serde_json::Value>>, ApiError> {
+    Ok(ok(services::services::plan_first::history::get(
+        &deployment.db().pool,
+        id,
+        version,
+    )
+    .await
+    .map_err(|e| ApiError::Conflict(e.to_string()))?))
+}
+
 async fn plan_review(
     State(deployment): State<DeploymentImpl>,
     Path(id): Path<Uuid>,
@@ -719,13 +745,31 @@ async fn plan_review(
         && let Ok(action) = proc.executor_action()
         && let Some(cfg) = action.executor_config()
     {
+        review.planner_running =
+            proc.status == db::models::execution_process::ExecutionProcessStatus::Running;
+        let pending = deployment.approvals().pending_infos_for_execution(proc.id);
+        review.planner_waiting = review.planner_running
+            && pending.len() == 1
+            && matches!(
+                pending[0].kind,
+                utils::approvals::ApprovalKind::PlanApproval
+            );
         review.planner = Some(cfg.executor);
         review.planner_model = planner_model(pool, review.snapshot.execution, cfg).await?;
     }
-    review.queued_count = deployment
+    if review.snapshot.version.is_none() && !review.snapshot.revision.is_empty() {
+        review.legacy_mockup =
+            services::services::plan_first::history::legacy_preview(pool, &review)
+                .await
+                .unwrap_or_default();
+    }
+    review.queued_ids = deployment
         .queued_message_service()
         .list_messages(review.session)
-        .len();
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    review.queued_count = review.queued_ids.len();
     Ok(ok(review))
 }
 
@@ -848,6 +892,57 @@ fn plan_decision_prompt(
     )
 }
 
+async fn stop_plan_pause(
+    deployment: &DeploymentImpl,
+    id: Uuid,
+    review: &services::services::plan_first::Review,
+    process: &ExecutionProcess,
+) -> Result<(), ApiError> {
+    use db::models::execution_process::ExecutionProcessStatus;
+    use services::services::plan_first;
+    let pool = &deployment.db().pool;
+    let conflict = |e: anyhow::Error| ApiError::Conflict(e.to_string());
+    let pending = || {
+        deployment
+            .approvals()
+            .pending_infos_for_execution(process.id)
+    };
+    let before = pending();
+    let [entry] = before.as_slice() else {
+        return Err(ApiError::Conflict(
+            "Wait for the planning turn to finish".into(),
+        ));
+    };
+    if process.id != review.snapshot.execution
+        || !matches!(entry.kind, utils::approvals::ApprovalKind::PlanApproval)
+        || entry
+            .plan_content
+            .as_deref()
+            .is_some_and(|body| !plan_first::matches_submission(review, body))
+    {
+        return Err(ApiError::Conflict("Planning approval changed".into()));
+    }
+    let token = plan_first::claim_stop(pool, id, review)
+        .await
+        .map_err(conflict)?;
+    let after = pending();
+    let result = if after.len() == 1 && after[0].approval_id == entry.approval_id {
+        deployment
+            .container()
+            .stop_execution(process, ExecutionProcessStatus::Killed)
+            .await
+            .map_err(ApiError::from)
+    } else {
+        Err(ApiError::Conflict("Planning approval changed".into()))
+    };
+    sqlx::query("DELETE FROM plan_stop_claims WHERE issue=? AND token=?")
+        .bind(id)
+        .bind(token)
+        .execute(pool)
+        .await?;
+    result.map(|_| ())
+}
+
 // Owner UI only. No MCP tool accepts a free-form agent assertion of approval.
 async fn decide_plan(
     State(deployment): State<DeploymentImpl>,
@@ -857,7 +952,7 @@ async fn decide_plan(
 ) -> Result<ResponseJson<ApiResponse<serde_json::Value>>, ApiError> {
     use db::models::execution_process::ExecutionProcessStatus;
     use executors::model_selector::PermissionPolicy;
-    use services::services::{container::ContainerService, plan_first};
+    use services::services::plan_first;
     if !has_owner_plan_review_header(&headers) {
         return Err(ApiError::BadRequest(
             "Explicit owner confirmation required".into(),
@@ -899,25 +994,17 @@ async fn decide_plan(
 
     if action == PlanDecisionAction::Disable {
         if let Ok(current) = plan_first::review(pool, id).await
+            && current.status != "approved"
+            && req.snapshot.as_ref() == Some(&current.snapshot)
             && !current.snapshot.execution.is_nil()
             && let Ok(Some(process)) =
                 ExecutionProcess::find_by_id(pool, current.snapshot.execution).await
             && process.status == ExecutionProcessStatus::Running
         {
-            let approvals = deployment
-                .approvals()
-                .pending_infos_for_execution(process.id);
-            if approvals.len() == 1
-                && matches!(
-                    approvals[0].kind,
-                    utils::approvals::ApprovalKind::PlanApproval
-                )
-            {
-                deployment
-                    .container()
-                    .stop_execution(&process, ExecutionProcessStatus::Killed)
-                    .await?;
-            }
+            plan_first::preflight(pool, id, &current, false, false)
+                .await
+                .map_err(conflict)?;
+            stop_plan_pause(&deployment, id, &current, &process).await?;
         }
         plan_first::disable(pool, id, req.snapshot.as_ref())
             .await
@@ -977,42 +1064,36 @@ async fn decide_plan(
             &executors::profile::ExecutorConfigs::get_cached(),
         )?;
     }
-    if req.clear_queue.unwrap_or(false) {
-        deployment
-            .queued_message_service()
-            .clear_session(session.id);
-    }
-    if deployment.queued_message_service().has_queued(session.id) {
-        return Err(ApiError::Conflict(
-            "Review pending messages before switching plan mode".into(),
-        ));
-    }
+    plan_first::preflight(pool, id, &current, is_approve, false)
+        .await
+        .map_err(conflict)?;
+    let confirmed = if req.clear_queue.unwrap_or(false) {
+        req.queued_ids.as_slice()
+    } else {
+        &[]
+    };
+    let queue = deployment
+        .queued_message_service()
+        .reserve_confirmed(session.id, confirmed)
+        .ok_or_else(|| {
+            ApiError::Conflict("Queue changed. Review pending messages again.".into())
+        })?;
     // A live native planner is still using its planning profile. Only stop
     // the exact plan pause, never an unrelated running turn.
     if process.status == ExecutionProcessStatus::Running {
-        let approvals = deployment
-            .approvals()
-            .pending_infos_for_execution(process.id);
-        if approvals.len() != 1
-            || !matches!(
-                approvals[0].kind,
-                utils::approvals::ApprovalKind::PlanApproval
-            )
-        {
-            return Err(ApiError::Conflict(
-                "Wait for the planning turn to finish".into(),
-            ));
-        }
-        deployment
-            .container()
-            .stop_execution(&process, ExecutionProcessStatus::Killed)
-            .await?;
+        stop_plan_pause(&deployment, id, &current, &process).await?;
+    }
+    if deployment.queued_message_service().has_queued(session.id) {
+        return Err(ApiError::Conflict(
+            "New messages arrived. Review the queue.".into(),
+        ));
     }
     let reviewed = plan_first::decide(
         pool,
         id,
         &expected_snapshot,
         is_approve.then_some(config.executor),
+        serde_json::json!({"action":if is_approve {"approve"} else {"replan"}, "selections":req.selections, "note":note, "executor":config.executor,"policy":config.permission_policy}),
     )
     .await
     .map_err(conflict)?;
@@ -1076,6 +1157,7 @@ async fn decide_plan(
     }
     match result {
         Ok(ResponseJson(api_resp)) => {
+            queue.commit();
             let value = serde_json::to_value(api_resp.into_data())
                 .map_err(|e| ApiError::Conflict(e.to_string()))?;
             Ok(ok(value))
@@ -1094,7 +1176,7 @@ async fn captain_decide_plan(
 ) -> Result<ResponseJson<ApiResponse<serde_json::Value>>, ApiError> {
     use db::models::execution_process::ExecutionProcessStatus;
     use executors::model_selector::PermissionPolicy;
-    use services::services::{container::ContainerService, plan_first};
+    use services::services::plan_first;
 
     let cleaned_note: String = req.note.chars().filter(|&c| c != '\0').collect();
     let trimmed_note = cleaned_note.trim().to_string();
@@ -1137,6 +1219,9 @@ async fn captain_decide_plan(
         CaptainPlanDecisionAction::RequestRevision => {
             let current = plan_first::review(pool, id).await.map_err(conflict)?;
             current.check_captain_key(id, revision).map_err(conflict)?;
+            plan_first::preflight(pool, id, &current, false, true)
+                .await
+                .map_err(conflict)?;
             let session = Session::find_by_id(pool, current.session)
                 .await?
                 .ok_or_else(|| ApiError::BadRequest("Missing session".into()))?;
@@ -1158,23 +1243,7 @@ async fn captain_decide_plan(
                 .cloned()
                 .ok_or_else(|| ApiError::BadRequest("No planning executor".into()))?;
             if process.status == ExecutionProcessStatus::Running {
-                let approvals = deployment
-                    .approvals()
-                    .pending_infos_for_execution(process.id);
-                if approvals.len() != 1
-                    || !matches!(
-                        approvals[0].kind,
-                        utils::approvals::ApprovalKind::PlanApproval
-                    )
-                {
-                    return Err(ApiError::Conflict(
-                        "Wait for the planning turn to finish".into(),
-                    ));
-                }
-                deployment
-                    .container()
-                    .stop_execution(&process, ExecutionProcessStatus::Killed)
-                    .await?;
+                stop_plan_pause(&deployment, id, &current, &process).await?;
             }
             let replan =
                 plan_first::begin_replan(pool, id, Some(revision), true, Some(&trimmed_note))
@@ -1845,6 +1914,8 @@ pub fn router(_deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
             "/issues/{id}",
             get(get_issue).patch(update_issue).delete(delete_issue),
         )
+        .route("/issues/{id}/plan-versions", get(plan_versions))
+        .route("/issues/{id}/plan-versions/{version}", get(plan_version))
         .route(
             "/issues/{id}/plan-review",
             get(plan_review).post(decide_plan),

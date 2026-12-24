@@ -3899,6 +3899,7 @@ impl ContainerService for LocalContainerService {
             None
         };
         let captain = workspace.kind == Some(WorkspaceKind::Orchestrator);
+        let mut managed_plan = None;
         if is_coding_agent_request && !captain {
             let b = services::services::remediation::boundary(&self.db.pool, workspace.id).await?;
             if b.held || b.scoped {
@@ -3908,6 +3909,9 @@ impl ContainerService for LocalContainerService {
             }
 
             env.approved_resume = executor_action.approved_resume;
+            if b.planning {
+                managed_plan = Some((self.db.pool.clone(), workspace.id));
+            }
             env.planning_crew = b.planning
                 || executor_action.executor_config().is_some_and(|cfg| {
                     cfg.permission_policy == Some(executors::model_selector::PermissionPolicy::Plan)
@@ -3935,14 +3939,16 @@ impl ContainerService for LocalContainerService {
         } else {
             None
         };
-        let approvals_service: Arc<dyn ExecutorApprovalService> = match executor_action
-            .base_executor()
-        {
-            Some(_) => {
-                ExecutorApprovalBridge::new(policy, self.approvals.clone(), execution_process.id)
-            }
-            None => Arc::new(NoopExecutorApprovalService {}),
-        };
+        let approvals_service: Arc<dyn ExecutorApprovalService> =
+            match executor_action.base_executor() {
+                Some(_) => ExecutorApprovalBridge::new(
+                    policy,
+                    self.approvals.clone(),
+                    execution_process.id,
+                    managed_plan,
+                ),
+                None => Arc::new(NoopExecutorApprovalService {}),
+            };
 
         let mut crew_artifacts = None;
         if let Some((issue_id, _)) = artifact_issue {

@@ -202,8 +202,15 @@ async fn headed_approval_request(
             ApprovalDetails::question(payload.tool_use_id.clone(), questions)
         }
         "ExitPlanMode" => {
-            let artifacts_dir =
-                resolve_execution_artifacts_dir(&deployment.db().pool, execution_process_id).await;
+            let pool = &deployment.db().pool;
+            let managed=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM execution_processes e JOIN sessions s ON e.session_id=s.id
+                JOIN issue_workspaces l ON l.workspace_id=s.workspace_id JOIN issues i ON i.id=l.issue_id
+                WHERE e.id=? AND json_extract(i.extension_metadata,'$.plan_workflow.enabled')=1)").bind(execution_process_id).fetch_one(pool).await.unwrap_or(true);
+            let artifacts_dir = if managed {
+                None
+            } else {
+                resolve_execution_artifacts_dir(pool, execution_process_id).await
+            };
             let plan = executors::logs::resolve_and_mirror_exit_plan(
                 artifacts_dir.as_deref(),
                 &tool_input,

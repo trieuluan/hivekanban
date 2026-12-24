@@ -28,6 +28,14 @@ impl ExecutorApprovalError {
 /// Abstraction for executor approval backends.
 #[async_trait]
 pub trait ExecutorApprovalService: Send + Sync {
+    fn manages_plan_artifacts(&self) -> bool {
+        false
+    }
+    /// Finish a native turn without entering implementation. Standalone
+    /// planners still use the CLI's interactive permission request.
+    async fn publish_managed_plan(&self, _text: &str) -> Result<bool, ExecutorApprovalError> {
+        Ok(false)
+    }
     fn crew_policy(&self) -> Option<&crate::command_guard::CrewPolicy> {
         None
     }
@@ -110,4 +118,27 @@ impl ExecutorApprovalService for NoopExecutorApprovalService {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ToolCallMetadata {
     pub tool_call_id: String,
+}
+
+/// Match explicit native permission names only, never prose or tool output.
+pub fn native_plan_exit(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "exitplanmode" | "exit_plan_mode" | "plan_exit" | "exitplanmodetoolcall"
+    )
+}
+#[test]
+fn native_plan_permissions_are_exact() {
+    for n in ["ExitPlanMode", "exit_plan_mode", "plan_exit"] {
+        assert!(native_plan_exit(n));
+    }
+    for n in [
+        "plan",
+        "create_plan",
+        "mcp:plan_exit",
+        "bash plan_exit",
+        "enter_plan_mode",
+    ] {
+        assert!(!native_plan_exit(n));
+    }
 }

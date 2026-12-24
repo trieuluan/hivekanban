@@ -32,6 +32,30 @@ function makeToolEntry(
 }
 
 describe('planLifecycle', () => {
+  it('prioritizes Captain review and a running implementation over stale permission events', () => {
+    const opts = {
+      isAttemptRunning: true,
+      isInternalHandoff: false,
+      isPendingToolApproval: true,
+      isPlanApproved: false,
+      diffFilesChanged: 0,
+      executionSummary: null,
+    };
+    expect(
+      resolvePlanLifecycleStage({
+        ...opts,
+        planWorkflowStatus: 'captain_review',
+      })
+    ).toBe('captain_review');
+    expect(
+      resolvePlanLifecycleStage({
+        ...opts,
+        planWorkflowStatus: 'approved',
+        isPlanApproved: true,
+      })
+    ).toBe('running');
+    expect(resolvePlanLifecycleStage(opts)).toBe('awaiting_approval');
+  });
   it('treats YTCL-82 internal handoff with 8/8 completed steps as completed even after a trailing killed run', () => {
     const todos = Array.from({ length: 8 }, (_, idx) => ({
       content: `Step ${idx + 1}`,

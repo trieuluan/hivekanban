@@ -12,6 +12,7 @@ export type CaptainNoteKind =
   | 'watchdog_fallback';
 
 export interface PlanWorkflowMeta {
+  version?: number;
   enabled: boolean;
   status: PlanWorkflowStatus;
   plan_path?: string;
@@ -79,6 +80,9 @@ export function getPlanWorkflowMeta(
       : undefined;
   return {
     enabled: true,
+    ...(typeof snapshot?.version === 'number'
+      ? { version: snapshot.version }
+      : {}),
     ...(typeof snapshot?.revision === 'string' &&
     typeof snapshot.workspace === 'string'
       ? { revision: snapshot.revision, workspace: snapshot.workspace }

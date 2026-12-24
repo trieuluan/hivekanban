@@ -5,7 +5,7 @@ import { extractPlanOptionChips } from '@/shared/lib/planWorkflow';
 import { cn } from '@/shared/lib/utils';
 
 type Draft = { key: string; note: string; selections: number[][] };
-// Keep only the latest edited snapshot per issue, in memory, across review surfaces.
+// Keep drafts separate per published snapshot, in memory, across review surfaces.
 const useDrafts = create<Record<string, Draft>>(() => ({}));
 
 export function usePlanChoices(
@@ -15,9 +15,15 @@ export function usePlanChoices(
   const snapshot = review?.snapshot;
   const key =
     snapshot &&
-    JSON.stringify([snapshot.workspace, snapshot.execution, snapshot.revision]);
+    JSON.stringify([
+      snapshot.workspace,
+      snapshot.execution,
+      snapshot.revision,
+      snapshot.version,
+    ]);
   const groups = review?.choices;
-  const saved = useDrafts((s) => (issue ? s[issue] : undefined));
+  const draftId = issue && key ? issue + ':' + key : undefined;
+  const saved = useDrafts((s) => (draftId ? s[draftId] : undefined));
   const draft = useMemo(
     () =>
       key && saved?.key === key
@@ -30,12 +36,12 @@ export function usePlanChoices(
     [key, saved, groups]
   );
   const update = (patch: Partial<Draft>) => {
-    if (issue && key) useDrafts.setState({ [issue]: { ...draft, ...patch } });
+    if (draftId) useDrafts.setState({ [draftId]: { ...draft, ...patch } });
   };
   const clear = () => {
-    if (issue && useDrafts.getState()[issue]?.key === key) {
+    if (draftId && useDrafts.getState()[draftId]?.key === key) {
       const next = { ...useDrafts.getState() };
-      delete next[issue];
+      delete next[draftId];
       useDrafts.setState(next, true);
     }
   };

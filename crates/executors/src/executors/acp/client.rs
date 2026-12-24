@@ -131,6 +131,13 @@ impl AcpClient {
             return Ok(self.deny_permission_request(&args, reason).await);
         }
 
+        let tool_name = args.tool_call.fields.title.as_deref().unwrap_or("tool");
+        let plan_exit = crate::approvals::native_plan_exit(tool_name);
+        if self.approvals.is_none() && plan_exit {
+            return Ok(acp::RequestPermissionResponse::new(
+                acp::RequestPermissionOutcome::Cancelled,
+            ));
+        }
         if self.approvals.is_none() {
             // Auto-approve with best available option when no approval service is configured
             let chosen_option = args
@@ -158,7 +165,6 @@ impl AcpClient {
         }
 
         let tool_call_id = args.tool_call.tool_call_id.0.to_string();
-        let tool_name = args.tool_call.fields.title.as_deref().unwrap_or("tool");
         let tool_cache_key = args
             .tool_call
             .fields
@@ -166,7 +172,7 @@ impl AcpClient {
             .as_ref()
             .map(|k| format!("{k:?}:{tool_name}"))
             .unwrap_or_else(|| tool_name.to_string());
-        if self.approved_tools.lock().await.contains(&tool_cache_key) {
+        if !plan_exit && self.approved_tools.lock().await.contains(&tool_cache_key) {
             let chosen_option = args
                 .options
                 .iter()
@@ -191,7 +197,12 @@ impl AcpClient {
             .ok_or(ExecutorApprovalError::ServiceUnavailable)
             .map_err(|_| acp::Error::invalid_request())?;
 
-        let approval_id = match approval_service.create_tool_approval(tool_name).await {
+        let request = if plan_exit {
+            approval_service.create_plan_approval(tool_name, None).await
+        } else {
+            approval_service.create_tool_approval(tool_name).await
+        };
+        let approval_id = match request {
             Ok(id) => id,
             Err(err) => return self.handle_approval_error(err, &tool_call_id),
         };
@@ -394,7 +405,9 @@ impl AcpClient {
             );
             self.send_event(AcpEvent::ApprovalResponse(ApprovalResponse {
                 tool_call_id: tool_call_id.to_string(),
-                status: ApprovalStatus::TimedOut,
+                status: ApprovalStatus::Denied {
+                    reason: Some(format!("Approval unavailable: {err}")),
+                },
             }));
             Err(acp::Error::internal_error())
         }

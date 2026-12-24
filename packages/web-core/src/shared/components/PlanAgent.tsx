@@ -13,7 +13,7 @@ export function usePlanAgent(review?: PlanReviewResponse) {
     key: string;
     agent: BaseCodingAgent;
   }>();
-  const key = review?.snapshot.execution + '@' + review?.snapshot.revision;
+  const key = JSON.stringify(review?.snapshot ?? null);
   const planner = review?.planner;
   const agent = selection?.key === key ? selection.agent : planner;
   const [choice, setChoice] = useState<{

@@ -1837,7 +1837,11 @@ async fn create_permission_approval(
     approvals: Option<Arc<dyn ExecutorApprovalService>>,
     tool_name: &str,
 ) -> Result<Option<ApprovalCreated>, ExecutorApprovalError> {
-    if auto_approve {
+    let plan = crate::approvals::native_plan_exit(tool_name);
+    if plan && approvals.is_none() {
+        return Err(ExecutorApprovalError::ServiceUnavailable);
+    }
+    if auto_approve && !plan {
         return Ok(None);
     }
 
@@ -1845,11 +1849,16 @@ async fn create_permission_approval(
         return Ok(None);
     };
 
-    match approvals.create_tool_approval(tool_name).await {
+    let request = if plan {
+        approvals.create_plan_approval(tool_name, None).await
+    } else {
+        approvals.create_tool_approval(tool_name).await
+    };
+    match request {
         Ok(approval_id) => Ok(Some(ApprovalCreated { approval_id })),
         Err(
             ExecutorApprovalError::ServiceUnavailable | ExecutorApprovalError::SessionNotRegistered,
-        ) => Ok(None),
+        ) if !plan => Ok(None),
         Err(err) => Err(err),
     }
 }

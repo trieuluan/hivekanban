@@ -51,7 +51,7 @@ import { useLogStream } from '@/shared/hooks/useLogStream';
 import { useUiPreferencesStore } from '@/shared/stores/useUiPreferencesStore';
 import { useBrowserTabsStore } from '@/shared/stores/useBrowserTabsStore';
 import { useWorkbenchInspectorStore } from '@/shared/stores/useWorkbenchInspectorStore';
-import { useUniversalPlanStore } from '@/shared/stores/useUniversalPlanStore';
+
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
 import { useHostId } from '@/shared/providers/HostIdProvider';
@@ -1081,21 +1081,12 @@ export function PreviewBrowserContainer({
       ) &&
       planTab
   );
-  const planKey = planTab
-    ? `artifact:${planTab.issueId ?? targetWorkspaceId}:${planTab.path}`
-    : '';
-  const isPlanApproved = useUniversalPlanStore((s) =>
-    targetWorkspaceId && planKey
-      ? s.isPlanApproved(targetWorkspaceId, planKey)
-      : false
-  );
-
   return (
     <div className="flex h-full min-h-0 flex-col">
       {isViewingArtifactMockup && planTab && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-gradient-to-r from-sky-500/15 via-secondary/60 to-secondary/40 px-3 py-1.5 text-xs shrink-0">
           <span className="font-medium text-sky-300">
-            🎨 Đang xem Mockup đính kèm của bản Plan ({planTab.title})
+            Xem tệp HTML · Chưa xác minh phiên bản
           </span>
           <div className="flex items-center gap-1.5">
             <button
@@ -1109,28 +1100,6 @@ export function PreviewBrowserContainer({
             >
               ↩ Quay lại đọc Plan
             </button>
-            {!isPlanApproved && (
-              <button
-                type="button"
-                onClick={() => {
-                  window.dispatchEvent(
-                    new CustomEvent('hivekanban:approve-and-execute-plan', {
-                      detail: {
-                        workspaceId: targetWorkspaceId,
-                        planKey,
-                        planPath: planTab.path,
-                        hasMockup: true,
-                        approvalId: planTab.planApprovalId,
-                        executionProcessId: planTab.planExecutionProcessId,
-                      },
-                    })
-                  );
-                }}
-                className="rounded border border-emerald-500/50 bg-emerald-500/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/30 transition-colors"
-              >
-                ✅ Duyệt cả Plan &amp; Thực thi
-              </button>
-            )}
           </div>
         </div>
       )}
