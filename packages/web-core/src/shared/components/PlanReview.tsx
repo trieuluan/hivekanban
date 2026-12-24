@@ -1518,7 +1518,8 @@ export function PlanReview({
             } else if (busy) e.preventDefault();
           }}
           className={cn(
-            'm-auto border border-border bg-panel p-0 text-normal shadow-2xl backdrop:bg-black/60',
+            // The Board's space-y-base overrides normal dialog margins.
+            '!m-auto border border-border bg-panel p-0 text-normal shadow-2xl backdrop:bg-black/60',
             preview
               ? 'fixed inset-x-0 bottom-0 top-10 h-[calc(100dvh-2.5rem)] max-h-none w-full max-w-none'
               : 'w-[min(860px,94vw)] rounded-xl'
