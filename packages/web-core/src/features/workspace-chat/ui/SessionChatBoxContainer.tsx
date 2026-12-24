@@ -1396,12 +1396,26 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     if (headedLoadingPresent) setIsSendingLiveInput(false);
   }, [headedLoadingPresent]);
 
-  const headedLive = headedLiveProcess
-    ? {
-        processId: headedLiveProcess.id,
-        idle: !(headedLoadingPresent || isSendingLiveInput),
-      }
-    : null;
+  // A parked Plan approval still owns a process, but feedback must use the
+  // revision endpoint, never live stdin or a queue that cannot drain.
+  const crewWaiting =
+    (isCaptainReviewHere || isAwaitingApprovalHere) &&
+    !isCaptain &&
+    !isWrongPlanWorkspace &&
+    (!pendingApproval || pendingApproval.isPlanApproval) &&
+    !processes.some(
+      (p) =>
+        p.status === ExecutionProcessStatus.running &&
+        (p.id !== linkedPlanWorkflow?.execution ||
+          pendingApproval?.executionProcessId !== p.id)
+    );
+  const headedLive =
+    headedLiveProcess && !crewWaiting
+      ? {
+          processId: headedLiveProcess.id,
+          idle: !(headedLoadingPresent || isSendingLiveInput),
+        }
+      : null;
 
   const workspaceChanges = useWorkspaceChangesButton({
     workspaceId,
@@ -2034,8 +2048,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     isCaptain,
     linkedIssueId,
     onScrollToBottom,
-    pendingApproval?.approvalId,
-    pendingApproval?.executionProcessId,
+    pendingApproval,
     queryClient,
     queueMessage,
     sessionId,
@@ -2155,7 +2168,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     isQueueLoading,
     isSendingFollowUp: isSending,
     isQueued,
-    isAttemptRunning,
+    isAttemptRunning: isAttemptRunning && !crewWaiting,
   });
 
   // Headed-live overrides: idle -> normal Send compose (routed to send-input via
@@ -2837,17 +2850,6 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     />
   ) : undefined;
 
-  const crewWaiting =
-    (isCaptainReviewHere || isAwaitingApprovalHere) &&
-    !isCaptain &&
-    !isWrongPlanWorkspace &&
-    (!pendingApproval || pendingApproval.isPlanApproval) &&
-    !processes.some(
-      (p) =>
-        p.status === ExecutionProcessStatus.running &&
-        (p.id !== linkedPlanWorkflow?.execution ||
-          pendingApproval?.executionProcessId !== p.id)
-    );
   const combinedTopBanner =
     scheduledWakeupBanner || learnedMemoryBanner ? (
       <>
@@ -3092,235 +3094,272 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
               .map((p) => p.id)}
           />
         )}
-        {!crewWaiting && (
-          <SessionChatBox<BaseCodingAgent>
-            isCaptain={isCaptain}
-            chatSettingsSummary={chatSettingsSummary}
-            composerLocked={isBaseLocked || isPlanComposerLocked}
-            composerLockBanner={baseGuardBanner ?? planHoldLockBanner}
-            topBanner={combinedTopBanner}
-            queueTray={
-              queueTrayItems.length > 0
-                ? {
-                    items: queueTrayItems,
-                    steerMode,
-                    steeringItemId,
-                    onSteerItem: (itemId) => {
-                      void handleSteerQueuedItem(itemId);
-                    },
-                    onEditItem: (itemId) => {
-                      void handleEditQueuedItem(itemId);
-                    },
-                    onRemoveItem: (itemId) => {
-                      void handleRemoveQueuedItem(itemId);
-                    },
-                    onClearAll: () => {
-                      void handleCancelQueue();
-                    },
-                  }
+        <SessionChatBox<BaseCodingAgent>
+          isCaptain={isCaptain}
+          chatSettingsSummary={chatSettingsSummary}
+          composerLocked={isBaseLocked || isPlanComposerLocked}
+          composerLockBanner={baseGuardBanner ?? planHoldLockBanner}
+          topBanner={combinedTopBanner}
+          queueTray={
+            queueTrayItems.length > 0
+              ? {
+                  items: queueTrayItems,
+                  steerMode,
+                  steeringItemId,
+                  onSteerItem: (itemId) => {
+                    void handleSteerQueuedItem(itemId);
+                  },
+                  onEditItem: (itemId) => {
+                    void handleEditQueuedItem(itemId);
+                  },
+                  onRemoveItem: (itemId) => {
+                    void handleRemoveQueuedItem(itemId);
+                  },
+                  onClearAll: () => {
+                    void handleCancelQueue();
+                  },
+                }
+              : undefined
+          }
+          status={effectiveStatus}
+          activity={crewWaiting ? null : agentActivity}
+          animateRunningOutline={!crewWaiting && animateRunningOutline}
+          disableContentInsert={!!headedLive}
+          workspaceChanges={workspaceChanges}
+          browserIssues={
+            workspaceId && sessionId && !headedLive ? (
+              <BrowserIssues workspace={workspaceId} />
+            ) : undefined
+          }
+          onViewCode={disableViewCode ? undefined : handleViewCode}
+          viewFilesLabel={isDirectWorkspace ? '📁 Tệp thư mục' : undefined}
+          onOpenWorkspace={
+            showOpenWorkspaceButton && workspaceId
+              ? handleOpenWorkspace
+              : undefined
+          }
+          onScrollToPreviousMessage={onScrollToPreviousMessage}
+          userMessageTurns={userMessageTurns}
+          onScrollToUserMessage={onScrollToUserMessage}
+          getActiveTurnPatchKey={getActiveTurnPatchKey}
+          renderEditor={renderEditor}
+          repoIds={repoIds}
+          tokenUsageInfo={tokenUsageInfo}
+          supportsContextUsage={supportsContextUsage}
+          onContextAction={
+            sessionId && !isNewSessionMode
+              ? (mode) => setContextDialog({ id: sessionId, mode })
+              : undefined
+          }
+          fallbackModel={fallbackModel}
+          workspaceMcpControl={
+            (!isCaptain || handoff) && workspaceId ? (
+              <div className="flex items-center gap-1.5">
+                {handoff && !pendingApproval && !isAttemptRunning && (
+                  <button
+                    type="button"
+                    className="quick-chip"
+                    title={handoff.text}
+                    disabled={localMessage.includes(handoff.marker)}
+                    onClick={() => handleInsertMarkdown(handoff.text)}
+                  >
+                    Chèn nhiệm vụ
+                  </button>
+                )}
+                {!isCaptain && (
+                  <>
+                    <UniversalPlanToggle
+                      workspaceId={workspaceId}
+                      executor={effectiveExecutor}
+                      executorConfig={executorConfig}
+                      onOverrideChange={setExecutorOverrides}
+                      variantOptions={variantOptions}
+                      onVariantChange={setSelectedVariant}
+                      issuePlanFirstActive={isIssuePlanFirstActive}
+                      issuePlanStatus={linkedPlanWorkflow?.status ?? null}
+                      onIssuePlanFirstChange={
+                        linkedIssueId ? handleIssuePlanFirstChange : undefined
+                      }
+                      disabled={isAttemptRunning}
+                    />
+                    <WorkspaceMcpSelector
+                      workspaceId={workspaceId}
+                      isRunning={isAttemptRunning}
+                    />
+                  </>
+                )}{' '}
+              </div>
+            ) : undefined
+          }
+          isCompacting={isCompacting}
+          contextPercent={contextPercent}
+          sendShortcut={config?.send_message_shortcut ?? 'ModifierEnter'}
+          formatExecutorLabel={toPrettyCase}
+          formatSessionDate={(createdAt) =>
+            formatDateShortWithTime(
+              createdAt instanceof Date ? createdAt.toISOString() : createdAt
+            )
+          }
+          renderAgentIcon={(executor, className) => (
+            <AgentIcon
+              agent={executor as BaseCodingAgent | null | undefined}
+              className={className}
+            />
+          )}
+          editor={{
+            value: editorValue,
+            onChange: handleEditorChange,
+          }}
+          actions={{
+            // Headed-live: Send types into the live tmux session (idle only); files
+            // are not uploadable for live input, so onPasteFiles is a no-op.
+            onSend: withCompact(headedLive ? handleSendLive : handleSend),
+            onQueue: withCompact(handleQueueMessage),
+            onCancelQueue: handleCancelQueue,
+            onStop: stopExecution,
+            onPasteFiles: headedLive ? () => {} : uploadFiles,
+          }}
+          session={{
+            sessions,
+            selectedSessionId: sessionId,
+            onSelectSession: onSelectSession ?? (() => {}),
+            isNewSessionMode: needsExecutorSelection,
+            onNewSession: onStartNewSession,
+            onRenameSession: handleRenameSession,
+          }}
+          toolbarActions={{
+            items: toolbarActionItems,
+          }}
+          onPrCommentClick={
+            headedLive
+              ? undefined
+              : actionCtx.hasOpenPR
+                ? handleInsertPrComments
                 : undefined
-            }
-            status={effectiveStatus}
-            activity={agentActivity}
-            animateRunningOutline={animateRunningOutline}
-            disableContentInsert={!!headedLive}
-            workspaceChanges={workspaceChanges}
-            browserIssues={
-              workspaceId && sessionId && !headedLive ? (
-                <BrowserIssues workspace={workspaceId} />
-              ) : undefined
-            }
-            onViewCode={disableViewCode ? undefined : handleViewCode}
-            viewFilesLabel={isDirectWorkspace ? '📁 Tệp thư mục' : undefined}
-            onOpenWorkspace={
-              showOpenWorkspaceButton && workspaceId
-                ? handleOpenWorkspace
-                : undefined
-            }
-            onScrollToPreviousMessage={onScrollToPreviousMessage}
-            userMessageTurns={userMessageTurns}
-            onScrollToUserMessage={onScrollToUserMessage}
-            getActiveTurnPatchKey={getActiveTurnPatchKey}
-            renderEditor={renderEditor}
-            repoIds={repoIds}
-            tokenUsageInfo={tokenUsageInfo}
-            supportsContextUsage={supportsContextUsage}
-            onContextAction={
-              sessionId && !isNewSessionMode
-                ? (mode) => setContextDialog({ id: sessionId, mode })
-                : undefined
-            }
-            fallbackModel={fallbackModel}
-            workspaceMcpControl={
-              (!isCaptain || handoff) && workspaceId ? (
-                <div className="flex items-center gap-1.5">
-                  {handoff && !pendingApproval && !isAttemptRunning && (
-                    <button
-                      type="button"
-                      className="quick-chip"
-                      title={handoff.text}
-                      disabled={localMessage.includes(handoff.marker)}
-                      onClick={() => handleInsertMarkdown(handoff.text)}
-                    >
-                      Chèn nhiệm vụ
-                    </button>
-                  )}
-                  {!isCaptain && (
-                    <>
-                      <UniversalPlanToggle
-                        workspaceId={workspaceId}
-                        executor={effectiveExecutor}
-                        executorConfig={executorConfig}
-                        onOverrideChange={setExecutorOverrides}
-                        variantOptions={variantOptions}
-                        onVariantChange={setSelectedVariant}
-                        issuePlanFirstActive={isIssuePlanFirstActive}
-                        issuePlanStatus={linkedPlanWorkflow?.status ?? null}
-                        onIssuePlanFirstChange={
-                          linkedIssueId ? handleIssuePlanFirstChange : undefined
-                        }
-                        disabled={isAttemptRunning}
-                      />
-                      <WorkspaceMcpSelector
-                        workspaceId={workspaceId}
-                        isRunning={isAttemptRunning}
-                      />
-                    </>
-                  )}{' '}
-                </div>
-              ) : undefined
-            }
-            isCompacting={isCompacting}
-            contextPercent={contextPercent}
-            sendShortcut={config?.send_message_shortcut ?? 'ModifierEnter'}
-            formatExecutorLabel={toPrettyCase}
-            formatSessionDate={(createdAt) =>
-              formatDateShortWithTime(
-                createdAt instanceof Date ? createdAt.toISOString() : createdAt
-              )
-            }
-            renderAgentIcon={(executor, className) => (
-              <AgentIcon
-                agent={executor as BaseCodingAgent | null | undefined}
-                className={className}
-              />
-            )}
-            editor={{
-              value: editorValue,
-              onChange: handleEditorChange,
-            }}
-            actions={{
-              // Headed-live: Send types into the live tmux session (idle only); files
-              // are not uploadable for live input, so onPasteFiles is a no-op.
-              onSend: withCompact(headedLive ? handleSendLive : handleSend),
-              onQueue: withCompact(handleQueueMessage),
-              onCancelQueue: handleCancelQueue,
-              onStop: stopExecution,
-              onPasteFiles: headedLive ? () => {} : uploadFiles,
-            }}
-            session={{
-              sessions,
-              selectedSessionId: sessionId,
-              onSelectSession: onSelectSession ?? (() => {}),
-              isNewSessionMode: needsExecutorSelection,
-              onNewSession: onStartNewSession,
-              onRenameSession: handleRenameSession,
-            }}
-            toolbarActions={{
-              items: toolbarActionItems,
-            }}
-            onPrCommentClick={
-              headedLive
-                ? undefined
-                : actionCtx.hasOpenPR
-                  ? handleInsertPrComments
-                  : undefined
-            }
-            stats={{
-              filesChanged,
-              linesAdded,
-              linesRemoved,
-              hasConflicts,
-              conflictedFilesCount,
-              onResolveConflicts: handleResolveConflicts,
-            }}
-            error={liveSendError ?? sendError}
-            agent={effectiveExecutor}
-            todos={todos}
-            inProgressTodo={inProgressTodo}
-            onOpenTodosWorkbench={
-              workspaceId && todos.length > 0
-                ? handleOpenTodosWorkbench
-                : undefined
-            }
-            executor={
-              needsExecutorSelection
-                ? {
-                    selected: effectiveExecutor,
-                    options: executorOptions,
-                    onChange: handleExecutorChange,
-                  }
-                : undefined
-            }
-            radioRole={inRadio ?? undefined}
-            renderApproval={inRadio ? renderRadioApproval : undefined}
-            pendingApprovalTray={
-              pendingApproval &&
-              !pendingApproval.isQuestion &&
-              !(
-                !isCaptain &&
-                pendingApproval.isPlanApproval &&
-                linkedPlanWorkflow?.enabled &&
-                linkedPlanWorkflow.status !== 'approved'
-              )
-                ? {
-                    approvalId: pendingApproval.approvalId,
-                    kind: pendingApproval.gitAction
-                      ? 'git'
-                      : pendingApproval.isPlanApproval
-                        ? 'plan'
-                        : 'tool',
-                    toolTitle: pendingApproval.toolTitle,
-                    toolSubject: pendingApproval.toolSubject,
-                    gitAction: pendingApproval.gitAction,
-                    isSubmitting: isApproving || isDenying,
-                    isTimedOut: isApprovalTimedOut,
-                    error: denyError?.message ?? null,
-                    externalFeedbackDraft: pendingApproval.isPlanApproval
-                      ? externalApprovalDraft
-                      : null,
-                    onApprove: handleApproveFromTray,
-                    onApproveSession:
-                      !pendingApproval.gitAction &&
-                      !pendingApproval.isPlanApproval
-                        ? handleApproveSession
-                        : undefined,
-                    onDeny: (reason) => {
-                      void handleDenyApproval(reason);
-                    },
-                    onJumpToTimeline: pendingApproval.entryPatchKey
-                      ? () =>
-                          onScrollToUserMessage(pendingApproval.entryPatchKey!)
+          }
+          stats={{
+            filesChanged,
+            linesAdded,
+            linesRemoved,
+            hasConflicts,
+            conflictedFilesCount,
+            onResolveConflicts: handleResolveConflicts,
+          }}
+          error={liveSendError ?? sendError}
+          agent={effectiveExecutor}
+          todos={todos}
+          inProgressTodo={inProgressTodo}
+          onOpenTodosWorkbench={
+            workspaceId && todos.length > 0
+              ? handleOpenTodosWorkbench
+              : undefined
+          }
+          executor={
+            needsExecutorSelection
+              ? {
+                  selected: effectiveExecutor,
+                  options: executorOptions,
+                  onChange: handleExecutorChange,
+                }
+              : undefined
+          }
+          radioRole={inRadio ?? undefined}
+          renderApproval={inRadio ? renderRadioApproval : undefined}
+          pendingApprovalTray={
+            pendingApproval &&
+            !pendingApproval.isQuestion &&
+            !(
+              !isCaptain &&
+              pendingApproval.isPlanApproval &&
+              linkedPlanWorkflow?.enabled &&
+              linkedPlanWorkflow.status !== 'approved'
+            )
+              ? {
+                  approvalId: pendingApproval.approvalId,
+                  kind: pendingApproval.gitAction
+                    ? 'git'
+                    : pendingApproval.isPlanApproval
+                      ? 'plan'
+                      : 'tool',
+                  toolTitle: pendingApproval.toolTitle,
+                  toolSubject: pendingApproval.toolSubject,
+                  gitAction: pendingApproval.gitAction,
+                  isSubmitting: isApproving || isDenying,
+                  isTimedOut: isApprovalTimedOut,
+                  error: denyError?.message ?? null,
+                  externalFeedbackDraft: pendingApproval.isPlanApproval
+                    ? externalApprovalDraft
+                    : null,
+                  onApprove: handleApproveFromTray,
+                  onApproveSession:
+                    !pendingApproval.gitAction &&
+                    !pendingApproval.isPlanApproval
+                      ? handleApproveSession
                       : undefined,
-                    onOpenWorkbench:
-                      pendingApproval.isPlanApproval && workspaceId
-                        ? () =>
-                            openInWorkbench(workspaceId, {
-                              type: 'plan',
-                              id: canonicalPlanTabId(workspaceId),
-                              title: 'plan.md',
-                              path: 'plan.md',
-                              sessionId,
-                              inlineContent: pendingApproval.planContent ?? '',
-                              planApprovalId: pendingApproval.approvalId,
-                              planStatus: 'pending_approval',
-                            })
+                  onDeny: (reason) => {
+                    void handleDenyApproval(reason);
+                  },
+                  onJumpToTimeline: pendingApproval.entryPatchKey
+                    ? () =>
+                        onScrollToUserMessage(pendingApproval.entryPatchKey!)
+                    : undefined,
+                  onOpenWorkbench:
+                    pendingApproval.isPlanApproval && workspaceId
+                      ? () =>
+                          openInWorkbench(workspaceId, {
+                            type: 'plan',
+                            id: canonicalPlanTabId(workspaceId),
+                            title: 'plan.md',
+                            path: 'plan.md',
+                            sessionId,
+                            inlineContent: pendingApproval.planContent ?? '',
+                            planApprovalId: pendingApproval.approvalId,
+                            planStatus: 'pending_approval',
+                          })
+                      : undefined,
+                  onViewGitDiff:
+                    pendingApproval.gitAction?.workspaceId &&
+                    pendingApproval.gitAction?.issueId
+                      ? () => {
+                          const ga = pendingApproval.gitAction!;
+                          if (!ga.issueId || !ga.workspaceId) return;
+                          const branch = ga.branch ?? ga.destination;
+                          setGitDiffTarget({
+                            issueId: ga.issueId,
+                            issueKey: ga.issueKey ?? 'ISSUE',
+                            issueTitle: `${branch} → ${ga.destination}`,
+                            workspaceId: ga.workspaceId,
+                            workspaceName: branch,
+                          });
+                        }
+                      : undefined,
+                }
+              : activePersistentGitConfirmation
+                ? {
+                    approvalId: activePersistentGitConfirmation.confirmation.id,
+                    kind: 'git',
+                    toolTitle: activePersistentGitConfirmation.toolTitle,
+                    queueBadge:
+                      persistentGitQueueCount > 1
+                        ? `1/${persistentGitQueueCount}`
                         : undefined,
+                    gitAction: activePersistentGitConfirmation.gitAction,
+                    isSubmitting:
+                      isConfirmingPersistentGit || isDenyingPersistentGit,
+                    isTimedOut: false,
+                    error: persistentGitError,
+                    onApprove: () => {
+                      void handleConfirmPersistentGit();
+                    },
+                    onDeny: (reason) => {
+                      void handleDenyPersistentGit(reason);
+                    },
                     onViewGitDiff:
-                      pendingApproval.gitAction?.workspaceId &&
-                      pendingApproval.gitAction?.issueId
+                      activePersistentGitConfirmation.gitAction.workspaceId &&
+                      activePersistentGitConfirmation.gitAction.issueId
                         ? () => {
-                            const ga = pendingApproval.gitAction!;
+                            const ga =
+                              activePersistentGitConfirmation.gitAction;
                             if (!ga.issueId || !ga.workspaceId) return;
                             const branch = ga.branch ?? ga.destination;
                             setGitDiffTarget({
@@ -3333,93 +3372,53 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
                           }
                         : undefined,
                   }
-                : activePersistentGitConfirmation
-                  ? {
-                      approvalId:
-                        activePersistentGitConfirmation.confirmation.id,
-                      kind: 'git',
-                      toolTitle: activePersistentGitConfirmation.toolTitle,
-                      queueBadge:
-                        persistentGitQueueCount > 1
-                          ? `1/${persistentGitQueueCount}`
-                          : undefined,
-                      gitAction: activePersistentGitConfirmation.gitAction,
-                      isSubmitting:
-                        isConfirmingPersistentGit || isDenyingPersistentGit,
-                      isTimedOut: false,
-                      error: persistentGitError,
-                      onApprove: () => {
-                        void handleConfirmPersistentGit();
-                      },
-                      onDeny: (reason) => {
-                        void handleDenyPersistentGit(reason);
-                      },
-                      onViewGitDiff:
-                        activePersistentGitConfirmation.gitAction.workspaceId &&
-                        activePersistentGitConfirmation.gitAction.issueId
-                          ? () => {
-                              const ga =
-                                activePersistentGitConfirmation.gitAction;
-                              if (!ga.issueId || !ga.workspaceId) return;
-                              const branch = ga.branch ?? ga.destination;
-                              setGitDiffTarget({
-                                issueId: ga.issueId,
-                                issueKey: ga.issueKey ?? 'ISSUE',
-                                issueTitle: `${branch} → ${ga.destination}`,
-                                workspaceId: ga.workspaceId,
-                                workspaceName: branch,
-                              });
-                            }
-                          : undefined,
-                    }
-                  : undefined
-            }
-            askQuestionBanner={
-              pendingApproval?.isQuestion &&
-              pendingApproval.questions &&
-              pendingApproval.questions.length > 0
+                : undefined
+          }
+          askQuestionBanner={
+            pendingApproval?.isQuestion &&
+            pendingApproval.questions &&
+            pendingApproval.questions.length > 0
+              ? {
+                  questions: pendingApproval.questions,
+                  onSubmitAnswers: handleAnswerQuestion,
+                  isSubmitting: isAnswering,
+                  isTimedOut: isApprovalTimedOut,
+                  error: answerError?.message ?? null,
+                }
+              : undefined
+          }
+          editMode={{
+            isActive: isInEditMode,
+            onSubmitEdit: handleSubmitEdit,
+            onCancel: handleCancelEdit,
+            isSubmitting: editRetryMutation.isPending,
+          }}
+          reviewComments={
+            // Not supported in headed-live mode (would feed hasContent / banner and
+            // could be re-sent or left staged); gated off there.
+            headedLive
+              ? undefined
+              : hasReviewComments && reviewContext
                 ? {
-                    questions: pendingApproval.questions,
-                    onSubmitAnswers: handleAnswerQuestion,
-                    isSubmitting: isAnswering,
-                    isTimedOut: isApprovalTimedOut,
-                    error: answerError?.message ?? null,
+                    count: reviewContext.comments.length,
+                    previewMarkdown: reviewMarkdown,
+                    onClear: reviewContext.clearComments,
                   }
                 : undefined
-            }
-            editMode={{
-              isActive: isInEditMode,
-              onSubmitEdit: handleSubmitEdit,
-              onCancel: handleCancelEdit,
-              isSubmitting: editRetryMutation.isPending,
-            }}
-            reviewComments={
-              // Not supported in headed-live mode (would feed hasContent / banner and
-              // could be re-sent or left staged); gated off there.
-              headedLive
-                ? undefined
-                : hasReviewComments && reviewContext
-                  ? {
-                      count: reviewContext.comments.length,
-                      previewMarkdown: reviewMarkdown,
-                      onClear: reviewContext.clearComments,
-                    }
-                  : undefined
-            }
-            localAttachments={localAttachments}
-            dropzone={{ getRootProps, getInputProps, isDragActive }}
-            modelSelector={modelSelectorNode}
-            suggestionControl={
-              <ChatSuggestionQuickToggle
-                disabled={
-                  isBaseLocked ||
-                  isPlanComposerLocked ||
-                  Boolean(currentWorkspace?.isArchived)
-                }
-              />
-            }
-          />
-        )}
+          }
+          localAttachments={localAttachments}
+          dropzone={{ getRootProps, getInputProps, isDragActive }}
+          modelSelector={modelSelectorNode}
+          suggestionControl={
+            <ChatSuggestionQuickToggle
+              disabled={
+                isBaseLocked ||
+                isPlanComposerLocked ||
+                Boolean(currentWorkspace?.isArchived)
+              }
+            />
+          }
+        />
       </div>
       <KanbanDiffDialog
         target={gitDiffTarget}

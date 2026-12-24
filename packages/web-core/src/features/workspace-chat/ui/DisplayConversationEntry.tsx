@@ -1158,12 +1158,14 @@ function PlanEntry({
     queryKey: ['issue', issue],
     queryFn: () => kanbanApi.getIssue(issue!),
     enabled: !!issue,
+    staleTime: 5000,
   });
   const workflow = getPlanWorkflowMeta(linked.data?.extension_metadata);
   const versions = useQuery({
     queryKey: ['plan-versions', issue, workflow?.version],
     queryFn: () => kanbanApi.planVersions(issue!),
-    enabled: !!issue && !!workflow?.enabled,
+    enabled: !!issue && !!workflow?.enabled && workflow.version != null,
+    staleTime: Infinity,
   });
   if (
     workspaceId &&

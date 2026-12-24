@@ -32,6 +32,69 @@ import {
   REMAINING_BATCH_SIZE,
 } from '@/shared/hooks/useConversationHistory/constants';
 
+const loadEntriesForHistoricExecutionProcess = (
+  executionProcess: ExecutionProcess,
+  signal?: AbortSignal,
+  preview?: (entries: PatchTypeWithKey[]) => void
+) => {
+  let url = '';
+  if (executionProcess.executor_action.typ.type === 'ScriptRequest') {
+    url = `/api/execution-processes/${executionProcess.id}/raw-logs/ws`;
+  } else {
+    url = `/api/execution-processes/${executionProcess.id}/normalized-logs/ws`;
+  }
+
+  return new Promise<PatchTypeWithKey[]>((resolve) => {
+    const mapEntries = (entries: PatchType[], ids?: readonly number[]) =>
+      entries.map((entry, i) =>
+        patchWithKey(entry, executionProcess.id, ids?.[i] ?? i)
+      );
+    let partial: PatchTypeWithKey[] = [];
+    const abort = () => {
+      controller.close();
+      resolve([]);
+    };
+    const controller = streamJsonPatchEntries<PatchType>(url, {
+      onEntries: preview
+        ? (entries, ids) => {
+            if (!entries.length || partial.length || signal?.aborted) return;
+            partial = mapEntries(entries, ids);
+            preview(partial);
+          }
+        : undefined,
+      keyedEntries:
+        executionProcess.executor_action.typ.type !== 'ScriptRequest',
+      onFinished: (allEntries, ids) => {
+        signal?.removeEventListener('abort', abort);
+        controller.close();
+        resolve(mapEntries(allEntries, ids));
+      },
+      onError: (err) => {
+        console.warn(
+          `Error loading entries for historic execution process ${executionProcess.id}`,
+          err
+        );
+        signal?.removeEventListener('abort', abort);
+        controller.close();
+        resolve(partial);
+      },
+    });
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+};
+
+const patchWithKey = (
+  patch: PatchType,
+  executionProcessId: string,
+  index: number
+) => {
+  return {
+    ...patch,
+    patchKey: `${executionProcessId}:${index}`,
+    executionProcessId,
+  };
+};
+
 export const useConversationHistory = ({
   onTimelineUpdated,
   scopeKey,
@@ -107,52 +170,6 @@ export const useConversationHistory = ({
         ep.run_reason === 'codingagent'
     );
   }, [executionProcessesRaw]);
-
-  const loadEntriesForHistoricExecutionProcess = (
-    executionProcess: ExecutionProcess
-  ) => {
-    let url = '';
-    if (executionProcess.executor_action.typ.type === 'ScriptRequest') {
-      url = `/api/execution-processes/${executionProcess.id}/raw-logs/ws`;
-    } else {
-      url = `/api/execution-processes/${executionProcess.id}/normalized-logs/ws`;
-    }
-
-    return new Promise<PatchTypeWithKey[]>((resolve) => {
-      const controller = streamJsonPatchEntries<PatchType>(url, {
-        keyedEntries:
-          executionProcess.executor_action.typ.type !== 'ScriptRequest',
-        onFinished: (allEntries, ids) => {
-          controller.close();
-          resolve(
-            allEntries.map((entry, i) =>
-              patchWithKey(entry, executionProcess.id, ids?.[i] ?? i)
-            )
-          );
-        },
-        onError: (err) => {
-          console.warn(
-            `Error loading entries for historic execution process ${executionProcess.id}`,
-            err
-          );
-          controller.close();
-          resolve([]);
-        },
-      });
-    });
-  };
-
-  const patchWithKey = (
-    patch: PatchType,
-    executionProcessId: string,
-    index: number
-  ) => {
-    return {
-      ...patch,
-      patchKey: `${executionProcessId}:${index}`,
-      executionProcessId,
-    };
-  };
 
   const flattenEntries = (
     executionProcessState: ExecutionProcessStateStore
@@ -293,7 +310,11 @@ export const useConversationHistory = ({
   );
 
   const loadHistoricEntries = useCallback(
-    async (maxEntries?: number): Promise<ExecutionProcessStateStore> => {
+    async (
+      signal: AbortSignal,
+      maxEntries?: number
+    ): Promise<ExecutionProcessStateStore> => {
+      let firstPaint = true;
       const localDisplayedExecutionProcesses: ExecutionProcessStateStore = {};
 
       if (!executionProcesses?.current) return localDisplayedExecutionProcesses;
@@ -304,14 +325,49 @@ export const useConversationHistory = ({
         if (executionProcess.status === ExecutionProcessStatus.running)
           continue;
 
-        const entries =
-          await loadEntriesForHistoricExecutionProcess(executionProcess);
+        if (signal.aborted) break;
+        const previewTurn =
+          firstPaint && executionProcess.run_reason === 'codingagent';
+        const entries = await loadEntriesForHistoricExecutionProcess(
+          executionProcess,
+          signal,
+          previewTurn
+            ? (partial) => {
+                // Don't block the first visible turn on Finished or older sockets.
+                firstPaint = false;
+                emitEntries(
+                  {
+                    ...displayedExecutionProcesses.current,
+                    ...localDisplayedExecutionProcesses,
+                    [executionProcess.id]: {
+                      executionProcess,
+                      entries: partial,
+                    },
+                  },
+                  'initial',
+                  false
+                );
+              }
+            : undefined
+        );
+        if (signal.aborted) break;
 
         localDisplayedExecutionProcesses[executionProcess.id] = {
           executionProcess,
           entries,
         };
 
+        if (previewTurn && entries.length) {
+          firstPaint = false;
+          emitEntries(
+            {
+              ...displayedExecutionProcesses.current,
+              ...localDisplayedExecutionProcesses,
+            },
+            'initial',
+            false
+          );
+        }
         if (
           maxEntries != null &&
           flattenEntries(localDisplayedExecutionProcesses).length > maxEntries
@@ -322,7 +378,7 @@ export const useConversationHistory = ({
 
       return localDisplayedExecutionProcesses;
     },
-    [executionProcesses]
+    [executionProcesses, emitEntries]
   );
 
   const loadRemainingEntriesInBatches = useCallback(
@@ -488,7 +544,7 @@ export const useConversationHistory = ({
   }, [scopeKey, emitEntries]);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     (async () => {
       if (loadedInitialEntries.current) return;
 
@@ -504,8 +560,11 @@ export const useConversationHistory = ({
 
       emittedEmptyInitialRef.current = false;
 
-      const allInitialEntries = await loadHistoricEntries(MIN_INITIAL_ENTRIES);
-      if (cancelled) return;
+      const allInitialEntries = await loadHistoricEntries(
+        controller.signal,
+        MIN_INITIAL_ENTRIES
+      );
+      if (controller.signal.aborted) return;
       loadedInitialEntries.current = true;
       mergeIntoDisplayed((state) => {
         Object.assign(state, allInitialEntries);
@@ -514,7 +573,7 @@ export const useConversationHistory = ({
       emitEntries(displayedExecutionProcesses.current, 'initial', false);
     })();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [
     scopeKey,

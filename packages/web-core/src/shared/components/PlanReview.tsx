@@ -1134,8 +1134,8 @@ export function PlanReview({
           </div>
           <p className="text-xs text-low leading-relaxed">
             {vi
-              ? 'Crew đang chờ bạn. Mở kế hoạch để chọn phương án, gửi góp ý hoặc duyệt.'
-              : 'Crew is waiting. Review the plan, send feedback or approve.'}
+              ? 'Nhắn Crew bên dưới để sửa kế hoạch, hoặc mở kế hoạch để chọn phương án và duyệt.'
+              : 'Message Crew below to revise the plan, or open it to choose options and approve.'}
           </p>
           <div className="flex flex-wrap items-center gap-1.5">
             <button
