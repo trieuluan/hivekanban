@@ -52,6 +52,7 @@ interface PlanReviewProps {
   initialFocus?: 'approve' | 'replan';
   openInitially?: boolean;
   inline?: boolean;
+  onWorkspaceReview?: () => void;
   onOpenMockup?: (preview: PlanMockupSnapshot) => void;
   initialVersion?: number;
   links?: Pick<
@@ -168,6 +169,7 @@ export function PlanReview({
   radioViewOnly,
   initialFocus = 'approve',
   inline = false,
+  onWorkspaceReview,
   onOpenMockup,
   initialVersion,
   links,
@@ -230,6 +232,8 @@ export function PlanReview({
   const stale = Boolean(
     review &&
       current &&
+      current.status !== 'planning' &&
+      review.status !== 'planning' &&
       (review.snapshot.version !== current.snapshot.version ||
         review.snapshot.revision !== current.snapshot.revision ||
         review.snapshot.execution !== current.snapshot.execution)
@@ -242,7 +246,13 @@ export function PlanReview({
     () => setClearQueue(false),
     [queueKey, open, selected, review?.snapshot.version]
   );
-  const version = selected ?? review?.snapshot.version;
+  const planning = review?.status === 'planning' && !review.snapshot.revision;
+  const previous = planning
+    ? versions.data?.find(
+        (v) => v.snapshot.workspace === review.snapshot.workspace
+      )?.version
+    : undefined;
+  const version = selected ?? previous ?? review?.snapshot.version;
   const historical = selected != null && selected !== review?.snapshot.version;
   const archive = useQuery({
     queryKey: [
@@ -256,7 +266,9 @@ export function PlanReview({
     enabled: open && version != null,
   });
   const documentText =
-    historical || (review?.snapshot.version && !review.snapshot.revision)
+    historical ||
+    previous != null ||
+    (review?.snapshot.version && !review.snapshot.revision)
       ? archive.data?.markdown
       : review?.markdown;
   const mockup = version != null ? archive.data?.mockup : review?.legacy_mockup;
@@ -295,6 +307,7 @@ export function PlanReview({
   const isCaptainReview = review?.status === 'captain_review';
   // A refreshed snapshot must still identify the exact Radio workspace and revision.
   const readOnly =
+    current?.status !== review?.status ||
     historical ||
     stale ||
     finishing ||
@@ -351,7 +364,7 @@ export function PlanReview({
     workspaceName ||
     (shortWs ? `WS ${shortWs}` : null);
   const shortRevision = (
-    historical
+    historical || previous != null
       ? (archive.data?.snapshot.revision ?? '')
       : review?.snapshot.revision || revision || ''
   ).slice(0, 12);
@@ -375,6 +388,14 @@ export function PlanReview({
   }
 
   function appendToNote(snippet: string) {
+    if (inline && workspaceId) {
+      window.dispatchEvent(
+        new CustomEvent('hivekanban:insert-chat-markdown', {
+          detail: { workspaceId, markdown: snippet, planFeedback: true },
+        })
+      );
+      return;
+    }
     setNote([note.trimEnd(), snippet].filter(Boolean).join(' ').slice(0, 4000));
     noteInputRef.current?.focus();
   }
@@ -384,7 +405,7 @@ export function PlanReview({
       readOnly ||
       !review ||
       locked.current ||
-      (action === 'replan' && queueBlocked) ||
+      (action === 'replan' && (inline || queueBlocked || !note.trim())) ||
       (action === 'approve' && (!canApprove || decision.missing))
     )
       return;
@@ -564,16 +585,17 @@ export function PlanReview({
             onChange={(e) => {
               const n = Number(e.target.value);
               if (n === current?.snapshot.version) setReview(current);
-              selectVersion(n || undefined);
+              selectVersion(n === previous ? undefined : n || undefined);
             }}
           >
-            {!versions.data?.some(
-              (v) => v.version === review.snapshot.version
-            ) && (
-              <option value={review.snapshot.version ?? ''}>
-                {vi ? 'Kế hoạch hiện tại' : 'Current plan'}
-              </option>
-            )}
+            {previous == null &&
+              !versions.data?.some(
+                (v) => v.version === review.snapshot.version
+              ) && (
+                <option value={review.snapshot.version ?? ''}>
+                  {vi ? 'Kế hoạch hiện tại' : 'Current plan'}
+                </option>
+              )}
             {versions.data?.map((v) => (
               <option
                 key={v.version}
@@ -629,7 +651,19 @@ export function PlanReview({
   );
   const assessment = review && (
     <>
-      {historical ? (
+      {planning && !historical ? (
+        documentText && (
+          <p className="bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+            {previous != null
+              ? vi
+                ? 'Bản trước · Chỉ xem'
+                : 'Previous plan · Read only'
+              : vi
+                ? 'Tệp cũ chưa xác minh · Chỉ xem'
+                : 'Unverified previous file · Read only'}
+          </p>
+        )
+      ) : historical ? (
         <div className="whitespace-pre-wrap text-sm">
           {archive.isError ? archive.error.message : archive.data?.captain_note}
           {archive.data?.decision && (
@@ -709,9 +743,13 @@ export function PlanReview({
                 </div>
                 <p className="text-amber-100/85">
                   {checkoutInfo.detail} ·{' '}
-                  {vi
-                    ? 'Hãy bấm "Lập lại Plan" để Crew đối chiếu nhanh checkout hiện tại và xuất snapshot mới.'
-                    : 'Click "Re-plan" so Crew inspects the current checkout and emits a fresh verified snapshot.'}
+                  {inline
+                    ? vi
+                      ? 'Nhắn Crew để cập nhật Plan theo checkout hiện tại.'
+                      : 'Message Crew to update the plan against the current checkout.'
+                    : vi
+                      ? 'Hãy bấm "Lập lại Plan" để Crew đối chiếu nhanh checkout hiện tại và xuất snapshot mới.'
+                      : 'Click "Re-plan" so Crew inspects the current checkout and emits a fresh verified snapshot.'}
                 </p>
               </div>
             </div>
@@ -763,10 +801,10 @@ export function PlanReview({
         ) : (
           <p className="text-xs text-low">
             {vi
-              ? historical
+              ? historical || previous != null || versions.isFetching
                 ? 'Đang tải lịch sử…'
-                : 'Crew đang hoàn thiện bản Plan đầu tiên...'
-              : 'Crew is still drafting the initial plan...'}
+                : 'Chưa có bản Plan mới để duyệt.'
+              : 'No new plan is available for approval yet.'}
           </p>
         )}
       </div>
@@ -813,35 +851,54 @@ export function PlanReview({
       ) : (
         choices
       )}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <label
-          htmlFor={`plan-owner-note-${issue}`}
-          className="text-xs font-semibold text-high"
-        >
-          {vi
-            ? 'Chỉ đạo thực thi hoặc góp ý lập lại Plan (tuỳ chọn · gửi kèm vào lượt Crew)'
-            : 'Implementation choice or revision note (optional · passed to Crew)'}
-        </label>
-      </div>
-      <textarea
-        id={`plan-owner-note-${issue}`}
-        ref={noteInputRef}
-        rows={2}
-        maxLength={4000}
-        disabled={busy}
-        value={note}
-        onChange={(e) => setNote(e.target.value)}
-        placeholder={
-          focusMode === 'replan'
-            ? vi
-              ? 'Nhập điểm cần Crew chỉnh sửa lại trong Plan...'
-              : 'Describe what Crew should revise in the plan...'
-            : vi
-              ? 'Ví dụ: Giữ nguyên schema DB và chạy kiểm thử trước khi báo cáo...'
-              : 'Example: Keep existing DB schema and run tests before reporting...'
-        }
-        className="w-full rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs text-high placeholder:text-low focus:border-brand focus:outline-none"
-      />
+      {inline ? (
+        note.trim() && (
+          <div className="text-xs break-words">
+            {vi ? 'Gửi kèm khi duyệt' : 'Included on approval'} · {note}{' '}
+            <button
+              type="button"
+              disabled={busy}
+              className="text-brand"
+              onClick={() => setNote('')}
+            >
+              {vi ? 'Bỏ' : 'Remove'}
+            </button>
+          </div>
+        )
+      ) : (
+        <>
+          {' '}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor={`plan-owner-note-${issue}`}
+              className="text-xs font-semibold text-high"
+            >
+              {vi
+                ? 'Chỉ đạo thực thi hoặc góp ý lập lại Plan (tuỳ chọn · gửi kèm vào lượt Crew)'
+                : 'Implementation choice or revision note (optional · passed to Crew)'}
+            </label>
+          </div>
+          <textarea
+            id={`plan-owner-note-${issue}`}
+            ref={noteInputRef}
+            rows={2}
+            maxLength={4000}
+            disabled={busy}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder={
+              focusMode === 'replan'
+                ? vi
+                  ? 'Nhập điểm cần Crew chỉnh sửa lại trong Plan...'
+                  : 'Describe what Crew should revise in the plan...'
+                : vi
+                  ? 'Ví dụ: Giữ nguyên schema DB và chạy kiểm thử trước khi báo cáo...'
+                  : 'Example: Keep existing DB schema and run tests before reporting...'
+            }
+            className="w-full rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs text-high placeholder:text-low focus:border-brand focus:outline-none"
+          />
+        </>
+      )}
     </>
   );
   const lockControls = (
@@ -898,7 +955,14 @@ export function PlanReview({
     <>
       <button
         type="button"
-        disabled={busy || queueBlocked}
+        disabled={busy || queueBlocked || !note.trim()}
+        title={
+          !note.trim()
+            ? vi
+              ? 'Nhập góp ý trước khi yêu cầu sửa'
+              : 'Enter feedback to request changes'
+            : undefined
+        }
         onClick={() => void decide('replan')}
         className={cn(
           'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50',
@@ -918,9 +982,7 @@ export function PlanReview({
               ? 'Lập lại Plan trên base mới'
               : 'Re-plan on current base'
             : vi
-              ? inline
-                ? 'Yêu cầu sửa'
-                : 'Yêu cầu sửa lại Plan'
+              ? 'Yêu cầu sửa lại Plan'
               : 'Request Plan Revision'}
         </span>
       </button>
@@ -966,7 +1028,6 @@ export function PlanReview({
                   {mockupButton}
                 </div>
                 <div className="ml-auto flex min-w-0 flex-wrap items-center gap-1.5">
-                  {replan}
                   {isOwnerDecisionStage && hasRevision && !waitingForCaptain ? (
                     <div className="flex min-w-0">
                       <button
@@ -1032,7 +1093,7 @@ export function PlanReview({
                   <span className="rounded border border-border px-1.5">
                     {resolvedLabel}
                   </span>
-                  {!historical && (
+                  {!historical && !planning && (
                     <button
                       aria-expanded={settings}
                       onClick={() => setSettings(!settings)}
@@ -1109,7 +1170,7 @@ export function PlanReview({
               </p>
             )}
         {isOwnerDecisionStage && (
-          <div className="flex max-h-[35%] shrink-0 flex-col gap-2 overflow-auto border-t border-border px-3 py-2 [&>textarea]:shrink-0">
+          <div className="flex max-h-[35%] shrink-0 flex-col gap-2 overflow-auto border-t border-border px-3 py-2 [&:not(:has(input,button))]:hidden">
             {feedback}
           </div>
         )}
@@ -1178,7 +1239,7 @@ export function PlanReview({
         {review ? (
           <>
             {versionAlerts}
-            {!historical && (
+            {!historical && !planning && (
               <div className="grid gap-2 text-xs [grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr))] [overflow-wrap:anywhere]">
                 <div className="rounded-lg border border-border bg-secondary/40 p-2.5 space-y-0.5">
                   <div className="text-low">
@@ -1409,18 +1470,20 @@ export function PlanReview({
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => openModal('approve')}
+              onClick={onWorkspaceReview ?? (() => openModal('approve'))}
               className="rounded-md bg-brand px-2.5 py-1 text-xs font-semibold text-on-brand hover:bg-brand-hover transition-colors"
             >
               {vi ? 'Xem & Duyệt Plan' : 'Review & Approve'}
             </button>
-            <button
-              type="button"
-              onClick={() => openModal('replan')}
-              className="rounded-md border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-normal hover:text-high transition-colors"
-            >
-              {vi ? 'Yêu cầu sửa lại Plan' : 'Request revision'}
-            </button>
+            {!onWorkspaceReview && (
+              <button
+                type="button"
+                onClick={() => openModal('replan')}
+                className="rounded-md border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-normal hover:text-high transition-colors"
+              >
+                {vi ? 'Yêu cầu sửa lại Plan' : 'Request revision'}
+              </button>
+            )}
           </div>
         </div>
       )}

@@ -16,6 +16,7 @@ import {
   ButtonGroup,
   ButtonGroupItem,
 } from '@vibe/ui/components/IconButtonGroup';
+import { useIsMobile } from '@/shared/hooks/useIsMobile';
 import { useHeadedSession } from '@/shared/hooks/useHeadedSession';
 import { HeadedTerminalView } from './HeadedTerminalView';
 import {
@@ -62,6 +63,7 @@ function ChatBoxWithDiffStats({
   isDirectWorkspace: boolean;
 }) {
   const diffStats = useDiffStats();
+  const isMobile = useIsMobile();
 
   return (
     <SessionChatBoxContainer
@@ -86,6 +88,7 @@ function ChatBoxWithDiffStats({
       linesAdded={diffStats.lines_added}
       linesRemoved={diffStats.lines_removed}
       disableViewCode={false}
+      workspacePlanView={isMobile ? 'dialog' : 'workbench'}
       showOpenWorkspaceButton={false}
       isDirectWorkspace={isDirectWorkspace}
       onScrollToPreviousMessage={onScrollToPreviousMessage}

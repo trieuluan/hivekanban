@@ -9,25 +9,55 @@ vi.mock('@/shared/hooks/useTheme', () => ({
   useTheme: () => ({ theme: 'dark' }),
 }));
 vi.mock('@/shared/components/MarkdownPreview', () => ({
-  MarkdownPreview: () => null,
+  MarkdownPreview: ({ content }: { content: string }) => <div>{content}</div>,
 }));
 vi.mock('@/shared/lib/api', () => ({
   kanbanApi: {
-    planVersions: async () => [],
-    planReview: async () => ({
-      snapshot: {
-        workspace: 'ws',
-        revision: 'rev',
-        execution: 'exec',
-        bases: [],
-      },
-      markdown: '# Test',
-      status: 'awaiting_approval',
-      checkout: { state: 'ready' },
-      planner: 'CODEX',
-      legacy_mockup: '<p>test</p>',
-      choices: [{ label: 'Pick', required: true, options: ['One', 'Two'] }],
+    planVersions: async (issue: string) =>
+      issue === 'editing'
+        ? [
+            {
+              version: 1,
+              published_at: '2026-12-25',
+              snapshot: { workspace: 'ws' },
+            },
+          ]
+        : [],
+    planVersion: async () => ({
+      snapshot: { version: 1, workspace: 'ws', revision: 'rev' },
+      markdown: '# Archived',
     }),
+    planReview: async (issue: string) =>
+      issue === 'editing'
+        ? {
+            snapshot: {
+              workspace: 'ws',
+              revision: '',
+              execution: 'new',
+              bases: [],
+            },
+            markdown: '',
+            status: 'planning',
+            captain_note: 'Old endorsement',
+            choices: [],
+            planner: 'CODEX',
+          }
+        : {
+            snapshot: {
+              workspace: 'ws',
+              revision: 'rev',
+              execution: 'exec',
+              bases: [],
+            },
+            markdown: '# Test',
+            status: 'awaiting_approval',
+            checkout: { state: 'ready' },
+            planner: 'CODEX',
+            legacy_mockup: '<p>test</p>',
+            choices: [
+              { label: 'Pick', required: true, options: ['One', 'Two'] },
+            ],
+          },
   },
 }));
 
@@ -37,17 +67,19 @@ it('keeps compact Workbench controls separate from the Board dialog while sharin
   const root = createRoot(host);
   const client = new QueryClient();
   const launch = vi.fn();
-  const show = (inline: boolean) =>
+  const openWorkbench = vi.fn();
+  const show = (inline: boolean, issue = 'test') =>
     act(() =>
       root.render(
         <QueryClientProvider client={client}>
           <PlanReview
-            key={String(inline)}
-            issue="test"
+            key={issue + String(inline)}
+            issue={issue}
             label="Test"
             workspaceId="ws"
             vi
-            openInitially
+            openInitially={issue !== 'banner'}
+            onWorkspaceReview={openWorkbench}
             inline={inline}
             onOpenMockup={launch}
           />
@@ -65,12 +97,19 @@ it('keeps compact Workbench controls separate from the Board dialog while sharin
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 5));
       });
-      expect(host.querySelector('textarea')).toBeTruthy();
+      expect(button('Mở mockup')).toBeTruthy();
     });
   try {
+    show(false, 'banner');
+    expect(button('Yêu cầu sửa')).toBeUndefined();
+    act(() => button('Xem & Duyệt Plan').click());
+    expect(openWorkbench).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('dialog')).toBeNull();
     show(true);
     await waitForReview();
     expect(host.querySelector('dialog')).toBeNull();
+    expect(host.querySelector('textarea')).toBeNull();
+    expect(button('Yêu cầu sửa')).toBeUndefined();
     expect(host.textContent).not.toContain('Kiểm tra Git Preflight');
     expect(host.querySelector('select[aria-label="Phiên bản"]')).toBeNull();
     expect(button('Duyệt & Chạy Codex').disabled).toBe(true);
@@ -97,6 +136,17 @@ it('keeps compact Workbench controls separate from the Board dialog while sharin
     expect(host.querySelector('iframe')).toBeNull();
     expect(button('Phê duyệt & Chạy code').disabled).toBe(false);
     expect(host.querySelector('textarea')).toBeTruthy();
+    expect(button('Yêu cầu sửa lại Plan').disabled).toBe(true);
+    show(true, 'editing');
+    await vi.waitFor(async () => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      });
+      expect(host.textContent).toContain('# Archived');
+    });
+    expect(host.textContent).toContain('Bản trước · Chỉ xem');
+    expect(host.textContent).not.toContain('Old endorsement');
+    expect(button('Duyệt & Chạy')).toBeUndefined();
   } finally {
     act(() => root.unmount());
     client.clear();

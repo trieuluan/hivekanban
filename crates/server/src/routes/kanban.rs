@@ -757,7 +757,12 @@ async fn plan_review(
         review.planner = Some(cfg.executor);
         review.planner_model = planner_model(pool, review.snapshot.execution, cfg).await?;
     }
-    if review.snapshot.version.is_none() && !review.snapshot.revision.is_empty() {
+    services::services::plan_first::history::load_previous_mirror(pool, id, &mut review, None)
+        .await;
+    if review.snapshot.version.is_none()
+        && (!review.snapshot.revision.is_empty()
+            || (review.status == "planning" && !review.markdown.is_empty()))
+    {
         review.legacy_mockup =
             services::services::plan_first::history::legacy_preview(pool, &review)
                 .await
@@ -986,6 +991,12 @@ async fn decide_plan(
         }
         None => None,
     };
+
+    if action == PlanDecisionAction::Replan && note.is_none() {
+        return Err(ApiError::BadRequest(
+            "Describe the requested plan changes before submitting".into(),
+        ));
+    }
 
     let _lock = services::services::context_handoff::lock(id)
         .map_err(|_| ApiError::Conflict("Plan action in progress".into()))?;

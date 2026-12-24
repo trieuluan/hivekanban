@@ -1482,6 +1482,38 @@ mod tests {
         Ok(())
     }
     #[tokio::test]
+    async fn legacy_replan_can_display_previous_file_without_restoring_approval() -> Result<()> {
+        let (pool, id) = super::super::remediation::tests::fixture().await;
+        let tmp = tempfile::tempdir()?;
+        let root = Some(tmp.path());
+        sqlx::query("UPDATE issues SET extension_metadata=?")
+            .bind(json!({"plan_workflow":{"enabled":true,"status":"planning"}}).to_string())
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO execution_processes(id,session_id,run_reason,status) VALUES(?1,?1,'codingagent','completed')").bind(id).execute(&pool).await?;
+        publish(&pool, id, id, "# Proposed", root).await?;
+        let review = review_with_root(&pool, id, root).await?;
+        decide_with_root(&pool, id, &review.snapshot, None, root).await?;
+        let mut pending = review_with_root(&pool, id, root).await?;
+        history::load_previous_mirror(&pool, id, &mut pending, root).await;
+        assert!(pending.markdown.is_empty());
+        sqlx::query("DELETE FROM plan_versions WHERE issue=?")
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        history::load_previous_mirror(&pool, id, &mut pending, root).await;
+        assert_eq!(pending.markdown, "# Proposed");
+        assert!(pending.snapshot.revision.is_empty());
+        assert_eq!(pending.status, "planning");
+        assert!(
+            decide_with_root(&pool, id, &review.snapshot, None, root)
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn publication_is_once_per_planning_turn() -> Result<()> {
         let (pool, id) = super::super::remediation::tests::fixture().await;
         let tmp = tempfile::tempdir()?;

@@ -78,6 +78,41 @@ pub async fn get(pool: &SqlitePool, issue: Uuid, version: i64) -> Result<Value> 
     Ok(value)
 }
 
+// Owner display only. A legacy mirror is unverified and must never supply
+// a decision snapshot, checkout, or choices for the new planning turn.
+pub async fn load_previous_mirror(
+    pool: &SqlitePool,
+    issue: Uuid,
+    review: &mut Review,
+    root: Option<&std::path::Path>,
+) {
+    if review.status != "planning"
+        || !review.snapshot.revision.is_empty()
+        || review.prior["decision_id"].as_str().is_none()
+        || review.snapshot.workspace.is_nil()
+        || !matches!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT EXISTS(SELECT 1 FROM plan_versions WHERE issue=?)"
+            )
+            .bind(issue)
+            .fetch_one(pool)
+            .await,
+            Ok(0)
+        )
+    {
+        return;
+    }
+    if let Some(dir) = resolve_workspace_artifacts_dir(pool, review.snapshot.workspace, root).await
+        && let Ok(meta) = tokio::fs::symlink_metadata(dir.join("plan.md")).await
+        && meta.is_file()
+        && meta.len() <= 1024 * 1024
+        && let Ok(body) = tokio::fs::read_to_string(dir.join("plan.md")).await
+        && complete_plan(&body)
+    {
+        review.markdown = body.trim().to_owned();
+    }
+}
+
 // Pre-migration snapshots may still have a verified standalone mockup.
 pub async fn legacy_preview(pool: &SqlitePool, review: &Review) -> Result<Option<String>> {
     let Some((_, hashes)) = review.markdown.rsplit_once(PREVIEW_MARK) else {

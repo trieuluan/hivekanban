@@ -217,6 +217,7 @@ interface SharedProps {
   handoff?: { marker: string; text: string; sent: () => void };
   disableSuggestions?: boolean;
   /** Replace diff stats with an "Open Workspace" button in header */
+  workspacePlanView?: 'workbench' | 'dialog';
   showOpenWorkspaceButton: boolean;
   /** Workspace uses Direct Folder mode (no git diff/worktree) */
   isDirectWorkspace?: boolean;
@@ -791,11 +792,15 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
   useEffect(() => {
     const onInsertChatMarkdown = (ev: Event) => {
       const detail = (
-        ev as CustomEvent<{ workspaceId?: string; markdown?: string }>
+        ev as CustomEvent<{
+          workspaceId?: string;
+          markdown?: string;
+          planFeedback?: boolean;
+        }>
       ).detail;
       if (!detail?.markdown) return;
       if (detail.workspaceId && detail.workspaceId !== workspaceId) return;
-      if (pendingApprovalRef.current?.isPlanApproval) {
+      if (!detail.planFeedback && pendingApprovalRef.current?.isPlanApproval) {
         setExternalApprovalDraft((prev) => ({
           nonce: (prev?.nonce ?? 0) + 1,
           text: detail.markdown!,
@@ -1046,6 +1051,12 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
   );
   const isPlanComposerLocked = Boolean(!isCaptain && isWrongPlanWorkspace);
 
+  const directPlan =
+    props.workspacePlanView === 'workbench' &&
+    !inRadio &&
+    !isCaptain &&
+    !isWrongPlanWorkspace &&
+    workspaceId;
   const openPlanInWorkbench = useCallback(
     (targetWsId: string, targetIssueId: string, planVersion?: number) => {
       openInWorkbench(targetWsId, {
@@ -1055,9 +1066,16 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         path: `${targetWsId}/plan.md`,
         name: 'plan.md',
       });
-      appNavigation.goToWorkspace(targetWsId);
+      if (targetWsId !== directPlan) appNavigation.goToWorkspace(targetWsId);
     },
-    [appNavigation]
+    [appNavigation, directPlan]
+  );
+  const openReview = useCallback(
+    (id: string) => {
+      if (directPlan) openPlanInWorkbench(directPlan, id);
+      else setReviewIssue(id);
+    },
+    [directPlan, openPlanInWorkbench]
   );
 
   const planHoldLockBanner = isPlanComposerLocked ? (
@@ -1105,7 +1123,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
           linkedPlanWorkflow?.status === 'awaiting_approval' && (
             <button
               type="button"
-              onClick={() => setReviewIssue(linkedIssueId)}
+              onClick={() => openReview(linkedIssueId)}
               className="rounded border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-normal hover:text-high"
             >
               {isVi ? 'Xem & Duyệt Plan' : 'Review & Approve'}
@@ -1127,13 +1145,13 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
           linkedPlanWorkflow.status === 'awaiting_approval' ||
           linkedPlanWorkflow.status === 'captain_review'
         ) {
-          setReviewIssue(linkedIssueId);
+          openReview(linkedIssueId);
           return;
         }
         if (!enabled && linkedPlanWorkflow.status !== 'approved')
           setContextNotice(
             isVi
-              ? 'Mở hộp Plan hoặc hoàn tất lượt hiện tại để tắt khóa Plan-First.'
+              ? 'Mở kế hoạch hoặc hoàn tất lượt hiện tại để tắt khóa Plan-First.'
               : 'Review the plan or wait for the active turn before disabling Plan-First.'
           );
         return;
@@ -1150,7 +1168,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         )
         .catch((e: Error) => setContextNotice(e.message));
     },
-    [linkedIssueId, linkedPlanWorkflow, isVi, queryClient]
+    [linkedIssueId, linkedPlanWorkflow, isVi, queryClient, openReview]
   );
 
   const [isLearningMemory, setIsLearningMemory] = useState(false);
@@ -1856,7 +1874,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
               wf.status === 'awaiting_approval' ||
               wf.status === 'captain_review'
             )
-              setReviewIssue(linkedIssueId);
+              openReview(linkedIssueId);
             else
               setContextNotice(
                 wf.status === 'approved'
@@ -2039,6 +2057,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     };
   }, [
     approveAsync,
+    openReview,
     isVi,
     effectiveExecutor,
     executorConfig,
@@ -2996,16 +3015,16 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
               </div>
               <p className="text-xs text-low">
                 {isVi
-                  ? 'Captain đang rà kế hoạch. Mở kế hoạch để gửi góp ý.'
-                  : 'Open the plan to send feedback while Captain reviews it.'}
+                  ? 'Nhắn Crew bên dưới nếu cần chỉnh kế hoạch.'
+                  : 'Message Crew below to request changes.'}
               </p>
             </div>
             <button
               type="button"
-              onClick={() => setReviewIssue(linkedIssueId)}
+              onClick={() => openReview(linkedIssueId)}
               className="shrink-0 rounded-md border border-indigo-400/40 bg-indigo-500/15 px-2.5 py-1 text-xs font-medium text-indigo-100 hover:bg-indigo-500/25 transition-colors"
             >
-              {isVi ? 'Xem và góp ý' : 'Review and comment'}
+              {isVi ? 'Xem kế hoạch' : 'View plan'}
             </button>
           </div>
         )}
@@ -3023,6 +3042,11 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
               null
             }
             revision={linkedPlanWorkflow?.revision}
+            onWorkspaceReview={
+              props.workspacePlanView && !inRadio
+                ? () => openReview(linkedIssueId)
+                : undefined
+            }
             variant="crew_banner"
             vi={isVi}
             onOpenWorkbench={openPlanInWorkbench}
@@ -3042,13 +3066,19 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
                   : 'CLI and MCP tools may write files depending on agent settings. HiveDeck saves plan.md for review.'}
               </p>
             </div>
-            {effectiveStatus === 'idle' && (
+            {(directPlan || effectiveStatus === 'idle') && (
               <button
                 type="button"
-                onClick={() => setReviewIssue(linkedIssueId)}
+                onClick={() => openReview(linkedIssueId)}
                 className="shrink-0 rounded-md border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-normal hover:text-high transition-colors"
               >
-                {isVi ? 'Tắt Plan-First…' : 'Manage Plan-First…'}
+                {directPlan
+                  ? isVi
+                    ? 'Xem kế hoạch'
+                    : 'View plan'
+                  : isVi
+                    ? 'Tắt Plan-First…'
+                    : 'Manage Plan-First…'}
               </button>
             )}
           </div>
