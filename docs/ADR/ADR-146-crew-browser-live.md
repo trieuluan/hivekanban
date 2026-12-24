@@ -15,12 +15,24 @@ The backend associates browser commands with the unique running coding agent
 execution in the workspace. If the association is ambiguous, it omits the ID.
 All executors share this bridge.
 
-The Electron viewer reads frames on demand from the bound WebContents. A
-token pins the viewer to one tab and execution. Changing the binding invalidates
-the viewer. After 6.5 seconds without Crew activity, PiP keeps the bound tab
-visible and captures every 2 seconds instead of every 250 ms. New activity
-restores the faster cadence. Docked and fullscreen viewers stay at the faster
-cadence. Frame reads do not refresh the activity timestamp. A running execution
+The desktop viewer binds to a single tab and execution using an opaque key.
+Changing the binding invalidates the viewer. The Crew tab uses the native
+surface from ADR-061 inside a hidden Electron BaseWindow. Its project partition
+and navigation policy stay separate from the isolated QA session. Showing
+the tab moves the same WebContentsView into the main window. A second
+transparent view intercepts input and draws Crew actions. Clicking the PiP
+opens the dock without delivering the click to the page.
+
+Keep the CSS viewport and device scale independent of the viewing rectangle.
+Reapply mobile touch emulation after moving between windows. Park the surface
+on dismissal, navigation, takeover or a hidden document. The viewer never
+moves a user's existing Workbench webview. Use JPEG frames for those tabs,
+custom viewer zoom and when a native surface would obscure a menu or dialog.
+
+The viewer reads metadata every 250 ms. After 6.5 seconds without Crew
+activity, PiP checks every 2 seconds. Only the fallback includes a JPEG
+in these reads. Docked and fullscreen viewers retain the faster cadence.
+Reads do not refresh the activity timestamp. A running execution
 and a connected chat are required to show the bar. The separate QA monitor
 continues to own isolated QA tabs.
 
@@ -38,8 +50,8 @@ The active session shows a draggable PiP inside the app. Closing it suppresses
 automatic display for the current execution. Only position and width persist
 locally. Opening the feed selects a transient Browser Live tab in the right
 workbench. Fullscreen covers the application window and Escape restores the
-previous view. Only one viewer polls for frames, and polling pauses while the
-document is hidden. An explicitly opened viewer can stay open during idle time.
+previous view. Only one viewer requests a surface or frames. It releases the surface
+while the document is hidden. An explicitly opened viewer can stay open during idle time.
 
 The host keeps up to 40 recent action names and normalized cursor positions
 in memory for the execution. It excludes typed strings and command arguments.

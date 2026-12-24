@@ -6,6 +6,7 @@ import { FeedbackLog, scrub } from './browser-feedback';
 import type { CrewReport, CrewActivity } from './types';
 
 type Target = {
+  surface?: { park(): void };
   workspaceId: string;
   tabId: string;
   webContentsId: number;
@@ -76,6 +77,7 @@ export class CrewBrowser {
       return;
     }
     this.notify(workspace);
+    old?.target.surface?.park();
     this.watches.set(workspace, {
       target,
       execution,
@@ -105,6 +107,7 @@ export class CrewBrowser {
     w.last = at;
   }
   stop(workspace: string) {
+    this.watches.get(workspace)?.target.surface?.park();
     if (this.watches.delete(workspace)) this.notify(workspace);
   }
   private safe(w: Watch, wc: WebContents) {
@@ -153,14 +156,22 @@ export class CrewBrowser {
     workspace: string,
     execution: string,
     key: string | undefined,
-    resolve: (target: Target) => { wc: WebContents; url: string } | undefined
+    resolve: (
+      target: Target
+    ) => { wc: WebContents; url: string; show?: () => boolean } | undefined,
+    release = false
   ) {
     const w = this.watches.get(workspace);
     if (!w || w.execution !== execution || (key && w.key !== key)) return null;
+    if (release && key) {
+      w.target.surface?.park();
+      return null;
+    }
     // Inactivity changes PiP capture cadence, not the lifetime of the binding.
     const tab = resolve(w.target);
     if (!tab && !key && !w.url) return null;
-    if (!tab || !this.safe(w, tab.wc))
+    if (!tab || !this.safe(w, tab.wc)) {
+      w.target.surface?.park();
       return {
         key: w.key,
         url: w.url,
@@ -169,11 +180,14 @@ export class CrewBrowser {
         activity: [],
         issues: w.log.list(),
       };
+    }
     const { wc, url } = tab;
     if (!url || url === 'about:blank') return null;
     w.url = scrub(url);
     let jpeg: string | undefined;
-    if (key) {
+    const native = !!key && !!tab.show?.();
+    if (key && !native) {
+      w.target.surface?.park();
       const { data } = await wc.debugger.sendCommand('Page.captureScreenshot', {
         format: 'jpeg',
         quality: 72,
@@ -196,6 +210,7 @@ export class CrewBrowser {
       activity: w.activity,
       issues: w.log.list(),
       jpeg,
+      native,
     };
   }
 }

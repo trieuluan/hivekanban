@@ -66,6 +66,7 @@ export type ElectronBrowserUiEvent =
     }
   | { type: 'qa_changed'; workspaceId: string }
   | { type: 'crew_preview'; workspaceId: string }
+  | { type: 'crew_expand'; workspaceId: string; key: string }
   | {
       type: 'open_tab';
       crewLive?: boolean;
@@ -127,7 +128,12 @@ export interface CrewActivity {
   action: string;
   point?: { x: number; y: number };
 }
+export type CrewBounds = Omit<QaDock, 'id' | 'workspaceId'> & {
+  pip: boolean;
+  cursor: boolean;
+};
 export interface CrewLive {
+  native?: boolean;
   activity: CrewActivity[];
   key: string;
   url: string;
@@ -140,7 +146,8 @@ export interface DesktopBridge {
   crewBrowser?: (
     workspace: string,
     execution: string,
-    key?: string
+    key?: string,
+    bounds?: CrewBounds | null
   ) => Promise<CrewLive | null>;
   crewReports?: (workspace: string) => Promise<CrewReport[]>;
   onClassicRoute?: (cb: (url: string) => void) => () => void;

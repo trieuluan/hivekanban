@@ -38,6 +38,7 @@ import {
   isDesktopMac,
   type BrowserIssue,
   type CrewLive,
+  type CrewBounds,
   type CrewReport,
 } from '@vibe/ui/lib/platform';
 import { useDesktopFullscreen } from '@/shared/hooks/useDesktopFullscreen';
@@ -286,44 +287,138 @@ function LiveBadge() {
   return <span className="crew-badge">● LIVE</span>;
 }
 
-function useFrame({ workspace, execution, tab }: LiveContext, delay: number) {
+function useFrame(
+  { workspace, execution, tab, open }: LiveContext,
+  delay: number,
+  pip: boolean,
+  cursor: boolean,
+  zoom: number
+) {
+  const stage = useRef<HTMLDivElement>(null);
   const [frame, setFrame] = useState(tab!);
   const [error, setError] = useState(false);
   const key = tab!.key;
+  // Changing the polling cadence or pointer preference must not reparent
+  // Chromium while an agent is interacting with the page.
   useEffect(() => {
+    const read = getDesktopBridge()?.crewBrowser;
+    return () => {
+      void read?.(workspace, execution, key, null).catch(() => {});
+    };
+  }, [workspace, execution, key]);
+  useEffect(() => {
+    if (!pip) return;
+    return getDesktopBridge()?.onBrowserCommand((event) => {
+      if (
+        event.type === 'crew_expand' &&
+        event.workspaceId === workspace &&
+        event.key === key
+      )
+        open('all');
+    });
+  }, [workspace, key, open, pip]);
+  useEffect(() => {
+    const el = stage.current;
+    const read = getDesktopBridge()?.crewBrowser;
+    if (!el || !read) return;
     let done = false,
-      timer: number;
-    async function capture() {
-      if (done) return;
+      timer = 0,
+      tick = 0,
+      revision = 0;
+    let last = '';
+    function bounds(): CrewBounds | undefined {
+      if (!el || zoom !== 1 || document.hidden) return;
+      const { x, y, width, height } = el.getBoundingClientRect();
+      if (
+        width < 32 ||
+        height < 32 ||
+        x < 0 ||
+        y < 0 ||
+        x + width > innerWidth + 1 ||
+        y + height > innerHeight + 1
+      )
+        return;
+      const overlay = document.querySelectorAll(
+        'dialog[open],[role="dialog"],[role="alertdialog"],[role="menu"],[data-radix-popper-content-wrapper] [data-state="open"]'
+      );
+      for (const node of overlay)
+        if (
+          !node.contains(el) &&
+          node.getClientRects().length &&
+          getComputedStyle(node).visibility !== 'hidden'
+        )
+          return;
+      return { x, y, width, height, pip, cursor };
+    }
+    async function capture(force = true) {
+      if (done || !read) return;
+      const rect = bounds();
+      const signature = JSON.stringify([rect, document.hidden]);
+      if (!force && last === signature) return;
+      last = signature;
+      clearTimeout(timer);
+      const version = ++revision;
       if (document.hidden) {
-        timer = window.setTimeout(capture, 500);
+        void read(workspace, execution, key, null).catch(() => {});
         return;
       }
       try {
-        const next = await getDesktopBridge()?.crewBrowser?.(
-          workspace,
-          execution,
-          key
-        );
-        if (done) return;
-        if (!next?.jpeg || next.closed) {
-          setFrame((prev) => ({ ...prev, closed: true, jpeg: undefined }));
+        const next = await read(workspace, execution, key, rect);
+        if (done || version !== revision) return;
+        if (!next || next.closed || (!next.native && !next.jpeg)) {
+          setFrame((prev) => ({
+            ...prev,
+            closed: true,
+            native: false,
+            jpeg: undefined,
+          }));
           return;
         }
         setFrame(next);
         setError(false);
       } catch {
-        if (!done) setError(true);
+        if (!done && version === revision) setError(true);
       }
-      if (!done) timer = window.setTimeout(capture, delay);
+      if (!done && version === revision)
+        timer = window.setTimeout(capture, delay);
     }
+    const schedule = () => {
+      if (!tick)
+        tick = requestAnimationFrame(() => {
+          tick = 0;
+          void capture(false);
+        });
+    };
+    const size = new ResizeObserver(schedule);
+    size.observe(el);
+    const overlays = new MutationObserver(schedule);
+    overlays.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['open', 'data-state', 'aria-hidden'],
+    });
+    const floating = el.closest('.crew-pip');
+    if (floating)
+      overlays.observe(floating, {
+        attributes: true,
+        attributeFilter: ['style'],
+      });
+    const sync = () => void capture(false);
+    document.addEventListener('visibilitychange', sync);
+    window.addEventListener('resize', schedule);
     void capture();
     return () => {
       done = true;
       clearTimeout(timer);
+      cancelAnimationFrame(tick);
+      size.disconnect();
+      overlays.disconnect();
+      document.removeEventListener('visibilitychange', sync);
+      window.removeEventListener('resize', schedule);
     };
-  }, [key, execution, workspace, delay]);
-  return { frame, error };
+  }, [key, execution, workspace, delay, pip, cursor, zoom]);
+  return { frame, error, stage };
 }
 
 function Viewer({
@@ -337,10 +432,14 @@ function Viewer({
   live: LiveContext;
   exit?: () => void;
 }) {
-  const { frame, error } = useFrame(live, frameDelay(mode, waiting));
   const pip = mode === 'pip';
   const [zoom, setZoom] = useState(1);
   const [cursor, setCursor] = useState(true);
+  const {
+    frame,
+    error,
+    stage: stageRef,
+  } = useFrame(live, frameDelay(mode, waiting), pip, cursor, zoom);
   const [ratio, setRatio] = useState(1.6);
   const [collapsed, setCollapsed] = useState(false);
   const [height, setHeight] = useState(240);
@@ -354,10 +453,10 @@ function Viewer({
         ? actionLabel(latest.action)
         : 'Đang quan sát';
   const stage = (
-    <div className="crew-viewport">
+    <div className="crew-viewport" ref={stageRef}>
       {frame.closed || error ? (
         status
-      ) : !frame.jpeg ? (
+      ) : frame.native ? null : !frame.jpeg ? (
         'Đang tải…'
       ) : (
         <div

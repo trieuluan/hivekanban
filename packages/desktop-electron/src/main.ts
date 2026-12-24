@@ -533,13 +533,19 @@ function registerIpcHandlers(): void {
   );
   ipcMain.handle(
     'browser:crew',
-    (event, workspace: string, execution: string, key?: string) => {
+    (
+      event,
+      workspace: string,
+      execution: string,
+      key?: string,
+      bounds?: import('./types').CrewBounds | null
+    ) => {
       if (
         event.sender !== mainWindow?.webContents ||
         event.senderFrame !== event.sender.mainFrame
       )
         return null;
-      return cdpHost.crewBrowser(workspace, execution, key);
+      return cdpHost.crewBrowser(workspace, execution, key, bounds);
     }
   );
   ipcMain.handle('browser:reports', (event, workspace: string) => {

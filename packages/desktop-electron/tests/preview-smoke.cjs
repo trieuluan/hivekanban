@@ -26,7 +26,7 @@ if (!process.versions.electron) {
           ),
         },
         stdio: 'inherit',
-        timeout: 35000,
+        timeout: 60000,
       }
     );
     process.exitCode = result.status ?? 1;
@@ -481,6 +481,196 @@ if (!process.versions.electron) {
         } finally {
           Date.now = now;
         }
+        // The viewer moves the same page. Its display scale must not leak
+        // into responsive layout, evidence, or the agent's input coordinates.
+        const viewer = new BrowserWindow({
+          show: false,
+          width: 1000,
+          height: 760,
+        });
+        await viewer.loadURL('about:blank');
+        viewer.showInactive();
+        host.getMainWindow = () => viewer;
+        const surface = host.tabs.get('smoke:__hidden__').surface;
+        const show = (rect) => host.crewBrowser('smoke', 'turn1', bg.key, rect);
+        const pip = {
+          x: 10,
+          y: 30,
+          width: 360,
+          height: 225,
+          pip: true,
+          cursor: true,
+        };
+        await evaluate(`
+          document.body.innerHTML = '<button style="position:fixed;right:8%;bottom:12%" onclick="window.hit=true">Run</button><input style="position:fixed;left:30%;top:25%">';
+          document.head.insertAdjacentHTML('beforeend','<style>::-webkit-scrollbar{display:none}button{background:#39f;color:white;border:0}</style>');
+          document.body.style.margin = '0';
+          document.addEventListener('touchstart',e=>{window.taps++;window.touch=[e.touches[0].clientX,e.touches[0].clientY]});
+          window.identity = 987; true`);
+        for (const [width, height, mobile] of [
+          [1280, 800, false],
+          [390, 844, true],
+        ]) {
+          await rpc('resize', { width, height, mobile });
+          await evaluate(
+            'document.activeElement.blur();document.body.style.height="80vh";document.querySelector("input").value="";scrollTo(0,0);window.hit=false;true'
+          );
+          await surface.ready();
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          await evaluate(
+            'window.resizes=[];window.onresize=()=>resizes.push([innerWidth,innerHeight]);true'
+          );
+          async function touch() {
+            const taps = await evaluate('window.taps');
+            await rpc('input', {
+              steps: ['touchStart', 'touchEnd'].map((type) => ({
+                method: 'Input.dispatchTouchEvent',
+                params: {
+                  type,
+                  touchPoints:
+                    type === 'touchEnd' ? [] : [{ id: 0, x: 160, y: 200 }],
+                },
+              })),
+            });
+            await new Promise((resolve) => setTimeout(resolve, 180));
+            assert.equal(await evaluate('window.taps'), taps + 1);
+            assert.deepEqual(
+              await evaluate(
+                '[...window.touch.map(Math.round),navigator.maxTouchPoints]'
+              ),
+              [160, 200, 5]
+            );
+          }
+          if (mobile) await touch();
+          const before = await rpc('screenshot');
+          const pixels = (png) =>
+            require('electron')
+              .nativeImage.createFromBuffer(Buffer.from(png, 'base64'))
+              .toBitmap();
+          const expected = pixels(before.png_base64);
+          for (const rect of [
+            pip,
+            { ...pip, width: 512, height: 480, pip: false },
+            { ...pip, width: 960, height: 680, pip: false },
+            pip,
+          ]) {
+            const live = await show(rect);
+            assert.equal(live.native, true);
+            assert.equal(live.jpeg, undefined);
+            await surface.ready();
+            assert.deepEqual(
+              await evaluate(
+                '[innerWidth,innerHeight,devicePixelRatio,window.identity]'
+              ),
+              [width, height, 2, 987]
+            );
+            if (mobile) await touch();
+            const png = (await rpc('screenshot')).png_base64;
+            const actual = pixels(png);
+            assert.equal(actual.length, expected.length);
+            let different = 0;
+            for (let i = 0; i < actual.length; i += 4)
+              if (actual.readUInt32LE(i) !== expected.readUInt32LE(i))
+                different++;
+            // Chromium can rasterize text edges differently once visible.
+            assert.ok(
+              different < (expected.length / 4) * 0.0005,
+              'PNG changed beyond antialiasing tolerance'
+            );
+            assert.deepEqual(await evaluate('window.resizes'), []);
+          }
+          await rpc('click', { target: 'button', probe });
+          assert.equal(await evaluate('window.hit'), true);
+          await rpc('type', { target: 'input', text: 'ok', probe });
+          assert.ok(
+            (await evaluate('document.querySelector("input").value')).endsWith(
+              'ok'
+            )
+          );
+          await evaluate('document.body.style.height="2000px";true');
+          await rpc('scroll', { delta_x: 0, delta_y: 160 });
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          assert.ok(await evaluate('scrollY>0'));
+          await show(null);
+          await surface.ready();
+          assert.equal(surface.mounted, false);
+          if (mobile) await touch();
+          assert.equal(surface.scale, 1);
+          assert.equal(
+            (await rpc('snapshot')).web_contents_id,
+            background.web_contents_id
+          );
+          assert.deepEqual(await evaluate('[innerWidth,innerHeight]'), [
+            width,
+            height,
+          ]);
+        }
+        await rpc('resize', { reset: true });
+        await surface.ready();
+        const original = await evaluate(
+          '[innerWidth, innerHeight, devicePixelRatio, navigator.maxTouchPoints]'
+        );
+        await evaluate('window.resizes=[];true');
+        await show(pip);
+        await surface.ready();
+        assert.deepEqual(
+          await evaluate(
+            '[innerWidth,innerHeight,devicePixelRatio,navigator.maxTouchPoints]'
+          ),
+          original
+        );
+        assert.deepEqual(await evaluate('window.resizes'), []);
+        // Stale cleanup from a prior viewer must not park this execution.
+        await host.crewBrowser('smoke', 'turn2', bg.key, null);
+        await host.crewBrowser('smoke', 'turn1', 'bad-key', null);
+        assert.equal(surface.mounted, true);
+        const events = [];
+        const emit = host.emitUiEvent;
+        host.emitUiEvent = (event) => events.push(event);
+        await surface.shield.webContents.executeJavaScript(
+          'window.onclick();true'
+        );
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        assert.ok(
+          events.some((e) => e.type === 'crew_expand' && e.key === bg.key)
+        );
+        host.emitUiEvent = emit;
+        await show(null);
+        await surface.ready();
+        assert.equal(
+          await host.crewBrowser('smoke', 'turn1', 'bad-key', pip),
+          null
+        );
+        assert.equal(surface.mounted, false);
+        assert.ok((await show({ ...pip, x: -10 })).jpeg);
+        await show(pip);
+        await surface.ready();
+        await rpc('resize', {
+          width: 720,
+          height: 450,
+          zoom_percent: 150,
+          mobile: false,
+        });
+        await show({ ...pip, width: 500 });
+        await surface.ready();
+        assert.deepEqual(
+          await evaluate('[innerWidth,innerHeight,devicePixelRatio]'),
+          [720, 450, 3]
+        );
+        await rpc('resize', { reset: true });
+        await surface.ready();
+        assert.deepEqual(
+          await evaluate(
+            '[innerWidth,innerHeight,devicePixelRatio,navigator.maxTouchPoints]'
+          ),
+          original
+        );
+        host.setUserTakeOver({ workspaceId: 'smoke', active: true });
+        assert.equal(surface.mounted, false);
+        assert.ok(!(await show(pip))?.native);
+        host.setUserTakeOver({ workspaceId: 'smoke', active: false });
+        viewer.destroy();
+        host.getMainWindow = () => null;
         await evaluate("console.error('test failure token=do-not-keep');true");
         const report = host.crew
           .history('smoke')

@@ -2,10 +2,15 @@ import { CrewBrowser } from './crew-browser';
 import { FeedbackLog, inspectPoint } from './browser-feedback';
 import { setNativeZoom, zoomStatus } from './native-zoom';
 import { QaSurface, scaleQaInput } from './qa-surface';
-import type { QaLive, QaDock } from './types';
+import type { QaLive, QaDock, CrewBounds } from './types';
 import { randomUUID } from 'node:crypto';
 import { PreviewNetwork, type NetworkRequest } from './preview-network';
-import { BrowserWindow, webContents, type WebContents } from 'electron';
+import {
+  BaseWindow,
+  type BrowserWindow,
+  webContents,
+  type WebContents,
+} from 'electron';
 import WebSocket from 'ws';
 import type {
   ElectronBrowserUiEvent,
@@ -84,7 +89,7 @@ interface TabSession {
   projectKey: string;
   webContentsId: number;
   isHiddenFallback: boolean;
-  hiddenWindow?: BrowserWindow;
+  hiddenWindow?: BaseWindow;
   expiry?: NodeJS.Timeout;
   surface?: QaSurface;
   consoleLogs: ConsoleLogEntry[];
@@ -202,20 +207,68 @@ export class CdpDebuggerHost {
   readonly crew = new CrewBrowser((workspaceId) =>
     this.emitUiEvent({ type: 'crew_preview', workspaceId })
   );
-  crewBrowser(workspace: string, execution: string, key?: string) {
-    return this.crew.read(workspace, execution, key, (target) => {
-      const tab = this.tabs.get(this.tabKey(workspace, target.tabId));
-      if (
-        !this.live(tab) ||
-        tab !== target ||
-        this.bindings.get(workspace)?.wc !== tab.webContentsId
-      )
-        return;
-      const wc = webContents.fromId(tab.webContentsId);
-      const url = this.tabLocation(tab);
-      if (!wc || !url || isAuthWallUrl(wc.getURL())) return;
-      return { wc, url };
-    });
+  crewBrowser(
+    workspace: string,
+    execution: string,
+    key?: string,
+    bounds?: CrewBounds | null
+  ) {
+    return this.crew.read(
+      workspace,
+      execution,
+      key,
+      (target) => {
+        const tab = this.tabs.get(this.tabKey(workspace, target.tabId));
+        if (
+          !this.live(tab) ||
+          tab !== target ||
+          this.bindings.get(workspace)?.wc !== tab.webContentsId
+        )
+          return;
+        const wc = webContents.fromId(tab.webContentsId);
+        const url = this.tabLocation(tab);
+        if (!wc || !url || isAuthWallUrl(wc.getURL())) return;
+        return {
+          wc,
+          url,
+          show: () => {
+            const win = this.getMainWindow();
+            const surface = tab.surface;
+            if (
+              !bounds ||
+              !key ||
+              !surface ||
+              !win ||
+              win.isDestroyed() ||
+              win.isMinimized() ||
+              !win.isVisible() ||
+              !wc.debugger.isAttached() ||
+              wc.isLoadingMainFrame() ||
+              surface.failed
+            )
+              return false;
+            const rect = this.viewerRect(win, bounds);
+            if (!rect) return false;
+            if (!surface.mounted) {
+              for (const other of this.tabs.values())
+                if (other !== tab) other.surface?.park();
+            }
+            surface.cursor = bounds.cursor;
+            surface.expand = bounds.pip
+              ? () =>
+                  this.emitUiEvent({
+                    type: 'crew_expand',
+                    workspaceId: workspace,
+                    key,
+                  })
+              : undefined;
+            surface.mount(win, rect);
+            return true;
+          },
+        };
+      },
+      bounds === null
+    );
   }
   private tabs = new Map<string, TabSession>();
   // Registration order is unrelated to ownership. Keep a logical binding
@@ -566,23 +619,7 @@ export class CdpDebuggerHost {
     this.emitUiEvent({ type: 'qa_changed', workspaceId: tab.workspaceId });
     return true;
   }
-  dockQa(bounds: QaDock | { id: string }) {
-    const session = this.qaTabs.get(bounds.id);
-    if (!session?.surface) return false;
-    if (!('workspaceId' in bounds)) {
-      session.surface.park();
-      return true;
-    }
-    const win = this.getMainWindow();
-    if (
-      !win ||
-      win.isDestroyed() ||
-      session.userTookOver ||
-      session.workspaceId !== bounds.workspaceId ||
-      !session.qa?.ready ||
-      session.qa.mode === 'headless'
-    )
-      return false;
+  private viewerRect(win: BrowserWindow, bounds: Electron.Rectangle) {
     const z = win.webContents.getZoomFactor();
     const [w, h] = win.getContentSize();
     const [x, y, width, height] = [
@@ -600,11 +637,35 @@ export class CdpDebuggerHost {
       x + width > w + 1 ||
       y + height > h + 1
     ) {
+      return null;
+    }
+    return { x, y, width, height };
+  }
+
+  dockQa(bounds: QaDock | { id: string }) {
+    const session = this.qaTabs.get(bounds.id);
+    if (!session?.surface) return false;
+    if (!('workspaceId' in bounds)) {
+      session.surface.park();
+      return true;
+    }
+    const win = this.getMainWindow();
+    if (
+      !win ||
+      win.isDestroyed() ||
+      session.userTookOver ||
+      session.workspaceId !== bounds.workspaceId ||
+      !session.qa?.ready ||
+      session.qa.mode === 'headless'
+    )
+      return false;
+    const rect = this.viewerRect(win, bounds);
+    if (!rect) {
       session.surface.park();
       return false;
     }
     for (const t of this.qaTabs.values()) if (t !== session) t.surface?.park();
-    session.surface.mount(win, { x, y, width, height });
+    session.surface.mount(win, rect);
     return true;
   }
 
@@ -775,8 +836,8 @@ export class CdpDebuggerHost {
     // stays in CSS pixels even when the native page zoom changes.
     const factor = webContents.fromId(tab.webContentsId)?.getZoomFactor() ?? 1;
     pt = { x: pt.x * factor, y: pt.y * factor };
+    tab.surface?.point(pt.x, pt.y, label);
     if (tab.qa) {
-      tab.surface?.point(pt.x, pt.y, label);
       tab.cursor = { x: pt.x, y: pt.y, label, time: Date.now() };
     } else if (!tab.isHiddenFallback) {
       this.emitUiEvent({
@@ -808,12 +869,11 @@ export class CdpDebuggerHost {
       this.qaTabs.delete(id);
       clearTimeout(tab.agentHoldTimer);
       if (tab.hiddenWindow && !tab.hiddenWindow.isDestroyed()) {
-        const wc =
-          tab.surface?.page.webContents ?? tab.hiddenWindow.webContents;
-        const partition = wc.session;
-        void tab.network.reset(wc).catch(() => {});
+        const wc = tab.surface?.page.webContents;
+        const partition = wc?.session;
+        if (wc) void tab.network.reset(wc).catch(() => {});
         tab.hiddenWindow.destroy();
-        void partition.clearStorageData().catch(() => {});
+        void partition?.clearStorageData().catch(() => {});
       }
     }
   }
@@ -831,6 +891,7 @@ export class CdpDebuggerHost {
       if (payload.tabId && session.tabId !== payload.tabId) continue;
       this.clearDialog(session);
       session.userTookOver = payload.active;
+      if (payload.active) session.surface?.park();
 
       if (payload.active && session.agentHoldTimer)
         clearTimeout(session.agentHoldTimer);
@@ -871,7 +932,7 @@ export class CdpDebuggerHost {
     clearTimeout(session.continuation);
     if (busy && !session.isHiddenFallback)
       session.previewStarted ??= Date.now();
-    if (session.isHiddenFallback && !session.surface && session.hiddenWindow) {
+    if (session.isHiddenFallback && !session.qa && session.hiddenWindow) {
       clearTimeout(session.expiry);
       session.expiry = setTimeout(() => {
         if (session.hiddenWindow && !session.hiddenWindow.isDestroyed())
@@ -915,7 +976,7 @@ export class CdpDebuggerHost {
             this.emitAgentState(session);
           });
         if (
-          !session.surface &&
+          !session.qa &&
           !session.awaitingSignIn &&
           /^(Runtime\.exceptionThrown|Runtime\.consoleAPICalled|Log\.entryAdded|Network\.(requestWillBeSent|responseReceived|loadingFailed|loadingFinished))$/.test(
             method
@@ -1284,20 +1345,13 @@ export class CdpDebuggerHost {
       return existing;
     }
 
-    const win = new BrowserWindow({
-      show: false,
-      width: 1280,
-      height: 800,
-      webPreferences: {
-        partition: qaKey
-          ? `qa-${qaKey}`
-          : `persist:project-${sanitizeKey(projectKey)}`,
-        contextIsolation: true,
-        sandbox: true,
-      },
-    });
-    const surface = qaKey ? new QaSurface(win, 'qa-' + qaKey) : undefined;
-    const target = surface?.page.webContents ?? win.webContents;
+    const partition = qaKey
+      ? 'qa-' + qaKey
+      : `persist:project-${sanitizeKey(projectKey)}`;
+    // A parking container needs no renderer of its own.
+    const win = new BaseWindow({ show: false, width: 1280, height: 800 });
+    const surface = new QaSurface(win, partition, !!qaKey);
+    const target = surface.page.webContents;
     const key = this.tabKey(workspaceId, '__hidden__');
     const session: TabSession = {
       workspaceId,
@@ -1341,12 +1395,17 @@ export class CdpDebuggerHost {
       });
     } else {
       this.tabs.set(key, session);
+      target.on('did-start-navigation', (_event, url, inPlace, main) => {
+        if (main && (!inPlace || isAuthWallUrl(url))) surface.park();
+      });
       target.once('destroyed', () => this.unregisterWebview(session));
     }
 
     await target.loadURL('about:blank').catch(() => undefined);
-    if (surface) target.focus();
+    target.focus();
     await this.attachDebugger(session, target);
+    if (!qaKey)
+      await this.applyViewportEmulation(session, target, { reset: true });
     return session;
   }
 
@@ -1537,73 +1596,47 @@ export class CdpDebuggerHost {
       reset?: boolean;
     }
   ): Promise<void> {
-    if (
-      opts.reset ||
-      (opts.width && opts.height) ||
-      typeof opts.mobile === 'boolean'
-    ) {
-      if (!session.qa) this.restoreZoom(session, wc);
-      session.layoutZoom =
-        !opts.reset && !!opts.zoom_percent && opts.zoom_percent !== 100;
-      const enabled = opts.reset
-        ? false
-        : (opts.mobile ?? Number(opts.width) <= 480);
-      await wc.debugger.sendCommand('Emulation.setTouchEmulationEnabled', {
-        enabled,
-        maxTouchPoints: 5,
-      });
-    }
-    if (opts.reset) {
-      await wc.debugger
-        .sendCommand('Emulation.clearDeviceMetricsOverride')
-        .catch(() => undefined);
-      session.mobile = false;
-      return;
-    }
-
-    if (
+    const sized =
       typeof opts.width === 'number' &&
       typeof opts.height === 'number' &&
       opts.width >= 100 &&
-      opts.height >= 100
-    ) {
-      const w = Math.round(opts.width);
-      const h = Math.round(opts.height);
-      const isMobile =
-        typeof opts.mobile === 'boolean' ? opts.mobile : w <= 480;
-      session.surface?.viewport(w, h, isMobile);
-      await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
-        ...(session.surface
-          ? { dontSetVisibleSize: true, scale: session.surface.scale }
-          : {}),
-        width: w,
-        height: h,
-        deviceScaleFactor: (2 * (opts.zoom_percent ?? 100)) / 100,
-        mobile: isMobile,
-      });
-      session.viewportWidth = w;
-      session.viewportHeight = h;
-      session.mobile = isMobile;
+      opts.height >= 100;
+    if (!opts.reset && !sized && typeof opts.mobile !== 'boolean') return;
+    await session.surface?.ready();
+    if (!session.qa) this.restoreZoom(session, wc);
+    const reset = opts.reset || (!sized && !opts.mobile);
+    const width = reset ? 1280 : sized ? Math.round(opts.width!) : 390;
+    const height = reset ? 800 : sized ? Math.round(opts.height!) : 844;
+    const mobile = !reset && (opts.mobile ?? width <= 480);
+    const dpr = reset ? 0 : (2 * (opts.zoom_percent ?? 100)) / 100;
+    session.layoutZoom =
+      !reset && !!opts.zoom_percent && opts.zoom_percent !== 100;
+    await wc.debugger.sendCommand('Emulation.setTouchEmulationEnabled', {
+      enabled: mobile,
+      maxTouchPoints: 5,
+    });
+    session.mobile = mobile;
+    if (reset && !session.surface) {
+      await wc.debugger
+        .sendCommand('Emulation.clearDeviceMetricsOverride')
+        .catch(() => undefined);
       return;
     }
-
-    if (typeof opts.mobile === 'boolean') {
-      session.mobile = opts.mobile;
-      if (opts.mobile) {
-        await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
-          width: 390,
-          height: 844,
-          deviceScaleFactor: 2,
-          mobile: true,
-        });
-        session.viewportWidth = 390;
-        session.viewportHeight = 844;
-      } else {
-        await wc.debugger
-          .sendCommand('Emulation.clearDeviceMetricsOverride')
-          .catch(() => undefined);
-      }
-    }
+    // Even at the default device scale, keep the logical viewport independent
+    // of the backing view before its first move into the main window.
+    session.surface?.viewport(width, height, mobile, dpr);
+    await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+      ...(session.surface
+        ? { dontSetVisibleSize: true, scale: session.surface.scale }
+        : {}),
+      width,
+      height,
+      mobile,
+      deviceScaleFactor: dpr,
+    });
+    session.viewportWidth = width;
+    session.viewportHeight = height;
+    if (wc.getURL() !== 'about:blank') session.surface?.prime();
   }
 
   private async resolveTargetPoint(
@@ -1919,6 +1952,7 @@ export class CdpDebuggerHost {
       this.restoreZoom(session, wc);
       await session.network.reset(wc);
       await this.applyViewportEmulation(session, wc, request);
+      await session.surface?.ready();
 
       this.ensureNotTakenOver(session);
       const currentUrl = wc.getURL();
@@ -1990,7 +2024,8 @@ export class CdpDebuggerHost {
       this.ensureNotTakenOver(session);
     }
     const input = async (method: string, params: Record<string, unknown>) => {
-      if (session.surface) await session.surface.ready();
+      await session.surface?.ready();
+      this.ensureNotTakenOver(session);
       return wc.debugger.sendCommand(
         method,
         scaleQaInput(method, params, session.surface?.scale ?? 1)
@@ -2001,7 +2036,7 @@ export class CdpDebuggerHost {
         this.ensureNotTakenOver(session);
         const op = request.operation!;
         if (op.kind === 'trace') {
-          // A parked QA webview may never deliver a CDP frame after reattachment.
+          // A parked browser view may never deliver a CDP frame after reattachment.
           // Capture only its page, without bringing the parking window forward.
           const frame =
             session.surface && !session.surface.mounted
@@ -2094,6 +2129,7 @@ export class CdpDebuggerHost {
             : wc.getZoomFactor();
         if (typeof request.percent !== 'number')
           throw Error('Missing native zoom percent');
+        await session.surface?.ready();
         const measured = await setNativeZoom(wc, request.percent, () =>
           this.ensureNotTakenOver(session)
         );
@@ -2410,6 +2446,7 @@ export class CdpDebuggerHost {
       }
 
       case 'screenshot': {
+        await session.surface?.ready();
         const png_base64 = await this.captureScreenshotPngBase64(
           session.webContentsId,
           Boolean(request.full_page)
