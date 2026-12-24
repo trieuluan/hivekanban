@@ -3,6 +3,12 @@ import { usePlanAgent } from '@/shared/components/PlanAgent';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowsOutSimpleIcon,
+  CaretDownIcon,
+  CopyIcon,
+  DownloadSimpleIcon,
+  FileTextIcon,
+  GlobeIcon,
   ArrowSquareOutIcon,
   ArrowsClockwiseIcon,
   CheckIcon,
@@ -250,8 +256,10 @@ export function PlanReview({
     !review.planner_waiting &&
     (review.status === 'awaiting_approval' ||
       review.status === 'captain_review');
+  const [settings, setSettings] = useState(false);
   const [expanded, setExpanded] = useState(false);
   function selectVersion(v?: number) {
+    setSettings(false);
     setSelected(v);
     setViewMode('rendered');
     setConfirmDisable(false);
@@ -310,6 +318,7 @@ export function PlanReview({
     !readOnly && (isCaptainReview || review?.status === 'awaiting_approval');
   const {
     agent,
+    label: agentLabel,
     selector,
     policy: executionPolicy,
     policySelector,
@@ -433,55 +442,668 @@ export function PlanReview({
   const baseShaPreview =
     review?.snapshot.bases.map(([, sha]) => sha.slice(0, 8)).join(', ') || '';
 
-  const panel = (
-    <div
-      className={cn(
-        'flex flex-col min-w-0',
-        inline ? 'h-full' : 'max-h-[86vh]'
+  function downloadPlan() {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([documentText ?? '']));
+    a.download = 'plan-' + (version ?? 'current') + '.md';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  const statusBadge = (
+    <>
+      <span
+        className={cn(
+          'rounded-full border px-2.5 py-0.5 text-xs font-semibold',
+          review?.status === 'approved'
+            ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+            : review?.status === 'planning'
+              ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
+              : review?.status === 'captain_review'
+                ? 'border-indigo-500/45 bg-indigo-500/15 text-indigo-200'
+                : 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+        )}
+      >
+        {historical
+          ? vi
+            ? 'Lịch sử · Chỉ xem'
+            : 'History · Read only'
+          : finishing
+            ? vi
+              ? 'Đang kết thúc lượt lập kế hoạch'
+              : 'Finishing planning turn'
+            : review?.status === 'approved'
+              ? vi
+                ? '🟢 Plan đã duyệt'
+                : '🟢 Approved'
+              : review?.status === 'planning'
+                ? vi
+                  ? '🔵 Đang lập Plan'
+                  : '🔵 Planning'
+                : review?.status === 'captain_review'
+                  ? vi
+                    ? '🟣 Captain đang rà Plan'
+                    : '🟣 Captain reviewing'
+                  : vi
+                    ? '🟡 Chờ bạn duyệt Plan'
+                    : '🟡 Awaiting approval'}
+      </span>
+    </>
+  );
+  const alerts = (
+    <>
+      {error && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-error/45 bg-error/10 px-3 py-2.5 text-xs text-error"
+        >
+          <WarningCircleIcon className="size-4 shrink-0 mt-0.5" />
+          <span>{error}</span>
+        </div>
       )}
-    >
+
+      {latest.isError && <p role="alert">{latest.error.message}</p>}
+    </>
+  );
+  const versionControls = review && (
+    <>
+      <div className="flex flex-wrap gap-2 items-center text-xs">
+        {(!inline ||
+          historical ||
+          stale ||
+          (versions.data?.length ?? 0) > 1) && (
+          <select
+            aria-label={vi ? 'Phiên bản' : 'Version'}
+            disabled={busy}
+            className={cn(
+              'min-w-0 max-w-full bg-secondary rounded border border-border',
+              inline ? 'px-1 py-0.5' : 'p-2'
+            )}
+            value={version ?? ''}
+            onChange={(e) => {
+              const n = Number(e.target.value);
+              if (n === current?.snapshot.version) setReview(current);
+              selectVersion(n || undefined);
+            }}
+          >
+            {!versions.data?.some(
+              (v) => v.version === review.snapshot.version
+            ) && (
+              <option value={review.snapshot.version ?? ''}>
+                {vi ? 'Kế hoạch hiện tại' : 'Current plan'}
+              </option>
+            )}
+            {versions.data?.map((v) => (
+              <option key={v.version} value={v.version}>
+                {vi ? 'Bản' : 'Version'} {v.version} ·{' '}
+                {v.version === current?.snapshot.version
+                  ? vi
+                    ? 'Hiện tại'
+                    : 'Current'
+                  : vi
+                    ? 'Chỉ xem'
+                    : 'Read only'}{' '}
+                · {v.published_at.slice(0, 16)} UTC
+              </option>
+            ))}
+          </select>
+        )}
+        {(stale || historical) && (
+          <button
+            className="text-brand"
+            disabled={busy}
+            onClick={() => {
+              setReview(current);
+              selectVersion();
+            }}
+          >
+            {vi ? 'Mở bản mới nhất' : 'Open latest'}
+          </button>
+        )}
+        {version != null &&
+          archive.data &&
+          !historical &&
+          review.snapshot.revision &&
+          archive.data.markdown.trim() !== review.markdown.trim() && (
+            <span role="alert">
+              Nội dung không khớp với bản đã lưu. Hãy tải lại.
+            </span>
+          )}
+        {archive.isError && <span role="alert">{archive.error.message}</span>}
+        {version != null && archive.data && !mockup && (
+          <span className="text-low">
+            {vi ? 'Không có mockup cho bản này' : 'No mockup for this version'}
+          </span>
+        )}
+        {versions.isError && <span>{versions.error.message}</span>}
+      </div>
+    </>
+  );
+  const assessment = review && (
+    <>
+      {historical ? (
+        <div className="whitespace-pre-wrap text-sm">
+          {archive.isError ? archive.error.message : archive.data?.captain_note}
+          {archive.data?.decision && (
+            <p>
+              {archive.data.decision.action} · {archive.data.decision.executor}{' '}
+              {archive.data.decision.note}
+            </p>
+          )}
+        </div>
+      ) : (
+        <>
+          {/* Captain Assessment Banner (ADR-116) */}
+          {(isCaptainReview || Boolean(review.captain_note)) && (
+            <div
+              className={cn(
+                inline
+                  ? 'border-b px-3 py-2 text-sm space-y-1'
+                  : 'rounded-lg border px-3 py-2.5 text-xs space-y-1',
+                review.captain_note_kind === 'endorsed'
+                  ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-100'
+                  : review.captain_note_kind === 'watchdog_fallback'
+                    ? 'border-border bg-secondary/50 text-normal'
+                    : 'border-indigo-500/35 bg-indigo-500/10 text-indigo-100'
+              )}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold">
+                  {isCaptainReview
+                    ? vi
+                      ? 'Captain đang tự rà soát Plan trước khi trình bạn duyệt'
+                      : 'Captain is pre-reviewing this plan before escalating to you'
+                    : review.captain_note_kind === 'endorsed'
+                      ? vi
+                        ? 'Đánh giá từ Captain (đã trình bạn duyệt)'
+                        : 'Captain assessment (endorsed for your review)'
+                      : review.captain_note_kind === 'watchdog_fallback'
+                        ? vi
+                          ? 'Tự động chuyển sang chờ bạn duyệt'
+                          : 'Promoted to your review queue'
+                        : vi
+                          ? 'Ghi chú từ Captain'
+                          : 'Captain note'}
+                </span>
+                {(review.captain_rounds ?? 0) > 0 && (
+                  <span className="rounded border border-current/25 px-1.5 py-0.5 font-ibm-plex-mono text-[11px]">
+                    {vi
+                      ? `Vòng rà ${review.captain_rounds}/2`
+                      : `Captain round ${review.captain_rounds}/2`}
+                  </span>
+                )}
+              </div>
+              {review.captain_note ? (
+                <p className="leading-relaxed opacity-90 whitespace-pre-wrap">
+                  {review.captain_note}
+                </p>
+              ) : (
+                isCaptainReview && (
+                  <p className="leading-relaxed opacity-85">
+                    {vi
+                      ? 'Captain có thể yêu cầu Crew sửa tối đa hai vòng. Bạn có thể gửi góp ý trong lúc chờ Captain xác nhận.'
+                      : 'Captain may request up to two revisions. You can send feedback while waiting for endorsement.'}
+                  </p>
+                )
+              )}
+            </div>
+          )}
+
+          {/* Checkout mismatch alert */}
+          {isOwnerDecisionStage && (!checkoutReady || !hasRevision) && (
+            <div className="flex items-start gap-2 rounded-lg border border-amber-500/45 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100">
+              <WarningCircleIcon className="size-4 shrink-0 mt-0.5 text-amber-300" />
+              <div className="space-y-1">
+                <div className="font-semibold">
+                  {vi
+                    ? 'Không thể duyệt trực tiếp bản Plan này'
+                    : 'This plan revision cannot be approved directly'}
+                </div>
+                <p className="text-amber-100/85">
+                  {checkoutInfo.detail} ·{' '}
+                  {vi
+                    ? 'Hãy bấm "Lập lại Plan" để Crew đối chiếu nhanh checkout hiện tại và xuất snapshot mới.'
+                    : 'Click "Re-plan" so Crew inspects the current checkout and emits a fresh verified snapshot.'}
+                </p>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </>
+  );
+  const viewer = (
+    <>
+      <div
+        className={cn(
+          inline
+            ? 'min-h-0 flex-1 overflow-auto bg-primary text-sm select-text [overflow-wrap:anywhere]'
+            : 'overflow-y-auto rounded-xl border border-border bg-primary p-3.5 text-xs sm:text-sm select-text',
+          inline && viewMode !== 'mockup' && 'p-4',
+          expanded ? 'fixed inset-0 z-50' : !inline && 'max-h-72'
+        )}
+      >
+        {expanded && (
+          <button
+            className="sticky top-0 bg-secondary p-2"
+            onClick={() => setExpanded(false)}
+          >
+            {vi ? 'Thu nhỏ' : 'Exit fullscreen'}
+          </button>
+        )}
+        {viewMode === 'mockup' && mockup ? (
+          <>
+            <iframe
+              className={inline ? 'block h-full w-full' : 'w-full h-[60vh]'}
+              title="Mockup"
+              sandbox="allow-scripts"
+              srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'">${mockup}`}
+            />
+            <p>{archive.data?.notes}</p>
+          </>
+        ) : documentText ? (
+          viewMode === 'rendered' ? (
+            <MarkdownPreview
+              {...links}
+              content={documentText}
+              theme={actualTheme}
+              onCommentSection={
+                !isOwnerDecisionStage
+                  ? undefined
+                  : (heading) =>
+                      appendToNote(
+                        vi ? `Mục "${heading}":` : `Section "${heading}":`
+                      )
+              }
+            />
+          ) : (
+            <pre className="whitespace-pre-wrap break-words font-ibm-plex-mono text-xs text-normal">
+              {documentText}
+            </pre>
+          )
+        ) : (
+          <p className="text-xs text-low">
+            {vi
+              ? historical
+                ? 'Đang tải lịch sử…'
+                : 'Crew đang hoàn thiện bản Plan đầu tiên...'
+              : 'Crew is still drafting the initial plan...'}
+          </p>
+        )}
+      </div>
+    </>
+  );
+  const agentSettings = (
+    <>
+      {selector(vi)}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs">
+        <span className="font-semibold text-high">
+          {vi
+            ? 'Chế độ chạy code sau khi duyệt:'
+            : 'Execution mode after approval:'}
+        </span>
+        {policySelector(vi, busy)}
+      </div>
+    </>
+  );
+  const choices = <PlanChoices decision={decision} vi={vi} disabled={busy} />;
+  const feedback = review && isOwnerDecisionStage && (
+    <>
+      {(review.queued_count ?? 0) > 0 && (
+        <label className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-100 cursor-pointer">
+          <input
+            type="checkbox"
+            className="mt-0.5 accent-amber-400"
+            checked={clearQueue}
+            disabled={busy}
+            onChange={(e) => setClearQueue(e.target.checked)}
+          />
+          <span>
+            {vi
+              ? `Xoá ${review.queued_count} tin nhắn đang chờ trong hàng đợi trước khi chuyển chế độ`
+              : `Clear ${review.queued_count} pending queued message(s) before switching mode`}
+          </span>
+        </label>
+      )}
+      {inline ? (
+        <div className="min-h-0 overflow-auto empty:hidden">{choices}</div>
+      ) : (
+        choices
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label
+          htmlFor={`plan-owner-note-${issue}`}
+          className="text-xs font-semibold text-high"
+        >
+          {vi
+            ? 'Chỉ đạo thực thi hoặc góp ý lập lại Plan (tuỳ chọn · gửi kèm vào lượt Crew)'
+            : 'Implementation choice or revision note (optional · passed to Crew)'}
+        </label>
+      </div>
+      <textarea
+        id={`plan-owner-note-${issue}`}
+        ref={noteInputRef}
+        rows={2}
+        maxLength={4000}
+        disabled={busy}
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        placeholder={
+          focusMode === 'replan'
+            ? vi
+              ? 'Nhập điểm cần Crew chỉnh sửa lại trong Plan...'
+              : 'Describe what Crew should revise in the plan...'
+            : vi
+              ? 'Ví dụ: Giữ nguyên schema DB và chạy kiểm thử trước khi báo cáo...'
+              : 'Example: Keep existing DB schema and run tests before reporting...'
+        }
+        className="w-full rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs text-high placeholder:text-low focus:border-brand focus:outline-none"
+      />
+    </>
+  );
+  const lockControls = (
+    <>
+      {readOnly && (
+        <span className="text-xs text-low">
+          {stale
+            ? 'Đã có bản mới · Chỉ xem'
+            : finishing
+              ? 'Đang kết thúc lượt Crew'
+              : 'Chỉ xem'}
+        </span>
+      )}
+      {!readOnly &&
+        review &&
+        (review.status === 'planning' ||
+          review.status === 'captain_review' ||
+          review.status === 'awaiting_approval') &&
+        (confirmDisable ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void decide('disable')}
+              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/50 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/30 transition-colors disabled:opacity-50"
+            >
+              {vi
+                ? 'Xác nhận tắt khóa Plan-First'
+                : 'Confirm disable Plan-First'}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirmDisable(false)}
+              className="rounded-lg border border-border bg-secondary px-2.5 py-1.5 text-xs text-normal hover:text-high"
+            >
+              {vi ? 'Huỷ' : 'Cancel'}
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setConfirmDisable(true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-border bg-secondary px-3 py-1.5 text-xs font-medium text-low hover:text-high transition-colors disabled:opacity-50"
+          >
+            <LockKeyOpenIcon className="size-3.5" />
+            <span>{vi ? 'Tắt khóa Plan-First' : 'Disable Plan-First'}</span>
+          </button>
+        ))}
+    </>
+  );
+  const replan = isOwnerDecisionStage && (
+    <>
+      <button
+        type="button"
+        disabled={busy || queueBlocked}
+        onClick={() => void decide('replan')}
+        className={cn(
+          'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50',
+          !checkoutReady || !hasRevision
+            ? 'bg-brand text-on-brand hover:bg-brand-hover'
+            : 'border border-border bg-secondary text-normal hover:text-high'
+        )}
+      >
+        {!checkoutReady || !hasRevision ? (
+          <ArrowsClockwiseIcon className="size-3.5" />
+        ) : (
+          <PencilSimpleIcon className="size-3.5" />
+        )}
+        <span>
+          {!checkoutReady || !hasRevision
+            ? vi
+              ? 'Lập lại Plan trên base mới'
+              : 'Re-plan on current base'
+            : vi
+              ? inline
+                ? 'Yêu cầu chỉnh Plan'
+                : 'Yêu cầu sửa lại Plan'
+              : 'Request Plan Revision'}
+        </span>
+      </button>
+    </>
+  );
+
+  if (inline) {
+    const showMockup = viewMode === 'mockup' && !!mockup;
+    const canConfigure = !readOnly && review && review.status !== 'approved';
+    const settingsTitle = vi
+      ? 'Agent, quyền và Git'
+      : 'Agent, permissions and Git';
+    const toggleSettings = (
+      <button
+        type="button"
+        aria-expanded={settings}
+        aria-label={settingsTitle}
+        title={settingsTitle}
+        className="rounded-r-md border border-l-0 border-emerald-500/50 bg-emerald-500/10 px-1.5 text-emerald-200 hover:bg-emerald-500/20"
+        onClick={() => setSettings(!settings)}
+      >
+        <CaretDownIcon className="size-3.5" />
+      </button>
+    );
+    return (
+      <div className="flex h-full min-w-0 flex-col overflow-hidden bg-primary text-normal">
+        <div className="max-h-[45%] shrink-0 overflow-auto text-xs [overflow-wrap:anywhere]">
+          {alerts}
+          {review && (
+            <>
+              <div
+                className={cn(
+                  'flex flex-wrap items-center justify-between gap-2 border-b border-border bg-gradient-to-r to-secondary/40 px-3 py-2',
+                  isCaptainReview
+                    ? 'from-indigo-500/15'
+                    : isOwnerDecisionStage
+                      ? 'from-amber-500/15'
+                      : 'from-secondary'
+                )}
+              >
+                <div className="flex flex-col items-start gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {statusBadge}
+                    {!historical && (
+                      <button
+                        aria-expanded={settings}
+                        onClick={() => setSettings(!settings)}
+                        title={checkoutInfo.detail}
+                        className={cn(
+                          'rounded-full border px-2 py-0.5 font-semibold',
+                          checkoutReady
+                            ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-300'
+                            : 'border-border text-normal'
+                        )}
+                      >
+                        <GitBranchIcon className="mr-1 inline size-3.5" />
+                        {checkoutReady
+                          ? vi
+                            ? 'Worktree sạch'
+                            : 'Clean worktree'
+                          : checkoutInfo.title}
+                      </button>
+                    )}
+                  </div>
+                  {mockup && (
+                    <div className="flex rounded-md border border-border bg-secondary p-0.5 font-semibold">
+                      <button
+                        aria-pressed={!showMockup}
+                        className="flex items-center gap-1 rounded px-2 py-0.5 text-high aria-pressed:bg-primary"
+                        onClick={() => setViewMode('rendered')}
+                      >
+                        <FileTextIcon />
+                        {vi ? 'Bản Plan' : 'Plan'}
+                      </button>
+                      <button
+                        aria-pressed={showMockup}
+                        className="flex items-center gap-1 rounded px-2 py-0.5 text-sky-300 aria-pressed:bg-primary"
+                        onClick={() => setViewMode('mockup')}
+                      >
+                        <GlobeIcon />
+                        {vi ? 'Xem Live Mockup' : 'Live Mockup'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  {replan}
+                  {isOwnerDecisionStage && hasRevision && !waitingForCaptain ? (
+                    <div className="flex min-w-0">
+                      <button
+                        disabled={busy || !canApprove || decision.missing}
+                        onClick={() => void decide('approve')}
+                        className="flex min-w-0 items-center gap-1 rounded-l-md border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-1.5 font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
+                      >
+                        <CheckIcon className="size-3.5 shrink-0" />
+                        {busy
+                          ? vi
+                            ? 'Đang duyệt…'
+                            : 'Approving…'
+                          : (vi ? 'Duyệt & Chạy ' : 'Approve & Run ') +
+                            (agentLabel ?? 'Crew') +
+                            ' (' +
+                            (executionPolicy ?? 'DEFAULT') +
+                            ')'}
+                      </button>
+                      {toggleSettings}
+                    </div>
+                  ) : (
+                    canConfigure && (
+                      <button
+                        onClick={() => setSettings(!settings)}
+                        aria-expanded={settings}
+                      >
+                        {settingsTitle} ▾
+                      </button>
+                    )
+                  )}
+                  {readOnly && !historical && !finishing && lockControls}
+                </div>
+              </div>
+              {settings && !historical && (
+                <div className="space-y-2 border-b border-border bg-secondary/40 px-3 py-2 [&_select]:min-w-0">
+                  <p>
+                    {resolvedWorkspaceName} · {shortWs} ·{' '}
+                    {review.workspace_branch} · base {baseShaPreview || '—'} ·
+                    rev {shortRevision}
+                  </p>
+                  <p>
+                    {checkoutInfo.detail} ·{' '}
+                    {vi
+                      ? 'Chỉ ghi cục bộ worktree. Không push, deploy hay từ xa.'
+                      : 'Local worktree only. No push, deploy or remote.'}
+                  </p>
+                  {isOwnerDecisionStage && agentSettings}
+                  {!readOnly && lockControls}
+                </div>
+              )}
+              {assessment}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2 text-low">
+                <div
+                  className="flex min-w-0 flex-wrap items-center gap-2"
+                  title={resolvedTitle}
+                >
+                  <span
+                    className="font-ibm-plex-mono text-normal"
+                    title={'rev ' + shortRevision}
+                  >
+                    plan.md
+                  </span>
+                  <span className="rounded border border-border px-1.5">
+                    {resolvedLabel}
+                  </span>
+                  {versionControls}
+                </div>
+                <div className="flex items-center gap-2">
+                  {!showMockup && (
+                    <div className="flex rounded border border-border">
+                      <button
+                        className="rounded px-2 py-0.5 aria-pressed:bg-brand aria-pressed:text-on-brand"
+                        aria-pressed={viewMode === 'rendered'}
+                        onClick={() => setViewMode('rendered')}
+                      >
+                        {vi ? 'Xem đẹp' : 'Preview'}
+                      </button>
+                      <button
+                        className="rounded px-2 py-0.5 aria-pressed:bg-brand aria-pressed:text-on-brand"
+                        aria-pressed={viewMode === 'raw'}
+                        onClick={() => setViewMode('raw')}
+                      >
+                        Raw
+                      </button>
+                    </div>
+                  )}
+                  <button
+                    className="flex items-center gap-1 hover:text-high"
+                    disabled={!documentText}
+                    onClick={() =>
+                      void writeClipboardViaBridge(documentText ?? '')
+                    }
+                  >
+                    <CopyIcon className="size-3.5" />
+                    Copy
+                  </button>
+                  <button
+                    className="hover:text-high"
+                    disabled={!documentText}
+                    aria-label={vi ? 'Tải về' : 'Download'}
+                    onClick={downloadPlan}
+                  >
+                    <DownloadSimpleIcon className="size-4" />
+                  </button>
+                  <button
+                    className="hover:text-high"
+                    aria-label={vi ? 'Toàn màn hình' : 'Fullscreen'}
+                    onClick={() => setExpanded(true)}
+                  >
+                    <ArrowsOutSimpleIcon className="size-4" />
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+        {review
+          ? viewer
+          : !latest.isError && (
+              <p className="p-3 text-xs">
+                {vi ? 'Đang tải kế hoạch…' : 'Loading plan…'}
+              </p>
+            )}
+        {isOwnerDecisionStage && (
+          <div className="flex max-h-[35%] shrink-0 flex-col gap-2 overflow-auto border-t border-border px-3 py-2 [&>textarea]:shrink-0">
+            {feedback}
+          </div>
+        )}
+      </div>
+    );
+  }
+  const panel = (
+    <div className="flex flex-col min-w-0 max-h-[86vh]">
       {/* Modal Header */}
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-b border-border px-4 py-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="rounded border border-border bg-secondary px-2 py-0.5 font-ibm-plex-mono text-xs font-semibold text-high">
             {resolvedLabel}
           </span>
-          <span
-            className={cn(
-              'rounded-full border px-2.5 py-0.5 text-xs font-semibold',
-              review?.status === 'approved'
-                ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
-                : review?.status === 'planning'
-                  ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
-                  : review?.status === 'captain_review'
-                    ? 'border-indigo-500/45 bg-indigo-500/15 text-indigo-200'
-                    : 'border-amber-500/45 bg-amber-500/15 text-amber-200'
-            )}
-          >
-            {historical
-              ? vi
-                ? 'Lịch sử · Chỉ xem'
-                : 'History · Read only'
-              : finishing
-                ? vi
-                  ? 'Đang kết thúc lượt lập kế hoạch'
-                  : 'Finishing planning turn'
-                : review?.status === 'approved'
-                  ? vi
-                    ? '🟢 Plan đã duyệt'
-                    : '🟢 Approved'
-                  : review?.status === 'planning'
-                    ? vi
-                      ? '🔵 Đang lập Plan'
-                      : '🔵 Planning'
-                    : review?.status === 'captain_review'
-                      ? vi
-                        ? '🟣 Captain đang rà Plan'
-                        : '🟣 Captain reviewing'
-                      : vi
-                        ? '🟡 Chờ bạn duyệt Plan'
-                        : '🟡 Awaiting approval'}
-          </span>
+          {statusBadge}
           {shortRevision && (
             <span className="rounded-full border border-brand/35 bg-brand/10 px-2.5 py-0.5 font-ibm-plex-mono text-xs text-brand">
               rev {shortRevision}
@@ -514,8 +1136,6 @@ export function PlanReview({
           <button
             type="button"
             disabled={busy}
-            hidden={inline}
-            style={inline ? { display: 'none' } : undefined}
             onClick={close}
             aria-label={vi ? 'Đóng' : 'Close'}
             className="inline-flex items-center justify-center rounded-lg border border-border bg-secondary p-1.5 text-low hover:text-high transition-colors"
@@ -529,255 +1149,87 @@ export function PlanReview({
           </h2>
         )}
       </div>
-
       {/* Body */}
       <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3">
-        {error && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-lg border border-error/45 bg-error/10 px-3 py-2.5 text-xs text-error"
-          >
-            <WarningCircleIcon className="size-4 shrink-0 mt-0.5" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {latest.isError && <p role="alert">{latest.error.message}</p>}
+        {alerts}
         {review ? (
           <>
-            <div className="flex flex-wrap gap-2 items-center text-xs">
-              <select
-                aria-label={vi ? 'Phiên bản' : 'Version'}
-                disabled={busy}
-                className="min-w-0 max-w-full bg-secondary rounded border border-border p-2"
-                value={version ?? ''}
-                onChange={(e) => {
-                  const n = Number(e.target.value);
-                  if (n === current?.snapshot.version) setReview(current);
-                  selectVersion(n || undefined);
-                }}
-              >
-                {!versions.data?.some(
-                  (v) => v.version === review.snapshot.version
-                ) && (
-                  <option value={review.snapshot.version ?? ''}>
-                    {vi ? 'Kế hoạch hiện tại' : 'Current plan'}
-                  </option>
-                )}
-                {versions.data?.map((v) => (
-                  <option key={v.version} value={v.version}>
-                    {vi ? 'Bản' : 'Version'} {v.version} ·{' '}
-                    {v.version === current?.snapshot.version
-                      ? vi
-                        ? 'Hiện tại'
-                        : 'Current'
-                      : vi
-                        ? 'Chỉ xem'
-                        : 'Read only'}{' '}
-                    · {v.published_at.slice(0, 16)} UTC
-                  </option>
-                ))}
-              </select>
-              {(stale || historical) && (
-                <button
-                  className="text-brand"
-                  disabled={busy}
-                  onClick={() => {
-                    setReview(current);
-                    selectVersion();
-                  }}
-                >
-                  {vi ? 'Mở bản mới nhất' : 'Open latest'}
-                </button>
-              )}
-              {version != null &&
-                archive.data &&
-                !historical &&
-                review.snapshot.revision &&
-                archive.data.markdown.trim() !== review.markdown.trim() && (
-                  <span role="alert">
-                    Nội dung không khớp với bản đã lưu. Hãy tải lại.
-                  </span>
-                )}
-              {archive.isError && (
-                <span role="alert">{archive.error.message}</span>
-              )}
-              {version != null && archive.data && !mockup && (
-                <span className="text-low">
-                  {vi
-                    ? 'Không có mockup cho bản này'
-                    : 'No mockup for this version'}
-                </span>
-              )}
-              {versions.isError && <span>{versions.error.message}</span>}
-            </div>
-            {historical ? (
-              <div className="whitespace-pre-wrap text-sm">
-                {archive.isError
-                  ? archive.error.message
-                  : archive.data?.captain_note}
-                {archive.data?.decision && (
-                  <p>
-                    {archive.data.decision.action} ·{' '}
-                    {archive.data.decision.executor}{' '}
-                    {archive.data.decision.note}
-                  </p>
-                )}
-              </div>
-            ) : (
-              <>
-                {/* 4-card Verification Grid */}
-                <div className="grid gap-2 text-xs [grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr))] [overflow-wrap:anywhere]">
-                  <div className="rounded-lg border border-border bg-secondary/40 p-2.5 space-y-0.5">
-                    <div className="text-low">
-                      {vi ? 'Workspace thực thi' : 'Target workspace'}
-                    </div>
-                    <div className="font-semibold text-high truncate">
-                      {resolvedWorkspaceName || '—'}
-                    </div>
-                    {shortWs && (
-                      <div className="font-ibm-plex-mono text-low">
-                        id: {shortWs}
-                      </div>
-                    )}
+            {versionControls}
+            {!historical && (
+              <div className="grid gap-2 text-xs [grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr))] [overflow-wrap:anywhere]">
+                <div className="rounded-lg border border-border bg-secondary/40 p-2.5 space-y-0.5">
+                  <div className="text-low">
+                    {vi ? 'Workspace thực thi' : 'Target workspace'}
                   </div>
-
-                  <div className="rounded-lg border border-border bg-secondary/40 p-2.5 space-y-0.5">
-                    <div className="flex items-center gap-1 text-low">
-                      <GitBranchIcon className="size-3.5" />
-                      <span>
-                        {vi ? 'Nhánh & Base Commit' : 'Branch & Base'}
-                      </span>
-                    </div>
-                    <div className="font-ibm-plex-mono font-semibold text-high truncate">
-                      {review.workspace_branch || '—'}
-                    </div>
+                  <div className="font-semibold text-high truncate">
+                    {resolvedWorkspaceName || '—'}
+                  </div>
+                  {shortWs && (
                     <div className="font-ibm-plex-mono text-low">
-                      {baseShaPreview
-                        ? `base: ${baseShaPreview}`
-                        : vi
-                          ? 'Chưa khóa base SHA'
-                          : 'No base SHA'}
+                      id: {shortWs}
                     </div>
-                  </div>
+                  )}
+                </div>
 
-                  <div
-                    className={cn(
-                      'rounded-lg border p-2.5 space-y-0.5',
-                      checkoutInfo.tone === 'success'
-                        ? 'border-emerald-500/40 bg-emerald-500/10'
-                        : checkoutInfo.tone === 'error'
-                          ? 'border-rose-500/40 bg-rose-500/10'
-                          : checkoutInfo.tone === 'warn'
-                            ? 'border-amber-500/40 bg-amber-500/10'
-                            : 'border-border bg-secondary/40'
-                    )}
-                  >
-                    <div className="text-low">
-                      {vi ? 'Kiểm tra Git Preflight' : 'Git Preflight'}
-                    </div>
-                    <div className="font-semibold text-high">
-                      {checkoutInfo.title}
-                    </div>
-                    <div className="text-low break-words">
-                      {checkoutInfo.detail}
-                    </div>
+                <div className="rounded-lg border border-border bg-secondary/40 p-2.5 space-y-0.5">
+                  <div className="flex items-center gap-1 text-low">
+                    <GitBranchIcon className="size-3.5" />
+                    <span>{vi ? 'Nhánh & Base Commit' : 'Branch & Base'}</span>
                   </div>
-
-                  <div className="rounded-lg border border-border bg-secondary/40 p-2.5 space-y-0.5">
-                    <div className="flex items-center gap-1 text-low">
-                      <ShieldCheckIcon className="size-3.5" />
-                      <span>
-                        {vi ? 'Phạm vi quyền sau duyệt' : 'Approval scope'}
-                      </span>
-                    </div>
-                    <div className="font-semibold text-high">
-                      {vi ? 'Ghi cục bộ worktree' : 'Local worktree only'}
-                    </div>
-                    <div className="text-low">
-                      {vi
-                        ? 'Không push, deploy hay từ xa'
-                        : 'No push, deploy or remote'}
-                    </div>
+                  <div className="font-ibm-plex-mono font-semibold text-high truncate">
+                    {review.workspace_branch || '—'}
+                  </div>
+                  <div className="font-ibm-plex-mono text-low">
+                    {baseShaPreview
+                      ? `base: ${baseShaPreview}`
+                      : vi
+                        ? 'Chưa khóa base SHA'
+                        : 'No base SHA'}
                   </div>
                 </div>
 
-                {/* Captain Assessment Banner (ADR-116) */}
-                {(isCaptainReview || Boolean(review.captain_note)) && (
-                  <div
-                    className={cn(
-                      'rounded-lg border px-3 py-2.5 text-xs space-y-1',
-                      review.captain_note_kind === 'endorsed'
-                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-100'
-                        : review.captain_note_kind === 'watchdog_fallback'
-                          ? 'border-border bg-secondary/50 text-normal'
-                          : 'border-indigo-500/35 bg-indigo-500/10 text-indigo-100'
-                    )}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-semibold">
-                        {isCaptainReview
-                          ? vi
-                            ? 'Captain đang tự rà soát Plan trước khi trình bạn duyệt'
-                            : 'Captain is pre-reviewing this plan before escalating to you'
-                          : review.captain_note_kind === 'endorsed'
-                            ? vi
-                              ? 'Đánh giá từ Captain (đã trình bạn duyệt)'
-                              : 'Captain assessment (endorsed for your review)'
-                            : review.captain_note_kind === 'watchdog_fallback'
-                              ? vi
-                                ? 'Tự động chuyển sang chờ bạn duyệt'
-                                : 'Promoted to your review queue'
-                              : vi
-                                ? 'Ghi chú từ Captain'
-                                : 'Captain note'}
-                      </span>
-                      {(review.captain_rounds ?? 0) > 0 && (
-                        <span className="rounded border border-current/25 px-1.5 py-0.5 font-ibm-plex-mono text-[11px]">
-                          {vi
-                            ? `Vòng rà ${review.captain_rounds}/2`
-                            : `Captain round ${review.captain_rounds}/2`}
-                        </span>
-                      )}
-                    </div>
-                    {review.captain_note ? (
-                      <p className="leading-relaxed opacity-90 whitespace-pre-wrap">
-                        {review.captain_note}
-                      </p>
-                    ) : (
-                      isCaptainReview && (
-                        <p className="leading-relaxed opacity-85">
-                          {vi
-                            ? 'Captain có thể yêu cầu Crew sửa tối đa hai vòng. Bạn có thể gửi góp ý trong lúc chờ Captain xác nhận.'
-                            : 'Captain may request up to two revisions. You can send feedback while waiting for endorsement.'}
-                        </p>
-                      )
-                    )}
+                <div
+                  className={cn(
+                    'rounded-lg border p-2.5 space-y-0.5',
+                    checkoutInfo.tone === 'success'
+                      ? 'border-emerald-500/40 bg-emerald-500/10'
+                      : checkoutInfo.tone === 'error'
+                        ? 'border-rose-500/40 bg-rose-500/10'
+                        : checkoutInfo.tone === 'warn'
+                          ? 'border-amber-500/40 bg-amber-500/10'
+                          : 'border-border bg-secondary/40'
+                  )}
+                >
+                  <div className="text-low">
+                    {vi ? 'Kiểm tra Git Preflight' : 'Git Preflight'}
                   </div>
-                )}
+                  <div className="font-semibold text-high">
+                    {checkoutInfo.title}
+                  </div>
+                  <div className="text-low break-words">
+                    {checkoutInfo.detail}
+                  </div>
+                </div>
 
-                {/* Checkout mismatch alert */}
-                {isOwnerDecisionStage && (!checkoutReady || !hasRevision) && (
-                  <div className="flex items-start gap-2 rounded-lg border border-amber-500/45 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100">
-                    <WarningCircleIcon className="size-4 shrink-0 mt-0.5 text-amber-300" />
-                    <div className="space-y-1">
-                      <div className="font-semibold">
-                        {vi
-                          ? 'Không thể duyệt trực tiếp bản Plan này'
-                          : 'This plan revision cannot be approved directly'}
-                      </div>
-                      <p className="text-amber-100/85">
-                        {checkoutInfo.detail} ·{' '}
-                        {vi
-                          ? 'Hãy bấm "Lập lại Plan" để Crew đối chiếu nhanh checkout hiện tại và xuất snapshot mới.'
-                          : 'Click "Re-plan" so Crew inspects the current checkout and emits a fresh verified snapshot.'}
-                      </p>
-                    </div>
+                <div className="rounded-lg border border-border bg-secondary/40 p-2.5 space-y-0.5">
+                  <div className="flex items-center gap-1 text-low">
+                    <ShieldCheckIcon className="size-3.5" />
+                    <span>
+                      {vi ? 'Phạm vi quyền sau duyệt' : 'Approval scope'}
+                    </span>
                   </div>
-                )}
-              </>
+                  <div className="font-semibold text-high">
+                    {vi ? 'Ghi cục bộ worktree' : 'Local worktree only'}
+                  </div>
+                  <div className="text-low">
+                    {vi
+                      ? 'Không push, deploy hay từ xa'
+                      : 'No push, deploy or remote'}
+                  </div>
+                </div>
+              </div>
             )}
-            {/* Plan Content Viewer Header */}
+            {assessment} {/* Plan Content Viewer Header */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <span className="text-xs font-semibold text-high">
                 <button
@@ -788,17 +1240,7 @@ export function PlanReview({
                   Copy
                 </button>{' '}
                 ·{' '}
-                <button
-                  onClick={() => {
-                    const a = document.createElement('a');
-                    a.href = URL.createObjectURL(
-                      new Blob([documentText ?? ''])
-                    );
-                    a.download = 'plan-' + (version ?? 'current') + '.md';
-                    a.click();
-                    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-                  }}
-                >
+                <button onClick={downloadPlan}>
                   {vi ? 'Tải về' : 'Download'}
                 </button>{' '}
                 ·{' '}
@@ -844,125 +1286,12 @@ export function PlanReview({
                 </button>
               </div>
             </div>
-
             {/* Plan Markdown / Raw Body */}
-            <div
-              className={cn(
-                'overflow-y-auto rounded-xl border border-border bg-primary p-3.5 text-xs sm:text-sm select-text',
-                expanded
-                  ? 'fixed inset-0 z-50'
-                  : inline
-                    ? 'max-h-[60vh]'
-                    : 'max-h-72'
-              )}
-            >
-              {expanded && (
-                <button
-                  className="sticky top-0 bg-secondary p-2"
-                  onClick={() => setExpanded(false)}
-                >
-                  {vi ? 'Thu nhỏ' : 'Exit fullscreen'}
-                </button>
-              )}
-              {viewMode === 'mockup' && mockup ? (
-                <>
-                  <iframe
-                    className="w-full h-[60vh]"
-                    title="Mockup"
-                    sandbox="allow-scripts"
-                    srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'">${mockup}`}
-                  />
-                  <p>{archive.data?.notes}</p>
-                </>
-              ) : documentText ? (
-                viewMode === 'rendered' ? (
-                  <MarkdownPreview
-                    {...links}
-                    content={documentText}
-                    theme={actualTheme}
-                    onCommentSection={
-                      !isOwnerDecisionStage
-                        ? undefined
-                        : (heading) =>
-                            appendToNote(
-                              vi ? `Mục "${heading}":` : `Section "${heading}":`
-                            )
-                    }
-                  />
-                ) : (
-                  <pre className="whitespace-pre-wrap break-words font-ibm-plex-mono text-xs text-normal">
-                    {documentText}
-                  </pre>
-                )
-              ) : (
-                <p className="text-xs text-low">
-                  {vi
-                    ? historical
-                      ? 'Đang tải lịch sử…'
-                      : 'Crew đang hoàn thiện bản Plan đầu tiên...'
-                    : 'Crew is still drafting the initial plan...'}
-                </p>
-              )}
-            </div>
-
-            {/* Owner decision / revision note */}
+            {viewer} {/* Owner decision / revision note */}
             {isOwnerDecisionStage && (
               <div className="space-y-2 pt-1">
-                {selector(vi)}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs">
-                  <span className="font-semibold text-high">
-                    {vi
-                      ? 'Chế độ chạy code sau khi duyệt:'
-                      : 'Execution mode after approval:'}
-                  </span>
-                  {policySelector(vi, busy)}
-                </div>
-                {(review.queued_count ?? 0) > 0 && (
-                  <label className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-100 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      className="mt-0.5 accent-amber-400"
-                      checked={clearQueue}
-                      disabled={busy}
-                      onChange={(e) => setClearQueue(e.target.checked)}
-                    />
-                    <span>
-                      {vi
-                        ? `Xoá ${review.queued_count} tin nhắn đang chờ trong hàng đợi trước khi chuyển chế độ`
-                        : `Clear ${review.queued_count} pending queued message(s) before switching mode`}
-                    </span>
-                  </label>
-                )}
-                <PlanChoices decision={decision} vi={vi} disabled={busy} />
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label
-                    htmlFor={`plan-owner-note-${issue}`}
-                    className="text-xs font-semibold text-high"
-                  >
-                    {vi
-                      ? 'Chỉ đạo thực thi hoặc góp ý lập lại Plan (tuỳ chọn · gửi kèm vào lượt Crew)'
-                      : 'Implementation choice or revision note (optional · passed to Crew)'}
-                  </label>
-                </div>
-                <textarea
-                  id={`plan-owner-note-${issue}`}
-                  ref={noteInputRef}
-                  rows={2}
-                  maxLength={4000}
-                  disabled={busy}
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder={
-                    focusMode === 'replan'
-                      ? vi
-                        ? 'Nhập điểm cần Crew chỉnh sửa lại trong Plan...'
-                        : 'Describe what Crew should revise in the plan...'
-                      : vi
-                        ? 'Ví dụ: Giữ nguyên schema DB và chạy kiểm thử trước khi báo cáo...'
-                        : 'Example: Keep existing DB schema and run tests before reporting...'
-                  }
-                  className="w-full rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs text-high placeholder:text-low focus:border-brand focus:outline-none"
-                />
+                {agentSettings}
+                {feedback}
               </div>
             )}
           </>
@@ -972,87 +1301,14 @@ export function PlanReview({
           </div>
         )}
       </div>
-
       {/* Footer */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-secondary/20 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2">
-          {readOnly && (
-            <span className="text-xs text-low">
-              {stale
-                ? 'Đã có bản mới · Chỉ xem'
-                : finishing
-                  ? 'Đang kết thúc lượt Crew'
-                  : 'Chỉ xem'}
-            </span>
-          )}
-          {!readOnly &&
-            review &&
-            (review.status === 'planning' ||
-              review.status === 'captain_review' ||
-              review.status === 'awaiting_approval') &&
-            (confirmDisable ? (
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void decide('disable')}
-                  className="inline-flex items-center gap-1 rounded-lg border border-rose-500/50 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/30 transition-colors disabled:opacity-50"
-                >
-                  {vi
-                    ? 'Xác nhận tắt khóa Plan-First'
-                    : 'Confirm disable Plan-First'}
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setConfirmDisable(false)}
-                  className="rounded-lg border border-border bg-secondary px-2.5 py-1.5 text-xs text-normal hover:text-high"
-                >
-                  {vi ? 'Huỷ' : 'Cancel'}
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setConfirmDisable(true)}
-                className="inline-flex items-center gap-1 rounded-lg border border-border bg-secondary px-3 py-1.5 text-xs font-medium text-low hover:text-high transition-colors disabled:opacity-50"
-              >
-                <LockKeyOpenIcon className="size-3.5" />
-                <span>{vi ? 'Tắt khóa Plan-First' : 'Disable Plan-First'}</span>
-              </button>
-            ))}
-        </div>
+        <div className="flex flex-wrap items-center gap-2">{lockControls} </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {isOwnerDecisionStage && (
             <>
-              <button
-                type="button"
-                disabled={busy || queueBlocked}
-                onClick={() => void decide('replan')}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50',
-                  !checkoutReady || !hasRevision
-                    ? 'bg-brand text-on-brand hover:bg-brand-hover'
-                    : 'border border-border bg-secondary text-normal hover:text-high'
-                )}
-              >
-                {!checkoutReady || !hasRevision ? (
-                  <ArrowsClockwiseIcon className="size-3.5" />
-                ) : (
-                  <PencilSimpleIcon className="size-3.5" />
-                )}
-                <span>
-                  {!checkoutReady || !hasRevision
-                    ? vi
-                      ? 'Lập lại Plan trên base mới'
-                      : 'Re-plan on current base'
-                    : vi
-                      ? 'Yêu cầu sửa lại Plan'
-                      : 'Request Plan Revision'}
-                </span>
-              </button>
+              {replan}
               {hasRevision && !waitingForCaptain && (
                 <button
                   type="button"
@@ -1072,7 +1328,6 @@ export function PlanReview({
       </div>
     </div>
   );
-  if (inline) return panel;
   return (
     <>
       {!openInitially && variant === 'captain_card' && (
