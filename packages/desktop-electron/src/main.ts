@@ -1,3 +1,4 @@
+import { closeFocusedPlanMockup, openPlanMockup } from './plan-mockup';
 import { PermissionGuide } from './permission-guide';
 import { ComputerPip } from './computer-pip';
 import { ComputerHost } from './computer-use';
@@ -61,6 +62,7 @@ function resolveAppIconPngPath(): string {
 }
 
 function sendCloseActiveTab(): void {
+  if (closeFocusedPlanMockup()) return;
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('browser:ui-event', {
       type: 'close_active_tab',
@@ -451,6 +453,10 @@ function registerIpcHandlers(): void {
       return manager.change('install', result.filePaths[0]);
     }
     return manager.change(action);
+  });
+  ipcMain.handle('desktop:plan-mockup', (event, preview) => {
+    requireClassic(event);
+    return openPlanMockup(mainWindow!, preview);
   });
   ipcMain.handle('desktop:hiveworld', async (event, raw: unknown) => {
     requireClassic(event);

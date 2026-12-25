@@ -153,6 +153,9 @@ export interface DesktopBridge {
   onClassicRoute?: (cb: (url: string) => void) => () => void;
   computerUse?: import('../../ui/src/lib/computerUse').ComputerUse;
   desktopExtensions?: import('../../ui/src/lib/desktopExtensions').DesktopExtensions;
+  openPlanMockup?: (
+    preview: import('../../ui/src/lib/planMockup').PlanMockupWindow
+  ) => Promise<void>;
   openHiveWorld?: (route: string) => Promise<void>;
   isElectron: true;
   platform: string;

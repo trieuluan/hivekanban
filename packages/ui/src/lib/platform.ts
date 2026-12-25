@@ -134,6 +134,9 @@ export interface DesktopBridge {
   computerPrompts?: () => Promise<import('./computerUse').Prompt[]>;
   computerUse?: import('./computerUse').ComputerUse;
   desktopExtensions?: import('./desktopExtensions').DesktopExtensions;
+  openPlanMockup?: (
+    preview: import('./planMockup').PlanMockupWindow
+  ) => Promise<void>;
   openHiveWorld?: (route: string) => Promise<void>;
   isElectron: true;
   platform: string;

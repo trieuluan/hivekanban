@@ -77,6 +77,8 @@ it('keeps compact Workbench controls separate from the Board dialog while sharin
   const root = createRoot(host);
   const client = new QueryClient();
   const launch = vi.fn();
+  const openPlanMockup = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('hivekanbanDesktop', { isElectron: true, openPlanMockup });
   const openWorkbench = vi.fn();
   const show = (inline: boolean, issue = 'test') =>
     act(() =>
@@ -126,6 +128,7 @@ it('keeps compact Workbench controls separate from the Board dialog while sharin
     act(() => host.querySelector('input')!.click());
     expect(button('Duyệt & Chạy Codex').disabled).toBe(false);
     act(() => button('Mở mockup').click());
+    expect(openPlanMockup).not.toHaveBeenCalled();
     expect(launch).toHaveBeenCalledWith(
       expect.objectContaining({ html: '<p>test</p>', revision: 'rev' })
     );
@@ -138,6 +141,20 @@ it('keeps compact Workbench controls separate from the Board dialog while sharin
       'Kiểm tra Git Preflight'
     );
     act(() => button('Mở mockup').click());
+    expect(openPlanMockup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        issue: 'test',
+        revision: 'rev',
+        html: '<p>test</p>',
+        title: 'Mockup · Test · rev',
+      })
+    );
+    expect(host.querySelector('iframe')).toBeNull();
+    expect(host.querySelector('dialog > div')?.hasAttribute('hidden')).toBe(
+      false
+    );
+    openPlanMockup.mockRejectedValueOnce(new Error('Window unavailable'));
+    await act(async () => button('Mở mockup').click());
     expect(host.querySelector('iframe')?.getAttribute('sandbox')).toBe(
       'allow-scripts'
     );

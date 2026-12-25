@@ -48,6 +48,7 @@ const bridge: DesktopBridge = {
         },
       }
     : {}),
+  openPlanMockup: (preview) => ipcRenderer.invoke('desktop:plan-mockup', preview),
   openHiveWorld: (route) => ipcRenderer.invoke('desktop:hiveworld', route),
   platform: process.platform,
   readClipboardText: () => ipcRenderer.invoke('desktop:read-clipboard-text'),

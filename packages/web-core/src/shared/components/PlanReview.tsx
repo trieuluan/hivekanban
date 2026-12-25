@@ -1,3 +1,4 @@
+import { getDesktopBridge } from '@/shared/lib/platform';
 import { PlanActivity } from './PlanActivity';
 import { PlanMockup, type PlanMockupSnapshot } from './PlanMockup';
 import { writeClipboardViaBridge } from '@/shared/lib/clipboard';
@@ -563,8 +564,25 @@ export function PlanReview({
           label: resolvedLabel,
           vi,
         };
-        if (inline && onOpenMockup) onOpenMockup(snapshot);
-        else setPreview(snapshot);
+        if (inline) return onOpenMockup?.(snapshot);
+        const launch = getDesktopBridge()?.openPlanMockup;
+        if (!launch) return setPreview(snapshot);
+        const button = trigger.current;
+        const { revision, notes } = snapshot;
+        const suffix =
+          version != null
+            ? (vi ? 'Bản ' : 'Version ') + version
+            : revision.slice(0, 12);
+        void launch({
+          issue,
+          revision,
+          title: ['Mockup', resolvedLabel, suffix].filter(Boolean).join(' · '),
+          html: mockup,
+          notes,
+          vi,
+        }).catch(() => {
+          if (button && trigger.current === button) setPreview(snapshot);
+        });
       }}
       className="inline-flex shrink-0 items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-xs font-semibold text-sky-300 hover:bg-sky-500/20"
     >
