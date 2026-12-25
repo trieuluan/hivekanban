@@ -1589,12 +1589,16 @@ pub trait ContainerService {
                 )
                 .await?;
             }
-            super::remediation::check_launch(&self.db().pool, session.workspace_id)
-                .await
-                .map_err(|err| {
-                    tracing::warn!(%err,"Execution unavailable");
-                    ContainerError::RemediationHold
-                })?;
+            super::remediation::check_agent_launch(
+                &self.db().pool,
+                session.workspace_id,
+                executor_action.discuss_plan.as_deref().copied(),
+            )
+            .await
+            .map_err(|err| {
+                tracing::warn!(%err,"Execution unavailable");
+                ContainerError::RemediationHold
+            })?;
         }
         let result = self
             .start_execution_with_id(workspace, session, action, run_reason, id, launch)
@@ -1638,6 +1642,7 @@ pub trait ContainerService {
             }
         }
         let review = stored_action.is_review();
+        let discussion = stored_action.discuss_plan.as_deref().copied();
         if let Some(cfg) = stored_action.executor_config_mut() {
             let previous = if cfg.permission_policy.is_none() && cfg.variant.is_none() {
                 ExecutionProcess::latest_config(&self.db().pool, session.id).await?
@@ -1648,7 +1653,7 @@ pub trait ContainerService {
             executors::permissions::resolve(
                 cfg,
                 previous.as_ref(),
-                boundary.planning || plan_marker,
+                boundary.planning || plan_marker || discussion.is_some(),
                 &executors::profile::ExecutorConfigs::get_cached(),
             )
             .map_err(|e| ContainerError::Other(anyhow!(e)))?;
@@ -1666,6 +1671,9 @@ pub trait ContainerService {
         }
         let executor_action = &stored_action;
         let mut launch = launch.cloned();
+        if let Some(seeded) = launch.as_mut() {
+            seeded.discuss_plan = discussion.map(Box::new);
+        }
         if let Some(start) = launch.as_mut().and_then(|a| a.executor_config_mut())
             && let Some(resolved) = executor_action.executor_config()
         {

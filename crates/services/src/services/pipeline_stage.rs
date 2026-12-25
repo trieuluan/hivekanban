@@ -498,6 +498,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn plan_discussion_only_replaces_on_complete_submission() -> anyhow::Result<()> {
+        use super::super::plan_first;
+        use executors::logs::utils::ConversationPatch;
+
+        let (pool, id) = super::super::remediation::tests::fixture().await;
+        let temp = tempfile::tempdir()?;
+        let root = Some(temp.path());
+        sqlx::query("UPDATE issues SET extension_metadata=?")
+            .bind(
+                serde_json::json!({"plan_workflow":{"enabled":true,"status":"planning"}})
+                    .to_string(),
+            )
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO execution_processes(id,session_id,run_reason,status) VALUES(?1,?1,'codingagent','completed')").bind(id).execute(&pool).await?;
+        plan_first::publish(&pool, id, id, "# V1", root).await?;
+        sqlx::query("UPDATE issues SET extension_metadata=json_set(extension_metadata,'$.plan_workflow.captain_note_kind','endorsed','$.plan_workflow.captain_note','OK')").execute(&pool).await?;
+        let first = plan_first::review_with_root(&pool, id, root).await?;
+        for (content, revised) in [
+            ("Here is why the plan uses this approach.", false),
+            ("<!-- hivekanban:plan --># Interrupted", false),
+            (
+                "<!-- hivekanban:plan --># V2<!-- /hivekanban:plan -->",
+                true,
+            ),
+        ] {
+            let chat = Uuid::new_v4();
+            sqlx::query("INSERT INTO execution_processes(id,session_id,run_reason,status,executor_action) VALUES(?,?,'codingagent','completed',?)")
+                .bind(chat).bind(id).bind(serde_json::json!({"discuss_plan":id}).to_string()).execute(&pool).await?;
+            let store = Arc::new(MsgStore::new());
+            let entry = NormalizedEntry {
+                timestamp: None,
+                entry_type: NormalizedEntryType::AssistantMessage,
+                content: content.into(),
+                metadata: None,
+            };
+            store.push(LogMsg::JsonPatch(ConversationPatch::add_normalized_entry(
+                0, entry,
+            )));
+            store.push(LogMsg::Finished);
+            run_plan_artifact_mirror_watcher(
+                store,
+                id,
+                DBService { pool: pool.clone() },
+                Some(temp.path().to_path_buf()),
+                chat,
+            )
+            .await;
+            let after = plan_first::review_with_root(&pool, id, root).await?;
+            if revised {
+                assert_eq!(after.status, "captain_review");
+                assert_eq!(after.snapshot.execution, chat);
+                assert_eq!(after.snapshot.version, Some(2));
+            } else {
+                assert_eq!(after.status, "awaiting_approval");
+                assert_eq!(after.snapshot, first.snapshot);
+                assert_eq!(after.captain_note_kind.as_deref(), Some("endorsed"));
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn bott164_clipped_exit_cannot_overwrite_the_complete_design() {
         use executors::logs::{ToolStatus, utils::ConversationPatch};
         let (pool, id) = super::super::remediation::tests::fixture().await;

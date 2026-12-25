@@ -96,7 +96,7 @@ async fn queue_message(
             deployment.queued_message_service().get_status(session.id),
         )));
     }
-    super::prepare_plan_follow_up(
+    let discuss_plan = super::prepare_plan_follow_up(
         &deployment,
         &session,
         &mut payload.executor_config,
@@ -112,7 +112,7 @@ async fn queue_message(
             .ok_or(ApiError::Workspace(WorkspaceError::ValidationError(
                 "Workspace not found".to_string(),
             )))?;
-        match super::run_follow_up(
+        match super::dispatch_follow_up(
             &deployment,
             session.clone(),
             workspace,
@@ -121,6 +121,7 @@ async fn queue_message(
             None,
             None,
             None,
+            super::DispatchMode::chat(discuss_plan),
         )
         .await
         {
@@ -138,6 +139,7 @@ async fn queue_message(
     }
 
     let data = DraftFollowUpData {
+        discuss_plan,
         message: payload.message,
         executor_config: payload.executor_config,
     };
@@ -240,7 +242,7 @@ pub(super) async fn execute_steer_for_session(
                     .ok_or(ApiError::Workspace(WorkspaceError::ValidationError(
                         "Workspace not found".to_string(),
                     )))?;
-                let _ = super::run_follow_up(
+                let _ = super::dispatch_follow_up(
                     deployment,
                     session.clone(),
                     workspace,
@@ -249,6 +251,7 @@ pub(super) async fn execute_steer_for_session(
                     None,
                     None,
                     None,
+                    super::DispatchMode::chat(data.discuss_plan),
                 )
                 .await?;
                 return Ok(SteerDeliveryKind::SoftInterruptResumed);
@@ -315,7 +318,7 @@ pub(super) async fn execute_steer_for_session(
         .ok_or(ApiError::Workspace(WorkspaceError::ValidationError(
             "Workspace not found".to_string(),
         )))?;
-    let _ = super::run_follow_up(
+    let _ = super::dispatch_follow_up(
         deployment,
         session.clone(),
         workspace,
@@ -324,6 +327,7 @@ pub(super) async fn execute_steer_for_session(
         None,
         None,
         None,
+        super::DispatchMode::chat(data.discuss_plan),
     )
     .await?;
     Ok(SteerDeliveryKind::StartedFollowUp)
@@ -349,7 +353,7 @@ async fn steer_queued_item(
         return Err(ApiError::NotFound("Queued message not found".to_string()));
     };
 
-    if let Err(err) = super::prepare_plan_follow_up(
+    item.data.discuss_plan = match super::prepare_plan_follow_up(
         &deployment,
         &session,
         &mut item.data.executor_config,
@@ -357,11 +361,14 @@ async fn steer_queued_item(
     )
     .await
     {
-        deployment
-            .queued_message_service()
-            .requeue_front(session.id, item);
-        return Err(err);
-    }
+        Ok(target) => target,
+        Err(err) => {
+            deployment
+                .queued_message_service()
+                .requeue_front(session.id, item);
+            return Err(err);
+        }
+    };
 
     let item_backup = item.clone();
     let delivery = match execute_steer_for_session(&deployment, &session, item.data).await {
@@ -392,7 +399,7 @@ pub(super) async fn steer_session_direct(
             "Use context_compact instead of steering".into(),
         ));
     }
-    super::prepare_plan_follow_up(
+    let discuss_plan = super::prepare_plan_follow_up(
         &deployment,
         &session,
         &mut payload.executor_config,
@@ -400,6 +407,7 @@ pub(super) async fn steer_session_direct(
     )
     .await?;
     let data = DraftFollowUpData {
+        discuss_plan,
         message: payload.message,
         executor_config: payload.executor_config,
     };

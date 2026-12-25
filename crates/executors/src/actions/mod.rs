@@ -40,6 +40,11 @@ pub struct ExecutorAction {
     #[serde(skip)]
     #[ts(skip)]
     pub approved_resume: bool,
+    /// Snapshot execution discussed by this turn. Persist for the publication
+    /// watcher, but never accept a launch grant from a client or replay.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub discuss_plan: Option<Box<uuid::Uuid>>,
     pub typ: ExecutorActionType,
     pub next_action: Option<Box<ExecutorAction>>,
 }
@@ -50,6 +55,7 @@ impl ExecutorAction {
             typ,
             next_action,
             approved_resume: false,
+            discuss_plan: None,
         }
     }
     pub fn append_action(mut self, action: ExecutorAction) -> Self {

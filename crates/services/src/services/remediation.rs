@@ -81,7 +81,46 @@ pub(super) async fn admission(
 }
 
 pub async fn check_launch(pool: &SqlitePool, ws: Uuid) -> Result<()> {
-    let b = boundary(pool, ws).await?;
+    check_agent_launch(pool, ws, None).await
+}
+
+/// Only a server-authorized discussion may run through the review hold.
+/// Recheck at spawn: queued messages must not follow a replaced or approved plan.
+pub async fn agent_boundary(
+    pool: &SqlitePool,
+    ws: Uuid,
+    discussion: Option<Uuid>,
+) -> Result<Boundary, sqlx::Error> {
+    let Some(expected) = discussion else {
+        return boundary(pool, ws).await;
+    };
+    let mut gate = admission(pool, ws, true).await?;
+    let matches: bool = sqlx::query_scalar(
+        "SELECT count(*)=1 AND coalesce(min(
+           json_extract(i.extension_metadata,'$.plan_workflow.enabled')=1
+           AND json_extract(i.extension_metadata,'$.plan_workflow.status')='awaiting_approval'
+           AND json_extract(i.extension_metadata,'$.plan_workflow.snapshot.workspace')=?2
+           AND json_extract(i.extension_metadata,'$.plan_workflow.snapshot.execution')=?3
+         ),0) FROM issues i JOIN issue_workspaces l ON l.issue_id=i.id
+         WHERE l.workspace_id=?1 AND i.completed_at IS NULL
+         AND json_extract(i.extension_metadata,'$.plan_workflow.enabled')=1",
+    )
+    .bind(ws)
+    .bind(ws.to_string())
+    .bind(expected.to_string())
+    .fetch_one(pool)
+    .await?;
+    gate.held |= !matches;
+    gate.planning = true;
+    Ok(gate)
+}
+
+pub(super) async fn check_agent_launch(
+    pool: &SqlitePool,
+    ws: Uuid,
+    discussion: Option<Uuid>,
+) -> Result<()> {
+    let b = agent_boundary(pool, ws, discussion).await?;
     ensure!(!b.held && !b.scoped, "Owner hold or pending review");
     if let Some((issue, _)) = IssueWorkspace::find_issue_and_project_by_workspace(pool, ws).await? {
         ensure!(

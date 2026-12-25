@@ -17,6 +17,11 @@ pub const CAPTAIN_REVIEW_WATCHDOG_SECS: i64 = 120;
 
 pub const INSTRUCTION: &str = "\n\nPlan-First: prepare a plan for review. Wait for Owner approval before implementation or committing changes. Use the host output format for design artifacts. Return the complete proposed plan in the final assistant message between <!-- hivekanban:plan --> and <!-- /hivekanban:plan --> (or call ExitPlanMode with the full design). Include the implementation scope, source files and verification. Keep temporary planning restrictions outside the plan. If the tool only returns a preview, include the complete framed plan in the final response. The host saves plan.md. If blocked, explain without these markers.";
 
+pub const DISCUSSION_INSTRUCTION: &str = r#"
+
+Plan-First discussion: the current plan.md is already awaiting Owner approval. Read the reference copy in $HIVEKANBAN_ARTIFACTS_DIR/plan.md as needed. Answer questions, explain trade-offs and discuss alternatives in ordinary chat. Unless the Owner asks to revise the plan, do not repeat or submit a plan, call ExitPlanMode, emit a proposed_plan or use plan markers. Never edit the saved plan, mockup or notes, implement or commit during discussion.
+Only for a requested revision, submit a complete replacement via the native plan tool or a final <!-- hivekanban:plan --> ... <!-- /hivekanban:plan --> block. Preserve applicable choices and the full standalone design (hive-mockup and hive-notes fenced blocks if present). Only the host writes the artifacts. If blocked or uncertain, answer normally without submitting a replacement."#;
+
 pub const DESIGN_INSTRUCTION: &str = r#"
 If the Owner needs to choose among alternatives, put a single JSON comment on the FIRST line of the plan body, e.g.
 <!-- hivekanban:choices [{"label":"Palette","options":["A. Neutral","B. Warm"],"required":true,"multiple":false,"recommended":"A. Neutral"}] -->
@@ -242,6 +247,18 @@ pub struct CheckoutInspection {
     pub repos: Vec<CheckoutRepoStatus>,
 }
 
+pub async fn discussion_running(
+    pool: &SqlitePool,
+    issue: Uuid,
+    execution: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM execution_processes e
+        JOIN sessions s ON s.id=e.session_id JOIN issue_workspaces l ON l.workspace_id=s.workspace_id
+        WHERE l.issue_id=? AND e.status='running' AND e.dropped=0 AND e.run_reason='codingagent'
+        AND json_extract(e.executor_action,'$.discuss_plan')=?)")
+        .bind(issue).bind(execution.to_string()).fetch_one(pool).await
+}
+
 pub async fn publish(
     pool: &SqlitePool,
     ws: Uuid,
@@ -249,15 +266,17 @@ pub async fn publish(
     body: &str,
     root: Option<&std::path::Path>,
 ) -> Result<()> {
-    let Some((issue, project_id, session, current_status, captain_rounds, old_note, old_note_kind)) =
-        sqlx::query_as::<_, (Uuid, Uuid, Uuid, String, i64, Option<String>, Option<String>)>(
+    let Some((issue, project_id, session, current_status, captain_rounds, old_note, old_note_kind, discussion, previous_revision)) =
+        sqlx::query_as::<_, (Uuid, Uuid, Uuid, String, i64, Option<String>, Option<String>,Option<String>,Option<String>)>(
             "SELECT i.id,
                     i.project_id,
                     s.id,
                     coalesce(json_extract(i.extension_metadata,'$.plan_workflow.status'),'planning'),
                     coalesce(json_extract(i.extension_metadata,'$.plan_workflow.captain_rounds'),0),
                     json_extract(i.extension_metadata,'$.plan_workflow.captain_note'),
-                    json_extract(i.extension_metadata,'$.plan_workflow.captain_note_kind')
+                    json_extract(i.extension_metadata,'$.plan_workflow.captain_note_kind'),
+                    json_extract(e.executor_action,'$.discuss_plan'),
+                    json_extract(i.extension_metadata,'$.plan_workflow.snapshot.revision')
                 FROM issues i
                 JOIN issue_workspaces l ON l.issue_id=i.id
                 JOIN sessions s ON s.workspace_id=l.workspace_id
@@ -267,7 +286,13 @@ pub async fn publish(
                 AND i.completed_at IS NULL
                 AND json_extract(i.extension_metadata,'$.plan_workflow.enabled')=1
                 AND (
-                    json_extract(i.extension_metadata,'$.plan_workflow.status')='planning'
+                    (json_extract(i.extension_metadata,'$.plan_workflow.status')='planning'
+                      AND json_extract(e.executor_action,'$.discuss_plan') IS NULL)
+                    OR (
+                        json_extract(i.extension_metadata,'$.plan_workflow.status')='awaiting_approval'
+                        AND json_extract(i.extension_metadata,'$.plan_workflow.snapshot.workspace')=?3
+                        AND json_extract(i.extension_metadata,'$.plan_workflow.snapshot.execution')=json_extract(e.executor_action,'$.discuss_plan')
+                    )
                     OR (
                         json_extract(i.extension_metadata,'$.plan_workflow.status') IN ('captain_review','awaiting_approval')
                         AND e.status='running'
@@ -287,6 +312,7 @@ pub async fn publish(
         )
         .bind(exec)
         .bind(ws)
+        .bind(ws.to_string())
         .fetch_optional(pool)
         .await?
     else {
@@ -320,6 +346,24 @@ pub async fn publish(
         revision: digest(body),
         bases,
     };
+    if discussion.is_some() {
+        if previous_revision.as_ref() == Some(&snap.revision) {
+            return Ok(());
+        }
+        ensure!(
+            complete_plan(body)
+                && !body.contains("<!-- hivekanban:plan -->")
+                && !body.contains("<!-- /hivekanban:plan -->"),
+            "Incomplete revision"
+        );
+        if preview.is_none() {
+            let required:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM issue_tags l JOIN kanban_tags t ON t.id=l.tag_id WHERE l.issue_id=? AND lower(t.name)='design')").bind(issue).fetch_one(pool).await?;
+            ensure!(
+                !required && !body.contains(PREVIEW_MARK),
+                "Missing design evidence"
+            );
+        }
+    }
     let rounds = u32::try_from(captain_rounds.max(0)).unwrap_or(0);
     let route_to_captain = current_status == "captain_review"
         || rounds > 0
@@ -371,6 +415,11 @@ pub async fn publish(
             WHERE id=?7
             AND completed_at IS NULL
             AND coalesce(json_extract(extension_metadata,'$.plan_workflow.status'),'planning')=?8
+            AND (?12 IS NULL OR (
+              json_extract(extension_metadata,'$.plan_workflow.snapshot.execution') IN (?12,?13)
+              AND json_extract(extension_metadata,'$.plan_workflow.snapshot.revision')=?14
+              AND EXISTS(SELECT 1 FROM execution_processes WHERE id=?11 AND dropped=0 AND status IN ('running','completed'))
+            ))
             AND json_extract(extension_metadata,'$.plan_workflow.enabled')=1
             AND NOT EXISTS (SELECT 1 FROM execution_processes newer JOIN sessions ns ON ns.id=newer.session_id
               WHERE ns.workspace_id=?9 AND newer.run_reason='codingagent' AND newer.dropped=0
@@ -393,7 +442,7 @@ pub async fn publish(
     .bind(issue)
     .bind(&current_status)
     .bind(ws)
-    .bind(session).bind(exec)
+    .bind(session).bind(exec).bind(discussion).bind(exec.to_string()).bind(previous_revision)
     .execute(&mut *tx)
     .await?;
     if result.rows_affected() != 1 {
@@ -1479,7 +1528,11 @@ pub async fn restore_failed_dispatch(pool: &SqlitePool, issue: Uuid, r: &Review)
             FROM execution_processes e
             JOIN sessions s ON s.id=e.session_id
             WHERE s.workspace_id=?
-            AND (e.status='running' OR (e.run_reason='codingagent' AND e.created_at>(SELECT created_at FROM execution_processes WHERE id=?))))").bind(r.prior.to_string()).bind(issue).bind(token.to_string()).bind(r.snapshot.workspace).bind(r.snapshot.execution).execute(&mut *tx).await?;
+            AND (e.status='running' OR (e.run_reason='codingagent'
+              AND json_extract(e.executor_action,'$.discuss_plan') IS NOT ?
+              AND e.created_at>(SELECT created_at FROM execution_processes WHERE id=?))))")
+        .bind(r.prior.to_string()).bind(issue).bind(token.to_string()).bind(r.snapshot.workspace)
+        .bind(r.snapshot.execution.to_string()).bind(r.snapshot.execution).execute(&mut *tx).await?;
     ensure!(
         result.rows_affected() == 1,
         "Check plan state before retrying"
@@ -1502,6 +1555,113 @@ pub async fn restore_failed_dispatch(pool: &SqlitePool, issue: Uuid, r: &Review)
 #[cfg(test)]
 mod tests {
     use super::*;
+    async fn start_discussion(pool: &SqlitePool, id: Uuid, target: Uuid) -> Result<Uuid> {
+        use executors::{
+            actions::{
+                ExecutorAction, ExecutorActionType, coding_agent_initial::CodingAgentInitialRequest,
+            },
+            executors::BaseCodingAgent,
+            model_selector::PermissionPolicy,
+            profile::ExecutorConfig,
+        };
+        let mut cfg = ExecutorConfig::new(BaseCodingAgent::Codex);
+        cfg.permission_policy = Some(PermissionPolicy::Plan);
+        let mut action = ExecutorAction::new(
+            ExecutorActionType::CodingAgentInitialRequest(CodingAgentInitialRequest {
+                prompt: "Why this approach?".into(),
+                executor_config: cfg,
+                working_dir: None,
+                interactive: None,
+            }),
+            None,
+        );
+        action.discuss_plan = Some(Box::new(target));
+        let encoded = serde_json::to_string(&action)?;
+        assert!(
+            serde_json::from_str::<ExecutorAction>(&encoded)?
+                .discuss_plan
+                .is_none()
+        );
+        let exec = Uuid::new_v4();
+        sqlx::query("INSERT INTO execution_processes(id,session_id,run_reason,status,executor_action) VALUES(?,?,'codingagent','running',?)")
+            .bind(exec).bind(id).bind(encoded).execute(pool).await?;
+        Ok(exec)
+    }
+
+    #[tokio::test]
+    async fn discussion_keeps_review_until_valid_replacement() -> Result<()> {
+        let (pool, id) = super::super::remediation::tests::fixture().await;
+        let tmp = tempfile::tempdir()?;
+        let root = Some(tmp.path());
+        sqlx::query("UPDATE issues SET extension_metadata=?")
+            .bind(json!({"plan_workflow":{"enabled":true,"status":"planning"}}).to_string())
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO execution_processes(id,session_id,run_reason,status) VALUES(?1,?1,'codingagent','completed')").bind(id).execute(&pool).await?;
+        let v1 = "# First\n```hive-mockup\n<html>one</html>\n```\n```hive-notes\nOne\n```";
+        publish(&pool, id, id, v1, root).await?;
+        let first = review_with_root(&pool, id, root).await?;
+        assert!(remediation::check_launch(&pool, id).await.is_err());
+        remediation::check_agent_launch(&pool, id, Some(id)).await?;
+        assert!(
+            remediation::check_agent_launch(&pool, id, Some(Uuid::new_v4()))
+                .await
+                .is_err()
+        );
+        for status in ["completed", "killed", "failed"] {
+            let chat = start_discussion(&pool, id, id).await?;
+            assert!(discussion_running(&pool, id, id).await?);
+            assert!(claim_stop(&pool, id, &first).await.is_err());
+            assert!(
+                decide_with_root(&pool, id, &first.snapshot, None, root)
+                    .await
+                    .is_err()
+            );
+            assert!(markdown("Here is why").is_none());
+            publish(&pool, id, chat, v1, root).await?;
+            assert!(
+                publish(&pool, id, chat, "# Broken\n```hive-mockup\n", root)
+                    .await
+                    .is_err()
+            );
+            sqlx::query("UPDATE execution_processes SET status=? WHERE id=?")
+                .bind(status)
+                .bind(chat)
+                .execute(&pool)
+                .await?;
+            if status != "completed" {
+                publish(&pool, id, chat, "# Late", root).await?;
+            }
+            assert!(!discussion_running(&pool, id, id).await?);
+            let after = review_with_root(&pool, id, root).await?;
+            assert_eq!(first.snapshot, after.snapshot);
+            assert_eq!(first.raw, after.raw);
+            assert_eq!(history::list(&pool, id).await?.len(), 1);
+        }
+        let chat = start_discussion(&pool, id, id).await?;
+        let v2 = v1.replace("one", "two");
+        publish(&pool, id, chat, &v2, root).await?;
+        publish(&pool, id, chat, &v2, root).await?;
+        assert!(
+            remediation::check_agent_launch(&pool, id, Some(id))
+                .await
+                .is_err()
+        );
+        let next = review_with_root(&pool, id, root).await?;
+        assert_eq!(next.snapshot.execution, chat);
+        assert_eq!(next.snapshot.version, Some(2));
+        assert_eq!(next.status, "awaiting_approval");
+        assert_eq!(
+            history::get(&pool, id, 1).await?["mockup"],
+            "<html>one</html>"
+        );
+        assert_eq!(
+            history::get(&pool, id, 2).await?["mockup"],
+            "<html>two</html>"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn replan_with_same_choices_rejects_previous_execution() -> Result<()> {
         let (pool, id) = super::super::remediation::tests::fixture().await;
@@ -1740,6 +1900,19 @@ mod tests {
         .await?;
         let plan = review_with_root(&pool, id, Some(root)).await?;
         assert!(!auto_commit_allowed(&pool, &ws, &cfg, true).await?);
+        let chat = start_discussion(&pool, id, id).await?;
+        assert!(
+            decide_with_root(&pool, id, &plan.snapshot, Some(cfg.executor), Some(root))
+                .await
+                .is_err()
+        );
+        sqlx::query("UPDATE execution_processes SET status='completed' WHERE id=?")
+            .bind(chat)
+            .execute(&pool)
+            .await?;
+        let approved =
+            decide_with_root(&pool, id, &plan.snapshot, Some(cfg.executor), Some(root)).await?;
+        restore_failed_dispatch(&pool, id, &approved).await?;
         decide_with_root(&pool, id, &plan.snapshot, Some(cfg.executor), Some(root)).await?;
         check_implementation_agent(&pool, id, cfg.executor).await?;
         assert!(!auto_commit_allowed(&pool, &ws, &cfg, false).await?);

@@ -235,7 +235,7 @@ pub(super) async fn prepare_plan_follow_up(
     session: &Session,
     executor_config: &mut ExecutorConfig,
     headers: Option<&axum::http::HeaderMap>,
-) -> Result<(), ApiError> {
+) -> Result<Option<Uuid>, ApiError> {
     let pool = &deployment.db().pool;
     if let Err(reason) = executors::permissions::validate_captain(executor_config)
         && Workspace::find_by_id(pool, session.workspace_id)
@@ -299,7 +299,7 @@ async fn prepare_plan_follow_up_with_stopper<F, Fut>(
     headers: Option<&axum::http::HeaderMap>,
     artifact_root: Option<&std::path::Path>,
     stop_parked: F,
-) -> Result<(), ApiError>
+) -> Result<Option<Uuid>, ApiError>
 where
     F: FnOnce(Uuid) -> Fut,
     Fut: std::future::Future<Output = Result<(), ApiError>>,
@@ -309,7 +309,7 @@ where
         if boundary.planning {
             enforce_planning_executor_config(pool, executor_config).await;
         }
-        return Ok(());
+        return Ok(None);
     }
     if boundary.scoped {
         return Err(ApiError::Conflict(
@@ -389,6 +389,15 @@ where
         stop_parked(exec_id).await?;
     }
 
+    // Releasing a parked CLI prompt does not revoke the host's approval.
+    // Chat is discussion until the Crew publishes a complete replacement.
+    if !is_mcp_caller && plan_status == "awaiting_approval" {
+        let execution =
+            parked_exec.ok_or_else(|| ApiError::Conflict("Missing plan execution".into()))?;
+        enforce_planning_executor_config(pool, executor_config).await;
+        return Ok(Some(execution));
+    }
+
     services::services::plan_first::begin_replan_from(
         pool,
         issue_id,
@@ -401,7 +410,7 @@ where
     .await
     .map_err(|e| ApiError::Conflict(e.to_string()))?;
     enforce_planning_executor_config(pool, executor_config).await;
-    Ok(())
+    Ok(None)
 }
 
 pub async fn follow_up(
@@ -429,13 +438,18 @@ pub async fn follow_up(
         })));
     }
     guard_automatic_retry(pool, &session, &headers).await?;
-    prepare_plan_follow_up(
+    let discuss_plan = prepare_plan_follow_up(
         &deployment,
         &session,
         &mut payload.executor_config,
         Some(&headers),
     )
     .await?;
+    if discuss_plan.is_some() && payload.retry_process_id.is_some() {
+        return Err(ApiError::Conflict(
+            "Cannot reset the pending plan's history during review".into(),
+        ));
+    }
     // Headless race guard: if a turn (such as Captain auto-tick) started just before
     // this follow-up arrived, enqueue it FIFO instead of failing with 409 Conflict.
     if payload.retry_process_id.is_none()
@@ -446,6 +460,7 @@ pub async fn follow_up(
         deployment.queued_message_service().enqueue_message(
             session.id,
             DraftFollowUpData {
+                discuss_plan,
                 message: payload.prompt,
                 executor_config: payload.executor_config,
             },
@@ -463,7 +478,7 @@ pub async fn follow_up(
             "Workspace not found".to_string(),
         )))?;
 
-    run_follow_up(
+    dispatch_follow_up(
         &deployment,
         session,
         workspace,
@@ -472,6 +487,7 @@ pub async fn follow_up(
         payload.retry_process_id,
         payload.force_when_dirty,
         payload.perform_git_reset,
+        DispatchMode::chat(discuss_plan),
     )
     .await
 }
@@ -508,9 +524,15 @@ pub(crate) async fn run_follow_up(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DispatchMode {
     Chat,
+    Discuss(Uuid),
     Revise,
     /// Only the reviewed execution may supply a native conversation.
     Implement(Uuid),
+}
+impl DispatchMode {
+    fn chat(snapshot: Option<Uuid>) -> Self {
+        snapshot.map_or(Self::Chat, Self::Discuss)
+    }
 }
 
 // A session can have multiple native threads. Never select an arbitrary
@@ -634,7 +656,7 @@ pub(crate) async fn dispatch_follow_up(
     }
 
     // A new OS process can still --resume the old read-only design conversation.
-    let force_new_process = mode != DispatchMode::Chat;
+    let force_new_process = matches!(mode, DispatchMode::Revise | DispatchMode::Implement(_));
     let latest_session_info = if let DispatchMode::Implement(execution) = mode {
         let verified =
             reviewed_thread(pool, session.id, execution, executor_profile_id.executor).await?;
@@ -760,6 +782,10 @@ pub(crate) async fn dispatch_follow_up(
     };
 
     let mut action = ExecutorAction::new(action_type, cleanup_action.map(Box::new));
+    if let DispatchMode::Discuss(execution) = mode {
+        action.discuss_plan = Some(Box::new(execution));
+        action.next_action = None;
+    }
     action.approved_resume = matches!(mode, DispatchMode::Implement(_))
         && matches!(
             action.typ(),
@@ -1160,7 +1186,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_follow_up_allows_owner_chat_replan_and_enforces_mcp_round_limit() {
+    async fn plan_follow_up_preserves_owner_review_and_enforces_mcp_round_limit() {
         use executors::model_selector::PermissionPolicy;
         use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
 
@@ -1292,10 +1318,10 @@ mod tests {
         .await;
         assert!(matches!(sec_res, Err(ApiError::Conflict(_))));
 
-        // 2. Owner UI on bound workspace reopens awaiting_approval -> planning without counting rounds.
+        // 2. Owner chat retains the original approval, even when the CLI pause is released.
         let mut owner_headers = axum::http::HeaderMap::new();
         owner_headers.insert("x-hivekanban-plan-source", "owner_ui".parse().unwrap());
-        prepare_plan_follow_up_with_stopper(
+        let discussion = prepare_plan_follow_up_with_stopper(
             &pool,
             &bound_session,
             &mut cfg,
@@ -1315,7 +1341,8 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(st, "planning");
+        assert_eq!(discussion, Some(exec_id));
+        assert_eq!(st, "awaiting_approval");
         assert_eq!(rounds, 0);
 
         // 3. Unattended MCP caller cannot reopen awaiting_approval.
@@ -1361,10 +1388,10 @@ mod tests {
             .await
             .unwrap();
         let events = serde_json::to_value(events).unwrap();
-        assert_eq!(events.as_array().unwrap().len(), 2);
+        // Discussion is not a revision request. Only the Captain requested one.
+        assert_eq!(events.as_array().unwrap().len(), 1);
         assert_eq!(events[0]["actor"], "captain");
-        assert_eq!(events[1]["actor"], "owner_ui");
-        assert_eq!(events[1]["reason"], "chat_follow_up");
+        assert_eq!(events[0]["reason"], "chat_follow_up");
 
         set_state("captain_review", 2).await;
         let cap_hit = prepare_plan_follow_up_with_stopper(

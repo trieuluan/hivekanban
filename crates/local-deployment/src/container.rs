@@ -1340,6 +1340,7 @@ impl LocalContainerService {
                         executor_config.crew_phase = Some("implementation".into());
                     }
                     repair = Some(DraftFollowUpData {
+                        discuss_plan: None,
                         message,
                         executor_config,
                     });
@@ -2379,7 +2380,11 @@ impl LocalContainerService {
             })
         };
 
-        let action = ExecutorAction::new(action_type, cleanup_action.map(Box::new));
+        let mut action = ExecutorAction::new(action_type, cleanup_action.map(Box::new));
+        action.discuss_plan = queued_data.discuss_plan.map(Box::new);
+        if action.discuss_plan.is_some() {
+            action.next_action = None;
+        }
 
         self.start_execution(
             &ctx.workspace,
@@ -3901,7 +3906,12 @@ impl ContainerService for LocalContainerService {
         let captain = workspace.kind == Some(WorkspaceKind::Orchestrator);
         let mut managed_plan = None;
         if is_coding_agent_request && !captain {
-            let b = services::services::remediation::boundary(&self.db.pool, workspace.id).await?;
+            let b = services::services::remediation::agent_boundary(
+                &self.db.pool,
+                workspace.id,
+                executor_action.discuss_plan.as_deref().copied(),
+            )
+            .await?;
             if b.held || b.scoped {
                 return Err(ContainerError::Other(anyhow!(
                     "Owner hold or pending plan approval"
@@ -4524,10 +4534,14 @@ impl ContainerService for LocalContainerService {
                         cleaned.push_str(&prompt[after_end..]);
                         *prompt = cleaned;
                     }
-                    if !prompt.contains(services::services::plan_first::DESIGN_INSTRUCTION) {
+                    if executor_action.discuss_plan.is_some() {
+                        prompt.push_str(services::services::plan_first::DISCUSSION_INSTRUCTION);
+                    } else if !prompt.contains(services::services::plan_first::DESIGN_INSTRUCTION) {
                         prompt.push_str(services::services::plan_first::DESIGN_INSTRUCTION);
                     }
-                    if !prompt.contains("<!-- hivekanban:plan -->") {
+                    if executor_action.discuss_plan.is_none()
+                        && !prompt.contains("<!-- hivekanban:plan -->")
+                    {
                         prompt.push_str(services::services::plan_first::INSTRUCTION);
                     }
                 }
@@ -4786,6 +4800,28 @@ impl ContainerService for LocalContainerService {
             let temp = crew_temp_path(execution_process.id);
             create_crew_temp(&temp).await.map_err(|e| anyhow!(e))?;
             env.insert("HIVEKANBAN_TEMP_DIR", temp.to_string_lossy());
+            if executor_action.discuss_plan.is_some()
+                && let Some(source) = &crew_artifacts
+            {
+                // Native CLIs may write draft files even for a question. Only
+                // publish() may replace the revision-bound review artifacts.
+                let draft = temp.join("discussion");
+                tokio::fs::create_dir(&draft)
+                    .await
+                    .map_err(|e| anyhow!(e))?;
+                for file in ["plan.md", "mockup.html", "mockup-notes.md"] {
+                    let path = source.join(file);
+                    if let Ok(meta) = tokio::fs::symlink_metadata(&path).await
+                        && meta.is_file()
+                        && meta.len() <= 1024 * 1024
+                    {
+                        tokio::fs::copy(path, draft.join(file))
+                            .await
+                            .map_err(|e| anyhow!(e))?;
+                    }
+                }
+                env.insert("HIVEKANBAN_ARTIFACTS_DIR", draft.to_string_lossy());
+            }
             if !captain
                 && !env.planning_crew
                 && executor_action.base_executor() == Some(BaseCodingAgent::Antigravity)

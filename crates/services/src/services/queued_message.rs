@@ -202,6 +202,7 @@ mod tests {
 
     fn sample_data(msg: &str) -> DraftFollowUpData {
         DraftFollowUpData {
+            discuss_plan: None,
             message: msg.to_string(),
             executor_config: ExecutorConfig::new(BaseCodingAgent::ClaudeCode),
         }

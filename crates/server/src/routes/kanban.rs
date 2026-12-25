@@ -775,6 +775,14 @@ async fn plan_review(
             review.planner_model = planner_model(pool, review.snapshot.execution, cfg).await?;
         }
     }
+    // Keep showing the proposed snapshot while a separate Crew turn discusses it.
+    if review.status == "awaiting_approval"
+        && services::services::plan_first::discussion_running(pool, id, review.snapshot.execution)
+            .await?
+    {
+        review.planner_running = true;
+        review.planner_waiting = false;
+    }
     services::services::plan_first::history::load_previous_mirror(pool, id, &mut review, None)
         .await;
     if review.snapshot.version.is_none()
@@ -2985,6 +2993,7 @@ mod tests {
         qms.enqueue_message(
             sess_id,
             db::models::scratch::DraftFollowUpData {
+                discuss_plan: None,
                 message: "stale".into(),
                 executor_config: executors::profile::ExecutorConfig::new(
                     executors::executors::BaseCodingAgent::ClaudeCode,
@@ -3050,6 +3059,7 @@ mod tests {
                 id,
                 &CreateScratch {
                     payload: ScratchPayload::DraftFollowUp(DraftFollowUpData {
+                        discuss_plan: None,
                         message: "Bản nháp".into(),
                         executor_config: plan.clone(),
                     }),

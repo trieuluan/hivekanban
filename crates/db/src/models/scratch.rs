@@ -20,6 +20,10 @@ pub enum ScratchError {
 /// Data for a draft follow-up scratch
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DraftFollowUpData {
+    /// Bound by the server when queuing owner chat. Never trust restored drafts.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub discuss_plan: Option<Uuid>,
     pub message: String,
     #[serde(alias = "executor_profile_id", alias = "config")]
     pub executor_config: ExecutorConfig,
