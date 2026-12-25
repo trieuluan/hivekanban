@@ -1,5 +1,6 @@
 {
   "liveTurn": {
+    "openPip": "Mở PiP",
     "details": "Chi tiết trạng thái",
     "phase": "Giai đoạn",
     "connection": "Kết nối",

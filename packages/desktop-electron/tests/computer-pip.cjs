@@ -65,22 +65,40 @@ async function multiple() {
     name: 'Test <img> & long app name',
     action: 'snapshot',
   };
-  let rows = [one, two];
+  const captain = 'd9991234-0000-4000-8000-000000000001';
+  const crew = 'd9991234-0000-4000-8000-000000000002';
+  const host = new ComputerHost('unused');
+  const ended = [];
+  host.onSessionChange = (run) => ended.push(run);
+  for (const [execution, row] of [[captain, one], [crew, two]]) {
+    host.grants.set(row.id, {
+      id: row.id,
+      role: row.role,
+      control: row.control,
+      target: { name: row.name },
+      lease: {
+        ...row,
+        execution,
+        idleUntil: Date.now() + 120000,
+        helper: { stop() {} },
+      },
+    });
+  }
+  assert.equal(host.sessionFor(one.run), null);
+  assert.deepEqual(host.sessionFor(crew), {
+    id: two.id,
+    name: two.name,
+    control: false,
+  });
   const streams = [];
-  const host = {
-    sessions: () => rows,
-    preview: (id, signal, frame) => streams.push({ id, signal, frame }),
-    endSession: (id, revoke) => {
-      assert.equal(id, '2');
-      assert.equal(revoke, true);
-      rows = [one];
-      host.onActivity();
-    },
-  };
+  host.preview = (id, signal, frame) => streams.push({ id, signal, frame });
   const pip = new ComputerPip(host);
   try {
     host.onActivity();
     await checkPanel();
+    assert.equal(streams.length, 1);
+    assert.equal(pip.showFor(crew, one.id), false);
+    assert.equal(pip.showFor(captain, one.id), true);
     assert.equal(streams.length, 1);
     await click('nav button:last-child');
     assert.equal(streams[0].signal.aborted, true);
@@ -111,7 +129,16 @@ async function multiple() {
     await checkPanel();
     assert.equal(panel().getBounds().height, 52);
     await click('#toggle');
+    await click('#hide');
+    assert.equal(pip.showFor(crew, 'stale'), false);
+    assert.equal(panel(), undefined);
+    assert.equal(pip.showFor(crew, two.id), true);
+    await checkPanel();
+    assert.equal(streams.at(-1).id, two.id);
     await click('#revoke');
+    assert.equal(host.sessionFor(crew), null);
+    assert.equal(host.grants.has(two.id), false);
+    assert.deepEqual(ended, [crew]);
     await checkPanel();
     assert.equal(
       await js('document.querySelector("#role").textContent'),
@@ -123,8 +150,11 @@ async function multiple() {
     assert.equal(panel(), undefined);
     pip.show();
     await checkPanel();
-    rows = [];
-    host.onActivity();
+    host.grants.get(one.id).lease.idleUntil = Date.now() - 1;
+    assert.equal(pip.showFor(captain, one.id), false);
+    host.finish(captain);
+    assert.equal(pip.showFor(captain, one.id), false);
+    assert.deepEqual(ended, [crew, captain]);
     assert.equal(panel(), undefined);
     console.log(
       'PASS switch, stale frame, collapse, revoke, hide, restore, teardown'

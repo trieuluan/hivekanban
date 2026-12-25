@@ -30,6 +30,13 @@ export class ComputerPip {
     this.host.onActivity = undefined;
     this.dismiss();
   }
+  showFor(execution: string, session: string) {
+    const current = this.host.sessionFor(execution);
+    if (!current || current.id !== session) return false;
+    this.selected = session;
+    this.show();
+    return true;
+  }
   show() {
     this.hidden = false;
     this.compact = false;

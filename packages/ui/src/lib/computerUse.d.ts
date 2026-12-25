@@ -39,4 +39,10 @@ export type OwnerAction =
   | { action: 'decide'; id: string; choice: 'deny' | 'once' | 'always' }
   | { action: 'revoke'; id: string }
   | { action: 'grant'; key: string; role: Role; control: boolean };
+export type ComputerSession = { id: string; name: string; control: boolean };
+export type ComputerPipBridge = {
+  session: (execution: string) => Promise<ComputerSession | null>;
+  onChange: (callback: (execution: string) => void) => () => void;
+  show: (execution: string, session: string) => Promise<boolean>;
+};
 export type ComputerUse = (command: OwnerAction) => Promise<ComputerStatus>;

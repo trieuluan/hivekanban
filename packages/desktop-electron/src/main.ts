@@ -420,6 +420,24 @@ function registerIpcHandlers(): void {
     )
       throw new Error('Invalid launcher');
   }
+  if (computerHost) {
+    computerHost.onSessionChange = (execution) => {
+      const wc = mainWindow?.webContents;
+      if (wc && !wc.isDestroyed() && wc.getURL().startsWith(windowUrl + '/'))
+        wc.send('computer-use:changed', execution);
+    };
+  }
+  ipcMain.handle('computer-use:session', (event, execution: string) => {
+    requireClassic(event);
+    return computerHost?.sessionFor(execution) ?? null;
+  });
+  ipcMain.handle(
+    'computer-use:show',
+    (event, execution: string, session: string) => {
+      requireClassic(event);
+      return computerPip?.showFor(execution, session) ?? false;
+    }
+  );
   ipcMain.handle('computer-use:pending', (event) => {
     requireClassic(event);
     return computerHost?.prompts() ?? [];

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import WebSocket from 'ws';
 import type {
+  ComputerSession,
   ComputerStatus,
   Prompt,
   TrustedApp,
@@ -219,6 +220,20 @@ export class ComputerHost {
   }
   // Local owner UI only. Never forward command arguments, AX text or MCP credentials.
   onActivity?: () => void;
+  onSessionChange?: (execution: string) => void;
+
+  // The short run label in the panel is for display only.
+  sessionFor(execution: string): ComputerSession | null {
+    for (const { lease, target, control } of this.grants.values()) {
+      if (
+        lease?.started &&
+        lease.execution === execution &&
+        lease.idleUntil > Date.now()
+      )
+        return { id: lease.id, name: target.name, control };
+    }
+    return null;
+  }
 
   sessions() {
     return [...this.grants.values()].flatMap(
@@ -347,8 +362,10 @@ export class ComputerHost {
     this.clear();
   }
   private close(g: Permission) {
-    g.lease?.helper.stop();
+    const lease = g.lease;
+    lease?.helper.stop();
     delete g.lease;
+    if (lease?.started) this.onSessionChange?.(lease.execution);
     this.onActivity?.();
   }
   finish(execution: string) {
@@ -535,6 +552,7 @@ export class ComputerHost {
         if (g.lease !== lease) throw Error('Grant revoked');
         lease.busy = false;
         lease.started = Date.now();
+        this.onSessionChange?.(execution);
         this.onActivity?.();
         return {
           session: lease.id,

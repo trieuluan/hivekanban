@@ -295,6 +295,45 @@ fn supervise_stdio(
     }
 }
 
+fn append_qa_guidance(prompt: &mut String, servers: &[String]) {
+    prompt.push_str("\nFor QA, match each criterion to its target.");
+    if servers.iter().any(|s| s == "hivekanban-preview") {
+        prompt.push_str(" Prefer preview_* for web UI and DOM checks.");
+    }
+    if servers
+        .iter()
+        .any(|s| s == services::services::computer_use::NAME)
+    {
+        prompt.push_str(
+            " Use computer_use only for authorized desktop tasks. Request observation first.",
+        );
+    }
+    prompt.push_str(" Never bypass denied access. Use isolated harnesses for specialized measurements like WebKit video timing. Report engine, real or mocked environment, evidence and gaps per criterion.");
+}
+
+#[test]
+fn qa_guidance_only_names_configured_tools() {
+    for (servers, web, desktop) in [
+        (vec![], false, false),
+        (vec!["hivekanban-preview"], true, false),
+        (vec!["hivekanban-computer"], false, true),
+        (
+            vec!["hivekanban-preview", "hivekanban-computer"],
+            true,
+            true,
+        ),
+    ] {
+        let mut text = String::new();
+        append_qa_guidance(
+            &mut text,
+            &servers.into_iter().map(String::from).collect::<Vec<_>>(),
+        );
+        assert_eq!(text.contains("preview_"), web);
+        assert_eq!(text.contains("computer_use"), desktop);
+        assert!(text.contains("harnesses"));
+    }
+}
+
 // Detached tmux sessions survive backend restarts. Derive the scratch path
 // from the execution ID so re-adoption and cleanup need no persisted path.
 fn crew_temp_path(id: Uuid) -> PathBuf {
@@ -4479,7 +4518,13 @@ impl ContainerService for LocalContainerService {
                             "\n[Truncated. Consult full card before claiming completion.]",
                         );
                     }
-                    prompt.push_str(&format!("\nConfigured MCP servers (check actual availability): {}. Choose tools from the task and environment. Browser QA only when relevant.",serde_json::json!(available_mcp)));
+                    prompt.push_str(&format!(
+                        "\nConfigured MCP servers (check actual availability): {}.",
+                        serde_json::json!(available_mcp)
+                    ));
+                    if !env.contains_key("HIVEKANBAN_MANAGED_STAGE") {
+                        append_qa_guidance(prompt, &available_mcp);
+                    }
                     if let Err(error) =
                         task_progress::start(&self.db.pool, run, ws, issue, project, contract).await
                     {
@@ -4496,9 +4541,9 @@ impl ContainerService for LocalContainerService {
                     }
                 }
                 if !captain {
-                    prompt.push_str("\nBefore ending your turn, stop temporary verification servers and watchers you started. Preserve pre-existing services, managed previews and services the owner requested to keep running.");
+                    prompt.push_str("\nBefore ending your turn, stop temporary QA helpers, servers and watchers you started. Preserve pre-existing services, managed previews and services the owner requested to keep running.");
                 }
-                prompt.push_str("\nKeep only deliverables, plans, mockups and their assets, reports and QA evidence in $HIVEKANBAN_ARTIFACTS_DIR. Use $HIVEKANBAN_TEMP_DIR for scratch scripts and disposable test data, $HIVEKANBAN_TEMP_DIR/logs for temporary service logs and a private browser profile (Chrome --user-data-dir=\"$HIVEKANBAN_TEMP_DIR/chrome\"). Use ephemeral containers (--rm) for disposable tests where suitable. Tear down only services, tunnels, temporary databases and browsers you created for this run, unless requested to keep them. Leave shared resources alone. Scratch is removed at execution end, subject to diagnostic retention settings.");
+                prompt.push_str("\nKeep only deliverables, plans, mockups and their assets, reports and QA evidence in $HIVEKANBAN_ARTIFACTS_DIR. Use $HIVEKANBAN_TEMP_DIR for scratch scripts and disposable test data, $HIVEKANBAN_TEMP_DIR/logs for temporary service logs and a private browser profile (Chrome --user-data-dir=\"$HIVEKANBAN_TEMP_DIR/chrome\"). Use ephemeral containers (--rm) for disposable tests where suitable. Clean up only your own temporary tunnels, databases and browsers unless asked to keep them. Scratch is removed at execution end, subject to diagnostic retention settings.");
                 if env.contains_key("HIVEKANBAN_REQUIRE_PREVIEW_QA") {
                     prompt.push_str("\nProject verification requires a passing native preview_qa plan with zero console and network errors in this turn. Use only authorized targets. Report BLOCKED if no safe target is available.");
                 }

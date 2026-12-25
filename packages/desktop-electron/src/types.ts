@@ -151,6 +151,7 @@ export interface DesktopBridge {
   ) => Promise<CrewLive | null>;
   crewReports?: (workspace: string) => Promise<CrewReport[]>;
   onClassicRoute?: (cb: (url: string) => void) => () => void;
+  computerPip?: import('../../ui/src/lib/computerUse').ComputerPipBridge;
   computerUse?: import('../../ui/src/lib/computerUse').ComputerUse;
   desktopExtensions?: import('../../ui/src/lib/desktopExtensions').DesktopExtensions;
   openPlanMockup?: (

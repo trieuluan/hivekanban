@@ -3,10 +3,66 @@ import * as Popover from '@radix-ui/react-popover';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { ElapsedTime } from '@vibe/ui/components/AgentActivityIndicator';
+import type { ComputerSession } from '@vibe/ui/lib/computerUse.d';
+import { getDesktopBridge } from '@/shared/lib/platform';
 import { executionProcessesApi } from '@/shared/lib/api';
 import { turnLabel, type LiveTurn } from './liveTurn';
 
 type Props = { turn: LiveTurn; captain?: boolean };
+
+function ComputerSessionLink({ execution }: { execution: string }) {
+  const { t } = useTranslation('tasks');
+  const pip = getDesktopBridge()?.computerPip;
+  const [session, setSession] = useState<ComputerSession | null>(null);
+  useEffect(() => {
+    if (!pip) return;
+    let revision = 0;
+    const refresh = () => {
+      const current = ++revision;
+      void pip
+        .session(execution)
+        .catch(() => null)
+        .then((next) => {
+          if (revision === current) setSession(next);
+        });
+    };
+    const unsubscribe = pip.onChange((changed) => {
+      if (changed === execution) refresh();
+    });
+    refresh();
+    return () => {
+      revision++;
+      unsubscribe();
+    };
+  }, [pip, execution]);
+  if (!pip || !session) return null;
+  const show = async () => {
+    const opened = await pip.show(execution, session.id).catch(() => false);
+    if (!opened)
+      setSession((current) => (current?.id === session.id ? null : current));
+  };
+  return (
+    <div className="mt-2 flex items-center gap-2 border-t border-border pt-2">
+      <div className="min-w-0 flex-1">
+        <div className="truncate font-medium" title={session.name}>
+          Computer Use · {session.name}
+        </div>
+        <div className="text-low">
+          {session.control
+            ? t('settings:settings.computerUse.control')
+            : t('settings:settings.computerUse.observe')}
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={show}
+        className="shrink-0 rounded px-1.5 py-1 font-medium text-brand hover:bg-brand/10 focus-visible:outline-brand"
+      >
+        {t('liveTurn.openPip')} ↗
+      </button>
+    </div>
+  );
+}
 
 function RunDetails({ turn, captain }: Props) {
   const { t } = useTranslation('tasks');
@@ -67,6 +123,7 @@ function RunDetails({ turn, captain }: Props) {
             </div>
           ))}
       </dl>
+      <ComputerSessionLink key={turn.process_id} execution={turn.process_id} />
     </>
   );
 }
@@ -85,6 +142,7 @@ export function LiveAgentStatus({
   const { t } = useTranslation('tasks');
   const { label, phase } = turnLabel(turn, captain);
   const [mode, setMode] = useState<'preview' | 'pinned' | null>(null);
+  const content = useRef<HTMLDivElement>(null);
   const anchor = useRef<HTMLButtonElement>(null);
   const timer = useRef<number>();
   const clear = () => window.clearTimeout(timer.current);
@@ -113,7 +171,16 @@ export function LiveAgentStatus({
           className="flex min-w-0 items-center gap-1.5 text-left hover:underline focus-visible:outline-brand"
           onPointerDown={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
-          onKeyDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === 'Tab' && !e.shiftKey) {
+              const action = content.current?.querySelector('button');
+              if (action) {
+                e.preventDefault();
+                action.focus();
+              }
+            }
+          }}
           onMouseEnter={() => {
             clear();
             timer.current = window.setTimeout(
@@ -126,7 +193,9 @@ export function LiveAgentStatus({
             clear();
             setMode((current) => current ?? 'preview');
           }}
-          onBlur={leave}
+          onBlur={(e) => {
+            if (!content.current?.contains(e.relatedTarget)) leave();
+          }}
           onClick={(e) => {
             e.stopPropagation();
             clear();
@@ -160,6 +229,16 @@ export function LiveAgentStatus({
       </Popover.Anchor>
       <Popover.Portal>
         <Popover.Content
+          ref={content}
+          onFocus={clear}
+          onBlur={leave}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+            if (e.key === 'Tab' && e.shiftKey) {
+              e.preventDefault();
+              anchor.current?.focus();
+            }
+          }}
           aria-label={t('liveTurn.details')}
           side="top"
           align="start"

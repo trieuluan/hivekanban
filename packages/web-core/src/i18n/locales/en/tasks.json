@@ -1,5 +1,6 @@
 {
   "liveTurn": {
+    "openPip": "Open PiP",
     "details": "Status details",
     "phase": "Phase",
     "connection": "Connection",
