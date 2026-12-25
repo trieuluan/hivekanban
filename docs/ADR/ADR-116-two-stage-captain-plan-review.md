@@ -39,7 +39,7 @@ Under Plan-First V1 (`ADR-115`), every proposed `plan.md` went straight to `awai
 
 ## Design approval and implementation (2026-12-18)
 
-Owner approval from Captain or Crew selects the planner by default and retains its model when available. The Owner can explicitly select another executor. Store that choice with the approved revision and reject conflicting dispatches while the approval applies. Antigravity requires Auto mode. Reject incompatible supervised requests without changing the permission policy.
+Owner approval from Captain or Crew selects the planner by default and retains its model when available. The Owner can explicitly select another executor. Store that choice as the initial executor with the approved revision. [ADR-150](ADR-150-approved-crew-handoff.md) governs later switches. Preserve supervised execution across handoffs.
 
 Start implementation in a fresh agent conversation in the existing worktree. Pass the complete approved plan and references to design artifacts so planning-only instructions do not carry over. Changing executor creates a separate UI session. Reject incomplete tool previews before publishing a snapshot. Approval covers local implementation only. Merge, push and deployment still require separate authorization.
 

@@ -137,7 +137,8 @@ pub(super) async fn action(
             json!({"dismissed":true})
         }
         "compact" => compact(&deployment, &session, &options.focus).await?,
-        "preview" | "handoff" | "restore" | "captain-handoff" | "captain-quota" => {
+        "preview" | "handoff" | "restore" | "captain-handoff" | "captain-quota"
+        | "captain-stall" => {
             if op.starts_with("captain-")
                 && !deployment
                     .queued_message_service()

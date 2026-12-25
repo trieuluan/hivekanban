@@ -82,7 +82,7 @@ impl Rules {
             out.push_str("For implementation estimate file count, mark docs_only if applicable. Set simple_verified=true only for non-UI work with an automated check and no long resume, browser or complex MCP. Use CLAUDE_CODE FAST only if eligible and configured.\n");
         }
         if self.escalate {
-            out.push_str(&format!("After {} unsuccessful FAST or {} AGY attempts consider context_policy.escalation suggestions and remaining work. Choose an eligible alternative or change method within budget. ",self.followups,self.followups));
+            out.push_str(&format!("After {} unsuccessful follow-ups on any executor, assess remaining work and context_policy.escalation. Change method or select an eligible alternative within budget. ",self.followups));
             out.push_str(if handoff {"Use context_preview then context_handoff for executor changes, or run_session_prompt with variant on the same idle executor. If blocked, ask owner. Never create another worktree to retry.\n"} else {"When a switch is needed ask the owner. Never open another worktree to retry.\n"});
         }
         if self.tag {
@@ -136,6 +136,24 @@ fn directive(text: &str, key: &str) -> Option<String> {
             .eq_ignore_ascii_case(key)
             .then(|| v.trim().replace("\\_", "_"))
     })
+}
+pub(super) fn card_agent(text: &str) -> Result<Option<(Agent, Option<String>)>> {
+    directive(text, "Execution agent")
+        .map(|value| {
+            let (agent, v) = parse_executor_and_variant(&value)
+                .ok_or_else(|| anyhow::anyhow!("Unknown execution agent on card"))?;
+            Ok((
+                agent,
+                v.or_else(|| {
+                    value
+                        .trim_end_matches(')')
+                        .to_ascii_uppercase()
+                        .ends_with("DEFAULT")
+                        .then(|| "DEFAULT".into())
+                }),
+            ))
+        })
+        .transpose()
 }
 impl Policy {
     pub fn phase_model(&self, phase: &str, agent: Agent, routed: bool) -> Option<&str> {
@@ -222,16 +240,7 @@ impl Policy {
             return route(d.executor, d.variant, "manual");
         }
         if rules.overrides {
-            if let Some(value) = directive(&d.description, "Execution agent") {
-                let (agent, v) = parse_executor_and_variant(&value)
-                    .ok_or_else(|| anyhow::anyhow!("Unknown execution agent on card"))?;
-                let preset = v.or_else(|| {
-                    value
-                        .trim_end_matches(')')
-                        .to_ascii_uppercase()
-                        .ends_with("DEFAULT")
-                        .then(|| "DEFAULT".into())
-                });
+            if let Some((agent, preset)) = card_agent(&d.description)? {
                 return route(agent, preset, "card");
             }
             match directive(&d.description, "Tier")
@@ -300,9 +309,6 @@ pub fn escalation(
     }
     let fast = last.executor == Agent::ClaudeCode && last.variant.as_deref() == Some("FAST");
     let design = last.executor == Agent::Antigravity && last.variant.is_none();
-    if !fast && !design {
-        return None;
-    }
     if !failed {
         return None;
     }
@@ -321,7 +327,9 @@ pub fn escalation(
         && status["targets"]
             .as_array()
             .is_some_and(|targets| targets.iter().any(|t| t == &default.to_string()));
-    let technical = (available && (last.executor == default || can_switch))
+    let different =
+        last.executor != default || last.variant.as_deref().unwrap_or("DEFAULT") != variant;
+    let technical = (different && available && (last.executor == default || can_switch))
         .then(|| serde_json::json!({"executor":default,"variant":variant}));
     let layout = (design
         && policy["planning_mode"] != "manual"
@@ -626,6 +634,17 @@ mod tests {
         let suggest =
             |s: &serde_json::Value| escalation(s, &fast, true, Agent::Codex, &available());
         assert_eq!(suggest(&s).unwrap()["technical"]["executor"], "CODEX");
+        let codex = executors::profile::ExecutorConfig::new(Agent::Codex).profile_id();
+        assert!(escalation(&s, &codex, false, Agent::ClaudeCode, &available()).is_none());
+        s["targets"] = json!(["CLAUDE_CODE"]);
+        assert_eq!(
+            escalation(&s, &codex, true, Agent::ClaudeCode, &available()).unwrap()["technical"]["executor"],
+            "CLAUDE_CODE"
+        );
+        assert!(
+            escalation(&s, &codex, true, Agent::Codex, &available()).unwrap()["technical"]
+                .is_null()
+        );
         s["captain_policy"]["escalation"] = json!({"executor":"ANTIGRAVITY","variant":"PLAN"});
         s["targets"] = json!(["ANTIGRAVITY"]);
         assert_eq!(

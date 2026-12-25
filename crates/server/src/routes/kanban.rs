@@ -572,8 +572,15 @@ async fn dispatch_issue_to_workspace(
     // executor when there's no prior coding-agent run.
     let executor_config =
         match ExecutionProcess::latest_executor_profile_for_session(pool, session.id).await? {
-            Some(profile) => ExecutorConfig::from(profile),
-            None => {
+            Some(profile)
+                if session
+                    .executor
+                    .as_ref()
+                    .is_none_or(|id| *id == profile.executor.to_string()) =>
+            {
+                ExecutorConfig::from(profile)
+            }
+            _ => {
                 let executor_str = session.executor.as_deref().ok_or_else(|| {
                     ApiError::BadRequest("session has no executor configured".into())
                 })?;

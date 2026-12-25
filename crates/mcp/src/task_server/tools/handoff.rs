@@ -15,7 +15,7 @@ struct Focus {
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct Switch {
-    /// Use phase for stage changes (default) or quota for confirmed quota exhaustion.
+    /// Use phase for stage changes (default) quota for confirmed exhaustion or stall for repeated lack of progress. Include evidence in focus.
     reason: Option<String>,
     session_id: Uuid,
     target: String,
@@ -97,7 +97,8 @@ impl McpServer {
             match req.reason.as_deref().unwrap_or("phase") {
                 "phase" => "captain-handoff",
                 "quota" => "captain-quota",
-                _ => return Self::err("Expected phase or quota", None),
+                "stall" => "captain-stall",
+                _ => return Self::err("Expected phase, quota or stall", None),
             },
             json!({"focus":req.focus.unwrap_or_default(),"target":req.target}),
         )

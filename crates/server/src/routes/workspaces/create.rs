@@ -319,7 +319,7 @@ pub(super) async fn launch(
                 .and_then(|s| s.as_str())
                 == Some("approved")
         {
-            return Err(ApiError::Conflict("An owner-selected executor is bound to this approved plan. Continue in the reviewed workspace.".into()));
+            return Err(ApiError::Conflict("Continue the approved plan in the reviewed workspace. Use context_handoff there to switch Crew.".into()));
         }
         if issue.extension_metadata.pointer("/plan_workflow/status").and_then(|v|v.as_str())==Some("planning") && sqlx::query_scalar::<_,bool>(
             "SELECT EXISTS(SELECT 1 FROM issue_workspaces l JOIN workspaces w ON w.id=l.workspace_id WHERE l.issue_id=? AND w.archived=0 AND w.worktree_deleted=0)")

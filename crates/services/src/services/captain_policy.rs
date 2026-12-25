@@ -198,7 +198,10 @@ impl Policy {
             out.push_str("Before large follow-ups check context_status. If automatic is enabled and measured usage is at least 70% but below threshold, consider one focused context_compact. Respect cooldown, pending checkpoints and deferred work. Skip if switching.\n");
         }
         if self.handoff {
-            out.push_str("Before a phase change inspect context_policy, phase_targets, remaining_handoffs, running state, queue and checkpoints. A null phase_targets means stay on this CLI. If the next phase target is already active use run_session_prompt directly. Reuse staged sessions. When switching is beneficial and idle, use context_preview then context_handoff with reason=phase. Include the approved design path, goals and checks in focus. Use run_session_prompt on the returned session_id with the actual next task and artifact paths. If at limit, stay on the current executor or ask the owner.\n");
+            out.push_str("An approved plan selects the initial executor. Keep the approved scope, permissions and workspace. Before switching inspect context_policy, phase_targets, remaining_handoffs, running state, queue and checkpoints. A null phase_targets means stay on this CLI. If the next phase target is already active use run_session_prompt directly. Reuse staged sessions. If a checkpoint is stale, inspect the latest work and stage a fresh handoff from the active source. When switching is beneficial and idle, use context_preview then context_handoff with reason=phase. Include the approved design path, goals and checks in focus. Use run_session_prompt on the returned session_id with the actual next task and artifact paths. If at limit, stay on the current executor or ask the owner.\n");
+            if self.rules.escalate {
+                out.push_str("Judge progress by changes, tests and acceptance evidence. Keep productive turns. After repeated stalls despite a changed approach, use reason=stall with concrete evidence in focus and an eligible alternative. Check observed_models to avoid repeating the same ineffective model. Do not switch on a turn count alone, after an owner stop, or against a card directive. Never bypass a block via create_session.\n");
+            }
             if self.quota {
                 out.push_str("Only on confirmed quota exhaustion, consider an available alternative using reason=quota. Avoid retry loops and re-check partial results first.");
             } else {
@@ -223,11 +226,15 @@ impl Policy {
         })
     }
 
-    pub fn check_switch(&self, quota: bool) -> Result<()> {
+    pub fn check_switch(&self, reason: &str) -> Result<()> {
         ensure!(self.enabled && self.handoff, "Captain handoff is disabled");
         ensure!(
-            !quota || self.quota,
+            reason != "captain-quota" || self.quota,
             "Automatic quota switching is disabled"
+        );
+        ensure!(
+            reason != "captain-stall" || self.rules.escalate,
+            "Crew escalation is disabled"
         );
         Ok(())
     }
@@ -235,12 +242,15 @@ impl Policy {
 
 // A card can have multiple workspaces. Count the full chain, not just this session.
 pub async fn handoffs(conn: &mut SqliteConnection, workspace: Uuid) -> Result<i64> {
-    Ok(sqlx::query_scalar(
+    Ok(sqlx::query_scalar(concat!(
         "SELECT COUNT(*) FROM context_checkpoints c
         JOIN sessions s ON s.id=c.source WHERE c.kind='handoff' AND
         (s.workspace_id=? OR s.workspace_id IN (SELECT workspace_id FROM issue_workspaces
-        WHERE issue_id=(SELECT issue_id FROM issue_workspaces WHERE workspace_id=?)))",
-    )
+        WHERE issue_id=(SELECT issue_id FROM issue_workspaces WHERE workspace_id=?)))
+        AND NOT (",
+        super::context_handoff::stale_handoff!(),
+        ")"
+    ))
     .bind(workspace)
     .bind(workspace)
     .fetch_one(conn)
@@ -267,8 +277,9 @@ mod tests {
                 .unwrap();
         sqlx::raw_sql("CREATE TABLE issue_workspaces(workspace_id BLOB,issue_id INTEGER);
         CREATE TABLE sessions(id INTEGER,workspace_id BLOB);
-        CREATE TABLE context_checkpoints(source INTEGER,kind TEXT);
-        INSERT INTO context_checkpoints VALUES(1,'handoff'),(2,'handoff'),(1,'compact'),(3,'handoff');")
+        CREATE TABLE context_checkpoints(source INTEGER,kind TEXT,consumed_by BLOB,created_at TEXT);
+        CREATE TABLE execution_processes(session_id INTEGER,run_reason TEXT,dropped INTEGER,started_at TEXT);
+        INSERT INTO context_checkpoints(source,kind) VALUES(1,'handoff'),(2,'handoff'),(1,'compact'),(3,'handoff');")
         .execute(&mut conn).await.unwrap();
         let workspaces = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
         for (i, w) in workspaces.iter().enumerate() {
@@ -316,10 +327,15 @@ mod tests {
             p.validate().unwrap();
         }
         p.quota = false;
-        assert!(p.check_switch(true).is_err());
-        assert!(p.check_switch(false).is_ok());
+        assert!(p.check_switch("captain-quota").is_err());
+        assert!(p.check_switch("captain-handoff").is_ok());
+        assert!(p.check_switch("captain-stall").is_ok());
+        assert!(p.instructions().contains("reason=stall"));
+        p.rules.escalate = false;
+        assert!(p.check_switch("captain-stall").is_err());
+        assert!(!p.instructions().contains("reason=stall"));
         p.handoff = false;
-        assert!(p.check_switch(false).is_err());
+        assert!(p.check_switch("captain-handoff").is_err());
         assert!(!p.instructions().contains("reason=phase"));
         p.enabled = false;
         assert!(!p.instructions().contains("start_workspace"));

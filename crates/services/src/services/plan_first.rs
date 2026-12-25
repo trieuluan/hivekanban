@@ -978,23 +978,42 @@ pub async fn validate_checkout(pool: &SqlitePool, snap: &Snapshot) -> Result<()>
     Ok(())
 }
 
-/// Prevent automatic retries or a new Crew session from silently switching
-/// providers after the owner has chosen an implementation executor.
-pub async fn check_implementation_agent(
+/// Approval selects the first executor. A later switch needs a real handoff
+/// in the reviewed workspace, not just a session with a different name.
+pub(super) async fn approved_crew(
     pool: &SqlitePool,
     workspace: Uuid,
-    agent: executors::executors::BaseCodingAgent,
-) -> Result<()> {
-    let pinned:Option<String>=sqlx::query_scalar("SELECT json_extract(i.extension_metadata,'$.plan_workflow.implementation_executor')
-        FROM issue_workspaces l JOIN issues i ON i.id=l.issue_id
-        WHERE l.workspace_id=? AND i.completed_at IS NULL
-        AND json_extract(i.extension_metadata,'$.plan_workflow.status')='approved'
-        AND json_extract(i.extension_metadata,'$.plan_workflow.implementation_executor') IS NOT NULL LIMIT 1").bind(workspace).fetch_optional(pool).await?;
-    if let Some(expected) = pinned {
-        ensure!(
-            json!(agent) == expected,
-            "Owner selected {expected} for this implementation. Do not change executor automatically."
-        );
+    session: Uuid,
+    config: &mut executors::profile::ExecutorConfig,
+    review: bool,
+) -> Result<(), super::container::ContainerError> {
+    use super::container::ContainerError::CrewConflict;
+    use executors::model_selector::PermissionPolicy;
+    let approval = sqlx::query_as::<_, (String, bool, bool)>(
+        "SELECT json_extract(i.extension_metadata,'$.plan_workflow.implementation_executor'),
+            coalesce(json_extract(v.decision,'$.policy')='SUPERVISED',0),
+            EXISTS(SELECT 1 FROM context_checkpoints c JOIN sessions s ON s.id=c.source
+                WHERE c.target=?2 AND c.executor=?3 AND c.kind='handoff' AND s.workspace_id=?1
+                AND julianday(c.created_at)>=coalesce(julianday(json_extract(i.extension_metadata,'$.plan_workflow.approved_at')),0))
+         FROM issue_workspaces l JOIN issues i ON i.id=l.issue_id
+         LEFT JOIN plan_versions v ON v.issue=i.id
+            AND v.version=json_extract(i.extension_metadata,'$.plan_workflow.snapshot.version')
+         WHERE l.workspace_id=?1 AND i.completed_at IS NULL
+            AND json_extract(i.extension_metadata,'$.plan_workflow.status')='approved'
+            AND json_extract(i.extension_metadata,'$.plan_workflow.implementation_executor') IS NOT NULL LIMIT 1"
+    ).bind(workspace).bind(session).bind(config.executor.to_string()).fetch_optional(pool).await?;
+    if let Some((initial, supervised, handed_off)) = approval {
+        if !review && initial != config.executor.to_string() && !handed_off {
+            return Err(CrewConflict(
+                "Use context_handoff from the current Crew in the approved workspace before switching executor.",
+            ));
+        }
+        if supervised && config.permission_policy != Some(PermissionPolicy::Plan) {
+            executors::permissions::require_plan_support(config.executor).map_err(|_| {
+                CrewConflict("Select an executor that supports supervised execution.")
+            })?;
+            config.permission_policy = Some(PermissionPolicy::Supervised);
+        }
     }
     Ok(())
 }
@@ -1798,8 +1817,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bott164_ignores_clipped_tool_previews_and_protects_owner_selection() -> Result<()> {
-        use executors::executors::BaseCodingAgent as Agent;
+    async fn bott164_ignores_clipped_tool_previews() -> Result<()> {
         let (pool, id) = super::super::remediation::tests::fixture().await;
         let tmp = tempfile::tempdir()?;
         sqlx::query("UPDATE issues SET extension_metadata=?")
@@ -1825,10 +1843,39 @@ mod tests {
         let current = review_with_root(&pool, id, Some(tmp.path())).await?;
         assert_eq!(current.status, "awaiting_approval");
         assert!(current.markdown.contains("chart labels"));
-        sqlx::query("UPDATE issues SET extension_metadata=json_set(extension_metadata,'$.plan_workflow.status','approved','$.plan_workflow.implementation_executor','ANTIGRAVITY')").execute(&pool).await?;
-        check_implementation_agent(&pool, id, Agent::Antigravity).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn approved_plan_allows_handoff_and_review_but_not_a_bare_switch() -> Result<()> {
+        use executors::{
+            executors::BaseCodingAgent as Agent, model_selector::PermissionPolicy,
+            profile::ExecutorConfig,
+        };
+        let (pool, id) = super::super::remediation::tests::fixture().await;
+        sqlx::query("UPDATE issues SET extension_metadata=?")
+            .bind(json!({"plan_workflow":{"status":"approved","implementation_executor":"CODEX","snapshot":{"version":1}}}).to_string())
+            .execute(&pool).await?;
+        sqlx::query("INSERT INTO plan_versions(issue,version,snapshot,markdown,decision) SELECT id,1,'{}','plan',? FROM issues")
+            .bind(json!({"policy":"SUPERVISED"}).to_string()).execute(&pool).await?;
+        let mut cfg = ExecutorConfig::new(Agent::ClaudeCode);
+        assert!(approved_crew(&pool, id, id, &mut cfg, false).await.is_err());
+        approved_crew(&pool, id, id, &mut cfg, true).await?;
+        assert_eq!(cfg.permission_policy, Some(PermissionPolicy::Supervised));
+        let target = Uuid::new_v4();
+        sqlx::query("INSERT INTO sessions(id,workspace_id,executor) VALUES(?,?,'CLAUDE_CODE')")
+            .bind(target)
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO context_checkpoints(id,source,target,executor,kind,summary,engine) VALUES(?,?,?,'CLAUDE_CODE','handoff','goal','local')")
+            .bind(Uuid::new_v4()).bind(id).bind(target).execute(&pool).await?;
+        cfg.permission_policy = Some(PermissionPolicy::Auto);
+        approved_crew(&pool, id, target, &mut cfg, false).await?;
+        assert_eq!(cfg.permission_policy, Some(PermissionPolicy::Supervised));
+        sqlx::query("UPDATE issues SET extension_metadata=json_set(extension_metadata,'$.plan_workflow.approved_at','2099-01-01')").execute(&pool).await?;
         assert!(
-            check_implementation_agent(&pool, id, Agent::Codex)
+            approved_crew(&pool, id, target, &mut cfg, false)
                 .await
                 .is_err()
         );
@@ -1914,7 +1961,7 @@ mod tests {
             decide_with_root(&pool, id, &plan.snapshot, Some(cfg.executor), Some(root)).await?;
         restore_failed_dispatch(&pool, id, &approved).await?;
         decide_with_root(&pool, id, &plan.snapshot, Some(cfg.executor), Some(root)).await?;
-        check_implementation_agent(&pool, id, cfg.executor).await?;
+        approved_crew(&pool, id, id, &mut cfg, false).await?;
         assert!(!auto_commit_allowed(&pool, &ws, &cfg, false).await?);
         for agent in BaseCodingAgent::iter() {
             let mut turn = ExecutorConfig::new(agent);

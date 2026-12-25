@@ -70,6 +70,8 @@ pub enum LiveSteerAttempt {
 
 #[derive(Debug, Error)]
 pub enum ContainerError {
+    #[error("{0}")]
+    CrewConflict(&'static str),
     #[error("Remediation is on hold. Check the finding in Workbench before continuing.")]
     RemediationHold,
     #[error(transparent)]
@@ -1549,18 +1551,26 @@ pub trait ContainerService {
     ) -> Result<ExecutionProcess, ContainerError> {
         use super::context_handoff;
         let _lock = if *run_reason == ExecutionProcessRunReason::CodingAgent {
-            let guard = context_handoff::lock(session.id)?;
+            let guard = context_handoff::lock(session.id).map_err(|_| {
+                ContainerError::CrewConflict("Session is busy. Check the active turn.")
+            })?;
             if ExecutionProcess::has_running_coding_agent_for_session(&self.db().pool, session.id)
                 .await?
             {
-                return Err(ContainerError::Other(anyhow!(
-                    "Session already has a running agent"
-                )));
+                return Err(ContainerError::CrewConflict(
+                    "Session already has a running agent",
+                ));
             }
             Some(guard)
         } else {
             None
         };
+        let _workspace_guard =
+            if *run_reason == ExecutionProcessRunReason::CodingAgent && workspace.kind.is_none() {
+                context_handoff::guard_workspace(&self.db().pool, workspace.id, false).await?
+            } else {
+                None
+            };
         let seed = context_handoff::seed(&self.db().pool, session.id, executor_action).await?;
         // Keep the actual user message in the timeline. Inject the checkpoint only at spawn.
         let mut stored;
@@ -1581,14 +1591,6 @@ pub trait ContainerService {
         };
         let id = Uuid::new_v4();
         if *run_reason == ExecutionProcessRunReason::CodingAgent {
-            if let Some(config) = action.executor_config() {
-                super::plan_first::check_implementation_agent(
-                    &self.db().pool,
-                    session.workspace_id,
-                    config.executor,
-                )
-                .await?;
-            }
             super::remediation::check_agent_launch(
                 &self.db().pool,
                 session.workspace_id,
@@ -1642,6 +1644,7 @@ pub trait ContainerService {
             }
         }
         let review = stored_action.is_review();
+        let native_review = matches!(stored_action.typ(), ExecutorActionType::ReviewRequest(_));
         let discussion = stored_action.discuss_plan.as_deref().copied();
         if let Some(cfg) = stored_action.executor_config_mut() {
             let previous = if cfg.permission_policy.is_none() && cfg.variant.is_none() {
@@ -1657,6 +1660,16 @@ pub trait ContainerService {
                 &executors::profile::ExecutorConfigs::get_cached(),
             )
             .map_err(|e| ContainerError::Other(anyhow!(e)))?;
+            if workspace.kind.is_none() && *run_reason == ExecutionProcessRunReason::CodingAgent {
+                super::plan_first::approved_crew(
+                    &self.db().pool,
+                    workspace.id,
+                    session.id,
+                    cfg,
+                    native_review,
+                )
+                .await?;
+            }
             if review
                 && cfg.permission_policy == Some(executors::model_selector::PermissionPolicy::Plan)
             {

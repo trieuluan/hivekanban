@@ -624,12 +624,13 @@ pub(crate) async fn dispatch_follow_up(
 
     let executor_profile_id = executor_config.profile_id();
 
-    // Validate executor matches session if session has prior executions
-    let expected_executor: Option<String> =
-        ExecutionProcess::latest_executor_profile_for_session(pool, session.id)
+    // A native review may use another executor without changing the session owner.
+    let expected_executor = match &session.executor {
+        Some(executor) => Some(executor.clone()),
+        None => ExecutionProcess::latest_executor_profile_for_session(pool, session.id)
             .await?
-            .map(|profile| profile.executor.to_string())
-            .or_else(|| session.executor.clone());
+            .map(|profile| profile.executor.to_string()),
+    };
 
     if let Some(expected) = expected_executor {
         let actual = executor_profile_id.executor.to_string();

@@ -138,7 +138,9 @@ impl From<ContainerError> for ApiError {
             ContainerError::ExecutionProcess(e) => ApiError::ExecutionProcess(e),
             ContainerError::ExecutorError(e) => ApiError::Executor(e),
             ContainerError::Worktree(e) => e.into(),
-            ContainerError::RemediationHold => ApiError::Conflict(err.to_string()),
+            ContainerError::CrewConflict(_) | ContainerError::RemediationHold => {
+                ApiError::Conflict(err.to_string())
+            }
             ContainerError::NotInteractive => ApiError::BadRequest(
                 "This execution is not an interactive (headed) session".to_string(),
             ),
@@ -499,4 +501,11 @@ impl From<RepoServiceError> for ApiError {
             }
         }
     }
+}
+
+#[test]
+fn crew_conflicts_reach_the_caller() {
+    let err = ApiError::from(ContainerError::CrewConflict("Refresh handoff"));
+    assert!(matches!(&err, ApiError::Conflict(message) if message == "Refresh handoff"));
+    assert_eq!(err.into_response().status(), StatusCode::CONFLICT);
 }
