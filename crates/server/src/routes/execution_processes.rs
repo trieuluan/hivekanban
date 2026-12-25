@@ -59,21 +59,115 @@ async fn get_execution_process_by_id(
         .live_launches
         .get(&execution_process.id)
         .map(|item| item.clone());
+    let combo = launch.as_ref().and_then(|l| l.combo.as_deref());
+    let coding = execution_process.run_reason
+        == db::models::execution_process::ExecutionProcessRunReason::CodingAgent;
+    let mut models = if coding {
+        observed_models(pool, execution_process.id).await?
+    } else {
+        vec![]
+    };
+    if coding
+        && models.is_empty()
+        && execution_process.status == ExecutionProcessStatus::Running
+        && let Some(store) = deployment
+            .container()
+            .get_msg_store_by_id(&execution_process.id)
+            .await
+        && let Some(model) = store.latest_normalized(|entry| cli_model(entry, combo))
+    {
+        models.push(model);
+    }
     Ok(ResponseJson(ApiResponse::success(
         GetExecutionProcessResponse {
             hive_router: launch.as_ref().map(|l| l.hive_router),
-            combo: launch.and_then(|l| l.combo),
-            observed_models: if execution_process.run_reason
-                == db::models::execution_process::ExecutionProcessRunReason::CodingAgent
-            {
-                observed_models(pool, execution_process.id).await?
-            } else {
-                vec![]
-            },
+            combo: combo.map(str::to_owned),
+            observed_models: models,
+            configured_model: launch
+                .and_then(|l| l.configured_model)
+                .filter(|m| meaningful_model(m)),
             execution_process,
             latest_session_execution_id,
         },
     )))
+}
+
+fn meaningful_model(name: &str) -> bool {
+    !matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "" | "unknown" | "multiple" | "default" | "auto" | "<synthetic>"
+    )
+}
+
+fn cli_model(entry: &serde_json::Value, combo: Option<&str>) -> Option<String> {
+    let kind = &entry["entry_type"];
+    let model = match kind["type"].as_str()? {
+        "token_usage_info" => kind["model"].as_str()?,
+        // Antigravity reports this before its first token usage update.
+        "system_message" => entry["content"].as_str()?.strip_prefix("Model: ")?,
+        _ => return None,
+    }
+    .trim();
+    // CLI output can echo a router alias before the first proxy response.
+    if let Some(combo) = combo
+        && (model == combo
+            || (services::services::nine_router::rotation::is_rotation_name(model)
+                && model.rsplit_once("-r")?.0 == combo))
+    {
+        return None;
+    }
+    (meaningful_model(model) && !model.contains(['\n', '\r'])).then(|| model.to_owned())
+}
+
+#[test]
+fn live_cli_model_uses_normalized_telemetry_only() {
+    use executors::logs::{NormalizedEntry, NormalizedEntryType, utils::patch::ConversationPatch};
+    let store = utils::msg_store::MsgStore::new();
+    let push = |index, entry_type, content: &str| {
+        store.push_patch(ConversationPatch::add_normalized_entry(
+            index,
+            NormalizedEntry {
+                timestamp: None,
+                entry_type,
+                content: content.into(),
+                metadata: None,
+            },
+        ));
+    };
+    for alias in ["custom", "custom-r2"] {
+        let entry = serde_json::json!({"entry_type":{"type":"token_usage_info","model":alias}});
+        assert_eq!(cli_model(&entry, Some("custom")), None);
+        assert_eq!(cli_model(&entry, None).as_deref(), Some(alias));
+    }
+    store.push_stdout("Model: raw");
+    push(0, NormalizedEntryType::UserMessage, "Model: fake");
+    push(1, NormalizedEntryType::SystemMessage, "Model: default");
+    assert_eq!(
+        store.latest_normalized(|entry| cli_model(entry, None)),
+        None
+    );
+    push(
+        2,
+        NormalizedEntryType::SystemMessage,
+        "Model: gemini-4-hydrogen-medium",
+    );
+    assert_eq!(
+        store
+            .latest_normalized(|entry| cli_model(entry, None))
+            .as_deref(),
+        Some("gemini-4-hydrogen-medium")
+    );
+    push(3, serde_json::from_value(serde_json::json!({
+        "type":"token_usage_info","total_tokens":12,"model_context_window":100,"model":"native-new"
+    })).unwrap(), "");
+    push(4, NormalizedEntryType::AssistantMessage, "Model: fake");
+    assert_eq!(
+        store
+            .latest_normalized(|entry| cli_model(entry, None))
+            .as_deref(),
+        Some("native-new")
+    );
+    assert_eq!(store.latest_activity().unwrap()["content"], "Model: fake");
 }
 
 // A proxy observation wins over CLI aliases. Preserve every fallback model.
@@ -517,4 +611,5 @@ pub struct GetExecutionProcessResponse {
     pub hive_router: Option<bool>,
     pub combo: Option<String>,
     pub observed_models: Vec<String>,
+    pub configured_model: Option<String>,
 }

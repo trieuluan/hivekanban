@@ -6,6 +6,7 @@
     "connection": "Connection",
     "direct": "Direct",
     "model": "Observed model",
+    "configuredModel": "Configured model",
     "elapsed": "Elapsed"
   },
   "dropzone": {

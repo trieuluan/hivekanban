@@ -475,7 +475,14 @@ impl LocalContainerService {
             action.executor_config_mut()?.model_id = Some(model);
             Some(action)
         };
+        let profile_model = || {
+            executors::profile::ExecutorConfigs::get_cached()
+                .get_coding_agent_with_fallback(&config.profile_id())
+                .and_then(|agent| agent.get_preset_options().model_id)
+        };
+        let configured = || config.model_id.clone().or_else(profile_model);
         if !routed {
+            launch.configured_model = selected.clone().or_else(configured);
             return Ok(selected.and_then(with_model));
         }
         let catalog = nine_router::reachable_combos(router.port).await;
@@ -499,6 +506,7 @@ impl LocalContainerService {
                     "9router routing is on but nothing answers on port {}; running without it",
                     router.port
                 );
+                launch.configured_model = configured();
                 return Ok(None);
             }
             tracing::warn!(
@@ -526,10 +534,7 @@ impl LocalContainerService {
                     .as_deref()
                     .is_some_and(|m| !m.trim().is_empty());
                 let pinned = config.crew_phase.is_some()
-                    && executors::profile::ExecutorConfigs::get_cached()
-                        .get_coding_agent_with_fallback(&config.profile_id())
-                        .and_then(|agent| agent.get_preset_options().model_id)
-                        .is_some_and(|id| !id.trim().is_empty());
+                    && profile_model().is_some_and(|id| !id.trim().is_empty());
                 routing::openai_compat_route(&router, role, explicit || pinned)
             }
         }) else {
@@ -538,12 +543,7 @@ impl LocalContainerService {
         let model = selected
             .clone()
             .or_else(|| route.model.clone())
-            .or_else(|| config.model_id.clone())
-            .or_else(|| {
-                executors::profile::ExecutorConfigs::get_cached()
-                    .get_coding_agent_with_fallback(&config.profile_id())
-                    .and_then(|agent| agent.get_preset_options().model_id)
-            });
+            .or_else(configured);
         *launch = services::services::llm_inspector::LaunchRoute::routed(model, catalog.as_deref());
         for (key, value) in &route.env {
             env.insert(key, value);

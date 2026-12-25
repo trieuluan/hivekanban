@@ -256,6 +256,17 @@ impl MsgStore {
 
     /// Inspect only the newest meaningful normalized entry, without copying the history.
     pub fn latest_activity(&self) -> Option<serde_json::Value> {
+        self.latest_normalized(|entry| match entry["entry_type"]["type"].as_str() {
+            Some("token_usage_info" | "heartbeat" | "loading") => None,
+            _ => Some(entry.clone()),
+        })
+    }
+
+    /// Inspect normalized entries in reverse without cloning the log history.
+    pub fn latest_normalized<T>(
+        &self,
+        select: impl Fn(&serde_json::Value) -> Option<T>,
+    ) -> Option<T> {
         let inner = self.inner.read().ok()?;
         for item in inner.history.values().rev() {
             let LogMsg::JsonPatch(patch) = &item.msg else {
@@ -270,10 +281,8 @@ impl MsgStore {
                 if value["type"] != "NORMALIZED_ENTRY" {
                     continue;
                 }
-                let entry = &value["content"];
-                match entry["entry_type"]["type"].as_str() {
-                    Some("token_usage_info" | "heartbeat" | "loading") => continue,
-                    _ => return Some(entry.clone()),
+                if let Some(result) = select(&value["content"]) {
+                    return Some(result);
                 }
             }
         }

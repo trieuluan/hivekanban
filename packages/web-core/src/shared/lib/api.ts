@@ -1021,6 +1021,7 @@ export const executionProcessesApi = {
     return handleApiResponse<
       ExecutionProcess & {
         observed_models: string[];
+        configured_model?: string | null;
         hive_router?: boolean | null;
         combo?: string | null;
       }

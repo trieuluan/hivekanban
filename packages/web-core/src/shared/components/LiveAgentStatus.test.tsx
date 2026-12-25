@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
+import { BaseCodingAgent } from 'shared/types';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
@@ -10,8 +11,11 @@ vi.mock('@/shared/hooks/useTheme', () => ({}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
+const getDetails = vi.hoisted(() =>
+  vi.fn().mockResolvedValue({ observed_models: [] })
+);
 vi.mock('@/shared/lib/api', () => ({
-  executionProcessesApi: { getDetails: async () => ({ observed_models: [] }) },
+  executionProcessesApi: { getDetails },
 }));
 
 it('subscribes only while open and rejects stale session data', async () => {
@@ -92,3 +96,55 @@ it('subscribes only while open and rejects stale session data', async () => {
     vi.unstubAllGlobals();
   }
 });
+
+it.each([
+  ['captain', ['observed'], 'configured', 'liveTurn.modelobserved'],
+  ['crew', [], 'native', 'liveTurn.configuredModelnative'],
+  ['card', ['custom-r2'], null, 'liveTurn.model—'],
+] as const)(
+  'shows the best available model on demand for %s',
+  async (surface, models, configured, expected) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const client = new QueryClient();
+    const el = document.createElement('div');
+    document.body.append(el);
+    const root = createRoot(el);
+    getDetails.mockClear().mockResolvedValueOnce({
+      observed_models: models,
+      configured_model: configured,
+      hive_router: surface === 'card',
+      combo: 'custom',
+    });
+    try {
+      await act(async () =>
+        root.render(
+          <QueryClientProvider client={client}>
+            <LiveAgentStatus
+              captain={surface === 'captain'}
+              card={surface === 'card'}
+              turn={{
+                process_id: surface,
+                executor: BaseCodingAgent.ANTIGRAVITY,
+                started_at: new Date().toISOString(),
+              }}
+            />
+          </QueryClientProvider>
+        )
+      );
+      expect(getDetails).not.toHaveBeenCalled();
+      await act(async () => el.querySelector('button')!.click());
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(document.querySelector('[role=dialog]')?.textContent).toContain(
+        expected
+      );
+      expect(getDetails).toHaveBeenCalledExactlyOnceWith(surface);
+    } finally {
+      await act(async () => root.unmount());
+      el.remove();
+      client.clear();
+      vi.unstubAllGlobals();
+    }
+  }
+);

@@ -96,7 +96,11 @@ function RunDetails({ turn, captain }: Props) {
           : t('liveTurn.direct'),
     ],
     ['Combo', combo],
-    [t('liveTurn.model'), models?.join(', ') || '—'],
+    models?.length
+      ? [t('liveTurn.model'), models.join(', ')]
+      : data?.configured_model
+        ? [t('liveTurn.configuredModel'), data.configured_model]
+        : [t('liveTurn.model'), '—'],
     [t('liveTurn.elapsed'), <ElapsedTime startedAt={turn.started_at} />],
   ];
   return (

@@ -275,14 +275,23 @@ impl SseUsageExtractor {
 pub struct LaunchRoute {
     pub hive_router: bool,
     pub combo: Option<String>,
+    pub configured_model: Option<String>,
 }
 
 impl LaunchRoute {
     pub fn routed(model: Option<String>, catalog: Option<&[String]>) -> Self {
-        Self {
+        let mut route = Self {
             hive_router: true,
-            combo: model.filter(|m| catalog.is_some_and(|names| names.contains(m))),
+            ..Self::default()
+        };
+        if let (Some(name), Some(names)) = (model, catalog) {
+            if names.contains(&name) {
+                route.combo = Some(name);
+            } else {
+                route.configured_model = Some(name);
+            }
         }
+        route
     }
 }
 
@@ -290,6 +299,17 @@ impl LaunchRoute {
 fn live_route_uses_only_catalog_combos() {
     let catalog = vec!["custom".to_string()];
     assert!(!LaunchRoute::default().hive_router);
+    assert!(
+        LaunchRoute::routed(Some("custom".into()), Some(&catalog))
+            .configured_model
+            .is_none()
+    );
+    assert_eq!(
+        LaunchRoute::routed(Some("native".into()), Some(&catalog))
+            .configured_model
+            .as_deref(),
+        Some("native")
+    );
     assert_eq!(
         LaunchRoute::routed(Some("custom".into()), Some(&catalog))
             .combo

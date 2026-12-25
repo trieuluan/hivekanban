@@ -6,6 +6,7 @@
     "connection": "Kết nối",
     "direct": "Trực tiếp",
     "model": "Model thực tế",
+    "configuredModel": "Model cấu hình",
     "elapsed": "Thời gian"
   },
   "dropzone": {
