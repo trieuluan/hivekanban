@@ -97,6 +97,9 @@ pub(super) async fn action(
                     status["last_profile"] = json!(last);
                 }
                 status["profiles"] = json!(available);
+                if let Some(models) = handoff_models::options(&deployment, &session).await? {
+                    status["handoff_models"] = json!(models);
+                }
             }
             status["queued"] = json!(deployment.queued_message_service().list_messages(id).len());
             status["running"] =

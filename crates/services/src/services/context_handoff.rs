@@ -676,8 +676,8 @@ async fn save_checkpoint(
             .await?;
     }
 
-    sqlx::query("INSERT INTO context_checkpoints(id,source,target,executor,kind,summary,engine,native_execution) VALUES(?,?,?,?,?,?,?,?)")
- .bind(id).bind(s.id).bind((!use_native).then_some(target)).bind(dest).bind(op).bind(summary).bind(engine).bind(execution).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO context_checkpoints(id,source,target,executor,kind,summary,engine,native_execution,handoff_reason) VALUES(?,?,?,?,?,?,?,?,?)")
+ .bind(id).bind(s.id).bind((!use_native).then_some(target)).bind(dest).bind(op).bind(summary).bind(engine).bind(execution).bind(reason.strip_prefix("captain-")).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok((id, target, execution))
 }

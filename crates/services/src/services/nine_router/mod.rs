@@ -115,6 +115,24 @@ impl NineRouterSettings {
             .then_some(name)
     }
 
+    /// Keep discovery and launch on the same transport.
+    pub fn routes_crew(&self, agent: executors::executors::BaseCodingAgent) -> bool {
+        use executors::executors::BaseCodingAgent;
+        let supported = matches!(
+            agent,
+            BaseCodingAgent::ClaudeCode
+                | BaseCodingAgent::ClaudeCodeHeaded
+                | BaseCodingAgent::Codex
+                | BaseCodingAgent::Opencode
+                | BaseCodingAgent::OpencodeHeaded
+                | BaseCodingAgent::Gemini
+                | BaseCodingAgent::QwenCode
+                | BaseCodingAgent::MimoCode
+                | BaseCodingAgent::Droid
+        );
+        supported && self.is_agent_routed(agent)
+    }
+
     /// Returns true if `agent` should route through HiveRouter.
     /// Antigravity (`agy`) always connects directly without proxy routing.
     pub fn is_agent_routed(&self, agent: executors::executors::BaseCodingAgent) -> bool {
@@ -943,6 +961,47 @@ pub async fn logs(limit: usize) -> NineRouterLogs {
         lines: lines[start..].iter().map(|s| s.to_string()).collect(),
         log_path: path.to_string_lossy().to_string(),
     }
+}
+
+/// Only live, public combo IDs are selectable. Missing management access
+/// means unknown membership, never permission to infer models from names.
+pub async fn handoff_combos(
+    settings: &NineRouterSettings,
+    quota: bool,
+) -> Vec<(String, Vec<String>)> {
+    let Some(models) = fetch_models(settings.port).await else {
+        return vec![];
+    };
+    let mut combos = Vec::new();
+    let mut excluded = Vec::new();
+    if let Ok(client) = management_client(settings) {
+        combos = client.combos().await.unwrap_or_default();
+        if quota {
+            let (locks, accounts) = tokio::join!(client.model_locks(), client.connections());
+            if let (Ok(locks), Ok(accounts)) = (locks, accounts) {
+                excluded = advisor::locked_models(&models, &locks, &accounts);
+            }
+        }
+    }
+    models
+        .into_iter()
+        .filter(|m| m.owned_by == "combo" && !rotation::is_rotation_name(&m.id))
+        .filter_map(|m| {
+            let mut members = Vec::new();
+            if let Some(combo) = combos.iter().find(|c| c.name == m.id) {
+                members = combo
+                    .models
+                    .iter()
+                    .filter(|id| !excluded.iter().any(|e| &e.id == *id))
+                    .cloned()
+                    .collect();
+                if members.is_empty() {
+                    return None;
+                }
+            }
+            Some((m.id, members))
+        })
+        .collect()
 }
 
 /// Full `/v1/models` listing with capabilities.

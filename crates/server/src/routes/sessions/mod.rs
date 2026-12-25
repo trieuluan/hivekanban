@@ -1,5 +1,6 @@
 mod context;
 pub(crate) mod handoff;
+mod handoff_models;
 pub mod queue;
 pub mod review;
 
@@ -449,6 +450,12 @@ pub async fn follow_up(
         return Err(ApiError::Conflict(
             "Cannot reset the pending plan's history during review".into(),
         ));
+    }
+    if headers
+        .get("x-hivekanban-plan-source")
+        .is_some_and(|v| v == "captain")
+    {
+        handoff_models::select(&deployment, &session, &mut payload.executor_config).await?;
     }
     // Headless race guard: if a turn (such as Captain auto-tick) started just before
     // this follow-up arrived, enqueue it FIFO instead of failing with 409 Conflict.

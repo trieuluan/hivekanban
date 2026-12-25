@@ -459,20 +459,8 @@ impl LocalContainerService {
         ) else {
             return Ok(None);
         };
-        let supported = matches!(
-            base,
-            BaseCodingAgent::ClaudeCode
-                | BaseCodingAgent::ClaudeCodeHeaded
-                | BaseCodingAgent::Codex
-                | BaseCodingAgent::Opencode
-                | BaseCodingAgent::OpencodeHeaded
-                | BaseCodingAgent::Gemini
-                | BaseCodingAgent::QwenCode
-                | BaseCodingAgent::MimoCode
-                | BaseCodingAgent::Droid
-        );
         let mut router = self.config.read().await.nine_router.clone();
-        let routed = supported && router.is_agent_routed(base);
+        let routed = router.routes_crew(base);
         let selected = config
             .crew_phase
             .as_deref()

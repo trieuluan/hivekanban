@@ -77,7 +77,10 @@ async fn get_execution_process_by_id(
 }
 
 // A proxy observation wins over CLI aliases. Preserve every fallback model.
-async fn observed_models(pool: &sqlx::SqlitePool, id: Uuid) -> sqlx::Result<Vec<String>> {
+pub(super) async fn observed_models(
+    pool: &sqlx::SqlitePool,
+    id: Uuid,
+) -> sqlx::Result<Vec<String>> {
     sqlx::query_scalar("SELECT DISTINCT trim(model) FROM usage_events
         WHERE execution=?1 AND trim(model) NOT IN ('','unknown','multiple','default','DEFAULT','auto','<synthetic>')
         AND (source='proxy' OR (source='cli' AND model NOT IN ('planner','coder','fast','reviewer')

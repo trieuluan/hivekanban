@@ -61,7 +61,9 @@ impl McpServer {
     async fn context_status(&self, Parameters(req): Parameters<SessionRef>) -> ToolCallResult {
         self.context_call(req.session_id, "status", json!({})).await
     }
-    #[tool(description = "Read allowed executor targets and auto-compact settings.")]
+    #[tool(
+        description = "Read allowed executor targets, auto-compact settings and handoff_models on a staged target session."
+    )]
     async fn context_policy(&self, Parameters(req): Parameters<SessionRef>) -> ToolCallResult {
         self.context_call(req.session_id, "policy", json!({})).await
     }

@@ -86,6 +86,10 @@ struct RunCodingAgentInSessionRequest {
         description = "Configured target executor profile (e.g. PLAN, FAST, DEFAULT). Use after handoff or escalation on an idle session."
     )]
     variant: Option<String>,
+    #[schemars(
+        description = "Optional first-turn handoff model from the target context_policy.handoff_models.ids. Omit for automatic selection. Never pass a provider model in place of a router combo."
+    )]
+    model_id: Option<String>,
     #[schemars(description = "Session ID to run the coding agent in")]
     session_id: Uuid,
     #[schemars(description = "Prompt for the coding agent")]
@@ -597,6 +601,7 @@ impl McpServer {
             prompt,
             phase,
             variant,
+            model_id,
         }): Parameters<RunCodingAgentInSessionRequest>,
     ) -> Result<CallToolResult, ErrorData> {
         let prompt = prompt.trim();
@@ -629,6 +634,9 @@ impl McpServer {
 
         if self.is_captain_dispatch() {
             executor_config.crew_phase = phase;
+            executor_config.model_id = model_id;
+        } else if model_id.is_some() {
+            return Self::err("Only Captain can select a handoff model.", None);
         }
         if let Some(raw) = variant {
             let key = executors::profile::canonical_variant_key(raw.trim());
