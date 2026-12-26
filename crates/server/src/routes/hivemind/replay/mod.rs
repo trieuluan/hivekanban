@@ -43,15 +43,15 @@ pub(super) async fn catalog(pool: &SqlitePool) -> Result<Value, ApiError> {
     let sources=sqlx::query_as::<_,(Uuid,Uuid,Uuid,Uuid,String,String,String,String)>(
         "SELECT project,repo,execution,issue,card,title,baseline,result FROM hive_replay_sources ORDER BY recorded DESC LIMIT 500")
         .fetch_all(pool).await?.into_iter().map(|(project,repo,execution,issue,card,title,before,after)|json!({ "project":project,"repo":repo,"execution":execution,"issue":issue,"card":card,"title":title,"before":before,"after":after })).collect::<Vec<_>>();
-    let history = sqlx::query_as::<_, (Uuid, Uuid, String, String)>(
-        "SELECT id,project,created,report FROM hive_replays ORDER BY created DESC LIMIT 100",
+    let history = sqlx::query_as::<_, (Uuid, Uuid, String, String, Option<i64>)>(
+        "SELECT r.id,r.project,r.created,r.report,f.depth FROM hive_replays r LEFT JOIN hive_refinements f ON f.child=r.change_id ORDER BY r.created DESC LIMIT 100",
     )
     .fetch_all(pool)
     .await?
     .into_iter()
-    .filter_map(|(id, project, time, report)| {
+    .filter_map(|(id, project, time, report, revision)| {
         let report = serde_json::from_str::<Value>(&report).ok()?;
-        Some(json!({"id":id,"project":project,"time":time,"report":report}))
+        Some(json!({"id":id,"project":project,"time":time,"report":report,"revision":revision}))
     })
     .collect::<Vec<_>>();
     Ok(

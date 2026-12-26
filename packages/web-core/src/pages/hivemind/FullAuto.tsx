@@ -14,6 +14,10 @@ export function FullAuto({
   send: (body: object) => void;
 }) {
   const trials = data.automation.trials.filter((t) => t.project === project);
+  const revisions =
+    data.automation.refinements?.filter((r) =>
+      data.changes.some((c) => c.project === project && c.id === r.parent)
+    ) ?? [];
   const current = data.automation.settings.find((s) => s.project === project);
   const local = data.replay.localModel;
   const [route, setRoute] = useState(local ? 'ollama' : 'hiverouter');
@@ -63,7 +67,9 @@ export function FullAuto({
       </p>
       <p className="text-sm text-low">
         Scripts, Captain prompts and custom instructions require review. Replay
-        edits stay in Docker.
+        edits stay in Docker. After an automatic rejection, HiveMind can test up
+        to two revised versions using the same five-pair daily budget. Rejecting
+        a suggestion yourself ends that chain.
       </p>
       {current ? (
         <>
@@ -72,11 +78,26 @@ export function FullAuto({
             {jobs.length} pending{' '}
             {jobs.length === 1 ? 'evaluation' : 'evaluations'}
           </p>
+          {current.used >= 5 && jobs.some((j) => j.last !== 'running') && (
+            <p className="text-brand">
+              Waiting for budget
+              {current.nextSlot
+                ? ' · Next slot ' +
+                  new Date(current.nextSlot * 1000).toLocaleString()
+                : ''}
+            </p>
+          )}
           {jobs.map((j) => (
             <p key={j.id}>
               {data.changes.find((c) => c.id === j.id)?.target} · {j.samples}/5
               scored · {j.wins} test {j.wins === 1 ? 'win' : 'wins'} ·{' '}
-              {j.last || 'Waiting for matching tasks'}
+              {j.last === 'running'
+                ? 'Running'
+                : current.used >= 5
+                  ? 'Queued'
+                  : j.last
+                    ? 'Last result · ' + j.last
+                    : 'Waiting for matching tasks'}
             </p>
           ))}
           <p className="text-sm text-low">
@@ -136,8 +157,8 @@ export function FullAuto({
             />
             <span>
               Allow background replay of this project’s historical and future
-              tasks, including pending suggestions. Send task titles, guidance
-              and{' '}
+              tasks, including pending suggestions and revisions of
+              automatically rejected guidance. Send task titles, guidance and{' '}
               {codex
                 ? 'selected files, local source dependencies, tests and shell output'
                 : 'source excerpts'}{' '}
@@ -165,6 +186,44 @@ export function FullAuto({
           </button>
         </>
       )}
+      {revisions.length > 0 && (
+        <div className="border-t border-border pt-3 space-y-2">
+          <h3 className="text-high font-medium">Automatic refinements</h3>
+          {revisions.map((r) => {
+            const original = data.changes.find((c) => c.id === r.parent);
+            const child = data.changes.find((c) => c.id === r.child);
+            return (
+              <div className="space-y-1" key={r.parent}>
+                <p className="font-medium">
+                  {original?.target} ·{' '}
+                  {child
+                    ? 'Revision ' +
+                      r.depth +
+                      ' of 2 · ' +
+                      r.strategy +
+                      ' · ' +
+                      child.state
+                    : 'Stopped'}
+                </p>
+                <p className="text-low text-sm">{r.diagnosis}</p>
+                {child && (
+                  <details className="text-sm">
+                    <summary className="cursor-pointer text-brand">
+                      Compare guidance
+                    </summary>
+                    <p className="text-low my-2">
+                      Rejected · {original?.content}
+                    </p>
+                    <p>
+                      Revision {r.depth} · {child.content}
+                    </p>
+                  </details>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
       {trials.length > 0 && (
         <div className="border-t border-border pt-3 space-y-2">
           <h3 className="text-high font-medium">Recent replay checks</h3>
@@ -177,6 +236,9 @@ export function FullAuto({
               <div key={index} className="py-2 space-y-1">
                 <div className="flex gap-2 items-center flex-wrap">
                   <strong>{t.card}</strong>
+                  {t.revision && (
+                    <span className="text-sm">Revision {t.revision}</span>
+                  )}
                   <span
                     className={
                       t.outcome === 'loss' ? 'text-error' : 'text-brand'

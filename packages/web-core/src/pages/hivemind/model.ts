@@ -35,7 +35,15 @@ export type Repo = {
 };
 export type Snapshot = {
   automation: {
+    refinements?: {
+      parent: string;
+      child: string | null;
+      depth: number;
+      strategy: string | null;
+      diagnosis: string;
+    }[];
     trials: {
+      revision?: number | null;
       project: string;
       card: string;
       test: string | null;
@@ -44,7 +52,13 @@ export type Snapshot = {
       stage: string;
       budgeted: boolean;
     }[];
-    settings: { project: string; route: string; model: string; used: number }[];
+    settings: {
+      project: string;
+      route: string;
+      model: string;
+      used: number;
+      nextSlot?: number | null;
+    }[];
     results: {
       id: string;
       reason: string | null;
@@ -172,6 +186,7 @@ export type ReplayData = {
   localModel: string | null;
   history: {
     id: string;
+    revision?: number | null;
     project: string;
     time: string;
     report: {

@@ -295,6 +295,8 @@ function Review({
       to,
       edit: item.state === 'pending' && to === 'active' ? draft : null,
     });
+  const source = data.automation.refinements?.find((r) => r.child === item.id);
+  const result = data.automation.refinements?.find((r) => r.parent === item.id);
   const evaluation = data.automation.results.find((r) => r.id === item.id);
   const managed = ['skill', 'overlay'].includes(item.kind);
   return (
@@ -317,6 +319,20 @@ function Review({
         item.state === 'pending' && (
           <p className={muted}>Owner review required</p>
         )
+      )}
+      {source && (
+        <p>
+          Revision {source.depth} of 2 · {source.strategy} · Previous result ·{' '}
+          {source.diagnosis}
+        </p>
+      )}
+      {result && (
+        <p className={muted}>
+          {result.child
+            ? 'Created revision ' + result.depth
+            : 'No further revision'}{' '}
+          · {result.diagnosis}
+        </p>
       )}
       {item.basis && (
         <p>

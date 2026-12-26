@@ -579,11 +579,12 @@ export function Replay({
           </form>
         )}
       </section>
-      {records.map(({ id, time, report: r }) => (
+      {records.map(({ id, time, revision, report: r }) => (
         <section className={panel} key={id}>
           <h3 className="font-medium text-high">
             {data.repos.find((x) => x.id === r.repo)?.name} · {r.card} ·{' '}
-            {r.mode} {r.proposal} · {replayVerdict(r.trials)}
+            {r.mode} {r.proposal} {revision && `· Revision ${revision}`} ·{' '}
+            {replayVerdict(r.trials)}
           </h3>
           <p className="text-low text-sm">
             {[...new Set(r.commits.map((c) => c.slice(0, 9)))].join(' → ')} ·{' '}
