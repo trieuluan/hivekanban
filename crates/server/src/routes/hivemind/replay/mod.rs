@@ -1,4 +1,5 @@
 mod agent;
+pub(in crate::routes) mod auto;
 mod provider;
 pub(super) use provider::models;
 mod edit;
@@ -17,6 +18,8 @@ fn error(s: &str) -> ApiError {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Input {
+    #[serde(skip)]
+    grant: Option<Uuid>,
     agent: Option<agent::Options>,
     project: Uuid,
     repo: Uuid,
@@ -79,6 +82,18 @@ struct Proposal {
     content: String,
 }
 async fn proposal(pool: &SqlitePool, input: &Input) -> Result<Option<Proposal>, ApiError> {
+    if let Some(grant) = input.grant {
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM hive_auto WHERE project=? AND grant_id=?)",
+        )
+        .bind(input.project)
+        .bind(grant)
+        .fetch_one(pool)
+        .await?;
+        if !allowed {
+            return Err(stale());
+        }
+    }
     let Some(id) = input.change else {
         return Ok(None);
     };
@@ -137,6 +152,13 @@ pub(super) async fn run(pool: &SqlitePool, input: Input, router_port: u16) -> Re
     let _slot = benchmark::SLOT
         .try_acquire()
         .map_err(|_| error("Another benchmark is running."))?;
+    execute(pool, input, router_port).await.map(|_| ())
+}
+async fn execute(
+    pool: &SqlitePool,
+    input: Input,
+    router_port: u16,
+) -> Result<(Uuid, Value), ApiError> {
     let (image, command) = check(&input.runtime, &input.test)?;
     let repo = repository(pool, &input).await?;
     let change = proposal(pool, &input).await?;
@@ -355,15 +377,16 @@ pub(super) async fn run(pool: &SqlitePool, input: Input, router_port: u16) -> Re
     let fingerprint = change
         .as_ref()
         .map(|p| format!("{:x}", Sha256::digest(p.content.as_bytes())));
-    let report = json!({"agent":agent_report,"repo":input.repo,"mode":mode,"card":source.card,"commits":&commits[..arms],"reference":source.result,"image":image,"test":input.test,"model":model,"port":input.port,"source":input.source,"lifecycle":input.lifecycle,"proposal":change.as_ref().map(|p|&p.kind),"digest":fingerprint,"trials":trials});
+    let replay_id = Uuid::new_v4();
+    let report = json!({"automatic":input.grant.is_some(),"agent":agent_report,"repo":input.repo,"mode":mode,"card":source.card,"commits":&commits[..arms],"reference":source.result,"image":image,"test":input.test,"model":model,"port":input.port,"source":input.source,"lifecycle":input.lifecycle,"proposal":change.as_ref().map(|p|&p.kind),"digest":fingerprint,"trials":trials});
     let res=sqlx::query("INSERT INTO hive_replays(id,project,repo,execution,change_id,report)
         SELECT ?,?,?,?,?,? WHERE ? IS NULL OR EXISTS(SELECT 1 FROM hive_changes WHERE id=? AND state='pending' AND content=?)")
-        .bind(Uuid::new_v4()).bind(input.project).bind(input.repo).bind(input.execution).bind(input.change).bind(report.to_string())
+        .bind(replay_id).bind(input.project).bind(input.repo).bind(input.execution).bind(input.change).bind(report.to_string())
         .bind(input.change).bind(input.change).bind(change.map(|p|p.content)).execute(pool).await?;
     if res.rows_affected() != 1 {
         return Err(stale());
     }
-    Ok(())
+    Ok((replay_id, report))
 }
 
 #[cfg(test)]

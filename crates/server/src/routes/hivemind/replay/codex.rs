@@ -4,7 +4,7 @@ use tokio::io::AsyncReadExt;
 fn failed() -> ApiError {
     error("Codex session interrupted. Check the CLI image, scope and Responses support.")
 }
-fn image() -> Result<String, ApiError> {
+pub(in crate::routes::hivemind::replay) fn image() -> Result<String, ApiError> {
     std::env::var("HIVEDECK_CODEX_IMAGE")
         .ok()
         .filter(|id| {
@@ -183,7 +183,7 @@ impl Workflow<'_> {
         );
         Ok((
             stages,
-            json!({"arm":arm,"changed":changed,"created":created,"commands":commands,"steps":trace,"review":"Manual review required"}),
+            json!({"arm":arm,"changed":changed,"created":created,"commands":commands,"steps":trace,"review":if self.input.grant.is_some(){"Scored by tests"}else{"Manual review required"}}),
         ))
     }
 }

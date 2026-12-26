@@ -4,6 +4,7 @@ use crate::{DeploymentImpl, error::ApiError};
 use axum::{Json, Router, extract::State, routing::get};
 use deployment::Deployment;
 use executors::plugins;
+pub(in crate::routes) use replay::auto;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Row, SqlitePool};
@@ -112,15 +113,20 @@ async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
  }).collect::<Result<Vec<_>,_>>()?;
     let port = d.config().read().await.nine_router.port;
     let replay = replay::catalog(pool).await?;
+    let automation = auto::status(pool).await?;
     let benchmarks = benchmark::history(pool).await?;
     Ok(Json(ApiResponse::success(
-        json!({"replay":replay,"benchmarks":benchmarks,"benchmarkModel":benchmark::route(port),"canShare":feedback_key().is_some(),"projects":projects,"repos":repos,"runs":runs,"notes":notes,"changes":changes,"history":history,"skills":catalog()?}),
+        json!({"automation":automation,"replay":replay,"benchmarks":benchmarks,"benchmarkModel":benchmark::route(port),"canShare":feedback_key().is_some(),"projects":projects,"repos":repos,"runs":runs,"notes":notes,"changes":changes,"history":history,"skills":catalog()?}),
     )))
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
+    FullAuto {
+        project: Uuid,
+        config: Option<auto::Config>,
+    },
     Replay {
         input: replay::Input,
     },
@@ -167,6 +173,15 @@ enum Action {
 async fn change(State(d): State<DeploymentImpl>, Json(input): Json<Action>) -> Response {
     let pool = &d.db().pool;
     match input {
+        Action::FullAuto { project, config } => {
+            auto::configure(
+                pool,
+                project,
+                config,
+                d.config().read().await.nine_router.port,
+            )
+            .await?
+        }
         Action::Replay { input } => {
             let port = d.config().read().await.nine_router.port;
             replay::run(pool, input, port).await?

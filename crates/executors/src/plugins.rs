@@ -3736,9 +3736,10 @@ pub fn apply_hive_skills(
     plugins: &[InstalledPlugin],
     selected: &[SelectedSkill],
     changes: &[(String, String, String, String)],
-) -> Result<(), PluginError> {
+) -> Result<Vec<String>, PluginError> {
+    let mut applied = vec![];
     if changes.is_empty() || !cli_supports_skills(cli) || cli == "cursor_agent" {
-        return Ok(());
+        return Ok(applied);
     }
     let root = dir.join("run_skills").join(run);
     let (folder, arg) = match cli {
@@ -3768,6 +3769,7 @@ pub fn apply_hive_skills(
             if !dirs.contains(&arg) {
                 dirs.push(arg.clone())
             }
+            applied.push(target.clone());
             continue;
         }
         let Some((name, key)) = target.split_once('/') else {
@@ -3805,8 +3807,9 @@ pub fn apply_hive_skills(
             format!("{original}\n\n## HiveMind · Project overlay\n\n{content}\n"),
         )?;
         temp.persist(file).map_err(|e| e.error)?;
+        applied.push(target.clone());
     }
-    Ok(())
+    Ok(applied)
 }
 
 #[cfg(test)]

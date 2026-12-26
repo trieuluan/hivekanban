@@ -15,6 +15,10 @@ use tokio::{
     time::timeout,
 };
 
+pub(super) fn cli_image() -> Result<String, ApiError> {
+    codex::image()
+}
+
 type Files = BTreeMap<String, String>;
 
 #[derive(Deserialize)]
@@ -41,7 +45,7 @@ pub(super) struct Workflow<'a> {
     pub scripts: &'a Scripts,
 }
 
-fn validate(files: &[String], test: &str) -> Result<(), ApiError> {
+pub(super) fn validate(files: &[String], test: &str) -> Result<(), ApiError> {
     if !(1..=8).contains(&files.len()) {
         return Err(error("Choose one to eight source paths."));
     }
@@ -219,6 +223,13 @@ impl Workflow<'_> {
             options.diagnostics.then_some(&mut diag),
         )
         .await?;
+        if self.input.grant.is_some()
+            && !baseline
+                .iter()
+                .any(|r| r["task"] == "Verification" && r["status"] == "Exit 1")
+        {
+            return Err(error("No reproducible failure."));
+        }
         let feedback = format!("Original run: {} {diag}", summary(&baseline));
         let mut rows = vec![];
         let mut reports = vec![];

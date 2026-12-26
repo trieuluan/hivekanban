@@ -34,6 +34,17 @@ export type Repo = {
   dev: string | null;
 };
 export type Snapshot = {
+  automation: {
+    settings: { project: string; route: string; model: string; used: number }[];
+    results: {
+      id: string;
+      reason: string | null;
+      samples: number;
+      wins: number;
+      last: string | null;
+    }[];
+    cli: boolean;
+  };
   replay: ReplayData;
   benchmarkModel: string | null;
   benchmarks: Benchmark[];

@@ -8,6 +8,20 @@ pub async fn active_skills(
     sqlx::query_as("SELECT kind,target,base,content FROM hive_changes WHERE project=? AND state='active' AND kind IN ('skill','overlay') ORDER BY created").bind(project).fetch_all(pool).await
 }
 
+pub async fn expose(
+    pool: &SqlitePool,
+    execution: Uuid,
+    project: Uuid,
+    target: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT OR IGNORE INTO hive_auto_exposure(execution,change_id,activation)
+                                SELECT ?,c.id,d.activation FROM hive_changes c JOIN hive_auto_decisions d ON d.change_id=c.id
+                                JOIN hive_auto a ON a.project=c.project WHERE c.project=? AND c.target=? AND c.state='active'
+                                AND d.activation=(SELECT MAX(seq) FROM hive_history WHERE change_id=c.id)")
+                                .bind(execution).bind(project).bind(target).execute(pool).await?;
+    Ok(())
+}
+
 pub const CHECKS: [&str; 8] = [
     "cargo check",
     "pnpm check",
@@ -99,6 +113,12 @@ fn proposal_target(
     })
 }
 
+pub fn guidance(check: &str) -> String {
+    format!(
+        "When diagnosing {check} failures, compare the first failed check with the current change. Distinguish setup problems from regressions. Report the exact check and whether the fix was verified."
+    )
+}
+
 pub async fn record(
     pool: &SqlitePool,
     id: Uuid,
@@ -159,7 +179,7 @@ pub async fn record(
  SELECT ?,?,?,?,?,?,? WHERE (SELECT count(DISTINCT issue) FROM hive_runs WHERE project=? AND check_kind=? AND verdict='fail')>=2
  AND NOT EXISTS(SELECT 1 FROM hive_changes WHERE project=? AND (basis=? OR (kind=? AND target=?)))")
  .bind(Uuid::new_v4()).bind(project).bind(kind).bind(&target).bind(base)
- .bind(format!("When diagnosing {check} failures, compare the first failed check with the current change. Distinguish setup problems from regressions. Report the exact check and whether the fix was verified."))
+ .bind(guidance(check))
  .bind(check).bind(project).bind(check).bind(project).bind(check).bind(kind).bind(target).execute(&mut *tx).await?;
     }
     tx.commit().await?;
@@ -413,5 +433,59 @@ mod benchmark_tests {
             .await
             .unwrap();
         assert!(route.is_none());
+    }
+}
+
+#[cfg(test)]
+mod full_auto_tests {
+    #[tokio::test]
+    async fn only_exposed_distinct_failures_roll_back_the_active_version() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::run_migrations(&pool).await.unwrap();
+        sqlx::raw_sql("PRAGMA foreign_keys=OFF;
+          INSERT INTO projects(id,name,key) VALUES(1,'Sandbox','TES');
+          INSERT INTO hive_learning(project,enabled) VALUES(1,1);
+          INSERT INTO hive_auto(project,grant_id,route,model,port) VALUES(1,1,'ollama','fixture',1234);
+          INSERT INTO hive_changes(id,project,kind,target,base,content,basis) VALUES(1,1,'skill','learned-review','','text','npm test');
+          UPDATE hive_changes SET state='active';
+          INSERT INTO hive_auto_decisions SELECT 1,MAX(seq),'Improved',1,5 FROM hive_history;
+          INSERT INTO hive_auto_exposure SELECT 1,1,activation FROM hive_auto_decisions;
+          INSERT INTO hive_auto_exposure SELECT 2,1,activation FROM hive_auto_decisions;
+          INSERT INTO hive_auto_exposure SELECT 4,1,activation FROM hive_auto_decisions;").execute(&pool).await.unwrap();
+        for (run, issue) in [(1, 1), (2, 1), (3, 2), (4, 3)] {
+            sqlx::query("INSERT INTO hive_runs(execution,issue,project,executor,status,recorded) VALUES(?,?,1,'crew','completed',?)").bind(run).bind(issue).bind(run.to_string()).execute(&pool).await.unwrap();
+            sqlx::query(
+                "UPDATE hive_runs SET verdict='fail',check_kind='npm test' WHERE execution=?",
+            )
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let state: String = sqlx::query_scalar("SELECT state FROM hive_changes")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(state, if run == 4 { "reverted" } else { "active" });
+        }
+        let reason: String = sqlx::query_scalar("SELECT reason FROM hive_auto_decisions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(reason.starts_with("Auto rollback"));
+        sqlx::query("UPDATE hive_learning SET enabled=0")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM hive_auto")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
     }
 }

@@ -4378,7 +4378,7 @@ impl ContainerService for LocalContainerService {
             if let Some(project) = memory_project_id {
                 match db::models::hivemind::active_skills(&self.db.pool, project).await {
                     Ok(changes) => {
-                        if let Err(error) = executors::plugins::apply_hive_skills(
+                        match executors::plugins::apply_hive_skills(
                             &dir,
                             cli,
                             &mut env.skill_dirs,
@@ -4387,7 +4387,21 @@ impl ContainerService for LocalContainerService {
                             &selected_skills,
                             &changes,
                         ) {
-                            tracing::warn!(%error,"HiveMind skill unavailable");
+                            Err(error) => tracing::warn!(%error,"HiveMind skill unavailable"),
+                            Ok(targets) => {
+                                for target in targets {
+                                    if let Err(error) = db::models::hivemind::expose(
+                                        &self.db.pool,
+                                        execution_process.id,
+                                        project,
+                                        &target,
+                                    )
+                                    .await
+                                    {
+                                        tracing::warn!(%error,"HiveMind exposure unavailable");
+                                    }
+                                }
+                            }
                         }
                     }
                     Err(error) => tracing::warn!(%error,"HiveMind unavailable"),

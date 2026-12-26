@@ -1,0 +1,166 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { replayModels, type Snapshot } from './model';
+
+const field =
+  'rounded border border-border bg-secondary text-normal p-2 min-w-0 max-w-full';
+export function FullAuto({
+  project,
+  data,
+  send,
+}: {
+  project: string;
+  data: Snapshot;
+  send: (body: object) => void;
+}) {
+  const current = data.automation.settings.find((s) => s.project === project);
+  const local = data.replay.localModel;
+  const [route, setRoute] = useState(local ? 'ollama' : 'hiverouter');
+  const [remote, setRemote] = useState('');
+  const [consent, setConsent] = useState(false);
+  const models = useQuery({
+    queryKey: ['hivemind', 'replay-models'],
+    queryFn: replayModels,
+    enabled: !current && route !== 'ollama',
+    retry: false,
+    staleTime: 60000,
+  });
+  const model = route === 'ollama' ? local : remote;
+  const codex = route === 'codex';
+  const jobs = data.automation.results.filter(
+    (r) =>
+      !r.reason &&
+      data.changes.some((c) => c.project === project && r.id === c.id)
+  );
+  return (
+    <section className="rounded border border-border bg-panel p-base space-y-3">
+      <div className="flex items-center gap-3 flex-wrap">
+        <h2 className="font-medium text-high">Controlled Full-auto</h2>
+        {current && (
+          <>
+            <span className="text-brand">
+              {current.route} · {current.model}
+            </span>
+            <button
+              className={field + ' ml-auto'}
+              onClick={() => {
+                setConsent(false);
+                send({ action: 'full_auto', project, config: null });
+              }}
+            >
+              Stop Full-auto
+            </button>
+          </>
+        )}
+      </div>
+      <p>
+        Replay five distinct cards. Apply generated review skills and overlays
+        only with more passing tests and zero regressions. Revert after two
+        consecutive verified failures on different cards using the same guidance
+        and check.
+      </p>
+      <p className="text-sm text-low">
+        Scripts, Captain prompts and custom instructions require review. Replay
+        edits stay in Docker.
+      </p>
+      {current ? (
+        <>
+          <p>
+            {current.used}/5 replay attempts in the last 24 hours ·{' '}
+            {jobs.length} pending evaluations
+          </p>
+          {jobs.map((j) => (
+            <p key={j.id}>
+              {data.changes.find((c) => c.id === j.id)?.target} · {j.samples}/5
+              scored · {j.wins} wins · {j.last || 'Waiting for matching tasks'}
+            </p>
+          ))}
+          <p className="text-sm text-low">
+            Stopping prevents further automatic requests and rollback. Active
+            guidance stays available in History &amp; Rollback.
+          </p>
+        </>
+      ) : (
+        <>
+          <div className="flex flex-wrap gap-2">
+            <select
+              aria-label="Automatic replay engine"
+              className={field}
+              value={route}
+              onChange={(e) => {
+                setRoute(e.target.value);
+                setRemote('');
+                setConsent(false);
+              }}
+            >
+              {local && <option value="ollama">Local Ollama · {local}</option>}
+              <option value="hiverouter">HiveRouter · bounded agent</option>
+              <option value="codex" disabled={!data.automation.cli}>
+                HiveRouter · Codex CLI
+                {!data.automation.cli ? ' (image required)' : ''}
+              </option>
+            </select>
+            {route !== 'ollama' && (
+              <select
+                aria-label="Automatic replay model"
+                className={field}
+                value={remote}
+                onChange={(e) => {
+                  setRemote(e.target.value);
+                  setConsent(false);
+                }}
+              >
+                <option value="">
+                  {models.isFetching ? 'Loading…' : 'Select a model'}
+                </option>
+                {models.data
+                  ?.filter((m) => m !== 'auto' && !m.startsWith('auto/'))
+                  .map((m) => (
+                    <option key={m}>{m}</option>
+                  ))}
+              </select>
+            )}
+          </div>
+          {route !== 'ollama' && models.error && (
+            <p role="alert">{models.error.message}</p>
+          )}
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              checked={consent}
+              onChange={(e) => setConsent(e.target.checked)}
+            />
+            <span>
+              Allow background replay of this project’s historical and future
+              tasks, including pending suggestions. Send task titles, guidance
+              and{' '}
+              {codex
+                ? 'selected files, tests and shell output'
+                : 'source excerpts'}{' '}
+              to{' '}
+              {route === 'ollama'
+                ? 'local Ollama'
+                : 'HiveRouter and its providers'}
+              . Up to 5 pairs per 24 hours, {codex ? 80 : 10} calls per pair.{' '}
+              {route !== 'ollama' &&
+                'Providers may be external and charge for usage.'}
+            </span>
+          </label>
+          <button
+            className="rounded bg-brand text-white px-3 py-1.5 font-medium disabled:opacity-50"
+            disabled={!consent || !model}
+            onClick={() =>
+              send({
+                action: 'full_auto',
+                project,
+                config: { model, route, consent },
+              })
+            }
+          >
+            Enable Full-auto
+          </button>
+        </>
+      )}
+    </section>
+  );
+}

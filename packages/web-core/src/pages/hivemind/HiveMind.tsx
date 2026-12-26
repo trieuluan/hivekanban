@@ -1,3 +1,4 @@
+import { FullAuto } from './FullAuto';
 import { Replay } from './Replay';
 import { pluginsApi } from '@/shared/dialogs/settings/settings/plugins/pluginsApi';
 import { useState } from 'react';
@@ -294,6 +295,7 @@ function Review({
       to,
       edit: item.state === 'pending' && to === 'active' ? draft : null,
     });
+  const evaluation = data.automation.results.find((r) => r.id === item.id);
   const managed = ['skill', 'overlay'].includes(item.kind);
   return (
     <section className={box}>
@@ -305,6 +307,17 @@ function Review({
           {item.state} · {item.time}
         </span>
       </div>
+      {evaluation ? (
+        <p className="text-brand">
+          Full-auto ·{' '}
+          {evaluation.reason || evaluation.last || 'Awaiting eligible replays'}{' '}
+          · {evaluation.samples}/5 scored · {evaluation.wins} wins
+        </p>
+      ) : (
+        item.state === 'pending' && (
+          <p className={muted}>Owner review required</p>
+        )
+      )}
       {item.basis && (
         <p>
           Repeated {item.basis} failures ·{' '}
@@ -404,6 +417,7 @@ export function HiveMind() {
   const query = useQuery({
     ...hiveQuery,
     refetchInterval: (q) =>
+      q.state.data?.automation.settings.length ||
       q.state.data?.changes.some(
         (c) => c.job === 'queued' || c.job === 'running'
       )
@@ -435,6 +449,7 @@ export function HiveMind() {
       </div>
     );
   const project = data.projects.find((p) => p.id === scope);
+  const full = data.automation.settings.some((s) => s.project === scope);
   const match = (x: { project: string }) => !scope || scope === x.project;
   const runs = data.runs.filter(match);
   const changes = data.changes.filter(match);
@@ -464,7 +479,13 @@ export function HiveMind() {
         <div className="flex flex-wrap items-center gap-2">
           <BrainIcon className="text-brand" size={19} />
           <h1 className="text-lg font-medium text-high">HiveMind</h1>
-          <span className={muted}>Semi-automatic</span>
+          <span className={muted}>
+            {full
+              ? 'Full-auto'
+              : project
+                ? 'Semi-automatic'
+                : 'Project settings'}
+          </span>
           <select
             className={input + ' ml-auto'}
             aria-label="Project scope"
@@ -562,6 +583,9 @@ export function HiveMind() {
         )}
         {editing && (
           <Editor key={scope} data={data} project={scope} send={send} />
+        )}
+        {tab === 'Overview' && project?.enabled && (
+          <FullAuto key={scope} send={send} data={data} project={scope} />
         )}
         {tab === 'Overview' && (
           <section className={box}>
