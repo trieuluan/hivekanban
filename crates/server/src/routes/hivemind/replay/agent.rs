@@ -1,3 +1,5 @@
+#[path = "codex.rs"]
+mod codex;
 use super::{
     ApiError, Input, Proposal, Repo, Scripts, Source, SqlitePool, Uuid, Value, blocking, error,
     invalid, json, proposal, provider::Provider, repository, sandbox, snapshot, stale, task,
@@ -24,6 +26,8 @@ pub(super) struct Options {
     pub consent: bool,
     #[serde(default)]
     pub diagnostics: bool,
+    #[serde(default)]
+    pub codex: bool,
 }
 
 pub(super) struct Workflow<'a> {
@@ -42,7 +46,8 @@ fn validate(files: &[String], test: &str) -> Result<(), ApiError> {
         return Err(error("Choose one to eight source paths."));
     }
     for (idx, path) in files.iter().enumerate() {
-        if path == test
+        if !snapshot::permitted(path)
+            || path == test
             || path.trim() != path
             || files[..idx].contains(path)
             || path.split('/').any(|p| p.starts_with('.') || p.is_empty())
@@ -163,19 +168,34 @@ impl Workflow<'_> {
             self.task.result.clone(),
             options.files.clone(),
         );
+        let cli = options.codex;
+        if cli
+            && (options.route != "hiverouter" || !options.consent || self.input.runtime != "node")
+        {
+            return Err(error(
+                "Codex requires Node verification and HiveRouter consent.",
+            ));
+        }
         let files: Files = blocking(move || {
             paths
                 .into_iter()
                 .map(|file| {
                     Ok((
                         file.clone(),
-                        snapshot::excerpt(&path, &before, &after, &file)?,
+                        if cli {
+                            snapshot::full(&path, &before, &file)?
+                        } else {
+                            snapshot::excerpt(&path, &before, &after, &file)?
+                        },
                     ))
                 })
                 .collect()
         })
         .await?;
-        if files.values().map(String::len).sum::<usize>() > 32768 {
+        if cli && files.values().map(String::len).sum::<usize>() > 1500000 {
+            return Err(error("Select at most 1.5 MB of source."));
+        }
+        if !cli && files.values().map(String::len).sum::<usize>() > 32768 {
             return Err(error("Reduce the source selection to 32 KiB."));
         }
         let mut provider =
@@ -206,18 +226,32 @@ impl Workflow<'_> {
         for (i, guidance) in instructions.iter().enumerate() {
             let arm = if i == 0 { "A" } else { "B" };
             let name = format!("hivemind-agent-{}", Uuid::new_v4());
-            let result = timeout(
-                Duration::from_secs(600),
-                self.arm(
-                    &socket,
-                    &name,
-                    arm,
-                    &files,
-                    guidance,
-                    &mut provider,
-                    &feedback,
-                ),
-            )
+            let result = timeout(Duration::from_secs(if cli { 1200 } else { 600 }), async {
+                if cli {
+                    self.codex_arm(
+                        &socket,
+                        &name,
+                        arm,
+                        &files,
+                        guidance,
+                        &mut provider,
+                        &feedback,
+                        options,
+                    )
+                    .await
+                } else {
+                    self.arm(
+                        &socket,
+                        &name,
+                        arm,
+                        &files,
+                        guidance,
+                        &mut provider,
+                        &feedback,
+                    )
+                    .await
+                }
+            })
             .await;
             let _ = timeout(
                 Duration::from_secs(8),
@@ -230,7 +264,7 @@ impl Workflow<'_> {
         }
         Ok((
             rows,
-            json!({"baseline":baseline,"route":options.route,"requested":options.model,"calls":provider.calls,"arms":reports}),
+            json!({"codex":cli,"baseline":baseline,"route":options.route,"requested":options.model,"calls":provider.calls,"arms":reports}),
             provider.resolved.ok_or_else(protocol)?,
         ))
     }

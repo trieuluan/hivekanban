@@ -9,7 +9,7 @@ use std::{
 fn unavailable() -> ApiError {
     error("Cannot read this Git snapshot. Check that both commits are still available.")
 }
-fn permitted(path: &str) -> bool {
+pub(super) fn permitted(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 512
         && !path.contains(['\\', '\0', '\n', '\r'])
@@ -59,6 +59,11 @@ fn read(repo: &Repository, id: &str, path: &str) -> Result<Vec<u8>, ApiError> {
     }
     Ok(blob.content().to_vec())
 }
+pub(super) fn full(path: &str, id: &str, file: &str) -> Result<String, ApiError> {
+    let repo = Repository::open(path).map_err(|_| unavailable())?;
+    String::from_utf8(read(&repo, id, file)?).map_err(|_| unavailable())
+}
+
 pub fn test_digest(path: &str, reference: &str, test: &str) -> Result<String, ApiError> {
     use sha2::{Digest, Sha256};
     let repo = Repository::open(path).map_err(|_| unavailable())?;
@@ -153,6 +158,16 @@ pub fn archive_batch(
     test: &str,
     edits: &[(&str, &str, &str)],
 ) -> Result<File, ApiError> {
+    archive_files(path, commit, reference, test, edits, &[])
+}
+pub(super) fn archive_files(
+    path: &str,
+    commit: &str,
+    reference: &str,
+    test: &str,
+    edits: &[(&str, &str, &str)],
+    created: &[(&str, &str)],
+) -> Result<File, ApiError> {
     let repo = Repository::open(path).map_err(|_| unavailable())?;
     let tree = tree(&repo, commit)?;
     let mut out = tar::Builder::new(tempfile::tempfile().map_err(|_| unavailable())?);
@@ -162,6 +177,22 @@ pub fn archive_batch(
     if !test.is_empty() {
         let data = read(&repo, reference, test)?;
         append(&mut out, test, &data, false).map_err(|_| unavailable())?;
+    }
+    for &(file, data) in created {
+        if file == test || !permitted(file) {
+            return Err(error("New file conflicts with the snapshot."));
+        }
+        for ancestor in Path::new(file)
+            .ancestors()
+            .take_while(|p| !p.as_os_str().is_empty())
+        {
+            match tree.get_path(ancestor) {
+                Ok(e) if ancestor != Path::new(file) && e.kind() == Some(ObjectType::Tree) => (),
+                Err(e) if e.code() == git2::ErrorCode::NotFound => (),
+                _ => return Err(error("New file conflicts with the snapshot.")),
+            }
+        }
+        append(&mut out, file, data.as_bytes(), false).map_err(|_| unavailable())?;
     }
     for &(source, find, replace) in edits {
         if source == test || find.is_empty() {

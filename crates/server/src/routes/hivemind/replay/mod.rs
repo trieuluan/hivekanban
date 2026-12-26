@@ -419,6 +419,38 @@ mod tests {
     }
 
     #[test]
+    fn codex_adds_only_absent_files_in_the_archive() {
+        let (dir, a, b) = fixture();
+        let build = |name: &str| {
+            snapshot::archive_files(
+                dir.path().to_str().unwrap(),
+                &a,
+                &b,
+                "example.test.js",
+                &[],
+                &[(name, "new")],
+            )
+        };
+        for path in [
+            "lib.js",
+            "example.test.js",
+            "lib.js/child.js",
+            "../outside.js",
+        ] {
+            assert!(build(path).is_err());
+        }
+        let out = tempfile::tempdir().unwrap();
+        tar::Archive::new(build("src/helper.js").unwrap())
+            .unpack(out.path())
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out.path().join("src/helper.js")).unwrap(),
+            "new"
+        );
+        assert!(!dir.path().join("src/helper.js").exists());
+    }
+
+    #[test]
     fn replay_uses_reference_test_without_copying_uncommitted_files_or_links() {
         let (dir, a, b) = fixture();
         std::fs::write(dir.path().join("lib.js"), "working copy").unwrap();

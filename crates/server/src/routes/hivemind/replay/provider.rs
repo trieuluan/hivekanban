@@ -185,3 +185,71 @@ impl Provider {
         Ok(text.as_str().unwrap_or_default().trim().to_string())
     }
 }
+
+impl Provider {
+    pub(super) async fn responses(&mut self, request: &Value) -> Result<String, ApiError> {
+        if !self.router || request["input"].as_array().is_none() {
+            return Err(invalid());
+        }
+        // Never forward arbitrary headers, remote tools, prior response IDs or URLs.
+        let mut data = json!({"model":self.requested,"stream":true,"store":false});
+        for key in [
+            "input",
+            "instructions",
+            "tools",
+            "tool_choice",
+            "parallel_tool_calls",
+            "reasoning",
+            "include",
+            "text",
+        ] {
+            if let Some(value) = request.get(key) {
+                data[key] = value.clone();
+            }
+        }
+        if data["tools"].as_array().is_some_and(|tools| {
+            tools.iter().any(|t| {
+                !matches!(
+                    t["type"].as_str(),
+                    Some("function" | "custom" | "namespace")
+                )
+            })
+        }) {
+            return Err(error("Unsupported remote Codex tool."));
+        }
+        self.calls += 1;
+        let mut res = auth(client()?.post(format!("http://127.0.0.1:{}/v1/responses", self.port)))
+            .timeout(Duration::from_secs(180))
+            .json(&data)
+            .send()
+            .await
+            .map_err(|_| error("HiveRouter Responses unavailable."))?;
+        if !res.status().is_success() {
+            return Err(error(&format!(
+                "HiveRouter Responses returned {}.",
+                res.status()
+            )));
+        }
+        let actual = res
+            .headers()
+            .get("x-9router-model")
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| !s.is_empty() && s.len() <= 256)
+            .ok_or_else(|| error("Missing HiveRouter model identity."))?;
+        if self.resolved.get_or_insert_with(|| actual.to_owned()) != actual {
+            return Err(error("HiveRouter switched model."));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = res
+            .chunk()
+            .await
+            .map_err(|_| error("Interrupted Responses stream."))?
+        {
+            if bytes.len() + chunk.len() > 8_000_000 {
+                return Err(error("Codex response too large."));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        String::from_utf8(bytes).map_err(|_| invalid())
+    }
+}

@@ -186,6 +186,7 @@ export function replayVerdict(rows: ReplayStage[]) {
 }
 
 export type AgentReplay = {
+  codex?: boolean;
   baseline?: ReplayStage[];
   route: string;
   requested: string;
@@ -193,6 +194,7 @@ export type AgentReplay = {
   arms: {
     arm: string;
     changed: string[];
+    created?: string[];
     review: string;
     steps: { action: string; ms: number; passed?: boolean; files?: string[] }[];
   }[];

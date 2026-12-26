@@ -23,6 +23,7 @@ export function Replay({
   const [change, setChange] = useState('');
   const [test, setTest] = useState('');
   const [agentEnabled, setAgent] = useState(false);
+  const [cli, setCli] = useState(false);
   const [route, setRoute] = useState('ollama');
   const [routerModel, setRouterModel] = useState('');
   const [paths, setPaths] = useState('');
@@ -49,6 +50,7 @@ export function Replay({
   const guidance = !!proposal && !script;
   const agent = agentEnabled && !!selected && !script;
   const remote = agent && route === 'hiverouter';
+  const codex = remote && cli && runtime === 'node';
   const models = useQuery({
     queryKey: ['hivemind', 'replay-models'],
     queryFn: replayModels,
@@ -99,7 +101,8 @@ export function Replay({
                         model,
                         files,
                         consent: remote && consent,
-                        diagnostics,
+                        codex,
+                        diagnostics: !codex && diagnostics,
                       }
                     : null,
                   source: guidance && !agent ? source.trim() : '',
@@ -187,7 +190,11 @@ export function Replay({
                 <select
                   className={field}
                   value={runtime}
-                  onChange={(e) => setRuntime(e.target.value)}
+                  onChange={(e) => {
+                    setRuntime(e.target.value);
+                    setConsent(false);
+                    setCli(false);
+                  }}
                 >
                   <option value="node">Node 22 · node --test</option>
                   <option value="python">Python 3.13 · unittest</option>
@@ -271,6 +278,7 @@ export function Replay({
                       value={route}
                       onChange={(e) => {
                         setRoute(e.target.value);
+                        setCli(false);
                         setConsent(false);
                       }}
                     >
@@ -320,6 +328,20 @@ export function Replay({
                     {models.error?.message}
                   </div>
                 )}
+                {remote && runtime === 'node' && (
+                  <label className="flex gap-2 items-center">
+                    <input
+                      type="checkbox"
+                      checked={cli}
+                      onChange={(e) => {
+                        setCli(e.target.checked);
+                        setConsent(false);
+                      }}
+                    />
+                    Run a Codex CLI session · requires a local CLI image and a
+                    Responses model
+                  </label>
+                )}
                 <label className="block">
                   Editable files · one tracked path per line
                   <textarea
@@ -335,24 +357,36 @@ export function Replay({
                     }}
                   />
                 </label>
-                <p className="text-sm text-low">
-                  {files.length}/8 files · Up to {guidance ? 10 : 5} requests.
-                  Each retry runs on a clean snapshot. Only selected files or
-                  excerpts, task title, guidance and stage outcomes go to the
-                  model.
-                </p>
-                <label className="flex gap-2 items-center">
-                  <input
-                    type="checkbox"
-                    checked={diagnostics}
-                    onChange={(e) => {
-                      setDiagnostics(e.target.checked);
-                      setConsent(false);
-                    }}
-                  />
-                  Include up to 2 KiB of failed test output. It may contain
-                  sensitive data.
-                </label>
+                {codex ? (
+                  <p className="text-sm text-low">
+                    {files.length}/8 selected files · Up to {guidance ? 80 : 40}{' '}
+                    requests. Codex can run commands and create up to 8 new
+                    source files. The selected files (1.5 MB total), test,
+                    command output and task context may be sent to the provider.
+                    Verification runs again in a clean container.
+                  </p>
+                ) : (
+                  <>
+                    <p className="text-sm text-low">
+                      {files.length}/8 files · Up to {guidance ? 10 : 5}{' '}
+                      requests. Each retry runs on a clean snapshot. Only
+                      selected files or excerpts, task title, guidance and stage
+                      outcomes go to the model.
+                    </p>
+                    <label className="flex gap-2 items-center">
+                      <input
+                        type="checkbox"
+                        checked={diagnostics}
+                        onChange={(e) => {
+                          setDiagnostics(e.target.checked);
+                          setConsent(false);
+                        }}
+                      />
+                      Include up to 2 KiB of failed test output. It may contain
+                      sensitive data.
+                    </label>
+                  </>
+                )}
                 {remote && (
                   <label className="flex gap-2 items-start">
                     <input
@@ -451,6 +485,7 @@ export function Replay({
           {r.agent && (
             <div className="space-y-2">
               <p>
+                {r.agent.codex && 'Codex CLI · '}
                 {r.agent.route} · {r.agent.requested} · {r.agent.calls} requests
               </p>
               {r.agent.baseline && (
@@ -468,6 +503,9 @@ export function Replay({
                     {arm.arm} · {arm.changed.join(', ') || 'No edits applied'} ·
                     Review · {arm.review}
                   </p>
+                  {!!arm.created?.length && (
+                    <p>Created · {arm.created.join(', ')}</p>
+                  )}
                   <div className="flex flex-wrap gap-2 text-sm">
                     {arm.steps.map((step, i) => (
                       <span
