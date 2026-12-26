@@ -176,7 +176,11 @@ export function Replay({
     !!model &&
     files.length > 0 &&
     files.length <= 8 &&
-    (!remote || (consent && models.data?.includes(routerModel)));
+    (!remote ||
+      (consent &&
+        !models.error &&
+        !models.isFetching &&
+        models.data?.includes(routerModel)));
   const scripts = script || !selected || lifecycle;
   const records = history.filter((r) => !project || r.project === project);
   return (
@@ -434,7 +438,10 @@ export function Replay({
                     >
                       Refresh models
                     </button>
-                    {models.error?.message}
+                    {models.error?.message ??
+                      (models.data === null
+                        ? 'HiveRouter is unavailable.'
+                        : null)}
                   </div>
                 )}
                 {remote && runtime === 'node' && (

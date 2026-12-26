@@ -632,13 +632,35 @@ async fn complete(
     Ok(())
 }
 
+async fn recover_stale(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    // A crash before inference must release the unique card/reference keys.
+    // Re-select these cards through normal preflight and budget checks.
+    sqlx::query(
+        "DELETE FROM hive_auto_trials WHERE outcome IN ('running','interrupted')
+        AND budgeted=0 AND requests=0 AND replay IS NULL AND checkpoint IS NULL
+        AND coalesce(touched,started)<unixepoch()-3600",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "UPDATE hive_auto_trials SET outcome='interrupted' WHERE outcome='running'
+        AND budgeted=1 AND coalesce(touched,started)<unixepoch()-3600",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub(in crate::routes) fn start(d: crate::DeploymentImpl) {
     tokio::spawn(async move {
         let pool = &d.db().pool;
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             let port = d.config().read().await.nine_router.port;
-            let _=sqlx::query("UPDATE hive_auto_trials SET outcome='interrupted' WHERE outcome='running' AND coalesce(touched,started)<unixepoch()-3600").execute(pool).await;
+            if let Err(err) = recover_stale(pool).await {
+                tracing::warn!(?err, "HiveMind stale trial recovery deferred");
+                continue;
+            }
             if let Err(err) = tick(pool, port).await {
                 tracing::warn!(?err, "HiveMind auto evaluation deferred");
             }
@@ -824,6 +846,26 @@ mod decision_control {
     async fn no_activation_on_outliers_or_insufficient_average() {
         exercise(false, [40, 40, 0, 0, 0], false).await;
         exercise(false, [5, 5, 5, 0, 0], false).await;
+    }
+    #[tokio::test]
+    async fn stale_preflight_releases_only_unpaid_cards() {
+        let (pool, _) = exercise(false, [0; 5], false).await;
+        sqlx::query(
+            "UPDATE hive_auto_trials SET outcome='running', replay=NULL,
+            started=unixepoch()-3601, budgeted=(rowid=3), requests=(rowid=3),
+            touched=CASE WHEN rowid=2 THEN unixepoch() END WHERE rowid<=3",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        recover_stale(&pool).await.unwrap();
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT rowid,outcome FROM hive_auto_trials WHERE rowid<=3 ORDER BY rowid",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, vec![(2, "running".into()), (3, "interrupted".into())]);
     }
     #[tokio::test]
     async fn interrupted_pair_keeps_slot_and_one_vote() {

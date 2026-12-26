@@ -282,9 +282,11 @@ export type AgentReplay = {
   }[];
 };
 
-export async function replayModels(): Promise<string[]> {
+export async function replayModels(): Promise<string[] | null> {
   const response = await makeLocalApiRequest('/api/hivemind/replay-models', {});
   const result = await response.json();
+  if (!result.success && result.message === 'HiveRouter is unavailable.')
+    return null;
   if (!response.ok || !result.success)
     throw new Error(result.message || 'Unable to load HiveRouter models.');
   return result.data;

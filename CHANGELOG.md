@@ -7,6 +7,16 @@ tag that matches `npx-cli/package.json` (see `.github/workflows/release-indie.ym
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Open **HiveMind** in the sidebar and select a project to start recording new runs. Recording, sharing outcomes and Full-auto replay are separate choices. Existing installations start with all three off.
+- Review skills, overlays, prompts and commands in HiveMind. A project overlay preserves the installed extension. Use **History & Rollback** to undo active guidance.
+- [Controlled Full-auto](docs/ADR/ADR-157-controlled-full-auto.md) benchmarks eligible guidance in isolated sessions. Choose local Ollama or a HiveRouter model. [Codex setup](docs/ADR/ADR-156-codex-replay.md) requires Docker. Providers may receive source, test files and tool output and charge for calls.
+- Review efficiency and verification under **Benchmarks**. Five pairs per project are available in a rolling day. [Recovery](docs/ADR/ADR-161-replay-recovery.md) can reuse a verified arm and its original slot. Additional calls still consume tokens.
+- Stop Full-auto to revoke its grant. This stops automatic monitoring too. Revert active guidance separately if needed.
+
 ## [0.3.1] - 2026-12-12
 
 ### Added

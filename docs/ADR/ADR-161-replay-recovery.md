@@ -17,7 +17,8 @@ ID, issue, reference, test, grant and reservation timestamp. Claim an
 interrupted row atomically before considering a new slot. Require a unique
 recorded source and rerun preflight. The rolling 24-hour reservation must
 still be valid. A stale running trial becomes interrupted after an hour
-without progress. A changed or revoked grant cannot resume the job.
+without progress. If a crash precedes the first request, release the
+unpaid reservation so normal selection can run preflight again. A changed or revoked grant cannot resume the job.
 
 Charge every request before sending it. Enforce cumulative limits of 40
 requests per Codex arm and 80 per pair, or 10 total for a bounded agent.

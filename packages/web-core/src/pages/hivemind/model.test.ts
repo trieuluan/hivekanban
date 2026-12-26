@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  replayModels,
   replayCost,
   replayVerdict,
   performanceBy,
   summarize,
   type Run,
 } from './model';
+import { makeLocalApiRequest } from '@/shared/lib/localApiTransport';
 vi.mock('@/shared/lib/localApiTransport', () => ({
   makeLocalApiRequest: vi.fn(),
 }));
@@ -86,4 +88,19 @@ it('distinguishes unknown, estimated and reported costs', () => {
   expect(replayCost(0, false)).toBe('$0.0000');
   expect(replayCost(0.000001, true)).toBe('≈ <$0.0001');
   expect(replayCost(0.15368, true)).toBe('≈ $0.1537');
+});
+
+it('treats an offline optional router separately from access errors', async () => {
+  const request = vi.mocked(makeLocalApiRequest);
+  request.mockResolvedValueOnce(
+    Response.json(
+      { success: false, message: 'HiveRouter is unavailable.' },
+      { status: 400 }
+    )
+  );
+  await expect(replayModels()).resolves.toBeNull();
+  request.mockResolvedValueOnce(
+    Response.json({ success: false, message: 'Access denied' }, { status: 403 })
+  );
+  await expect(replayModels()).rejects.toThrow('Access denied');
 });

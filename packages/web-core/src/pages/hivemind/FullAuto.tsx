@@ -33,7 +33,12 @@ export function FullAuto({
     retry: false,
     staleTime: 60000,
   });
-  const model = route === 'ollama' ? local : remote;
+  const model =
+    route === 'ollama'
+      ? local
+      : !models.error && !models.isFetching && models.data?.includes(remote)
+        ? remote
+        : '';
   const codex = route === 'codex';
   const jobs = data.automation.results.filter(
     (r) =>
@@ -163,8 +168,18 @@ export function FullAuto({
               </select>
             )}
           </div>
-          {route !== 'ollama' && models.error && (
-            <p role="alert">{models.error.message}</p>
+          {route !== 'ollama' && (models.error || models.data === null) && (
+            <div role="status" className="flex gap-2 items-center">
+              {models.error?.message ??
+                'HiveRouter is unavailable. Local learning still works.'}
+              <button
+                className={field}
+                disabled={models.isFetching}
+                onClick={() => void models.refetch()}
+              >
+                Refresh models
+              </button>
+            </div>
           )}
           <label className="flex items-start gap-2">
             <input
