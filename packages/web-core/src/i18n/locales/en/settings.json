@@ -1267,14 +1267,16 @@
         },
         "rotate": "Rotate combos per session",
         "rotateHint": "Each agent session stays on one model of the combo; new sessions start on different models, so every provider's quota gets used. Off: every session starts at the top of the combo and falls through in order (prompt cache stays warm either way).",
-        "autoHint": "Enabling Auto leaves assignments unchanged. When you switch a role to Auto, its previous combo is the backup if no model qualifies. Changes apply to new runs.",
+        "autoHint": "When you switch to Auto, HiveDeck selects the previous combo as a backup. Change or disable it for each role. Changes apply to new runs.",
         "blocked": "Backup unavailable with Local, Free, a price cap or an older router.",
-        "backup": "Backup combo · {{name}}",
-        "noBackup": "No backup combo available.",
+        "backup": "Backup combo",
+        "noBackup": "No backup",
         "missingAuto": "{{name}} is unavailable. Enable Auto or select a combo.",
         "applyRoles": "Apply changes ({{total}})",
         "cancelRoles": "Cancel",
-        "saveFailed": "Could not save changes."
+        "saveFailed": "Could not save changes.",
+        "primary": "Primary route",
+        "missingBackup": "“{{name}}” is unavailable. Choose another combo or turn off backup."
       }
     },
     "computerUse": {

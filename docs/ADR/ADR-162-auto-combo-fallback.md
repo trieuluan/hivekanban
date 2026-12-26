@@ -10,7 +10,7 @@ Two roles can use the same Auto policy and have different previous combos. A glo
 
 ## Decision
 
-Keep the current assignments and their previous combo names separately in HiveDeck. A policy change retains the original backup. Assigning a direct combo or the agent default clears the backup. No provider credentials or combo members are copied.
+Keep the current assignments and their previous combo names separately in HiveDeck. The user can choose another live combo or explicitly disable backup for each Auto role. A policy change retains that choice, including an explicit opt-out. Assigning a direct combo or the agent default clears the backup. No provider credentials or combo members are copied.
 
 At launch, use the advertised policy capability and the current combo catalog to construct a request such as `auto/balanced~coder`. A router that lacks the capability receives a plain policy. Explicit model selections keep precedence. The dashboard sends role navigation and refresh events through its embedding window. Only messages from the expected iframe and origin are accepted.
 

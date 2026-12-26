@@ -1267,14 +1267,16 @@
         },
         "rotate": "Xoay vòng combo theo phiên",
         "rotateHint": "Mỗi phiên agent ở yên một model của combo; phiên mới bắt đầu ở model khác nên quota của mọi provider đều được dùng. Tắt: mọi phiên bắt đầu từ đầu combo và chuyển xuống theo thứ tự khi model hết lượt (cache prompt vẫn giữ trong cả hai cách).",
-        "autoHint": "Bật Auto không đổi vai trò. Khi chuyển từ combo sang Auto, HiveRouter dùng lại combo cũ nếu không tìm được model phù hợp. Áp dụng cho lượt chạy mới.",
+        "autoHint": "Khi chuyển sang Auto, HiveDeck chọn sẵn combo cũ làm dự phòng. Bạn có thể đổi hoặc tắt dự phòng cho từng vai trò. Thay đổi áp dụng cho lượt chạy mới.",
         "blocked": "Không dùng dự phòng với Local, Free, trần giá hoặc Router chưa hỗ trợ.",
-        "backup": "Combo dự phòng · {{name}}",
-        "noBackup": "Không có combo dự phòng khả dụng.",
+        "backup": "Combo dự phòng",
+        "noBackup": "Không dùng dự phòng",
         "missingAuto": "{{name}} không khả dụng. Bật Auto hoặc chọn lại combo.",
         "applyRoles": "Áp dụng cho {{total}} vai trò",
         "cancelRoles": "Hủy",
-        "saveFailed": "Không lưu được thay đổi."
+        "saveFailed": "Không lưu được thay đổi.",
+        "primary": "Tuyến chính",
+        "missingBackup": "Combo “{{name}}” không còn khả dụng. Chọn combo khác hoặc tắt dự phòng."
       }
     },
     "computerUse": {

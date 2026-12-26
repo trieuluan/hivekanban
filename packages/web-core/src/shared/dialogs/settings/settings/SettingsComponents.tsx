@@ -325,6 +325,7 @@ export function SettingsSwitch({
 
 // SettingsSelect - A dropdown select component
 export function SettingsSelect<T extends string>({
+  ariaLabel,
   value,
   options,
   actions,
@@ -333,6 +334,7 @@ export function SettingsSelect<T extends string>({
   disabled,
   className,
 }: {
+  ariaLabel?: string;
   value: T | undefined;
   options: { value: T; label: string }[];
   actions?: { label: string; icon?: Icon; onClick: () => void }[];
@@ -347,6 +349,7 @@ export function SettingsSelect<T extends string>({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <DropdownMenuTriggerButton
+          aria-label={ariaLabel}
           label={selectedOption?.label || placeholder}
           className={cn('w-full justify-between', className)}
           disabled={disabled || !hasMenuItems}

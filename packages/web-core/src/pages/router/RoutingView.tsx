@@ -1,5 +1,11 @@
 import { useState } from 'react';
-import { ROLES, backupFor } from './roleRoutes';
+import {
+  ROLES,
+  backupFor,
+  backupChoices,
+  roleEdits,
+  type RouteDraft,
+} from './roleRoutes';
 import { useTranslation } from 'react-i18next';
 import { WarningIcon } from '@phosphor-icons/react';
 import {
@@ -18,7 +24,7 @@ import { isAgentBypassed } from '@/shared/lib/hiveRouterRouting';
 import { cn } from '@/shared/lib/utils';
 
 /** Select value for "leave this role on the agent's own default model". */
-const NONE = '__none__';
+const NONE = '';
 
 interface CliRoutingEntry {
   agent: BaseCodingAgent;
@@ -116,20 +122,20 @@ export function RoutingView({
   const { t } = useTranslation('settings');
   const combos = status.combos;
   const policies = status.auto_policies ?? [];
-  const [draft, setDraft] = useState<Partial<NineRouterSettings['roles']>>({});
+  const [draft, setDraft] = useState<RouteDraft>({});
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
-  const roles = { ...settings.roles, ...draft };
-  const changed = ROLES.filter((role) => roles[role] !== settings.roles[role]);
-  const backup = (role: ComboRole) =>
-    backupFor(
-      settings.roles[role],
-      settings.auto_fallbacks?.[role] ?? null,
-      roles[role]
-    );
+  const { roles, auto_fallbacks, changed } = roleEdits(
+    settings.roles,
+    settings.auto_fallbacks,
+    draft
+  );
+  const availableBackups = backupChoices(combos);
+  const backupOptions = [
+    { value: NONE, label: t('settings.router.routing.noBackup') },
+    ...availableBackups.map((value) => ({ value, label: value })),
+  ];
   const apply = async () => {
-    const auto_fallbacks = { ...settings.auto_fallbacks };
-    for (const role of changed) auto_fallbacks[role] = backup(role);
     setSaving(true);
     try {
       const saved = await onSave({ ...settings, roles, auto_fallbacks });
@@ -155,12 +161,13 @@ export function RoutingView({
       route_agents: enabled,
     });
 
-  const setRole = (role: ComboRole, value: string) => {
+  const editRole = (
+    role: ComboRole,
+    route: string | null,
+    backup: string | null
+  ) => {
     setFailed(false);
-    setDraft((current) => ({
-      ...current,
-      [role]: value === NONE ? null : value,
-    }));
+    setDraft((current) => ({ ...current, [role]: { route, backup } }));
   };
 
   const setCliRouted = (agent: BaseCodingAgent, routed: boolean) => {
@@ -184,7 +191,7 @@ export function RoutingView({
 
   return (
     <div className="h-full overflow-auto">
-      <div className="mx-auto max-w-3xl space-y-double p-base">
+      <div className="mx-auto max-w-4xl space-y-double p-base">
         <section className="space-y-3">
           <SettingsCheckbox
             id="nine-router-route-agents"
@@ -214,7 +221,9 @@ export function RoutingView({
           <ul className="divide-y divide-border/60 rounded-sm border border-border">
             {ROLES.map((role) => {
               const value = roles[role];
-              const previous = backup(role);
+              const backup = auto_fallbacks[role];
+              const stale =
+                !!backup && up && !availableBackups.includes(backup);
               const auto = value?.startsWith('auto/');
               const supported =
                 value && status.fallback_policies?.includes(value);
@@ -223,32 +232,14 @@ export function RoutingView({
               return (
                 <li
                   key={role}
-                  className="grid grid-cols-[minmax(0,1fr)_14rem] items-center gap-base px-base py-3 max-md:grid-cols-1"
+                  className="grid grid-cols-1 items-start gap-base px-base py-3 md:grid-cols-[minmax(0,1fr)_13rem_13rem]"
                 >
                   <div className="min-w-0">
                     <div className="font-mono text-sm font-semibold text-high">
                       {role}
                     </div>
                     <p className="text-xs text-low">{usedFor[role]}</p>
-                    {auto && !missing && (
-                      <p
-                        className={cn(
-                          'mt-1 text-xs',
-                          previous && supported && combos.includes(previous)
-                            ? 'text-success'
-                            : 'text-warning'
-                        )}
-                      >
-                        {!supported
-                          ? t('settings.router.routing.blocked')
-                          : previous && combos.includes(previous)
-                            ? t('settings.router.routing.backup', {
-                                name: previous,
-                              })
-                            : t('settings.router.routing.noBackup')}
-                      </p>
-                    )}
-                    {changed.includes(role) && (
+                    {settings.roles[role] !== value && (
                       <p className="mt-1 text-xs text-normal">
                         {settings.roles[role] ?? options[0].label} →{' '}
                         {value ?? options[0].label}
@@ -267,16 +258,65 @@ export function RoutingView({
                       </p>
                     )}
                   </div>
-                  <SettingsSelect
-                    value={value ?? NONE}
-                    options={
-                      value && !options.some((o) => o.value === value)
-                        ? [...options, { value, label: value }]
-                        : options
-                    }
-                    onChange={(v) => setRole(role, v)}
-                    disabled={!settings.route_agents || saving}
-                  />
+                  <div className="min-w-0 space-y-1">
+                    <div className="text-xs text-low">
+                      {t('settings.router.routing.primary')}
+                    </div>
+                    <SettingsSelect
+                      ariaLabel={
+                        role + ' · ' + t('settings.router.routing.primary')
+                      }
+                      value={value ?? NONE}
+                      options={options}
+                      placeholder={value ?? undefined}
+                      onChange={(v) =>
+                        editRole(
+                          role,
+                          v || null,
+                          backupFor(value, backup, v || null)
+                        )
+                      }
+                      disabled={!settings.route_agents || saving}
+                    />
+                  </div>
+                  {auto && (
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-xs text-low">
+                        {t('settings.router.routing.backup')}
+                      </div>
+                      <SettingsSelect
+                        ariaLabel={
+                          role + ' · ' + t('settings.router.routing.backup')
+                        }
+                        value={backup ?? NONE}
+                        options={backupOptions}
+                        placeholder={backup ?? undefined}
+                        onChange={(v) => editRole(role, value, v || null)}
+                        disabled={
+                          !settings.route_agents || saving || !up || !supported
+                        }
+                      />
+                      {up && !missing && !supported && (
+                        <p className="text-xs text-warning">
+                          {t('settings.router.routing.blocked')}
+                        </p>
+                      )}
+                      {stale && (
+                        <p className="text-xs text-warning">
+                          {t('settings.router.routing.missingBackup', {
+                            name: backup,
+                          })}
+                        </p>
+                      )}
+                      {settings.auto_fallbacks[role] !== backup && (
+                        <p className="text-xs text-low break-all">
+                          {settings.auto_fallbacks[role] ??
+                            backupOptions[0].label}{' '}
+                          → {backup ?? backupOptions[0].label}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </li>
               );
             })}
@@ -292,7 +332,12 @@ export function RoutingView({
                   !up ||
                   changed.some(
                     (r) =>
-                      roles[r] && !options.some((o) => o.value === roles[r])
+                      (roles[r] &&
+                        !options.some((o) => o.value === roles[r])) ||
+                      (auto_fallbacks[r] !== null &&
+                        !availableBackups.includes(auto_fallbacks[r]) &&
+                        !!roles[r] &&
+                        status.fallback_policies?.includes(roles[r]))
                   )
                 }
                 onClick={() => void apply()}
