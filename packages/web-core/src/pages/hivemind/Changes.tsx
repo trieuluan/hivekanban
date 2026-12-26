@@ -305,7 +305,10 @@ export function Review({
         <strong>{repo?.name || item.target}</strong>
         <span className={muted}>
           {data.projects.find((p) => p.id === item.project)?.name} ·{' '}
-          {tr.status(item.state)} · {tr.time(item.time)}
+          {item.state === 'pending' && evaluation?.last && !evaluation.reason
+            ? tr('Automatic evaluation')
+            : tr.status(item.state)}{' '}
+          · {tr.time(item.time)}
         </span>
       </div>
       {evaluation ? (

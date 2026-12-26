@@ -187,8 +187,17 @@ export function HiveMind() {
     scopeId === 'global' || data.projects.some((p) => p.id === scopeId)
       ? scopeId
       : '';
-  const { changes, activities, pending, notes, runs, project, auto, skills } =
-    projectView(data, scope);
+  const {
+    changes,
+    activities,
+    pending,
+    evaluating,
+    notes,
+    runs,
+    project,
+    auto,
+    skills,
+  } = projectView(data, scope);
   const projectName = (id: string) =>
     data.projects.find((p) => p.id === id)?.name ?? id;
   const title = (c: Proposal) =>
@@ -205,7 +214,7 @@ export function HiveMind() {
       c.target,
       title(c),
       tr.status(c.kind),
-      tr.status(c.state),
+      evaluating.has(c.id) ? tr('Automatic evaluation') : tr.status(c.state),
       projectName(c.project),
       c.content
     )
@@ -304,7 +313,9 @@ export function HiveMind() {
         <span className="hm-tag">{tr.status(c.kind)}</span>
         {!scope && projectName(c.project)}
         <span className={c.state === 'pending' ? 'text-brand' : 'text-low'}>
-          {tr.status(c.state)}
+          {evaluating.has(c.id)
+            ? tr('Automatic evaluation')
+            : tr.status(c.state)}
         </span>
       </span>
     </button>
@@ -319,7 +330,11 @@ export function HiveMind() {
             {first && !pending.length
               ? tr('Learn from completed work')
               : pending.length
-                ? tr('Waiting for review') + ' · ' + pending.length
+                ? tr(
+                    evaluating.size ? 'Pending proposals' : 'Waiting for review'
+                  ) +
+                  ' · ' +
+                  pending.length
                 : tr('All caught up')}
           </h2>
           <p>
@@ -345,7 +360,7 @@ export function HiveMind() {
           }
         >
           {pending.length
-            ? tr('Review proposals')
+            ? tr(evaluating.size ? 'View proposals' : 'Review proposals')
             : first
               ? tr('Get started')
               : tr('Verify results')}
@@ -357,7 +372,9 @@ export function HiveMind() {
           <div className="hm-row">
             <h2>
               <TrayIcon />
-              {tr('Needs your decision')}
+              {tr(
+                evaluating.size ? 'Pending proposals' : 'Needs your decision'
+              )}
             </h2>
             <span className="hm-tag">{pending.length}</span>
           </div>

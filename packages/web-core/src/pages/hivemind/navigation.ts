@@ -21,12 +21,18 @@ export function projectView(data: Snapshot, scope: string) {
   const match = (x: { project: string }) => !scope || x.project === scope;
   const changes = data.changes.filter(match);
   const byId = new Map(changes.map((c) => [c.id, c]));
+  const evaluating = new Set(
+    data.automation.results
+      .filter((r) => !r.reason && r.last && byId.get(r.id)?.state === 'pending')
+      .map((r) => r.id)
+  );
   const activities = data.history.flatMap((h) => {
     const change = byId.get(h.id);
     return change ? [{ ...h, change }] : [];
   });
   return {
     changes,
+    evaluating,
     activities,
     pending: changes.filter((c) => c.state === 'pending'),
     notes: data.notes.filter(match),

@@ -40,12 +40,19 @@ export function useMind() {
   function tr(key: string) {
     return vi && Object.hasOwn(phrases, key) ? phrases[key] : key;
   }
-  tr.status = (code: string) =>
-    vi && Object.hasOwn(phrases, code)
+  tr.status = (code: string) => {
+    if (vi) {
+      const arm = /^Arm ([AB]) · request (\d+)$/.exec(code);
+      if (arm)
+        return tr('Arm') + ' ' + arm[1] + ' · ' + tr('request') + ' ' + arm[2];
+      if (/^Turn \d+$/.test(code)) return tr('Turn') + code.slice(4);
+    }
+    return vi && Object.hasOwn(phrases, code)
       ? phrases[code]
       : Object.hasOwn(label, code)
         ? label[code]
         : tr(code);
+  };
   tr.time = (input: string) => {
     const date = new Date(
       /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(\.\d+)?$/.test(input)

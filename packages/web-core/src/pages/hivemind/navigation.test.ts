@@ -44,10 +44,17 @@ describe('HiveMind workspace', () => {
       notes: [{ project: 'B' }],
       runs: [{ project: 'B' }],
       projects: [{ id: 'A', enabled: true }],
-      automation: { settings: [{ project: 'B', used: 4 }] },
+      automation: {
+        results: [
+          { id: '1', last: 'running', reason: null },
+          { id: '2', last: 'tie', reason: null },
+        ],
+        settings: [{ project: 'B', used: 4 }],
+      },
       skills: [{ boards: [] }, { boards: ['B'] }, { boards: ['A'] }],
     } as unknown as Snapshot;
     const a = projectView(data, 'A');
+    expect([...a.evaluating]).toEqual(['1']);
     expect(a.pending).toEqual([change]);
     expect(a.activities.map((h) => h.id)).toEqual(['1']);
     expect(a.skills).toHaveLength(2);
@@ -61,6 +68,8 @@ describe('HiveMind workspace', () => {
     const viText = useMind();
     for (const [section, tabs] of Object.entries(areas))
       for (const key of [section, ...tabs]) expect(viText(key)).not.toBe(key);
+    expect(viText.status('Arm B · request 17')).toContain('B · yêu cầu 17');
+    expect(viText.status('Turn 8')).toBe('Lượt 8');
     expect(viText.status('pending')).toBe('Chờ duyệt');
     expect(viText.status('YTCL-57')).toBe('YTCL-57');
     i18n.resolvedLanguage = 'en';

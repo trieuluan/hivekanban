@@ -434,5 +434,17 @@
   "after": "Sau",
   "analysis": "Phân tích",
   "limit": "Giới hạn",
-  "Agent A/B": "So sánh tác nhân A/B"
+  "Agent A/B": "So sánh tác nhân A/B",
+  "Pending proposals": "Đề xuất đang xử lý",
+  "View proposals": "Xem đề xuất",
+  "Automatic evaluation": "Đánh giá tự động",
+  "Preflight": "Kiểm tra điều kiện",
+  "Agent setup": "Chuẩn bị tác nhân",
+  "Recovering": "Đang phục hồi",
+  "skipped": "Đã bỏ qua",
+  "selection": "Chọn tác vụ",
+  "Turn": "Lượt",
+  "request": "yêu cầu",
+  "Auto rollback after two verified failures": "Đã tự hoàn tác sau hai lần xác minh thất bại",
+  "Source missing or ambiguous": "Thiếu dữ liệu gốc hoặc có nhiều bản trùng khớp"
 }
