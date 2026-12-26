@@ -1,3 +1,4 @@
+import { useMind } from './useMind';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { replayCost, replayModels, type Snapshot } from './model';
@@ -5,14 +6,17 @@ import { replayCost, replayModels, type Snapshot } from './model';
 const field =
   'rounded border border-border bg-secondary text-normal p-2 min-w-0 max-w-full';
 export function FullAuto({
+  configure,
   project,
   data,
   send,
 }: {
+  configure: boolean;
   project: string;
   data: Snapshot;
   send: (body: object) => void;
 }) {
+  const tr = useMind();
   const trials = data.automation.trials.filter((t) => t.project === project);
   const revisions =
     data.automation.refinements?.filter((r) =>
@@ -29,7 +33,7 @@ export function FullAuto({
   const models = useQuery({
     queryKey: ['hivemind', 'replay-models'],
     queryFn: replayModels,
-    enabled: !current && route !== 'ollama',
+    enabled: configure && !current && route !== 'ollama',
     retry: false,
     staleTime: 60000,
   });
@@ -46,9 +50,9 @@ export function FullAuto({
       data.changes.some((c) => c.project === project && r.id === c.id)
   );
   return (
-    <section className="rounded border border-border bg-panel p-base space-y-3">
+    <section className="hm-card hm-stack">
       <div className="flex items-center gap-3 flex-wrap">
-        <h2 className="font-medium text-high">Controlled Full-auto</h2>
+        <h2 className="font-medium text-high">{tr('Controlled Full-auto')}</h2>
         {current && (
           <>
             <span className="text-brand">
@@ -57,42 +61,60 @@ export function FullAuto({
             <button
               className={field + ' ml-auto'}
               onClick={() => {
+                if (
+                  !window.confirm(
+                    tr(
+                      'Stopping prevents further automatic requests and rollback. Active guidance stays available in History & Rollback.'
+                    )
+                  )
+                )
+                  return;
                 setConsent(false);
                 send({ action: 'full_auto', project, config: null });
               }}
             >
-              Stop Full-auto
+              {tr('Stop Full-auto')}
             </button>
           </>
         )}
       </div>
-      <p>
-        Replay five distinct cards. Apply generated review skills and overlays
-        with no lost passes or new blockers. Require a test win or five equally
-        passing pairs within efficiency limits, with at least three wins of 5+
-        points and an average gain of 5+ points. Revert after two consecutive
-        verified failures on different cards using the same guidance and check.
-      </p>
-      <p className="text-sm text-low">
-        Scripts, Captain prompts and custom instructions require review. Replay
-        edits stay in Docker. After an automatic rejection, HiveMind can test up
-        to two revised versions using the same five-pair daily budget. Rejecting
-        a suggestion yourself ends that chain.
-      </p>
+      <details>
+        <summary>{tr('Rules for applying and reverting changes')}</summary>
+        <p>
+          {tr(
+            'Replay five distinct cards. Apply generated review skills and overlays with no lost passes or new blockers. Require a test win or five equally passing pairs within efficiency limits, with at least three wins of 5+ points and an average gain of 5+ points. Revert after two consecutive verified failures on different cards using the same guidance and check.'
+          )}
+        </p>
+        <p className="text-base text-low">
+          {tr(
+            'Scripts, Captain prompts and custom instructions require review. Replay edits stay in Docker. After an automatic rejection, HiveMind can test up to two revised versions using the same five-pair daily budget. Rejecting a suggestion yourself ends that chain.'
+          )}
+        </p>
+      </details>
       {current ? (
         <>
           <p>
-            {current.used}/5 model pairs started in the last 24 hours ·{' '}
-            {jobs.length} pending{' '}
-            {jobs.length === 1 ? 'evaluation' : 'evaluations'}
+            <progress
+              className="w-full"
+              aria-label={tr('Rolling budget')}
+              value={current.used}
+              max={5}
+            />
+            {current.used}
+            {tr('/5 model pairs started in the last 24 hours ·')} {jobs.length}{' '}
+            {tr('pending evaluations')}{' '}
           </p>
-          <p className="text-sm text-low">
+          <p className="text-base text-low">
             {current.modelReview
-              ? 'Model-written review steps · new cards only'
-              : 'Local templates · stop and re-enable to switch to model review'}
+              ? tr('Model-written review steps · new cards only')
+              : tr(
+                  'Local templates · stop and re-enable to switch to model review'
+                )}
             {current.modelReview && current.reviewSlot
-              ? ' · Next analysis available ' +
-                new Date(current.reviewSlot * 1000).toLocaleString()
+              ? ' ' +
+                tr('· Next analysis available') +
+                ' ' +
+                new Date(current.reviewSlot * 1000).toLocaleString(tr.locale)
               : ''}
           </p>
           {current.used >= 5 &&
@@ -100,168 +122,198 @@ export function FullAuto({
               (j) => j.last !== 'running' && j.last !== 'interrupted'
             ) && (
               <p className="text-brand">
-                Waiting for budget
+                {tr('Waiting for budget')}{' '}
                 {current.nextSlot
-                  ? ' · Next slot ' +
-                    new Date(current.nextSlot * 1000).toLocaleString()
+                  ? ' ' +
+                    tr('· Next slot') +
+                    ' ' +
+                    new Date(current.nextSlot * 1000).toLocaleString(tr.locale)
                   : ''}
               </p>
             )}
           {jobs.map((j) => (
             <p key={j.id}>
-              {data.changes.find((c) => c.id === j.id)?.target} · {j.samples}/5
-              scored · {j.wins} test {j.wins === 1 ? 'win' : 'wins'} ·{' '}
+              {data.changes.find((c) => c.id === j.id)?.target} · {j.samples}
+              {tr('/5 scored ·')} {j.wins} {tr('test')}{' '}
+              {j.wins === 1 ? tr('win') : tr('wins')} ·{' '}
               {j.last === 'running'
-                ? 'Running'
+                ? tr('Running')
                 : j.last === 'interrupted'
-                  ? 'Interrupted · checking recovery eligibility'
+                  ? tr('Interrupted · checking recovery eligibility')
                   : current.used >= 5
-                    ? 'Queued'
+                    ? tr('Queued')
                     : j.last
-                      ? 'Last result · ' + j.last
-                      : 'Waiting for matching tasks'}
+                      ? tr('Last result ·') + ' ' + tr.status(j.last)
+                      : tr('Waiting for matching tasks')}
             </p>
           ))}
-          <p className="text-sm text-low">
-            Stopping prevents further automatic requests and rollback. Active
-            guidance stays available in History &amp; Rollback.
+          <p className="text-base text-low">
+            {tr(
+              'Stopping prevents further automatic requests and rollback. Active guidance stays available in History & Rollback.'
+            )}
           </p>
         </>
       ) : (
-        <>
-          <div className="flex flex-wrap gap-2">
-            <select
-              aria-label="Automatic replay engine"
-              className={field}
-              value={route}
-              onChange={(e) => {
-                setRoute(e.target.value);
-                setRemote('');
-                setConsent(false);
-              }}
-            >
-              {local && <option value="ollama">Local Ollama · {local}</option>}
-              <option value="hiverouter">HiveRouter · bounded agent</option>
-              <option value="codex" disabled={!data.automation.cli}>
-                HiveRouter · Codex CLI
-                {!data.automation.cli ? ' (image required)' : ''}
-              </option>
-            </select>
-            {route !== 'ollama' && (
+        configure && (
+          <>
+            <h3>{tr('Choose where the model runs')}</h3>
+            <div className="flex flex-wrap gap-2">
               <select
-                aria-label="Automatic replay model"
+                aria-label={tr('Automatic replay engine')}
                 className={field}
-                value={remote}
+                value={route}
                 onChange={(e) => {
-                  setRemote(e.target.value);
+                  setRoute(e.target.value);
+                  setRemote('');
                   setConsent(false);
                 }}
               >
-                <option value="">
-                  {models.isFetching ? 'Loading…' : 'Select a model'}
+                {local && (
+                  <option value="ollama">
+                    {tr('Local Ollama ·')} {local}
+                  </option>
+                )}
+                <option value="hiverouter">
+                  {tr('HiveRouter · bounded agent')}
                 </option>
-                {models.data
-                  ?.filter((m) => m !== 'auto' && !m.startsWith('auto/'))
-                  .map((m) => (
-                    <option key={m}>{m}</option>
-                  ))}
+                <option value="codex" disabled={!data.automation.cli}>
+                  {tr('HiveRouter · Codex CLI')}{' '}
+                  {!data.automation.cli ? ' ' + tr('(image required)') : ''}
+                </option>
               </select>
-            )}
-          </div>
-          {route !== 'ollama' && (models.error || models.data === null) && (
-            <div role="status" className="flex gap-2 items-center">
-              {models.error?.message ??
-                'HiveRouter is unavailable. Local learning still works.'}
-              <button
-                className={field}
-                disabled={models.isFetching}
-                onClick={() => void models.refetch()}
-              >
-                Refresh models
-              </button>
+              {route !== 'ollama' && (
+                <select
+                  aria-label={tr('Automatic replay model')}
+                  className={field}
+                  value={remote}
+                  onChange={(e) => {
+                    setRemote(e.target.value);
+                    setConsent(false);
+                  }}
+                >
+                  <option value="">
+                    {models.isFetching ? tr('Loading…') : tr('Select a model')}
+                  </option>
+                  {models.data
+                    ?.filter((m) => m !== 'auto' && !m.startsWith('auto/'))
+                    .map((m) => (
+                      <option key={m}>{m}</option>
+                    ))}
+                </select>
+              )}
             </div>
-          )}
-          <label className="flex items-start gap-2">
-            <input
-              type="checkbox"
-              checked={modelReview}
-              onChange={(e) => {
-                setModelReview(e.target.checked);
-                setConsent(false);
-              }}
-            />
-            <span>
-              Let the selected model analyze rejected guidance and compose
-              conditional review steps. Test only on new cards.
-            </span>
-          </label>
-          <label className="flex items-start gap-2">
-            <input
-              type="checkbox"
-              checked={consent}
-              onChange={(e) => setConsent(e.target.checked)}
-            />
-            <span>
-              Allow background replay of this project’s historical and future
-              tasks, including pending suggestions and revisions of
-              automatically rejected guidance. Send task titles, guidance and{' '}
-              {codex
-                ? 'selected files, local source dependencies, tests and shell output'
-                : 'source excerpts'}{' '}
-              to{' '}
-              {route === 'ollama'
-                ? 'local Ollama'
-                : 'HiveRouter and its providers'}
-              . Up to 5 pairs per 24 hours, {codex ? 80 : 10} calls per pair.{' '}
-              {modelReview &&
-                'Allow one additional analysis call per 24 hours using the rejected guidance and numeric replay results. '}
-              {route !== 'ollama' &&
-                'Providers may be external and charge for usage.'}
-            </span>
-          </label>
-          <button
-            className="rounded bg-brand text-white px-3 py-1.5 font-medium disabled:opacity-50"
-            disabled={!consent || !model}
-            onClick={() =>
-              send({
-                action: 'full_auto',
-                project,
-                config: { model, route, consent, model_review: modelReview },
-              })
-            }
-          >
-            Enable Full-auto
-          </button>
-        </>
+            {route !== 'ollama' && (models.error || models.data === null) && (
+              <div role="status" className="flex gap-2 items-center">
+                {models.error
+                  ? tr.error(models.error.message)
+                  : tr(
+                      'HiveRouter is unavailable. Local learning still works.'
+                    )}
+                <button
+                  className={field}
+                  disabled={models.isFetching}
+                  onClick={() => void models.refetch()}
+                >
+                  {tr('Refresh models')}
+                </button>
+              </div>
+            )}
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                checked={modelReview}
+                onChange={(e) => {
+                  setModelReview(e.target.checked);
+                  setConsent(false);
+                }}
+              />
+              <span>
+                {tr(
+                  'Let the selected model analyze rejected guidance and compose conditional review steps. Test only on new cards.'
+                )}
+              </span>
+            </label>
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                checked={consent}
+                onChange={(e) => setConsent(e.target.checked)}
+              />
+              <span>
+                {tr(
+                  'Allow background replay of this project’s historical and future tasks, including pending suggestions and revisions of automatically rejected guidance. Send task titles, guidance and'
+                )}{' '}
+                {codex
+                  ? tr(
+                      'selected files, local source dependencies, tests and shell output'
+                    )
+                  : tr('source excerpts')}{' '}
+                {tr('to')}{' '}
+                {route === 'ollama'
+                  ? tr('local Ollama')
+                  : tr('HiveRouter and its providers')}
+                {tr('. Up to 5 pairs per 24 hours,')} {codex ? 80 : 10}{' '}
+                {tr('calls per pair.')}{' '}
+                {modelReview &&
+                  tr(
+                    'Allow one additional analysis call per 24 hours using the rejected guidance and numeric replay results.'
+                  ) + ' '}
+                {route !== 'ollama' &&
+                  tr('Providers may be external and charge for usage.')}
+              </span>
+            </label>
+            <button
+              className="hm-primary"
+              disabled={!consent || !model}
+              onClick={() =>
+                send({
+                  action: 'full_auto',
+                  project,
+                  config: { model, route, consent, model_review: modelReview },
+                })
+              }
+            >
+              {tr('Enable Full-auto')}
+            </button>
+          </>
+        )
       )}
       {reviews.length > 0 && (
         <div className="border-t border-border pt-3 space-y-2">
-          <h3 className="text-high font-medium">Model analysis</h3>
+          <h3 className="text-high font-medium">{tr('Model analysis')}</h3>
           {reviews.map((r) => (
             <div className="space-y-1 break-words" key={r.parent}>
               <p>
                 {data.changes.find((c) => c.id === r.parent)?.target} ·{' '}
                 {r.model} ·{' '}
-                {r.status === 'used' ? 'Analysis complete' : r.status}
+                {r.status === 'used'
+                  ? tr('Analysis complete')
+                  : tr.status(r.status)}
               </p>
               {r.analysis &&
                 (r.status === 'failed' ? (
-                  <p className="text-error text-sm">{r.analysis}</p>
+                  <p className="text-error text-base">{r.analysis}</p>
                 ) : (
-                  <details open={!/\d/.test(r.analysis)} className="text-sm">
+                  <details open={!/\d/.test(r.analysis)} className="text-base">
                     <summary className="text-low cursor-pointer">
-                      Model hypothesis · verify any numbers against the replay
-                      scores
+                      {tr(
+                        'Model hypothesis · verify any numbers against the replay scores'
+                      )}
                     </summary>
                     <p>{r.analysis}</p>
                   </details>
                 ))}
               {r.metrics && (
-                <p className="text-sm text-low">
-                  {r.metrics.tokens?.toLocaleString() ?? '—'} tokens ·{' '}
+                <p className="text-base text-low">
+                  {r.metrics.tokens?.toLocaleString(tr.locale) ?? '—'}{' '}
+                  {tr('tokens ·')}{' '}
                   {r.metrics.usd === null
-                    ? 'Cost unavailable'
-                    : replayCost(r.metrics.usd, r.metrics.estimated)}{' '}
+                    ? tr('Cost unavailable')
+                    : replayCost(
+                        r.metrics.usd,
+                        r.metrics.estimated,
+                        tr.locale
+                      )}{' '}
                   · {(r.metrics.ms / 1000).toFixed(1)} s
                 </p>
               )}
@@ -271,7 +323,9 @@ export function FullAuto({
       )}
       {revisions.length > 0 && (
         <div className="border-t border-border pt-3 space-y-2">
-          <h3 className="text-high font-medium">Automatic refinements</h3>
+          <h3 className="text-high font-medium">
+            {tr('Automatic refinements')}
+          </h3>
           {revisions.map((r) => {
             const original = data.changes.find((c) => c.id === r.parent);
             const child = data.changes.find((c) => c.id === r.child);
@@ -283,28 +337,33 @@ export function FullAuto({
                 <p className="font-medium">
                   {original?.target} ·{' '}
                   {child
-                    ? 'Revision ' +
+                    ? tr('Revision') +
+                      ' ' +
                       r.depth +
-                      ' of 2 · ' +
-                      r.strategy +
+                      ' ' +
+                      tr('of 2 ·') +
+                      ' ' +
+                      tr.status(r.strategy ?? '') +
                       ' · ' +
-                      child.state
-                    : 'Stopped'}
+                      tr.status(child.state)
+                    : tr('Stopped')}
                 </p>
-                {decision && <p className="text-brand">{decision}</p>}
-                <p className="text-low text-sm">
-                  Rejected version · {r.diagnosis}
+                {decision && (
+                  <p className="text-brand">{tr.status(decision)}</p>
+                )}
+                <p className="text-low text-base">
+                  {tr('Rejected version ·')} {tr.status(r.diagnosis)}
                 </p>
                 {child && (
-                  <details className="text-sm">
+                  <details className="text-base">
                     <summary className="cursor-pointer text-brand">
-                      Compare guidance
+                      {tr('Compare guidance')}
                     </summary>
                     <p className="text-low my-2 whitespace-pre-wrap">
-                      Rejected · {original?.content}
+                      {tr('Rejected ·')} {original?.content}
                     </p>
                     <p className="whitespace-pre-wrap">
-                      Revision {r.depth} · {child.content}
+                      {tr('Revision')} {r.depth} · {child.content}
                     </p>
                   </details>
                 )}
@@ -315,12 +374,13 @@ export function FullAuto({
       )}
       {trials.length > 0 && (
         <div className="border-t border-border pt-3 space-y-2">
-          <h3 className="text-high font-medium">Recent replay checks</h3>
-          <p className="text-sm text-low">
-            Local checks do not use the model budget. A pair counts from the
-            first inference request. Up to two recovery attempts can reuse the
-            same slot within 24 hours. Previous requests still count toward the
-            limit and may incur provider charges.
+          <h3 className="text-high font-medium">
+            {tr('Recent replay checks')}
+          </h3>
+          <p className="text-base text-low">
+            {tr(
+              'Local checks do not use the model budget. A pair counts from the first inference request. Up to two recovery attempts can reuse the same slot within 24 hours. Previous requests still count toward the limit and may incur provider charges.'
+            )}
           </p>
           <div className="max-h-80 overflow-y-auto divide-y divide-border">
             {trials.map((t, index) => (
@@ -328,25 +388,31 @@ export function FullAuto({
                 <div className="flex gap-2 items-center flex-wrap">
                   <strong>{t.card}</strong>
                   {t.revision && (
-                    <span className="text-sm">Revision {t.revision}</span>
+                    <span className="text-base">
+                      {tr('Revision')} {t.revision}
+                    </span>
                   )}
                   <span
                     className={
                       t.outcome === 'loss' ? 'text-error' : 'text-brand'
                     }
                   >
-                    {t.outcome}
+                    {tr.status(t.outcome)}
                   </span>
-                  <span className="text-sm text-low">{t.stage}</span>
-                  <span className="text-sm ml-auto">
-                    {t.budgeted ? '1 model pair' : 'Local only'}
+                  <span className="text-base text-low">
+                    {tr.status(t.stage)}
+                  </span>
+                  <span className="text-base ml-auto">
+                    {t.budgeted ? tr('1 model pair') : tr('Local only')}
                   </span>
                 </div>
                 {t.test && (
-                  <p className="font-mono text-sm break-all">{t.test}</p>
+                  <p className="font-mono text-base break-all">{t.test}</p>
                 )}
                 {t.reason && (
-                  <p className="text-sm text-low break-words">{t.reason}</p>
+                  <p className="text-base text-low break-words">
+                    {tr.status(t.reason)}
+                  </p>
                 )}
               </div>
             ))}

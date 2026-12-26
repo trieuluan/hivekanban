@@ -235,9 +235,21 @@ export function replayVerdict(rows: ReplayStage[]) {
   return verified.length === 2 ? 'Both passed' : 'Scripts completed';
 }
 
-export function replayCost(usd: number | null, estimated: boolean) {
+export function replayCost(
+  usd: number | null,
+  estimated: boolean,
+  locale = 'en-US'
+) {
   if (usd === null) return '—';
-  const value = usd > 0 && usd < 0.0001 ? '<$0.0001' : '$' + usd.toFixed(4);
+  const tiny = usd > 0 && usd < 0.0001;
+  const value =
+    (tiny ? '<' : '') +
+    (tiny ? 0.0001 : usd).toLocaleString(locale, {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 4,
+      maximumFractionDigits: 4,
+    });
   return estimated ? '≈ ' + value : value;
 }
 

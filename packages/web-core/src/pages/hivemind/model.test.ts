@@ -88,6 +88,7 @@ it('distinguishes unknown, estimated and reported costs', () => {
   expect(replayCost(0, false)).toBe('$0.0000');
   expect(replayCost(0.000001, true)).toBe('≈ <$0.0001');
   expect(replayCost(0.15368, true)).toBe('≈ $0.1537');
+  expect(replayCost(0.15368, true, 'vi-VN')).toContain('0,1537');
 });
 
 it('treats an offline optional router separately from access errors', async () => {

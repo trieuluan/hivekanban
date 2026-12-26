@@ -1,0 +1,422 @@
+.hm {
+  --line: hsl(var(--border));
+  --accent: hsl(var(--brand));
+  --soft: hsl(var(--brand) / 0.09);
+  --panel: hsl(var(--bg-secondary));
+  --dim: hsl(var(--text-low));
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.hm :where(div, section, fieldset, article, details) {
+  min-width: 0;
+}
+.hm header {
+  padding: 16px 24px 0;
+  border-bottom: 1px solid var(--line);
+}
+.hm .hm-row,
+.hm .hm-tags,
+.hm h1,
+.hm h2,
+.hm-segments {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.hm .hm-row {
+  justify-content: space-between;
+}
+.hm h1,
+.hm h2,
+.hm h3,
+.hm strong {
+  color: hsl(var(--text-high));
+  font-weight: 600;
+}
+.hm h1,
+.hm-hero h2 {
+  font-size: 21px;
+  letter-spacing: -0.025em;
+}
+.hm h2 {
+  font-size: 16px;
+}
+.hm h2 svg {
+  font-size: 18px;
+  color: var(--dim);
+}
+.hm
+  :where(
+    button,
+    select,
+    input:not([type='checkbox'], [type='radio']),
+    textarea
+  ) {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: hsl(var(--bg-primary));
+  padding: 6px 11px;
+  min-height: 34px;
+  font-size: 13px;
+  max-width: 100%;
+  min-width: 0;
+}
+.hm :where(button, select, summary) {
+  cursor: pointer;
+}
+.hm button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-weight: 500;
+  white-space: normal;
+}
+.hm :where(select, button):enabled:hover {
+  border-color: var(--accent);
+  color: hsl(var(--text-high));
+}
+.hm :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.hm :disabled {
+  cursor: default;
+}
+.hm :is(button, input, select):disabled {
+  opacity: 0.55;
+}
+.hm input,
+.hm progress {
+  accent-color: var(--accent);
+}
+.hm button.hm-primary,
+.hm button.hm-primary:hover {
+  background: var(--accent);
+  color: hsl(var(--text-on-brand));
+  font-weight: 600;
+  border-color: transparent;
+}
+.hm button.hm-primary:hover {
+  background: hsl(var(--brand-hover));
+}
+.hm button.hm-link,
+.hm nav button {
+  color: var(--dim);
+  border: none;
+  background: transparent;
+}
+.hm nav {
+  display: flex;
+  gap: 20px;
+  overflow: auto;
+  margin-top: 12px;
+}
+.hm nav button {
+  padding: 10px 1px;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+  flex: none;
+  font-size: 14px;
+}
+.hm nav button[aria-current],
+.hm nav button:hover,
+.hm button.hm-link:hover {
+  color: var(--accent);
+  border-color: currentColor;
+}
+.hm nav svg {
+  font-size: 17px;
+}
+.hm-body {
+  overflow: auto;
+  flex: 1;
+  padding: 22px 24px;
+  scrollbar-gutter: stable;
+}
+.hm-body > fieldset {
+  max-width: 1380px;
+  margin: auto;
+}
+.hm-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.hm-card,
+.hm dialog {
+  background: var(--panel);
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+}
+.hm-card:not(.hm-stack) > * + * {
+  margin-top: 12px;
+}
+.hm-card.hm-row > * + * {
+  margin-top: 0;
+}
+.hm :where(p, small, time, .hm-note) {
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.hm .hm-hero {
+  background:
+    linear-gradient(105deg, var(--soft), transparent 78%), var(--panel);
+  border-color: hsl(var(--brand) / 0.3);
+  padding: 22px;
+}
+.hm-hero > div {
+  flex: 1 1 350px;
+}
+.hm .hm-hero h2 {
+  font-size: 22px;
+  margin: 4px 0;
+}
+.hm-hero small,
+.hm-launch {
+  font-weight: 600;
+  color: var(--accent);
+}
+.hm-launch {
+  padding: 5px 0;
+}
+.hm details[open] > summary {
+  margin-bottom: 12px;
+}
+.hm-grid,
+.hm-diff,
+.hm-split,
+.hm-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.hm-split {
+  grid-template-columns: minmax(228px, 29%) minmax(0, 1fr);
+  align-items: start;
+}
+.hm-choices {
+  display: grid;
+  gap: 8px;
+  max-height: 65vh;
+  overflow: auto;
+  padding: 3px;
+}
+.hm button.hm-entry {
+  display: grid;
+  grid-template-columns: 1fr;
+  width: 100%;
+  gap: 8px;
+  text-align: left;
+  padding: 14px;
+  background: var(--panel);
+  border-radius: 9px;
+}
+.hm button.hm-entry:hover,
+.hm button[aria-pressed='true'] {
+  background: var(--soft);
+  border-color: var(--accent);
+}
+.hm-tag {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 6px;
+  font-size: 12px;
+  padding: 2px 7px;
+  background: var(--soft);
+  color: var(--accent);
+}
+.hm-budget {
+  display: grid;
+  gap: 5px;
+  grid-template-columns: repeat(5, 1fr);
+}
+.hm-budget i {
+  height: 6px;
+  border-radius: 5px;
+}
+.hm-budget i.bg-secondary {
+  background: var(--line);
+}
+.hm button.hm-activity,
+.hm-score {
+  display: grid;
+  grid-template-columns: 18% 1fr auto;
+  text-align: left;
+  width: 100%;
+  background: none;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 0;
+  margin: 0;
+}
+.hm button.hm-activity:hover {
+  background: var(--soft);
+}
+.hm-score progress {
+  width: 100%;
+}
+.hm-skill {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.hm-diff > div {
+  border-radius: 8px;
+  padding: 14px;
+  background: hsl(var(--bg-primary));
+  border: 1px solid var(--line);
+}
+.hm-diff > div + div {
+  background: rgba(26, 172, 111, 0.07);
+  border-color: rgba(26, 172, 111, 0.22);
+}
+.hm-diff pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-top: 10px;
+  font-size: 13px;
+}
+.hm-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+}
+.hm-metrics > div,
+.hm-note {
+  background: hsl(var(--bg-primary));
+  border-radius: 7px;
+  padding: 12px;
+}
+.hm dialog {
+  margin: auto;
+  width: min(600px, 94vw);
+  max-height: 90vh;
+  color: inherit;
+}
+.hm dialog::backdrop {
+  background: #0008;
+}
+.hm label {
+  max-width: 100%;
+}
+.hm .hm-search {
+  width: min(230px, 100%);
+}
+@container (max-width:820px) {
+  .hm header {
+    padding: 10px 12px 0;
+  }
+  .hm nav {
+    gap: 14px;
+  }
+  .hm-body {
+    padding: 12px;
+  }
+  .hm-grid,
+  .hm-split,
+  .hm-diff {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hm-choices {
+    max-height: 205px;
+  }
+  .hm-card {
+    padding: 13px;
+  }
+  .hm button.hm-activity,
+  .hm-score {
+    grid-template-columns: 1fr auto;
+  }
+  .hm-activity time,
+  .hm-score progress {
+    grid-column: 1/-1;
+  }
+}
+.hm-metrics > div {
+  display: grid;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.hm-metrics strong {
+  font-size: 17px;
+}
+.hm-metrics span {
+  color: var(--dim);
+  font-size: 12px;
+}
+.hm label:not(.flex) > input[type='checkbox'] {
+  margin-right: 7px;
+}
+.hm .hm-tags:has(.hm-search) {
+  flex: 1 1 350px;
+  justify-content: flex-end;
+}
+.hm .hm-search {
+  flex: 0 1 220px;
+}
+.hm .hm-tags:has(.hm-search) button {
+  flex: none;
+}
+.hm .hm-budget {
+  margin: 10px 0;
+}
+.hm .hm-tags select {
+  max-width: min(260px, 100%);
+}
+.hm .hm-choices,
+.hm .hm-split > section {
+  overflow-wrap: anywhere;
+}
+.hm textarea {
+  resize: vertical;
+}
+.hm form label:has(> select) {
+  min-width: 0;
+}
+.hm .hm-card > details summary {
+  font-weight: 500;
+}
+.hm button.hm-back {
+  display: none;
+}
+@container (max-width:820px) {
+  .hm .hm-split[data-detail='false'] > section,
+  .hm .hm-split[data-detail='true'] > .hm-choices {
+    display: none;
+  }
+  .hm .hm-split[data-detail='true'] button.hm-back {
+    display: inline-flex;
+    width: fit-content;
+  }
+  .hm .hm-choices {
+    max-height: 55vh;
+  }
+}
+@container (max-width: 680px) {
+  .hm nav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2px 6px;
+  }
+  .hm nav button {
+    padding: 6px 2px;
+    font-size: 13px;
+    white-space: normal;
+  }
+}
+@container (max-width: 410px) {
+  .hm nav button svg {
+    display: none;
+  }
+}

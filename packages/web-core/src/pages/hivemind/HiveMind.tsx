@@ -1,434 +1,115 @@
-import { FullAuto } from './FullAuto';
-import { Replay } from './Replay';
-import { pluginsApi } from '@/shared/dialogs/settings/settings/plugins/pluginsApi';
-import { useState } from 'react';
+import { useRef, useState, useEffect, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BrainIcon, ArrowClockwiseIcon } from '@phosphor-icons/react';
+import {
+  BrainIcon,
+  ArrowClockwiseIcon,
+  SquaresFourIcon,
+  TrayIcon,
+  BooksIcon,
+  FlaskIcon,
+  ClockCounterClockwiseIcon,
+  GearSixIcon,
+  ArrowRightIcon,
+  ShieldCheckIcon,
+  QuestionIcon,
+  XIcon,
+} from '@phosphor-icons/react';
 import {
   hiveQuery,
-  performanceBy,
-  summarize,
   request,
+  performanceBy,
   type Proposal,
-  type Run,
   type Snapshot,
 } from './model';
+import {
+  areas,
+  areaFor,
+  projectView,
+  changesOn,
+  type Page,
+  type Area,
+} from './navigation';
+import { useMind } from './useMind';
+import { Editor, Review, SourceSkill, Evidence, QuickTest } from './Changes';
+import { FullAuto } from './FullAuto';
+import { Replay } from './Replay';
+import './hivemind.css';
 
-const tabs = [
-  'Overview',
-  'Inbox',
-  'Experiences',
-  'Memories',
-  'Skills',
-  'Prompts',
-  'Commands',
-  'Agent Performance',
-  'Benchmarks',
-  'History & Rollback',
-];
-const box = 'rounded border border-border bg-panel p-base space-y-2';
-const button =
-  'rounded border border-border bg-secondary px-3 py-1.5 hover:text-high hover:border-brand disabled:opacity-50';
-const primary =
-  'rounded bg-brand text-white px-3 py-1.5 font-medium disabled:opacity-50';
-const input =
-  'rounded border border-border bg-secondary text-normal p-2 max-w-full';
-const muted = 'text-low text-sm';
-type Send = (body: object) => void;
-function Evidence({
-  run,
-  send,
-  enabled,
+const icons = {
+  Overview: SquaresFourIcon,
+  Inbox: TrayIcon,
+  Library: BooksIcon,
+  Tests: FlaskIcon,
+  History: ClockCounterClockwiseIcon,
+  Automation: GearSixIcon,
+};
+const initialScope = 'hivemind:lastProject';
+function Modal({
+  title,
+  close,
+  children,
 }: {
-  run: Run;
-  send: Send;
-  enabled: boolean;
+  title: string;
+  close: () => void;
+  children: ReactNode;
 }) {
-  const [check, setCheck] = useState(run.check || 'cargo test');
+  const ref = useRef<HTMLDialogElement>(null);
+  const tr = useMind();
+  useEffect(() => {
+    const el = ref.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
   return (
-    <div className={box}>
-      <div className="flex items-center gap-2 flex-wrap">
-        <b className="text-high">{run.card}</b>
-        <span>{run.executor}</span>
-        <span className={muted}>
-          {run.time} UTC · Process {run.status}
-        </span>
-        <span className="ml-auto font-ibm-plex-mono">
-          {run.check} · {run.verdict}{' '}
-          {run.revision > 0 &&
-            ' · ' + (run.evidence === 'test' ? 'Crew verification' : 'Owner')}
-        </span>
-      </div>
-      {enabled && (
-        <div className="flex flex-wrap items-center gap-2">
-          Report verified test
-          <select
-            aria-label="Test command"
-            className={input}
-            value={check}
-            onChange={(e) => setCheck(e.target.value)}
-          >
-            {[
-              'cargo test',
-              'pnpm run check',
-              'npm test',
-              'pytest',
-              'cargo check',
-              'pnpm check',
-              'python3 -m pytest -q',
-              'Crew verification',
-            ].map((x) => (
-              <option key={x}>{x}</option>
-            ))}
-          </select>
-          {['pass', 'fail', 'unknown'].map((verdict) => (
-            <button
-              key={verdict}
-              className={button}
-              onClick={() =>
-                send({
-                  action: 'verify',
-                  id: run.id,
-                  revision: run.revision,
-                  check,
-                  verdict,
-                })
-              }
-            >
-              {verdict === 'unknown' ? 'Clear' : verdict}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Editor({
-  data,
-  project,
-  send,
-}: {
-  data: Snapshot;
-  project: string;
-  send: Send;
-}) {
-  const [kind, setKind] = useState('overlay');
-  const [key, setKey] = useState('');
-  const [draft, setDraft] = useState('');
-  const current = data.projects.find((p) => p.id === project);
-  const skills = data.skills.filter(
-    (s) => s.enabled && (!s.boards.length || s.boards.includes(project))
-  );
-  const repos = data.repos.filter((r) => r.project === project);
-  const repo = repos.find((r) => r.id === key);
-  const target = kind === 'prompt' ? 'Captain' : key;
-  const base =
-    kind === 'prompt'
-      ? current?.prompt
-      : kind === 'overlay'
-        ? skills.find((s) => s.target === key)?.base
-        : kind === 'skill'
-          ? ''
-          : (repo?.[kind as 'setup' | 'cleanup' | 'dev'] ?? '');
-  if (!current)
-    return <p className={box}>Select a project to propose a change.</p>;
-  return (
-    <form
-      className={box}
-      onSubmit={(e) => {
+    <dialog
+      ref={ref}
+      aria-label={title}
+      onCancel={(e) => {
         e.preventDefault();
-        send({
-          action: 'propose',
-          project,
-          kind,
-          target,
-          base,
-          content: draft,
-        });
+        close();
       }}
     >
-      <div className="flex flex-wrap gap-2 items-center">
-        <strong>New proposal</strong>
-        <select
-          className={input}
-          aria-label="Change type"
-          value={kind}
-          onChange={(e) => {
-            setKind(e.target.value);
-            setKey('');
-            setDraft('');
-          }}
-        >
-          {Object.entries({
-            overlay: 'Skill overlay',
-            skill: 'Learned skill',
-            prompt: 'Captain prompt',
-            setup: 'Setup script',
-            cleanup: 'Cleanup script',
-            dev: 'Dev server script',
-          }).map(([k, label]) => (
-            <option key={k} value={k}>
-              {label}
-            </option>
-          ))}
-        </select>
-        {kind === 'skill' ? (
-          <input
-            className={input}
-            placeholder="learned-skill-name"
-            required
-            pattern="learned-[a-zA-Z0-9_\-]+"
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-          />
-        ) : (
-          kind !== 'prompt' && (
-            <select
-              className={input}
-              aria-label="Target"
-              required
-              value={key}
-              onChange={(e) => {
-                setKey(e.target.value);
-                setDraft('');
-              }}
-            >
-              <option value="">Choose target</option>
-              {kind === 'overlay'
-                ? skills.map((s) => <option key={s.target}>{s.target}</option>)
-                : repos.map((r) => (
-                    <option value={r.id} key={r.id}>
-                      {r.name}
-                    </option>
-                  ))}
-            </select>
-          )
-        )}
+      <div className="hm-row">
+        <h2>{title}</h2>
+        <button aria-label={tr('Close')} onClick={close}>
+          <XIcon size={17} />
+        </button>
       </div>
-      {kind === 'overlay' ? (
-        <p>Only add project guidance. The installed skill remains unchanged.</p>
-      ) : kind === 'skill' ? (
-        <p>
-          Available to supported project agents. Check existing extensions
-          first.
-        </p>
-      ) : (
-        <>
-          <p>
-            {kind === 'prompt'
-              ? 'Project prompt'
-              : 'Repository-wide script · affects all projects using this repository'}
-          </p>
-          <pre className="whitespace-pre-wrap break-all text-low">
-            {base || 'Empty'}
-          </pre>
-          {base && (
-            <button
-              className={button}
-              type="button"
-              onClick={() => setDraft(base)}
-            >
-              Copy current text
-            </button>
-          )}
-        </>
-      )}
-      <textarea
-        required
-        className={input + ' w-full font-ibm-plex-mono'}
-        rows={5}
-        value={draft}
-        placeholder="Proposed instructions"
-        onChange={(e) => setDraft(e.target.value)}
-      />
-      <button
-        className={primary}
-        disabled={
-          !target || base === undefined || !draft.trim() || draft === base
-        }
-      >
-        Send to Inbox
-      </button>
-    </form>
+      {children}
+    </dialog>
   );
 }
-function SourceSkill({ target }: { target: string }) {
-  const [open, setOpen] = useState(false);
-  const [plugin, name] = target.split('/');
-  const source = useQuery({
-    queryKey: ['installedSkill', target],
-    queryFn: () => pluginsApi.getSkillContent(plugin, name),
-    enabled: open,
-    staleTime: 0,
-  });
-  return (
-    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer text-low">
-        Original skill · Extensions · read-only
-      </summary>
-      <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all">
-        {source.error?.message || source.data?.content || 'Loading…'}
-      </pre>
-    </details>
-  );
-}
-function Review({
-  item,
-  data,
-  send,
+function Scores({
+  runs,
+  field,
 }: {
-  item: Proposal;
-  data: Snapshot;
-  send: Send;
+  runs: Snapshot['runs'];
+  field: 'check' | 'executor';
 }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const skill = data.skills.find((s) => s.target === item.target);
-  const blocked =
-    item.kind === 'overlay' && (!skill?.enabled || skill.base !== item.base);
-  const repo = data.repos.find((r) => r.id === item.target);
-  const decide = (to: string) =>
-    send({
-      action: 'decide',
-      id: item.id,
-      from: item.state,
-      to,
-      edit: item.state === 'pending' && to === 'active' ? draft : null,
-    });
-  const source = data.automation.refinements?.find((r) => r.child === item.id);
-  const result = data.automation.refinements?.find((r) => r.parent === item.id);
-  const evaluation = data.automation.results.find((r) => r.id === item.id);
-  const managed = ['skill', 'overlay'].includes(item.kind);
+  const tr = useMind();
+  const scores = performanceBy(runs, field);
   return (
-    <section className={box}>
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-brand">{item.kind}</span>
-        <strong>{repo?.name || item.target}</strong>
-        <span className={muted}>
-          {data.projects.find((p) => p.id === item.project)?.name} ·{' '}
-          {item.state} · {item.time}
-        </span>
-      </div>
-      {evaluation ? (
-        <p className="text-brand">
-          Full-auto ·{' '}
-          {evaluation.reason || evaluation.last || 'Awaiting eligible replays'}{' '}
-          · {evaluation.samples}/5 scored · {evaluation.wins} test wins
-        </p>
-      ) : (
-        item.state === 'pending' && (
-          <p className={muted}>Owner review required</p>
-        )
-      )}
-      {source && (
-        <p>
-          Revision {source.depth} of 2 · {source.strategy} · Previous result ·{' '}
-          {source.diagnosis}
-        </p>
-      )}
-      {result && (
-        <p className={muted}>
-          {result.child
-            ? 'Created revision ' + result.depth
-            : 'No further revision'}{' '}
-          · {result.diagnosis}
-        </p>
-      )}
-      {item.basis && (
-        <p>
-          Repeated {item.basis} failures ·{' '}
-          {Array.from(
-            new Set(
-              data.runs
-                .filter(
-                  (r) =>
-                    r.project === item.project &&
-                    r.check === item.basis &&
-                    r.verdict === 'fail'
-                )
-                .map((r) => r.card)
-            )
-          ).join(', ')}
-        </p>
-      )}
-      {blocked && (
-        <p className="text-error">
-          Paused · Installed skill disabled, changed or unavailable. Review a
-          new proposal.
-        </p>
-      )}
-      {repo && (
-        <p>
-          Repository-wide change. The next configured lifecycle event may run
-          this script.
-        </p>
-      )}
-      {item.kind === 'overlay' ? (
-        <SourceSkill target={item.target} />
-      ) : (
-        item.base && (
-          <pre className="whitespace-pre-wrap break-all text-error bg-secondary p-2">
-            − {item.base}
-          </pre>
-        )
-      )}
-      <pre className="whitespace-pre-wrap break-all bg-secondary text-success p-2">
-        + {item.content}
-      </pre>
-      {draft !== null && item.state === 'pending' && (
-        <textarea
-          aria-label="Edited proposal"
-          rows={6}
-          className={input + ' w-full font-ibm-plex-mono'}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-        />
-      )}
-      <div className="flex flex-wrap gap-2">
-        {item.state === 'pending' ? (
-          <>
-            <button
-              className={primary}
-              disabled={blocked || (draft !== null && !draft.trim())}
-              onClick={() => decide('active')}
-            >
-              {draft === null ? 'Approve & save' : 'Save edit & approve'}
-            </button>
-            <button
-              className={button}
-              onClick={() => setDraft(draft === null ? item.content : null)}
-            >
-              {draft === null ? 'Edit' : 'Discard edit'}
-            </button>
-            <button className={button} onClick={() => decide('rejected')}>
-              Reject
-            </button>
-          </>
-        ) : (
-          ['active', 'disabled'].includes(item.state) && (
-            <>
-              {managed && (
-                <button
-                  className={button}
-                  disabled={blocked && item.state === 'disabled'}
-                  onClick={() =>
-                    decide(item.state === 'active' ? 'disabled' : 'active')
-                  }
-                >
-                  {item.state === 'active' ? 'Disable' : 'Enable'}
-                </button>
-              )}
-              <button className={button} onClick={() => decide('reverted')}>
-                Roll back
-              </button>
-            </>
-          )
-        )}
-      </div>
+    <section className="hm-card hm-stack">
+      <h2>
+        {tr('Latest verified result per card ·')}{' '}
+        {tr(field === 'check' ? 'test command' : 'Agent')}
+      </h2>
+      {scores.map((s) => (
+        <div className="hm-score" key={s.name}>
+          <strong>{s.name}</strong>
+          <progress max={s.total} value={s.passed} aria-label={s.name} />
+          <span>
+            {s.passed}/{s.total} {tr('passed')} ·{' '}
+            {Math.round((s.passed / s.total) * 100)}%
+          </span>
+        </div>
+      ))}
+      {!scores.length && <p>{tr('No verified results yet.')}</p>}
     </section>
   );
 }
 export function HiveMind() {
+  const tr = useMind();
   const client = useQueryClient();
   const query = useQuery({
     ...hiveQuery,
@@ -440,411 +121,861 @@ export function HiveMind() {
         ? 4000
         : false,
   });
-  const [tab, setTab] = useState('Inbox');
-  const [scope, setScope] = useState('');
-  const [editing, setEditing] = useState(false);
+  const [page, setPage] = useState<Page>('Overview');
+  const [scopeId, setScopeId] = useState(
+    () => localStorage.getItem(initialScope) ?? ''
+  );
+  const [selected, select] = useState('');
+  const [filter, setFilter] = useState('');
+  const [dialog, setDialog] = useState<'editor' | 'guide' | null>(null);
+  const [step, setStep] = useState(1);
+  const [testId, setTest] = useState('');
+  const [notice, setNotice] = useState('');
+  const [automatic, setAutomatic] = useState(false);
+  const canvas = useRef<HTMLDivElement>(null);
+  const area = areaFor(page);
+  function go(target: Page, id = '') {
+    setPage(target in areas ? (areas[target as Area][0] ?? target) : target);
+    select(id);
+    setFilter('');
+    setTest('');
+    setNotice('');
+    if (canvas.current) canvas.current.scrollTop = 0;
+  }
+  function choose(value: string) {
+    localStorage.setItem(initialScope, value);
+    setScopeId(value);
+    setNotice('');
+    mutation.reset();
+    setFilter('');
+    select('');
+    setTest('');
+    setAutomatic(false);
+  }
   const mutation = useMutation({
-    mutationFn: (action: object) => request<boolean>(action),
+    mutationFn: (body: object) => request<boolean>(body),
     onSuccess: async (_, body) => {
       await client.invalidateQueries({ queryKey: hiveQuery.queryKey });
-      if ('action' in body && body.action === 'propose') {
-        setEditing(false);
-        setTab('Inbox');
+      if ('action' in body) {
+        if (body.action === 'propose') {
+          setDialog(null);
+          go('Inbox');
+        }
+        if (body.action === 'learning' && dialog === 'guide') {
+          setStep(3);
+        }
+        if (body.action === 'replay') {
+          setTest('');
+        }
+        setNotice(body.action === 'replay' ? 'Replay complete' : 'Saved');
       }
     },
   });
   const send = mutation.mutate;
+  const busy = mutation.isPending;
   const data = query.data;
   if (!data)
     return (
       <div className="p-double">
-        {query.error?.message || 'Loading HiveMind…'}{' '}
+        {query.error ? tr.error(query.error.message) : tr('Loading HiveMind…')}{' '}
         {query.error && (
-          <button onClick={() => void query.refetch()}>Retry</button>
+          <button onClick={() => void query.refetch()}>{tr('Retry')}</button>
         )}
       </div>
     );
-  const project = data.projects.find((p) => p.id === scope);
-  const full = data.automation.settings.some((s) => s.project === scope);
-  const match = (x: { project: string }) => !scope || scope === x.project;
-  const runs = data.runs.filter(match);
-  const changes = data.changes.filter(match);
-  const pending = changes.filter((c) => c.state === 'pending');
-  const items = changes.filter((c) =>
-    tab === 'Inbox'
-      ? c.state === 'pending'
-      : tab === 'Skills'
-        ? ['skill', 'overlay'].includes(c.kind)
-        : tab === 'Prompts'
-          ? c.kind === 'prompt'
-          : tab === 'Commands'
-            ? ['dev', 'setup', 'cleanup'].includes(c.kind)
-            : tab === 'History & Rollback' && c.state !== 'pending'
+  const scope =
+    scopeId === 'global' || data.projects.some((p) => p.id === scopeId)
+      ? scopeId
+      : '';
+  const { changes, activities, pending, notes, runs, project, auto, skills } =
+    projectView(data, scope);
+  const projectName = (id: string) =>
+    data.projects.find((p) => p.id === id)?.name ?? id;
+  const title = (c: Proposal) =>
+    c.kind === 'prompt'
+      ? tr('Captain prompt')
+      : (data.repos.find((r) => r.id === c.target)?.name ?? c.target);
+  const matches = (...fields: string[]) =>
+    fields.join(' ').toLowerCase().includes(filter.trim().toLowerCase());
+  const filteredRuns = runs.filter((r) =>
+    matches(r.card, r.executor, r.check, tr.status(r.verdict))
   );
-  const notes = data.notes.filter(match);
-  const skills = data.skills.filter(
-    (s) => !scope || !s.boards.length || s.boards.includes(scope)
+  const items = changesOn(page, changes).filter((c) =>
+    matches(
+      c.target,
+      title(c),
+      tr.status(c.kind),
+      tr.status(c.state),
+      projectName(c.project),
+      c.content
+    )
   );
-  const scores = performanceBy(
-    runs,
-    tab === 'Benchmarks' ? 'check' : 'executor'
+  const item = items.find((i) => i.id === selected) ?? items[0];
+  const mode = !project
+    ? tr('All projects')
+    : !project.enabled
+      ? tr('Learning off')
+      : auto
+        ? tr('Controlled Full-auto')
+        : tr('Semi-automatic');
+  function setup() {
+    setStep(1);
+    setDialog('guide');
+  }
+  const scopePicker = (
+    <select
+      aria-label={tr('Project scope')}
+      value={scope}
+      onChange={(e) => choose(e.target.value)}
+    >
+      <option value="">{tr('All projects')}</option>
+      <option value="global">{tr('Global extensions')}</option>
+      {data.projects.map((p) => (
+        <option key={p.id} value={p.id}>
+          {p.name}
+        </option>
+      ))}
+    </select>
   );
-  return (
-    <main className="flex-1 overflow-auto bg-primary text-base text-normal">
-      <header className="border-b border-border bg-secondary p-base space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <BrainIcon className="text-brand" size={19} />
-          <h1 className="text-lg font-medium text-high">HiveMind</h1>
-          <span className={muted}>
-            {full
-              ? 'Full-auto'
-              : project
-                ? 'Semi-automatic'
-                : 'Project settings'}
+  const search = (
+    <input
+      type="search"
+      className="hm-search"
+      aria-label={tr('Filter')}
+      value={filter}
+      onChange={(e) => {
+        setFilter(e.target.value);
+        select('');
+      }}
+      placeholder={tr('Filter')}
+    />
+  );
+  const create = (
+    <button className="hm-primary" onClick={() => setDialog('editor')}>
+      + {tr('New proposal')}
+    </button>
+  );
+  const recent = (limit: number) => (
+    <section className="hm-card">
+      <div className="hm-row">
+        <h2>
+          <ClockCounterClockwiseIcon />
+          {tr('Recent activity')}
+        </h2>
+        {page === 'Overview' && (
+          <button className="hm-link" onClick={() => go('History')}>
+            {tr('View history')}
+          </button>
+        )}
+      </div>
+      {activities.slice(0, limit).map(({ change: c, state, time }, i) => (
+        <button
+          className="hm-activity"
+          key={i}
+          onClick={() => {
+            go(c.state === 'pending' ? 'Inbox' : 'Changes', c.id);
+          }}
+        >
+          <span className={state === 'active' ? 'text-success' : 'text-low'}>
+            {tr.status(state)}
           </span>
-          <select
-            className={input + ' ml-auto'}
-            aria-label="Project scope"
-            value={scope}
-            onChange={(e) => {
-              setScope(e.target.value);
-              setEditing(false);
-            }}
-          >
-            <option value="">All projects</option>
-            <option value="global">Global extensions</option>
-            {data.projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          <button
-            aria-label="Refresh"
-            className={button}
-            onClick={() => void query.refetch()}
-          >
-            <ArrowClockwiseIcon size={14} />
-          </button>
-          <button className={primary} onClick={() => setEditing(!editing)}>
-            {editing ? 'Close draft' : '+ Proposal'}
-          </button>
+          <span>
+            {!scope && projectName(c.project) + ' · '}
+            {title(c)}
+          </span>
+          <time>{tr.time(time)}</time>
+        </button>
+      ))}
+      {!activities.length && <p>{tr('No changes yet.')}</p>}
+    </section>
+  );
+  const entry = (c: Proposal) => (
+    <button
+      key={c.id}
+      className="hm-entry"
+      aria-pressed={page !== 'Overview' && item === c}
+      onClick={() => (page === 'Overview' ? go('Inbox', c.id) : select(c.id))}
+    >
+      <span className="hm-row">
+        <strong>{title(c)}</strong>
+        <ArrowRightIcon />
+      </span>
+      <span className="hm-tags">
+        <span className="hm-tag">{tr.status(c.kind)}</span>
+        {!scope && projectName(c.project)}
+        <span className={c.state === 'pending' ? 'text-brand' : 'text-low'}>
+          {tr.status(c.state)}
+        </span>
+      </span>
+    </button>
+  );
+  const first = !project || !project.enabled;
+  const overview = (
+    <>
+      <section className="hm-card hm-row hm-hero">
+        <div>
+          <small>{tr('Project summary')}</small>
+          <h2>
+            {first && !pending.length
+              ? tr('Learn from completed work')
+              : pending.length
+                ? tr('Waiting for review') + ' · ' + pending.length
+                : tr('All caught up')}
+          </h2>
+          <p>
+            {!project
+              ? tr('Choose a project to configure local learning.')
+              : first
+                ? tr(
+                    'Record new runs on this device. You decide which changes to apply.'
+                  )
+                : runs.length +
+                  ' ' +
+                  tr('runs ·') +
+                  ' ' +
+                  notes.filter((n) => n.content).length +
+                  ' ' +
+                  tr('active facts')}
+          </p>
         </div>
-        <nav className="flex gap-1 flex-wrap">
-          {tabs.map((x) => (
-            <button
-              key={x}
-              onClick={() => setTab(x)}
-              className={
-                'px-2 py-1.5 border-b-2 ' +
-                (tab === x
-                  ? 'text-brand border-brand'
-                  : 'text-low border-transparent hover:text-high')
-              }
-            >
-              {x}
-              {x === 'Inbox' && ' ' + pending.length}
-            </button>
-          ))}
-        </nav>
-      </header>
-      <fieldset
-        disabled={mutation.isPending}
-        className="max-w-5xl mx-auto p-base space-y-3 min-w-0"
-      >
-        {project ? (
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={project.enabled}
-              onChange={(e) =>
-                send({
-                  action: 'learning',
-                  project: scope,
-                  enabled: e.target.checked,
-                })
-              }
-            />
-            Record new card runs for {project.name}
-          </label>
-        ) : (
-          <p className={muted}>
-            Select a project to enable local learning or propose changes.
-          </p>
-        )}
-        {project?.enabled && (
-          <label className="flex gap-2 items-center">
-            <input
-              type="checkbox"
-              disabled={!data.canShare && !project.sharing}
-              checked={project.sharing}
-              onChange={(e) =>
-                send({
-                  action: 'sharing',
-                  project: scope,
-                  enabled: e.target.checked,
-                })
-              }
-            />
-            Share verified outcomes for single-request Auto runs ·{' '}
-            {data.canShare
-              ? 'Uses the configured HiveRouter API key'
-              : 'Set HIVEDECK_ROUTER_API_KEY to connect'}
-          </label>
-        )}
-        {(mutation.error || query.error) && (
-          <p role="alert" className="text-error">
-            {mutation.error?.message || query.error?.message}
-          </p>
-        )}
-        {editing && (
-          <Editor key={scope} data={data} project={scope} send={send} />
-        )}
-        {tab === 'Overview' && project?.enabled && (
-          <FullAuto key={scope} send={send} data={data} project={scope} />
-        )}
-        {tab === 'Overview' && (
-          <section className={box}>
-            <h2>Local learning</h2>
-            <p>
-              {runs.length} runs · {pending.length} pending proposals ·{' '}
-              {notes.filter((n) => n.content).length} active facts
-            </p>
-            <p>
-              Report test results under Experiences. Two independent passing
-              cards can add a project fact. A contrary result withdraws it.
-            </p>
-          </section>
-        )}
-        {tab === 'Experiences' && (
-          <>
-            <p>
-              Latest 500 captured runs across all projects. Report only checks
-              you verified. A completed process alone has no verdict.
-            </p>
-            {runs.map((r) => (
-              <Evidence
-                key={r.id}
-                run={r}
-                send={send}
-                enabled={
-                  !!data.projects.find((p) => p.id === r.project)?.enabled
-                }
-              />
-            ))}
-            {!runs.length && <p>No captured runs yet.</p>}
-          </>
-        )}
-        {tab === 'Memories' && (
-          <>
-            {notes.map((n) => (
-              <section key={n.project + n.check} className={box}>
-                <b>
-                  {n.check} ·{' '}
-                  {data.projects.find((p) => p.id === n.project)?.name}
-                </b>
-                <p>{n.content || 'Withdrawn'}</p>
-                {n.content && (
-                  <button
-                    className={button}
-                    onClick={() =>
-                      send({
-                        action: 'revoke',
-                        project: n.project,
-                        check: n.check,
-                      })
-                    }
-                  >
-                    Revoke
-                  </button>
+        <button
+          className="hm-primary"
+          onClick={() =>
+            pending.length ? go('Inbox') : first ? setup() : go('Experiences')
+          }
+        >
+          {pending.length
+            ? tr('Review proposals')
+            : first
+              ? tr('Get started')
+              : tr('Verify results')}
+          <ArrowRightIcon />
+        </button>
+      </section>
+      <div className="hm-grid">
+        <section className="hm-card hm-stack">
+          <div className="hm-row">
+            <h2>
+              <TrayIcon />
+              {tr('Needs your decision')}
+            </h2>
+            <span className="hm-tag">{pending.length}</span>
+          </div>
+          {pending.slice(0, 3).map(entry)}
+          {!pending.length && (
+            <>
+              <p>
+                {tr(
+                  'New suggestions will appear here. Review the evidence and compare both versions before approval.'
                 )}
-              </section>
-            ))}
-            {!notes.length && <p>No verified facts yet.</p>}
-          </>
-        )}
-        {tab === 'Skills' && (
-          <>
-            <h2>Installed · Extensions</h2>
-            {skills.map((s) => (
-              <div key={s.target} className={box}>
-                <SourceSkill target={s.target} />
-                <b>{s.target}</b> · {s.version} ·{' '}
-                {s.enabled ? 'Enabled' : 'Disabled'}
-                <p className={muted}>
-                  {s.roles.join(', ')} · {s.clis.join(', ') || 'Supported CLIs'}
-                </p>
-              </div>
-            ))}
-            {!skills.length && <p>No installed skills in this scope.</p>}
-            <h2>Project overlays and learned skills</h2>
-          </>
-        )}
-        {tab === 'Benchmarks' && data.replay && (
-          <Replay
-            key={scope}
-            project={scope}
-            data={data}
-            send={send}
-            busy={mutation.isPending}
-          />
-        )}
-        {tab === 'Benchmarks' && (
-          <>
-            <section className={box}>
-              <h2 className="font-medium text-high">
-                Isolated A/B · Python expressions
-              </h2>
-              <p className={muted}>
-                A uses current guidance. B uses the saved proposal. Three tasks
-                run in alternating order with offline Docker grading. Review
-                results before approval.
               </p>
-              {data.benchmarkModel ? (
-                <p>
-                  Six requests using {data.benchmarkModel}. Current and proposed
-                  instructions are sent to the provider. Charges may apply.
-                </p>
-              ) : (
-                <p>
-                  Set HIVEDECK_BENCHMARK_MODEL and install the pinned Docker
-                  image to enable trials.
-                </p>
-              )}
-              {project?.enabled && (
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={!!project.benchmarkRoute}
-                    disabled={!project.benchmarkRoute && !data.benchmarkModel}
-                    onChange={(e) =>
-                      send({
-                        action: 'auto_benchmark',
-                        project: project.id,
-                        route: e.target.checked ? data.benchmarkModel : null,
-                      })
-                    }
+              <button className="hm-link" onClick={() => go('Library')}>
+                {tr('Explore library')} →
+              </button>
+            </>
+          )}
+          {pending.length > 3 && (
+            <button onClick={() => go('Inbox')}>{tr('View all')}</button>
+          )}
+        </section>
+        <section className="hm-card hm-stack">
+          <div className="hm-row">
+            <h2>
+              <ShieldCheckIcon />
+              {tr('Automation and limits')}
+            </h2>
+            <button className="hm-link" onClick={() => go('Automation')}>
+              {tr('Configure')}
+            </button>
+          </div>
+          <div className="hm-row">
+            <span>{tr('Current mode')}</span>
+            <span className="hm-tag">
+              {project ? mode : tr('Project settings')}
+            </span>
+          </div>
+          <p>
+            {tr(
+              !project
+                ? 'Each project has separate automation settings.'
+                : auto
+                  ? 'Only eligible review skills and overlays can be applied automatically.'
+                  : 'You approve each proposal before it takes effect.'
+            )}
+          </p>
+          {auto && (
+            <div>
+              <div className="hm-row">
+                <b>{tr('Pairs started in the last 24 hours')}</b>
+                <strong>{auto.used}/5</strong>
+              </div>
+              <div className="hm-budget">
+                {Array.from({ length: 5 }, (_, i) => (
+                  <i
+                    key={i}
+                    className={i < auto.used ? 'bg-brand' : 'bg-secondary'}
                   />
-                  Automatically benchmark future prompts, skills and overlays in{' '}
-                  {project.name}
-                </label>
-              )}
-              {project?.benchmarkRoute &&
-                project.benchmarkRoute !== data.benchmarkModel && (
-                  <p>
-                    Paused. Turn off and re-enable to use the current model.
-                  </p>
-                )}
-              {pending
-                .filter((c) => ['prompt', 'skill', 'overlay'].includes(c.kind))
-                .map((c) => (
-                  <div key={c.id} className="flex gap-3 items-center">
-                    <span>
-                      {data.projects.find((p) => p.id === c.project)?.name} ·{' '}
-                      {c.target}
-                    </span>
-                    <button
-                      className={button}
-                      disabled={!data.benchmarkModel || c.job === 'running'}
-                      onClick={() => send({ action: 'benchmark', id: c.id })}
-                    >
-                      {c.job === 'running'
-                        ? 'Running…'
-                        : c.job === 'queued'
-                          ? 'Queued · Run now'
-                          : c.job === 'failed'
-                            ? 'Failed · Retry'
-                            : 'Run A/B'}
-                    </button>
-                  </div>
                 ))}
-              {!pending.some((c) =>
-                ['prompt', 'skill', 'overlay'].includes(c.kind)
-              ) && <p>No pending prompts, skills or overlays.</p>}
-              {mutation.isPending && (
-                <p role="status">Running paired trials…</p>
+              </div>
+              <p>
+                {auto.used >= 5 && auto.nextSlot
+                  ? tr('Next slot') +
+                    ' ' +
+                    new Date(auto.nextSlot * 1000).toLocaleString(tr.locale)
+                  : tr(
+                      'One pair tests the same task with current and proposed guidance.'
+                    )}
+              </p>
+            </div>
+          )}
+          <details>
+            <summary>{tr('How does learning work?')}</summary>
+            <p>
+              {tr(
+                'Two independent passing cards can create a project memory. A conflicting result withdraws it. Installed skills stay unchanged.'
               )}
-            </section>
-            {data.benchmarks?.map((b) => {
-              const change = changes.find((c) => c.id === b.change);
-              if (!change) return null;
+            </p>
+          </details>
+        </section>
+      </div>
+      {recent(5)}
+    </>
+  );
+  const error = mutation.error || query.error;
+  return (
+    <main className="hm flex-1 min-w-0 min-h-0 bg-primary text-normal">
+      <header className="bg-secondary">
+        <fieldset disabled={busy}>
+          <div className="hm-row">
+            <div className="hm-tags">
+              <h1>
+                <BrainIcon className="text-brand" />
+                HiveMind
+              </h1>
+              {scopePicker}
+            </div>
+            <div className="hm-tags">
+              {project && (
+                <button
+                  onClick={() => go('Automation')}
+                  className={project.enabled ? 'text-success' : ''}
+                >
+                  {mode}
+                  {auto ? ' · ' + auto.used + '/5' : ''}
+                </button>
+              )}
+              <button
+                aria-label={tr('Refresh')}
+                title={tr('Refresh')}
+                onClick={() => void query.refetch()}
+              >
+                <ArrowClockwiseIcon
+                  className={query.isFetching ? 'animate-spin' : ''}
+                />
+              </button>
+              <button onClick={setup}>
+                <QuestionIcon />
+                {tr('Guide')}
+              </button>
+            </div>
+          </div>
+          <nav>
+            {(Object.keys(areas) as Area[]).map((a) => {
+              const Icon = icons[a];
               return (
-                <section key={b.change + b.time} className={box}>
-                  <h3 className="font-medium text-high">
-                    {change.target} · {summarize(b.trials)}
-                  </h3>
-                  <p className={muted}>
-                    {b.model} · {b.time} UTC · {b.suite}
-                  </p>
-                  <table className="w-full text-left">
-                    <thead>
-                      <tr>
-                        <th>Test</th>
-                        <th>A · Current</th>
-                        <th>B · Proposed</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {b.trials
-                        .filter((t) => t.arm === 'A')
-                        .map((t) => (
-                          <tr key={t.task}>
-                            <td>{t.task}</td>
-                            {[
-                              t,
-                              b.trials.find(
-                                (r) => r.task === t.task && r.arm === 'B'
-                              ),
-                            ].map((r, i) => (
-                              <td key={i}>
-                                {r
-                                  ? (r.passed ? 'Pass' : 'Fail') +
-                                    ' · ' +
-                                    r.ms +
-                                    ' ms'
-                                  : '—'}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                    </tbody>
-                  </table>
-                </section>
+                <button
+                  key={a}
+                  aria-current={area === a ? 'page' : undefined}
+                  onClick={() => go(a)}
+                >
+                  <Icon />
+                  {tr(a)}
+                  {a === 'Inbox' && !!pending.length && (
+                    <span className="hm-tag">{pending.length}</span>
+                  )}
+                </button>
               );
             })}
-          </>
-        )}
-        {['Agent Performance', 'Benchmarks'].includes(tab) && (
-          <section className={box}>
-            <h2>
-              Latest verified result per card ·{' '}
-              {tab === 'Benchmarks' ? 'test command' : 'executor'}
-            </h2>
-            {scores.map((s) => (
-              <p key={s.name}>
-                {s.name} · {s.passed}/{s.total} passed
+          </nav>
+        </fieldset>
+      </header>
+      <div className="hm-body" ref={canvas}>
+        <fieldset disabled={busy} className="hm-stack">
+          {!dialog && error && (
+            <p role="alert" className="hm-card text-error">
+              {tr.error(error.message)}
+              <button
+                onClick={() => {
+                  mutation.reset();
+                  void query.refetch();
+                }}
+              >
+                {tr('Refresh')}
+              </button>
+            </p>
+          )}
+          {notice && !dialog && !error && (
+            <div role="status" className="hm-row text-success">
+              {tr(notice)}
+              <button aria-label={tr('Close')} onClick={() => setNotice('')}>
+                <XIcon />
+              </button>
+            </div>
+          )}
+          {busy && !dialog && <span role="status">{tr('Working…')}</span>}
+          {!!areas[area].length && (
+            <div className="hm-row">
+              <div className="hm-segments">
+                {areas[area].map((p) => (
+                  <button
+                    key={p}
+                    aria-pressed={page === p}
+                    onClick={() => go(p)}
+                  >
+                    {tr(p)}
+                  </button>
+                ))}
+              </div>
+              {area === 'Library' && create}
+            </div>
+          )}
+          {page === 'Overview' && overview}
+          {page === 'Automation' && (
+            <>
+              <section className="hm-card hm-stack">
+                <div className="hm-row">
+                  <h2>{tr('Local learning')}</h2>
+                  {scopePicker}
+                </div>
+                {project ? (
+                  <>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={project.enabled}
+                        onChange={(e) => {
+                          if (
+                            !e.target.checked &&
+                            !window.confirm(
+                              tr(
+                                'Stop recording new runs? Sharing will also be turned off.'
+                              )
+                            )
+                          )
+                            return;
+                          send({
+                            action: 'learning',
+                            project: scope,
+                            enabled: e.target.checked,
+                          });
+                        }}
+                      />
+                      {tr('Record new card runs for')} {project.name}
+                    </label>
+                    {project.enabled && (
+                      <label>
+                        <input
+                          type="checkbox"
+                          disabled={!data.canShare && !project.sharing}
+                          checked={project.sharing}
+                          onChange={(e) =>
+                            send({
+                              action: 'sharing',
+                              project: scope,
+                              enabled: e.target.checked,
+                            })
+                          }
+                        />
+                        {tr(
+                          'Share verified outcomes for single-request Auto runs ·'
+                        )}{' '}
+                        {tr(
+                          data.canShare
+                            ? 'Uses the configured HiveRouter API key'
+                            : 'Set HIVEDECK_ROUTER_API_KEY to connect'
+                        )}
+                      </label>
+                    )}
+                  </>
+                ) : (
+                  <p>{tr('Choose a project to configure local learning.')}</p>
+                )}
+              </section>
+              {project && (project.enabled || auto) && (
+                <>
+                  {!auto && (
+                    <div className="hm-grid">
+                      <button
+                        className="hm-entry"
+                        aria-pressed={!automatic}
+                        onClick={() => setAutomatic(false)}
+                      >
+                        <strong>{tr('Semi-automatic')}</strong>
+                        <span>
+                          {tr(
+                            'You approve each proposal before it takes effect.'
+                          )}
+                        </span>
+                      </button>
+                      <button
+                        className="hm-entry"
+                        aria-pressed={automatic}
+                        onClick={() => setAutomatic(true)}
+                      >
+                        <strong>{tr('Controlled Full-auto')}</strong>
+                        <span>
+                          {tr(
+                            'Review permissions and choose a model before enabling.'
+                          )}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                  <FullAuto
+                    key={scope + String(automatic) + String(!!auto)}
+                    data={data}
+                    project={scope}
+                    send={send}
+                    configure={automatic || !!auto}
+                  />
+                </>
+              )}
+            </>
+          )}
+          {page === 'Experiences' && (
+            <>
+              <div className="hm-row">
+                <h2>{tr('Verify results')}</h2>
+                {search}
+              </div>
+              <p>
+                {tr(
+                  'Latest 500 captured runs across all projects. Report only checks you verified. A completed process alone has no verdict.'
+                )}
               </p>
-            ))}
-            {!scores.length && <p>No verified results yet.</p>}
-          </section>
-        )}
-        {tab === 'History & Rollback' &&
-          data.history.map((h, i) => {
-            const c = changes.find((x) => x.id === h.id);
-            return c ? (
-              <p key={i} className={muted}>
-                {h.time} · {c.target} · {h.state}
+              {filteredRuns.map((r) => (
+                <Evidence
+                  key={r.id}
+                  run={r}
+                  send={send}
+                  enabled={
+                    !!data.projects.find((p) => p.id === r.project)?.enabled
+                  }
+                />
+              ))}
+              {!filteredRuns.length && (
+                <p className="hm-card">
+                  {tr(
+                    filter ? 'No matching results.' : 'No captured runs yet.'
+                  )}
+                </p>
+              )}
+              <Scores runs={runs} field="check" />
+            </>
+          )}
+          {page === 'Memories' && (
+            <>
+              <p>
+                {tr(
+                  'Two independent passing cards can create a project memory. A conflicting result withdraws it. Installed skills stay unchanged.'
+                )}
               </p>
-            ) : null;
-          })}
-        {items.map((c) => (
-          <Review key={c.id} data={data} item={c} send={send} />
-        ))}
-        {!items.length &&
-          ['Inbox', 'Prompts', 'Commands', 'History & Rollback'].includes(
-            tab
-          ) && <p className={box}>No changes in this scope.</p>}
-      </fieldset>
+              {notes.map((n) => (
+                <section key={n.project + n.check} className="hm-card">
+                  <div className="hm-row">
+                    <strong>
+                      {n.check} · {projectName(n.project)}
+                    </strong>
+                    {n.content && (
+                      <button
+                        onClick={() => {
+                          if (
+                            window.confirm(
+                              tr('Revoke this memory?') + ' ' + n.check
+                            )
+                          )
+                            send({
+                              action: 'revoke',
+                              project: n.project,
+                              check: n.check,
+                            });
+                        }}
+                      >
+                        {tr('Revoke')}
+                      </button>
+                    )}
+                  </div>
+                  <p>{n.content || tr('Withdrawn')}</p>
+                  {runs.some(
+                    (r) =>
+                      r.project === n.project &&
+                      r.check === n.check &&
+                      r.verdict !== 'unknown'
+                  ) && (
+                    <details>
+                      <summary>{tr('Related verified cards')}</summary>
+                      {runs
+                        .filter(
+                          (r) =>
+                            r.project === n.project &&
+                            r.check === n.check &&
+                            r.verdict !== 'unknown'
+                        )
+                        .map((r) => (
+                          <button
+                            key={r.id}
+                            className="hm-link"
+                            onClick={() => {
+                              choose(n.project);
+                              go('Experiences');
+                              setFilter(r.card);
+                            }}
+                          >
+                            {r.card} · {tr.status(r.verdict)}
+                          </button>
+                        ))}
+                    </details>
+                  )}
+                </section>
+              ))}
+              {!notes.length && (
+                <p className="hm-card">{tr('No verified facts yet.')}</p>
+              )}
+            </>
+          )}
+          {page === 'Skills' && (
+            <>
+              <section className="hm-card hm-stack">
+                <div className="hm-row">
+                  <h2>{tr('Installed · Extensions')}</h2>
+                  <span className="hm-tag">{skills.length}</span>
+                </div>
+                <p>
+                  {tr(
+                    'Only add project guidance. The installed skill remains unchanged.'
+                  )}
+                </p>
+                {skills.map((s) => (
+                  <div key={s.target} className="hm-skill">
+                    <div className="hm-row">
+                      <strong>
+                        {s.target} · {s.version}
+                      </strong>
+                      <span className={s.enabled ? 'text-success' : 'text-low'}>
+                        {tr(s.enabled ? 'Enabled' : 'Disabled')}
+                      </span>
+                    </div>
+                    <p>
+                      {s.roles.join(', ')} ·{' '}
+                      {s.clis.join(', ') || tr('Supported CLIs')}
+                    </p>
+                    <SourceSkill target={s.target} />
+                  </div>
+                ))}
+                {!skills.length && (
+                  <p>{tr('No installed skills in this scope.')}</p>
+                )}
+              </section>
+            </>
+          )}
+          {page === 'Agent Performance' && (
+            <Scores runs={runs} field="executor" />
+          )}
+          {page === 'Compare A/B' && data.replay && (
+            <Replay
+              key={scope + testId}
+              initialChange={testId}
+              project={scope}
+              data={data}
+              send={send}
+              busy={busy}
+            />
+          )}
+          {page === 'Quick Python test' && (
+            <QuickTest
+              project={project}
+              data={data}
+              changes={changes}
+              pending={pending}
+              busy={busy}
+              send={send}
+            />
+          )}
+          {['Inbox', 'Commands', 'Prompts', 'Skills', 'Changes'].includes(
+            page
+          ) && (
+            <>
+              <div className="hm-row">
+                <h2>
+                  {tr(
+                    page === 'Skills'
+                      ? 'Project overlays and learned skills'
+                      : page
+                  )}{' '}
+                  · {items.length}
+                </h2>
+                <div className="hm-tags">
+                  {search}
+                  {page === 'Inbox' && create}
+                </div>
+              </div>
+              {item ? (
+                <div className="hm-split" data-detail={selected === item.id}>
+                  <div className="hm-choices">{items.map(entry)}</div>
+                  <button className="hm-back" onClick={() => select('')}>
+                    ← {tr('Back')}
+                  </button>
+                  <Review
+                    key={item.id}
+                    data={data}
+                    item={item}
+                    send={send}
+                    onTest={
+                      item.state === 'pending'
+                        ? () => {
+                            choose(item.project);
+                            go('Compare A/B');
+                            setTest(item.id);
+                          }
+                        : undefined
+                    }
+                  />
+                </div>
+              ) : (
+                <p className="hm-card">
+                  {tr(
+                    filter
+                      ? 'No matching results.'
+                      : page === 'Inbox'
+                        ? 'No pending proposals.'
+                        : 'No changes in this scope.'
+                  )}
+                </p>
+              )}
+            </>
+          )}
+          {page === 'Changes' && recent(500)}
+        </fieldset>
+      </div>
+      {dialog && (
+        <Modal
+          title={tr(dialog === 'guide' ? 'Get started' : 'New proposal')}
+          close={() => {
+            if (!busy) setDialog(null);
+          }}
+        >
+          <fieldset className="hm-stack" disabled={busy}>
+            {error && (
+              <p role="alert" className="text-error">
+                {tr.error(error.message)}
+              </p>
+            )}
+            {dialog === 'editor' ? (
+              <>
+                {scopePicker}
+                {project ? (
+                  <Editor key={scope} data={data} project={scope} send={send} />
+                ) : (
+                  <p>{tr('Choose a project before creating a proposal.')}</p>
+                )}
+              </>
+            ) : (
+              <>
+                <small>
+                  {tr('Step')} {step}/3
+                </small>
+                {step === 1 && (
+                  <>
+                    <h2>{tr('Choose a project')}</h2>
+                    <p>
+                      {tr(
+                        'Each project has its own learning history and permissions.'
+                      )}
+                    </p>
+                    {scopePicker}
+                  </>
+                )}
+                {step === 2 && (
+                  <>
+                    <h2>
+                      {tr('Local learning')} · {project?.name}
+                    </h2>
+                    <p>
+                      {tr(
+                        'Record new runs on this device. You decide which changes to apply.'
+                      )}
+                    </p>
+                    <p>
+                      {tr(
+                        'This step does not enable sharing or automatic replay.'
+                      )}
+                    </p>
+                  </>
+                )}
+                {step === 3 && (
+                  <>
+                    <h2>{tr('What happens next?')}</h2>
+                    <p>
+                      {tr(
+                        'Verify a completed task or configure automatic testing. Scripts and Captain prompts always need your review.'
+                      )}
+                    </p>
+                    <button
+                      onClick={() => {
+                        setDialog(null);
+                        go('Experiences');
+                      }}
+                    >
+                      {tr('Verify results')}
+                    </button>
+                    <button
+                      onClick={() => {
+                        setDialog(null);
+                        go('Automation');
+                      }}
+                    >
+                      {tr('Configure automation')}
+                    </button>
+                  </>
+                )}
+                <div className="hm-row">
+                  <button
+                    onClick={() =>
+                      step === 1 ? setDialog(null) : setStep(step - 1)
+                    }
+                  >
+                    {tr(step === 1 ? 'Cancel' : 'Back')}
+                  </button>
+                  <button
+                    className="hm-primary"
+                    disabled={!project}
+                    onClick={() => {
+                      if (step === 2 && !project?.enabled)
+                        send({
+                          action: 'learning',
+                          project: scope,
+                          enabled: true,
+                        });
+                      else if (step === 3) {
+                        setDialog(null);
+                        go('Overview');
+                      } else setStep(step + 1);
+                    }}
+                  >
+                    {tr(
+                      step === 3
+                        ? 'Done'
+                        : step === 2 && !project?.enabled
+                          ? 'Enable local learning'
+                          : 'Continue'
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
+          </fieldset>
+        </Modal>
+      )}
     </main>
   );
 }
