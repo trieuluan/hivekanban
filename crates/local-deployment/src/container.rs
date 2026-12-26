@@ -492,7 +492,8 @@ impl LocalContainerService {
         } else {
             ComboRole::Coder
         };
-        let catalog = nine_router::reachable_combos(router.port).await;
+        let probe = nine_router::reachable_catalog(router.port).await;
+        let catalog = probe.as_ref().map(|p| &p.combos);
         let requested = selected.clone().or_else(configured);
         let requires_auto = requested
             .as_deref()
@@ -508,10 +509,9 @@ impl LocalContainerService {
                 "HiveRouter Auto policy unavailable. Restore Router or select a different route."
             )));
         }
-        if let Some(combos) = &catalog {
-            router
-                .roles
-                .validate_launch(combos, selected.as_deref())
+        if let Some(catalog) = &probe {
+            router.roles = catalog
+                .roles_for(&router, selected.as_deref())
                 .map_err(ContainerError::Other)?;
         } else {
             // A Codex conversation started on a combo keeps that combo as its
@@ -559,7 +559,10 @@ impl LocalContainerService {
             .clone()
             .or_else(|| route.model.clone())
             .or_else(configured);
-        *launch = services::services::llm_inspector::LaunchRoute::routed(model, catalog.as_deref());
+        *launch = services::services::llm_inspector::LaunchRoute::routed(
+            model,
+            catalog.map(Vec::as_slice),
+        );
         for (key, value) in &route.env {
             env.insert(key, value);
         }

@@ -351,16 +351,27 @@ async fn suggest(
     State(deployment): State<DeploymentImpl>,
     Json(d): Json<Draft>,
 ) -> Json<ApiResponse<String>> {
-    let service = {
+    let (service, router) = {
         let config = deployment.config().read().await;
-        SuggestionService::resolve(&config, &d)
+        (
+            SuggestionService::resolve(&config, &d),
+            config.nine_router.clone(),
+        )
     };
-    let Some(service) = service else {
+    let Some(mut service) = service else {
         return Json(ApiResponse::error("configuration"));
     };
     let Ok(_permit) = SLOTS.try_acquire() else {
         return Json(ApiResponse::error("busy"));
     };
+    if service.provider == Provider::Router
+        && d.model.trim().is_empty()
+        && service.model.starts_with("auto/")
+        && router.auto_fallbacks.get(ComboRole::Fast).is_some()
+        && let Some(route) = router.live_role(ComboRole::Fast).await
+    {
+        service.model = route;
+    }
     let seconds = if service.base.is_empty() {
         10
     } else if d.next {
@@ -414,24 +425,22 @@ async fn test_provider(
         Err(e) => return fail(e, None),
     };
 
-    let (router_fast, router_port) = {
-        let config = deployment.config().read().await;
-        (
-            config
-                .nine_router
-                .roles
-                .get(ComboRole::Fast)
-                .map(str::to_owned),
-            config.nine_router.port,
-        )
-    };
-
+    let router = deployment.config().read().await.nine_router.clone();
+    let router_port = router.port;
+    let router_fast = router.roles.get(ComboRole::Fast);
     let resolved_model = match req.provider {
         Provider::Router => {
             if !model_trimmed.is_empty() {
                 model_trimmed
-            } else if let Some(fast) = router_fast.filter(|s| !s.trim().is_empty()) {
-                fast
+            } else if let Some(fast) = router_fast {
+                if fast.starts_with("auto/") {
+                    router
+                        .live_role(ComboRole::Fast)
+                        .await
+                        .unwrap_or_else(|| fast.to_owned())
+                } else {
+                    fast.to_owned()
+                }
             } else {
                 return fail(
                     "No model specified and HiveRouter Fast role is not configured.".into(),
@@ -497,9 +506,16 @@ async fn test_provider(
                     Some(resolved_model),
                 );
             }
+            // Match the short suggestion budget when Auto selects a reasoning model.
+            let budget = if req.provider == Provider::Router && resolved_model.starts_with("auto/")
+            {
+                64
+            } else {
+                30
+            };
             let payload = json!({
                 "model": resolved_model,
-                "max_tokens": 30,
+                "max_tokens": budget,
                 "stream": false,
                 "messages": [
                     {"role": "system", "content": system},

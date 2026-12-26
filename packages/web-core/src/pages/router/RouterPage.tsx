@@ -1,3 +1,5 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { assignedAuto } from './roleRoutes';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -300,7 +302,9 @@ function LogsView() {
 }
 
 export function RouterPage() {
-  const { t } = useTranslation('settings');
+  const dashboard = useRef<HTMLIFrameElement>(null);
+  const queries = useQueryClient();
+  const { t, i18n } = useTranslation('settings');
   const { config, updateAndSaveConfig } = useUserSystem();
   const [status, setStatus] = useState<NineRouterStatus | null>(null);
   const [pending, setPending] = useState<RouterAction | null>(null);
@@ -312,7 +316,13 @@ export function RouterPage() {
 
   const refresh = useCallback(async () => {
     try {
-      setStatus(await nineRouterApi.getStatus());
+      const next = await nineRouterApi.getStatus();
+      // A single slow catalog refresh must not tear down the embedded page.
+      if (dashboard.current && !isUp(next.state) && !isBusy(next.state)) {
+        setStatus(await nineRouterApi.getStatus(false));
+      } else {
+        setStatus(next);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -360,6 +370,33 @@ export function RouterPage() {
   );
 
   const settings = config?.nine_router;
+  const count = settings ? assignedAuto(settings.roles) : 0;
+  useEffect(() => {
+    if (!iframeSrc) return;
+    const origin = new URL(iframeSrc).origin;
+    const receive = (event: MessageEvent) => {
+      const frame = dashboard.current?.contentWindow;
+      if (!frame || event.source !== frame || event.origin !== origin) return;
+      if (event.data?.type === 'hiverouter:ready') {
+        frame.postMessage(
+          { type: 'hivedeck:roles', count, language: i18n.language },
+          origin
+        );
+      }
+      if (
+        event.data?.type === 'hiverouter:roles' ||
+        event.data?.type === 'hiverouter:changed'
+      ) {
+        void refresh();
+        void queries.invalidateQueries({
+          queryKey: ['router', 'status', 'for-selector'],
+        });
+        if (event.data.type === 'hiverouter:roles') setTab('routing');
+      }
+    };
+    window.addEventListener('message', receive);
+    return () => window.removeEventListener('message', receive);
+  }, [iframeSrc, count, i18n.language, queries, refresh]);
   const canInstall = status?.npm_available && status?.node_available;
 
   const main = (() => {
@@ -370,7 +407,7 @@ export function RouterPage() {
         <RoutingView
           status={status}
           settings={settings}
-          onSave={(next) => void updateAndSaveConfig({ nine_router: next })}
+          onSave={(next) => updateAndSaveConfig({ nine_router: next })}
         />
       );
     }
@@ -400,6 +437,7 @@ export function RouterPage() {
       }
       return (
         <iframe
+          ref={dashboard}
           key={iframeSrc}
           src={iframeSrc}
           title={t('common:ui.s9routerDashboard')}
@@ -583,6 +621,11 @@ export function RouterPage() {
                         className="inline-block size-1.5 rounded-full bg-success"
                         aria-label={t('settings.router.routing.on')}
                       />
+                    )}
+                    {id === 'routing' && settings && (
+                      <span className="text-xs text-low tabular-nums">
+                        {count}/4 Auto
+                      </span>
                     )}
                     {id === 'combos' && status && status.combos.length > 0 && (
                       <span className="text-xs text-low tabular-nums">

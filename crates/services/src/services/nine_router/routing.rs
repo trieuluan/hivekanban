@@ -31,6 +31,26 @@ pub struct RoleCombos {
 }
 
 impl RoleCombos {
+    /// Only decorate the launch copy, after validating the plain policy IDs.
+    pub fn attach_fallbacks(&mut self, saved: &Self, live: &[String], supported: &[String]) {
+        for (slot, role) in [
+            (&mut self.planner, ComboRole::Planner),
+            (&mut self.coder, ComboRole::Coder),
+            (&mut self.reviewer, ComboRole::Reviewer),
+            (&mut self.fast, ComboRole::Fast),
+        ] {
+            if let (Some(policy), Some(combo)) = (slot, saved.get(role))
+                && policy.starts_with("auto/")
+                && supported.contains(policy)
+                && super::valid_combo_name(combo)
+                && live.iter().any(|id| id == combo)
+            {
+                policy.push('~');
+                policy.push_str(combo);
+            }
+        }
+    }
+
     /// Filter a launch copy only. Never replace a user's explicit phase choice.
     pub fn validate_launch(
         &mut self,
@@ -199,6 +219,28 @@ mod tests {
     #[test]
     fn off_means_no_route() {
         assert!(claude_route(&settings(false), ComboRole::Coder, false).is_none());
+    }
+
+    #[test]
+    fn fallback_is_role_specific_and_requires_live_support() {
+        let mut roles = RoleCombos {
+            planner: Some("auto/fast".into()),
+            coder: Some("auto/fast".into()),
+            fast: Some("fast".into()),
+            ..Default::default()
+        };
+        let previous = RoleCombos {
+            planner: Some("removed".into()),
+            coder: Some("custom".into()),
+            ..Default::default()
+        };
+        let live = ["custom".into(), "fast".into(), "auto/fast".into()];
+        roles.attach_fallbacks(&previous, &live, &[]);
+        assert_eq!(roles.get(ComboRole::Coder), Some("auto/fast"));
+        roles.attach_fallbacks(&previous, &live, &["auto/fast".into()]);
+        assert_eq!(roles.get(ComboRole::Coder), Some("auto/fast~custom"));
+        assert_eq!(roles.get(ComboRole::Planner), Some("auto/fast"));
+        assert_eq!(roles.get(ComboRole::Fast), Some("fast"));
     }
 
     #[test]

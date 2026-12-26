@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { ROLES, backupFor } from './roleRoutes';
 import { useTranslation } from 'react-i18next';
 import { WarningIcon } from '@phosphor-icons/react';
 import {
@@ -15,7 +17,6 @@ import { AgentIcon } from '@/shared/components/AgentIcon';
 import { isAgentBypassed } from '@/shared/lib/hiveRouterRouting';
 import { cn } from '@/shared/lib/utils';
 
-const ROLES: ComboRole[] = ['planner', 'coder', 'reviewer', 'fast'];
 /** Select value for "leave this role on the agent's own default model". */
 const NONE = '__none__';
 
@@ -110,10 +111,36 @@ export function RoutingView({
 }: {
   status: NineRouterStatus;
   settings: NineRouterSettings;
-  onSave: (next: NineRouterSettings) => void;
+  onSave: (next: NineRouterSettings) => Promise<boolean>;
 }) {
   const { t } = useTranslation('settings');
   const combos = status.combos;
+  const policies = status.auto_policies ?? [];
+  const [draft, setDraft] = useState<Partial<NineRouterSettings['roles']>>({});
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const roles = { ...settings.roles, ...draft };
+  const changed = ROLES.filter((role) => roles[role] !== settings.roles[role]);
+  const backup = (role: ComboRole) =>
+    backupFor(
+      settings.roles[role],
+      settings.auto_fallbacks?.[role] ?? null,
+      roles[role]
+    );
+  const apply = async () => {
+    const auto_fallbacks = { ...settings.auto_fallbacks };
+    for (const role of changed) auto_fallbacks[role] = backup(role);
+    setSaving(true);
+    try {
+      const saved = await onSave({ ...settings, roles, auto_fallbacks });
+      setFailed(!saved);
+      if (saved) setDraft({});
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  };
   const up = status.state === 'running' || status.state === 'external';
   const usedFor: Record<ComboRole, string> = {
     planner: t('settings.router.routing.usedFor.planner'),
@@ -128,11 +155,13 @@ export function RoutingView({
       route_agents: enabled,
     });
 
-  const setRole = (role: ComboRole, value: string) =>
-    onSave({
-      ...settings,
-      roles: { ...settings.roles, [role]: value === NONE ? null : value },
-    });
+  const setRole = (role: ComboRole, value: string) => {
+    setFailed(false);
+    setDraft((current) => ({
+      ...current,
+      [role]: value === NONE ? null : value,
+    }));
+  };
 
   const setCliRouted = (agent: BaseCodingAgent, routed: boolean) => {
     const current = new Set(settings.bypassed_agents ?? []);
@@ -149,7 +178,8 @@ export function RoutingView({
 
   const options = [
     { value: NONE, label: t('settings.router.routing.agentDefault') },
-    ...combos.map((c) => ({ value: c, label: c })),
+    ...combos.map((c) => ({ value: c, label: 'Combo · ' + c })),
+    ...policies.map((value) => ({ value, label: value })),
   ];
 
   return (
@@ -178,10 +208,18 @@ export function RoutingView({
           <h3 id="routing-roles" className="text-sm font-semibold text-high">
             {t('settings.router.routing.roles')}
           </h3>
+          <p className="text-xs text-low">
+            {t('settings.router.routing.autoHint')}
+          </p>
           <ul className="divide-y divide-border/60 rounded-sm border border-border">
             {ROLES.map((role) => {
-              const value = settings.roles[role];
-              const missing = !!value && up && !combos.includes(value);
+              const value = roles[role];
+              const previous = backup(role);
+              const auto = value?.startsWith('auto/');
+              const supported =
+                value && status.fallback_policies?.includes(value);
+              const missing =
+                !!value && up && !options.some((o) => o.value === value);
               return (
                 <li
                   key={role}
@@ -192,29 +230,95 @@ export function RoutingView({
                       {role}
                     </div>
                     <p className="text-xs text-low">{usedFor[role]}</p>
+                    {auto && !missing && (
+                      <p
+                        className={cn(
+                          'mt-1 text-xs',
+                          previous && supported && combos.includes(previous)
+                            ? 'text-success'
+                            : 'text-warning'
+                        )}
+                      >
+                        {!supported
+                          ? t('settings.router.routing.blocked')
+                          : previous && combos.includes(previous)
+                            ? t('settings.router.routing.backup', {
+                                name: previous,
+                              })
+                            : t('settings.router.routing.noBackup')}
+                      </p>
+                    )}
+                    {changed.includes(role) && (
+                      <p className="mt-1 text-xs text-normal">
+                        {settings.roles[role] ?? options[0].label} →{' '}
+                        {value ?? options[0].label}
+                      </p>
+                    )}
                     {missing && (
                       <p className="mt-1 text-xs text-error">
-                        {t('settings.router.routing.missingCombo', {
-                          name: value,
-                        })}
+                        {t(
+                          auto
+                            ? 'settings.router.routing.missingAuto'
+                            : 'settings.router.routing.missingCombo',
+                          {
+                            name: value,
+                          }
+                        )}
                       </p>
                     )}
                   </div>
                   <SettingsSelect
                     value={value ?? NONE}
                     options={
-                      value && !combos.includes(value)
+                      value && !options.some((o) => o.value === value)
                         ? [...options, { value, label: value }]
                         : options
                     }
                     onChange={(v) => setRole(role, v)}
-                    disabled={!settings.route_agents}
+                    disabled={!settings.route_agents || saving}
                   />
                 </li>
               );
             })}
           </ul>
-          {combos.length === 0 && up && (
+          {changed.length > 0 && (
+            <div className="flex flex-wrap items-center gap-base">
+              <button
+                type="button"
+                className="rounded-sm bg-brand px-3 py-1.5 text-white disabled:opacity-50"
+                disabled={
+                  saving ||
+                  !settings.route_agents ||
+                  !up ||
+                  changed.some(
+                    (r) =>
+                      roles[r] && !options.some((o) => o.value === roles[r])
+                  )
+                }
+                onClick={() => void apply()}
+              >
+                {t('settings.router.routing.applyRoles', {
+                  total: changed.length,
+                })}
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => {
+                  setDraft({});
+                  setFailed(false);
+                }}
+              >
+                {t('settings.router.routing.cancelRoles')}
+              </button>
+              {failed && (
+                <span role="alert" className="text-error">
+                  {t('settings.router.routing.saveFailed')}
+                </span>
+              )}
+            </div>
+          )}
+          {combos.length === 0 && !policies.length && up && (
             <p className="text-xs text-low">
               {t('settings.router.routing.noCombos')}
             </p>

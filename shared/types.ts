@@ -372,7 +372,7 @@ rotate_per_session: boolean,
 /**
  * Executors that bypass HiveRouter and connect directly to their official provider.
  */
-bypassed_agents: Array<BaseCodingAgent>, };
+bypassed_agents: Array<BaseCodingAgent>, auto_fallbacks: RoleCombos, };
 
 export type RoleCombos = { planner: string | null, coder: string | null, reviewer: string | null, fast: string | null, };
 
@@ -417,7 +417,7 @@ pid: number | null, node_available: boolean, npm_available: boolean,
 /**
  * Combo names reported by `GET /v1/models` (`owned_by == "combo"`).
  */
-combos: Array<string>, model_count: number, auto_start: boolean, last_error: string | null, log_path: string, };
+combos: Array<string>, auto_policies: Array<string>, fallback_policies: Array<string>, model_count: number, auto_start: boolean, last_error: string | null, log_path: string, };
 
 export type NineRouterLogs = { lines: Array<string>, log_path: string, };
 

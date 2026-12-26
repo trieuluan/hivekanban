@@ -1251,14 +1251,14 @@
       "routing": {
         "on": "Routing on",
         "enable": "Route agents through HiveRouter",
-        "enableHint": "Claude Code, Codex, OpenCode, Gemini, Qwen Code, and Droid runs go through HiveRouter and use the combo for their role.",
+        "enableHint": "Each role can use a combo, Auto or the agent default.",
         "notRunning": "HiveRouter isn't running, so agents currently run without it. Start it on this page.",
-        "roles": "Combo per role",
+        "roles": "Routing by role",
         "agentDefault": "Agent default",
         "missingCombo": "Combo \"{{name}}\" no longer exists in HiveRouter; this role falls back to the agent default.",
         "noCombos": "No combos in HiveRouter yet. Create them on the Combos tab.",
         "scope": "Applies to Claude Code (headless and headed), Codex, OpenCode, Gemini, Qwen Code, and Droid. Cursor Agent, Copilot, and Amp still run directly.",
-        "precedence": "A model you pick in the model selector or set on a profile always wins over the role's combo.",
+        "precedence": "An explicitly chosen model takes priority over the role route.",
         "usedFor": {
           "planner": "Orchestrator sessions. Also Claude's \"opus\" and \"fable\" aliases.",
           "coder": "Workspace and task runs. Also Claude's \"sonnet\" alias.",
@@ -1266,7 +1266,15 @@
           "fast": "Claude's background calls (titles, summaries): the \"haiku\" alias."
         },
         "rotate": "Rotate combos per session",
-        "rotateHint": "Each agent session stays on one model of the combo; new sessions start on different models, so every provider's quota gets used. Off: every session starts at the top of the combo and falls through in order (prompt cache stays warm either way)."
+        "rotateHint": "Each agent session stays on one model of the combo; new sessions start on different models, so every provider's quota gets used. Off: every session starts at the top of the combo and falls through in order (prompt cache stays warm either way).",
+        "autoHint": "Enabling Auto leaves assignments unchanged. When you switch a role to Auto, its previous combo is the backup if no model qualifies. Changes apply to new runs.",
+        "blocked": "Backup unavailable with Local, Free, a price cap or an older router.",
+        "backup": "Backup combo · {{name}}",
+        "noBackup": "No backup combo available.",
+        "missingAuto": "{{name}} is unavailable. Enable Auto or select a combo.",
+        "applyRoles": "Apply changes ({{total}})",
+        "cancelRoles": "Cancel",
+        "saveFailed": "Could not save changes."
       }
     },
     "computerUse": {

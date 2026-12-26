@@ -1251,14 +1251,14 @@
       "routing": {
         "on": "Đang định tuyến",
         "enable": "Cho agent đi qua HiveRouter",
-        "enableHint": "Các lượt chạy Claude Code, Codex, OpenCode, Gemini, Qwen Code và Droid sẽ đi qua HiveRouter, dùng combo theo vai trò và hiển thị các combo HiveRouter trong ô chọn Model.",
+        "enableHint": "Mỗi vai trò có thể dùng combo, Auto hoặc model mặc định của agent.",
         "notRunning": "HiveRouter chưa chạy nên agent hiện chạy không qua nó. Khởi động ở trang này.",
-        "roles": "Combo cho từng vai trò",
+        "roles": "Định tuyến theo vai trò",
         "agentDefault": "Mặc định của agent",
         "missingCombo": "Combo \"{{name}}\" không còn trong HiveRouter; vai trò này dùng mặc định của agent.",
         "noCombos": "HiveRouter chưa có combo nào. Tạo ở tab Combo.",
         "scope": "Áp dụng cho Claude Code (headless và headed), Codex, OpenCode, Gemini, Qwen Code và Droid. Cursor Agent, Copilot và Amp vẫn chạy trực tiếp.",
-        "precedence": "Model bạn chọn trong ô chọn model hoặc đặt trong profile luôn được ưu tiên hơn combo của vai trò.",
+        "precedence": "Model chỉ định trực tiếp được ưu tiên hơn tuyến của vai trò.",
         "usedFor": {
           "planner": "Phiên thuyền trưởng. Cũng là alias \"opus\" và \"fable\" của Claude.",
           "coder": "Lượt chạy workspace và task. Cũng là alias \"sonnet\" của Claude.",
@@ -1266,7 +1266,15 @@
           "fast": "Các lệnh gọi nền của Claude (tiêu đề, tóm tắt): alias \"haiku\"."
         },
         "rotate": "Xoay vòng combo theo phiên",
-        "rotateHint": "Mỗi phiên agent ở yên một model của combo; phiên mới bắt đầu ở model khác nên quota của mọi provider đều được dùng. Tắt: mọi phiên bắt đầu từ đầu combo và chuyển xuống theo thứ tự khi model hết lượt (cache prompt vẫn giữ trong cả hai cách)."
+        "rotateHint": "Mỗi phiên agent ở yên một model của combo; phiên mới bắt đầu ở model khác nên quota của mọi provider đều được dùng. Tắt: mọi phiên bắt đầu từ đầu combo và chuyển xuống theo thứ tự khi model hết lượt (cache prompt vẫn giữ trong cả hai cách).",
+        "autoHint": "Bật Auto không đổi vai trò. Khi chuyển từ combo sang Auto, HiveRouter dùng lại combo cũ nếu không tìm được model phù hợp. Áp dụng cho lượt chạy mới.",
+        "blocked": "Không dùng dự phòng với Local, Free, trần giá hoặc Router chưa hỗ trợ.",
+        "backup": "Combo dự phòng · {{name}}",
+        "noBackup": "Không có combo dự phòng khả dụng.",
+        "missingAuto": "{{name}} không khả dụng. Bật Auto hoặc chọn lại combo.",
+        "applyRoles": "Áp dụng cho {{total}} vai trò",
+        "cancelRoles": "Hủy",
+        "saveFailed": "Không lưu được thay đổi."
       }
     },
     "computerUse": {

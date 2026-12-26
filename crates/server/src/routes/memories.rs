@@ -265,11 +265,22 @@ struct DistilledJsonPayload {
 }
 
 async fn try_distill_via_9router(
-    port: u16,
-    models: &[String],
+    router: &nine_router::NineRouterSettings,
     context: &str,
 ) -> Option<DistilledJsonPayload> {
-    let combos = nine_router::reachable_combos(port).await?;
+    let port = router.port;
+    let roles = nine_router::reachable_catalog(port)
+        .await?
+        .roles_for(router, None)
+        .ok()?;
+    let mut models = Vec::new();
+    for role in [ComboRole::Fast, ComboRole::Coder, ComboRole::Planner] {
+        if let Some(model) = roles.get(role)
+            && !models.contains(&model)
+        {
+            models.push(model);
+        }
+    }
     if context.trim().is_empty() {
         return None;
     }
@@ -280,7 +291,7 @@ async fn try_distill_via_9router(
         .build()
         .ok()?;
 
-    for model in models.iter().filter(|m| combos.contains(m)) {
+    for model in models {
         let Ok(resp) = client
             .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
             .json(&serde_json::json!({
@@ -710,18 +721,7 @@ pub async fn learn_from_workspace(
     let context = build_distill_context(&turns, &recent_issues);
 
     let router_cfg = deployment.config().read().await.nine_router.clone();
-    let mut candidate_models = Vec::new();
-    for role in [ComboRole::Fast, ComboRole::Coder, ComboRole::Planner] {
-        if let Some(m) = router_cfg.roles.get(role)
-            && !candidate_models.iter().any(|existing| existing == m)
-        {
-            candidate_models.push(m.to_string());
-        }
-    }
-
-    if let Some(distilled) =
-        try_distill_via_9router(router_cfg.port, &candidate_models, &context).await
-    {
+    if let Some(distilled) = try_distill_via_9router(&router_cfg, &context).await {
         let category = distilled
             .category
             .as_deref()

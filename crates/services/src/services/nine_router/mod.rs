@@ -84,6 +84,9 @@ pub struct NineRouterSettings {
     /// Executors that bypass HiveRouter and connect directly to their official provider.
     #[serde(default)]
     pub bypassed_agents: Vec<executors::executors::BaseCodingAgent>,
+    // Last explicit combo per role while using Auto.
+    #[serde(default)]
+    pub auto_fallbacks: routing::RoleCombos,
 }
 
 impl Default for NineRouterSettings {
@@ -94,6 +97,7 @@ impl Default for NineRouterSettings {
             allow_management: false,
             route_agents: false,
             roles: routing::RoleCombos::default(),
+            auto_fallbacks: routing::RoleCombos::default(),
             rotate_per_session: false,
             bypassed_agents: Vec::new(),
         }
@@ -102,17 +106,16 @@ impl Default for NineRouterSettings {
 
 impl NineRouterSettings {
     /// Optional background work must not send deleted combo names to the proxy.
-    pub async fn live_role(&self, role: ComboRole) -> Option<&str> {
+    pub async fn live_role(&self, role: ComboRole) -> Option<String> {
         if !self.route_agents {
             return None;
         }
-        let name = self.roles.get(role)?;
         probe(self.port)
             .await?
-            .combos
-            .iter()
-            .any(|id| id == name)
-            .then_some(name)
+            .roles_for(self, None)
+            .ok()?
+            .get(role)
+            .map(str::to_owned)
     }
 
     /// Keep discovery and launch on the same transport.
@@ -202,6 +205,8 @@ pub struct NineRouterStatus {
     pub npm_available: bool,
     /// Combo names reported by `GET /v1/models` (`owned_by == "combo"`).
     pub combos: Vec<String>,
+    pub auto_policies: Vec<String>,
+    pub fallback_policies: Vec<String>,
     pub model_count: usize,
     pub auto_start: bool,
     pub last_error: Option<String>,
@@ -363,9 +368,28 @@ fn managed_pid() -> Option<u32> {
     }
 }
 
-struct Probe {
-    combos: Vec<String>,
+pub struct Probe {
+    pub combos: Vec<String>,
+    fallback_policies: Vec<String>,
+    auto_policies: Vec<String>,
     model_count: usize,
+}
+
+impl Probe {
+    pub fn roles_for(
+        &self,
+        settings: &NineRouterSettings,
+        selected: Option<&str>,
+    ) -> anyhow::Result<routing::RoleCombos> {
+        let mut roles = settings.roles.clone();
+        roles.validate_launch(&self.combos, selected)?;
+        roles.attach_fallbacks(
+            &settings.auto_fallbacks,
+            &self.combos,
+            &self.fallback_policies,
+        );
+        Ok(roles)
+    }
 }
 
 /// Whether a 9router answers on `port` right now.
@@ -378,9 +402,13 @@ pub async fn is_running(port: u16) -> bool {
 /// probes, half a second apart.
 /// A live router with no combos returns Some(empty), distinct from an outage.
 pub async fn reachable_combos(port: u16) -> Option<Vec<String>> {
+    reachable_catalog(port).await.map(|catalog| catalog.combos)
+}
+
+pub async fn reachable_catalog(port: u16) -> Option<Probe> {
     for attempt in 0..3 {
         if let Some(status) = probe(port).await {
-            return Some(status.combos);
+            return Some(status);
         }
         if attempt < 2 {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -396,6 +424,8 @@ async fn probe(port: u16) -> Option<Probe> {
         id: String,
         #[serde(default)]
         owned_by: Option<String>,
+        #[serde(default)]
+        combo_fallback: bool,
     }
     #[derive(Deserialize)]
     struct Models {
@@ -423,7 +453,18 @@ async fn probe(port: u16) -> Option<Probe> {
         .filter(|m| !rotation::is_rotation_name(&m.id))
         .map(|m| m.id.clone())
         .collect();
+    let policies = || {
+        models
+            .data
+            .iter()
+            .filter(|m| m.owned_by.as_deref() == Some("hiverouter-auto"))
+    };
     Some(Probe {
+        auto_policies: policies().map(|m| m.id.clone()).collect(),
+        fallback_policies: policies()
+            .filter(|m| m.combo_fallback)
+            .map(|m| m.id.clone())
+            .collect(),
         combos,
         model_count: models.data.len(),
     })
@@ -493,7 +534,24 @@ pub async fn status(settings: &NineRouterSettings, check_updates: bool) -> NineR
         pid,
         node_available: resolve_executable_path("node").await.is_some(),
         npm_available: resolve_executable_path("npm").await.is_some(),
-        combos: probe.as_ref().map(|p| p.combos.clone()).unwrap_or_default(),
+        combos: probe
+            .as_ref()
+            .map(|p| {
+                p.combos
+                    .iter()
+                    .filter(|id| !p.auto_policies.contains(id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default(),
+        auto_policies: probe
+            .as_ref()
+            .map(|p| p.auto_policies.clone())
+            .unwrap_or_default(),
+        fallback_policies: probe
+            .as_ref()
+            .map(|p| p.fallback_policies.clone())
+            .unwrap_or_default(),
         model_count: probe.as_ref().map(|p| p.model_count).unwrap_or(0),
         auto_start: settings.auto_start,
         last_error,
@@ -1529,6 +1587,7 @@ pub async fn set_session_rotation(
         let mut combos: Vec<String> = rotation::ROTATED_ROLES
             .into_iter()
             .filter_map(|role| settings.roles.get(role).map(str::to_string))
+            .filter(|id| !id.starts_with("auto/"))
             .collect();
         combos.sort();
         combos.dedup();

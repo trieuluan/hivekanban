@@ -82,7 +82,10 @@ export function useRouterCombos(enabled: boolean, port?: number) {
     !isError &&
     (status?.state === 'running' || status?.state === 'external');
   const combos = useMemo(
-    () => (available ? [...new Set(status.combos)] : []),
+    () =>
+      available
+        ? [...new Set([...status.combos, ...(status.auto_policies ?? [])])]
+        : [],
     [available, status]
   );
   return { available, combos };
