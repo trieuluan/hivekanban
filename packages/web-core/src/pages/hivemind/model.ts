@@ -30,9 +30,11 @@ export type Repo = {
   name: string;
   setup: string | null;
   cleanup: string | null;
+  archive: string | null;
   dev: string | null;
 };
 export type Snapshot = {
+  replay: ReplayData;
   benchmarkModel: string | null;
   benchmarks: Benchmark[];
   canShare: boolean;
@@ -126,4 +128,58 @@ export function summarize(trials: Benchmark['trials']) {
   return [...pairs.values()].some((p) => !p.A && p.B)
     ? 'Improved on this suite'
     : 'Tie';
+}
+
+type ReplaySource = {
+  issue: string;
+  execution: string;
+  repo: string;
+  project: string;
+  card: string;
+  title: string;
+  before: string;
+  after: string;
+};
+export type ReplayStage = {
+  arm: 'A' | 'B';
+  task: string;
+  passed: boolean;
+  status: string;
+  ms: number;
+};
+export type ReplayData = {
+  sources: ReplaySource[];
+  localModel: string | null;
+  history: {
+    id: string;
+    project: string;
+    time: string;
+    report: {
+      repo?: string;
+      mode: string;
+      card: string;
+      image: string;
+      commits: string[];
+      test: string;
+      model: string | null;
+      source: string;
+      proposal: string | null;
+      trials: ReplayStage[];
+    };
+  }[];
+};
+
+export function replayVerdict(rows: ReplayStage[]) {
+  if (rows.filter((t) => t.status === 'Invalid edit').length === 2)
+    return 'No valid edits';
+  const verified = rows.filter(
+    (t) => t.task === 'Verification' && t.status === 'Passed'
+  );
+  const bad = rows.some((t) => !t.passed);
+  if (!rows.some((t) => t.arm === 'B')) return bad ? 'Failed' : 'Completed';
+  const passes = (arm: string) => rows.every((t) => t.arm !== arm || t.passed);
+  if (passes('A') && !passes('B')) return 'Regression';
+  if (!passes('B')) return 'Both failed';
+  if (!passes('A')) return 'B passed';
+  return verified.length === 2 ? 'Both passed' : 'Scripts completed';
 }

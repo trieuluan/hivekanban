@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { performanceBy, summarize, type Run } from './model';
+import { replayVerdict, performanceBy, summarize, type Run } from './model';
 vi.mock('@/shared/lib/localApiTransport', () => ({
   makeLocalApiRequest: vi.fn(),
 }));
@@ -50,4 +50,27 @@ it('flags paired regressions even when total pass counts match', () => {
       { ...a, task: 'digits', passed: false },
     ])
   ).toBe('Regression');
+});
+
+it('separates lifecycle status from verified project outcomes', () => {
+  const a = {
+    arm: 'A' as const,
+    task: 'Verification',
+    status: 'Passed',
+    ms: 2,
+    passed: true,
+  };
+  const b = { ...a, arm: 'B' as const };
+  expect(replayVerdict([a, b])).toBe('Both passed');
+  expect(replayVerdict([a, { ...b, passed: false, status: 'Exit 1' }])).toBe(
+    'Regression'
+  );
+  expect(replayVerdict([{ ...a, passed: false }, b])).toBe('B passed');
+  expect(
+    replayVerdict([
+      { ...a, task: 'Setup' },
+      { ...b, task: 'Setup' },
+    ])
+  ).toBe('Scripts completed');
+  expect(replayVerdict([{ ...a, passed: false }])).toBe('Failed');
 });

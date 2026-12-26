@@ -1,3 +1,4 @@
+import { Replay } from './Replay';
 import { pluginsApi } from '@/shared/dialogs/settings/settings/plugins/pluginsApi';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -638,6 +639,15 @@ export function HiveMind() {
             {!skills.length && <p>No installed skills in this scope.</p>}
             <h2>Project overlays and learned skills</h2>
           </>
+        )}
+        {tab === 'Benchmarks' && data.replay && (
+          <Replay
+            key={scope}
+            project={scope}
+            data={data}
+            send={send}
+            busy={mutation.isPending}
+          />
         )}
         {tab === 'Benchmarks' && (
           <>

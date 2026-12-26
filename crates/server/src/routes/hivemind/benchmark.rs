@@ -7,7 +7,7 @@ use std::{
 };
 use tokio::{io::AsyncWriteExt, process::Command, sync::Semaphore, time::timeout};
 
-const IMAGE: &str =
+pub(super) const IMAGE: &str =
     "python@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e";
 const SUITE: &str = "python-expressions-v1";
 const TASKS: [&str; 3] = [
@@ -15,7 +15,7 @@ const TASKS: [&str; 3] = [
     "Count the decimal digits of x, ignoring its sign.",
     "Compute the ceiling of x divided by two, including negative inputs.",
 ];
-static SLOT: Semaphore = Semaphore::const_new(1);
+pub(super) static SLOT: Semaphore = Semaphore::const_new(1);
 
 pub(super) fn model() -> Option<String> {
     std::env::var("HIVEDECK_BENCHMARK_MODEL")
