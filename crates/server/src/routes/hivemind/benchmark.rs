@@ -346,20 +346,38 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let data:Value=reqwest::Client::new().post(format!("http://{addr}/{id}/fixture/v1/chat/completions"))
-            .json(&json!({"model":"auto/balanced","stream":false,"max_tokens":40,"messages":[{"role":"user","content":"Return only the number 5"}]}))
-            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-        let text = data["choices"][0]["message"]["content"].as_str().unwrap();
-        let result = if text.trim() == "5" { "pass" } else { "fail" };
+        for _ in 0..2 {
+            let data:Value=reqwest::Client::new().post(format!("http://{addr}/{id}/fixture/v1/chat/completions"))
+                .header("x-session-id",id.to_string())
+                .json(&json!({"model":"auto/balanced","stream":false,"max_tokens":40,"messages":[{"role":"user","content":"Return only the number 5"}]}))
+                .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            assert_eq!(
+                data["choices"][0]["message"]["content"]
+                    .as_str()
+                    .unwrap()
+                    .trim(),
+                "5"
+            );
+        }
+        let report = json!({"state":"passed","checks":[{"command":"fixture · cargo check","state":"passed"}]});
+        sqlx::query("INSERT INTO verification_reports VALUES(?1,?1,'{}',?2)")
+            .bind(id)
+            .bind(report.to_string())
+            .execute(pool)
+            .await
+            .unwrap();
         sqlx::query("UPDATE execution_processes SET status='completed' WHERE id=?")
             .bind(id)
             .execute(pool)
             .await
             .unwrap();
-        assert!(
-            db::models::hivemind::record(pool, id, 0, "Crew verification", result, "test")
+        db::models::hivemind::observe(pool, id).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM hive_receipts WHERE attributable=1")
+                .fetch_one(pool)
                 .await
-                .unwrap()
+                .unwrap(),
+            2
         );
         let count = || async {
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM hive_outbox")
@@ -371,6 +389,6 @@ mod tests {
         start_feedback(d.clone());
         tokio::time::sleep(Duration::from_secs(21)).await;
         assert_eq!(count().await, 0);
-        println!("Verify Router event {id} with verdict {result}");
+        println!("Verify Router event {id} with verdict pass");
     }
 }

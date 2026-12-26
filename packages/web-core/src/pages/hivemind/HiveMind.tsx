@@ -604,7 +604,7 @@ export function HiveMind() {
                           }
                         />
                         {tr(
-                          'Share verified outcomes for single-request Auto runs ·'
+                          'Share verified Auto outcomes when one model handled the run ·'
                         )}{' '}
                         {tr(
                           data.canShare
@@ -612,6 +612,15 @@ export function HiveMind() {
                             : 'Set HIVEDECK_ROUTER_API_KEY to connect'
                         )}
                       </label>
+                    )}
+                    {project.sharing && (
+                      <p>
+                        {tr('Pending verified outcomes')} ·{' '}
+                        {project.feedbackPending ?? 0}.{' '}
+                        {tr(
+                          'Enable local recording and verified feedback in HiveRouter. Mixed-model runs are skipped.'
+                        )}
+                      </p>
                     )}
                   </>
                 ) : (

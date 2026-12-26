@@ -51,13 +51,14 @@ fn catalog() -> Result<Vec<Value>, ApiError> {
 
 async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
     let pool = &d.db().pool;
-    let projects= sqlx::query("SELECT p.id,p.name,COALESCE(l.enabled,0) enabled, p.orchestrator_prompt,COALESCE(l.sharing,0),l.benchmark_route FROM projects p LEFT JOIN hive_learning l ON l.project=p.id ORDER BY p.name")
+    let projects= sqlx::query("SELECT p.id,p.name,COALESCE(l.enabled,0) enabled, p.orchestrator_prompt,COALESCE(l.sharing,0),l.benchmark_route,
+(SELECT COUNT(*) FROM hive_outbox o JOIN hive_runs h ON h.execution=o.execution WHERE h.project=p.id) FROM projects p LEFT JOIN hive_learning l ON l.project=p.id ORDER BY p.name")
 .fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
  Ok(json!({"id":r.try_get::<Uuid,_>(0)?,
 "name":r.try_get::<String,_>(1)?,
 "enabled":r.try_get::<bool,_>(2)?,
 "prompt":r.try_get::<String,_>(3)?,
-"benchmarkRoute":r.try_get::<Option<String>,_>(5)?, "sharing":r.try_get::<bool,_>(4)?}))
+"feedbackPending":r.try_get::<i64,_>(6)?, "benchmarkRoute":r.try_get::<Option<String>,_>(5)?, "sharing":r.try_get::<bool,_>(4)?}))
  }).collect::<Result<Vec<_>,_>>()?;
     let repos= sqlx::query("SELECT pr.project_id,r.id,r.display_name,r.setup_script,r.cleanup_script,r.dev_server_script,r.archive_script FROM project_repos pr JOIN repos r ON r.id=pr.repo_id")
 .fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
@@ -473,10 +474,10 @@ pub(super) fn start_feedback(d: DeploymentImpl) {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(15)).await;
             let port = d.config().read().await.nine_router.port;
-            let _ = sqlx::query("DELETE FROM hive_receipts WHERE created<unixepoch()-604800")
+            let _ = sqlx::query("DELETE FROM hive_receipts WHERE execution IN (SELECT execution FROM hive_receipts WHERE created<unixepoch()-604800)")
                 .execute(pool)
                 .await;
-            let Ok(Some((id,request,revision,verdict,evidence)))=sqlx::query_as::<_,(Uuid,String,i64,String,String)>("SELECT o.execution,o.request,o.revision,h.verdict,h.evidence FROM hive_outbox o JOIN hive_receipts r ON r.request=o.request JOIN hive_runs h ON h.execution=o.execution JOIN hive_learning l ON l.project=h.project WHERE l.sharing=1 AND l.enabled=1 AND r.port=? AND o.attempts<5 AND o.due<=unixepoch() AND (SELECT COUNT(*) FROM hive_receipts WHERE execution=o.execution)=1 ORDER BY due LIMIT 1").bind(i64::from(port)).fetch_optional(pool).await else{continue};
+            let Ok(Some((id,request,revision,verdict,evidence)))=sqlx::query_as::<_,(Uuid,String,i64,String,String)>("SELECT o.execution,o.request,o.revision,h.verdict,h.evidence FROM hive_outbox o JOIN hive_feedback_target r ON r.request=o.request AND r.execution=o.execution JOIN hive_runs h ON h.execution=o.execution JOIN hive_learning l ON l.project=h.project WHERE l.sharing=1 AND l.enabled=1 AND r.port=? AND h.revision=o.revision AND o.due<=unixepoch() ORDER BY due LIMIT 1").bind(i64::from(port)).fetch_optional(pool).await else{continue};
             let payload = json!({"eventId":id,"requestId":request,"revision":revision,"verdict":verdict,"taskType":"coding","phase":"implementation","evidenceKind":evidence});
             let result = client
                 .post(format!("http://127.0.0.1:{port}/api/routing/feedback/v1"))
@@ -485,11 +486,12 @@ pub(super) fn start_feedback(d: DeploymentImpl) {
                 .send()
                 .await;
             let retry = result.is_err()
-                || result
-                    .as_ref()
-                    .is_ok_and(|r| r.status().is_server_error() || r.status().as_u16() == 429);
+                || result.as_ref().is_ok_and(|r| {
+                    r.status().is_server_error()
+                        || matches!(r.status().as_u16(), 401 | 403 | 408 | 429)
+                });
             let query = if retry {
-                "UPDATE hive_outbox SET due=unixepoch()+30*(1<<attempts),attempts=attempts+1 WHERE execution=? AND revision=?"
+                "UPDATE hive_outbox SET due=unixepoch()+30*(1<<MIN(attempts,7)),attempts=attempts+1 WHERE execution=? AND revision=?"
             } else {
                 "DELETE FROM hive_outbox WHERE execution=? AND revision=?"
             };

@@ -90,6 +90,7 @@ export type Snapshot = {
   projects: {
     benchmarkRoute: string | null;
     sharing: boolean;
+    feedbackPending?: number;
     id: string;
     name: string;
     enabled: boolean;

@@ -132,7 +132,8 @@ async fn forward_request(
     };
 
     let request_id = Uuid::new_v4().to_string();
-    if method == Method::POST && !body.is_empty() && !rest.ends_with("/count_tokens") {
+    let inference = method == Method::POST && !body.is_empty() && !rest.ends_with("/count_tokens");
+    if inference {
         deployment.llm_inspector().inspect_request_payload(
             route.session_id,
             &rest,
@@ -236,21 +237,28 @@ async fn forward_request(
         request_id
     };
     if let Some((port, _)) = feedback
+        && inference
         && upstream_resp.status().is_success()
-        && let Some(request) = upstream_resp
+    {
+        let receipt = upstream_resp
             .headers()
             .get("x-hiverouter-request-id")
             .and_then(|v| v.to_str().ok())
-            .and_then(|v| Uuid::parse_str(v).ok())
-        && let Some(model) = &upstream_model_header
-    {
+            .and_then(|v| Uuid::parse_str(v).ok());
+        let attributable = receipt.is_some()
+            && upstream_model_header.is_some()
+            && !upstream_resp
+                .headers()
+                .contains_key("x-hiverouter-fallback");
+        // Retain an explicit blocker for successful non-Auto turns in a mixed run.
         let _ = sqlx::query(
-            "INSERT OR IGNORE INTO hive_receipts(execution,request,model,port) VALUES(?,?,?,?)",
+            "INSERT OR IGNORE INTO hive_receipts(execution,request,model,port,attributable) VALUES(?,?,?,?,?)",
         )
         .bind(execution_id)
-        .bind(request.to_string())
-        .bind(model)
+        .bind(receipt.map(|id| id.to_string()).unwrap_or_else(||proxy_request.clone()))
+        .bind(upstream_model_header.as_deref().unwrap_or_default())
         .bind(i64::from(port))
+        .bind(attributable)
         .execute(&deployment.db().pool)
         .await;
     }

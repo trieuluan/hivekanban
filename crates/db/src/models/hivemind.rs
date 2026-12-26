@@ -333,7 +333,7 @@ mod native {
             .await
             .unwrap();
         sqlx::query(
-            "INSERT INTO hive_receipts(execution,request,model,port) VALUES(?,'a','demo',1234)",
+            "INSERT INTO hive_receipts(execution,request,model,port) VALUES(?1,'a','demo',1234),(?1,'b','demo',1234)",
         )
         .bind(last)
         .execute(&pool)
@@ -355,6 +355,29 @@ mod native {
                     .unwrap(),
                 n
             )
+        }
+        let target = || {
+            sqlx::query_scalar::<_, String>("SELECT request FROM hive_outbox").fetch_optional(&pool)
+        };
+        assert_eq!(target().await.unwrap().as_deref(), Some("a"));
+        for (model, port, attributable) in
+            [("other", 1234, 1), ("demo", 1235, 1), ("demo", 1234, 0)]
+        {
+            sqlx::query("INSERT INTO hive_receipts(execution,request,model,port,attributable) VALUES(?,'mixed',?,?,?)")
+                .bind(last).bind(model).bind(port).bind(attributable).execute(&pool).await.unwrap();
+            assert!(target().await.unwrap().is_none());
+            sqlx::query("DELETE FROM hive_receipts WHERE request='mixed'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE hive_runs SET verdict='unknown',revision=revision+1 WHERE execution=?",
+            )
+            .bind(last)
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert_eq!(target().await.unwrap().as_deref(), Some("a"));
         }
         sqlx::query("UPDATE hive_learning SET sharing=0")
             .execute(&pool)
