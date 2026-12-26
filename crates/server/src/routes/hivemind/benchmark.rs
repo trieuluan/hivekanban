@@ -104,7 +104,7 @@ async fn sample(
     };
     let mut req = client.post(format!("http://127.0.0.1:{port}/v1/chat/completions"));
     if direct.is_none()
-        && let Some(key) = feedback_key()
+        && let Some(key) = feedback_key(port)
     {
         req = req.bearer_auth(key);
     }
@@ -312,7 +312,7 @@ mod tests {
                 && dir.starts_with(std::env::temp_dir().canonicalize().unwrap())
                 && !dir.exists()
         );
-        assert!(feedback_key().is_some());
+
         let port = std::env::var("HIVEDECK_TEST_ROUTER_PORT")
             .unwrap()
             .parse::<u16>()
@@ -321,6 +321,12 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let d = DeploymentImpl::new(CancellationToken::new()).await.unwrap();
         d.config().write().await.nine_router.port = port;
+        d.config().write().await.nine_router.allow_management = true;
+        let settings = d.config().read().await.nine_router.clone();
+        super::super::connection::connect(&settings, true, true)
+            .await
+            .unwrap();
+        assert!(feedback_key(port).is_some());
         let pool = &d.db().pool;
         let id = Uuid::new_v4();
         for q in [
@@ -335,6 +341,42 @@ mod tests {
         ] {
             sqlx::query(q).bind(id).execute(pool).await.unwrap();
         }
+        let other = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,name,key) VALUES(?,'Second','TWO')")
+            .bind(other)
+            .execute(pool)
+            .await
+            .unwrap();
+        for action in [
+            json!({"action":"sharing","project":id,"projects":[other],"enabled":true}),
+            json!({"action":"full_auto","project":id,"projects":[other],"config":{"model":"auto/balanced","route":"hiverouter","consent":true}}),
+        ] {
+            let _ = super::super::change(
+                axum::extract::State(d.clone()),
+                axum::Json(serde_json::from_value(action).unwrap()),
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT COUNT(DISTINCT grant_id) FROM hive_auto JOIN hive_learning USING(project) WHERE sharing=1 AND enabled=1 AND model='auto/balanced'").fetch_one(pool).await.unwrap(),2);
+        let mut provider = super::super::replay::provider::Provider::new(
+            port,
+            "hiverouter",
+            "auto/balanced",
+            true,
+        )
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                provider
+                    .ask("Answer concisely.", "Return only the number 5", "probe")
+                    .await
+                    .unwrap(),
+                "5"
+            );
+        }
+        assert!(provider.resolved.is_some());
         d.llm_inspector().register_route(
             id,
             "fixture",

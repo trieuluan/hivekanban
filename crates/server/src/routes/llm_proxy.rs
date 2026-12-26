@@ -150,10 +150,10 @@ async fn forward_request(
     };
 
     let mut feedback = None;
+    let port = deployment.config().read().await.nine_router.port;
     if route.upstream_label == "9router"
-        && let Some(key) = super::hivemind::feedback_key()
+        && let Some(key) = super::hivemind::feedback_key(port)
     {
-        let port = deployment.config().read().await.nine_router.port;
         let expected = format!("http://127.0.0.1:{port}/v1");
         if route.upstream_base_url.trim_end_matches('/')==expected &&
          sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM execution_processes e JOIN sessions s ON s.id=e.session_id JOIN issue_workspaces iw ON iw.workspace_id=s.workspace_id JOIN issues i ON i.id=iw.issue_id JOIN hive_learning l ON l.project=i.project_id WHERE e.id=? AND l.enabled=1 AND l.sharing=1)").bind(execution_id).fetch_one(&deployment.db().pool).await.unwrap_or(false){

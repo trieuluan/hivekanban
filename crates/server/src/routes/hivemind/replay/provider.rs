@@ -11,8 +11,8 @@ fn client() -> Result<reqwest::Client, ApiError> {
         .map_err(|_| invalid())
 }
 
-fn auth(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-    if let Some(key) = feedback_key() {
+fn auth(port: u16, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    if let Some(key) = feedback_key(port) {
         req.bearer_auth(key)
     } else {
         req
@@ -41,17 +41,26 @@ async fn body(mut res: reqwest::Response, limit: usize) -> Result<Value, ApiErro
 }
 
 pub(in crate::routes::hivemind) async fn models(port: u16) -> Result<Vec<String>, ApiError> {
-    let res = auth(client()?.get(format!("http://127.0.0.1:{port}/v1/models")))
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await
-        .map_err(|_| error("HiveRouter is unavailable."))?;
+    let res = auth(
+        port,
+        client()?.get(format!("http://127.0.0.1:{port}/v1/models")),
+    )
+    .timeout(Duration::from_secs(15))
+    .send()
+    .await
+    .map_err(|_| error("HiveRouter is unavailable."))?;
     let data = body(res, 8 * 1024 * 1024).await?;
     let mut ids: Vec<_> = data["data"]
         .as_array()
         .ok_or_else(invalid)?
         .iter()
-        .filter_map(|row| row["id"].as_str())
+        .filter_map(|row| {
+            let id = row["id"].as_str()?;
+            if id == "auto" || (id.starts_with("auto/") && row["owned_by"] != "hiverouter-auto") {
+                return None;
+            }
+            Some(id)
+        })
         .filter(|s| !s.is_empty() && s.len() <= 256)
         .map(str::to_owned)
         .collect();
@@ -61,6 +70,7 @@ pub(in crate::routes::hivemind) async fn models(port: u16) -> Result<Vec<String>
 }
 
 pub struct Provider {
+    pub(super) session: String,
     port: u16,
     router: bool,
     requested: String,
@@ -90,6 +100,7 @@ impl Provider {
             _ => return Err(invalid()),
         };
         Ok(Self {
+            session: uuid::Uuid::new_v4().to_string(),
             port,
             router,
             requested,
@@ -155,7 +166,7 @@ impl Provider {
             if let Some(schema) = schema {
                 payload["response_format"] = json!({"type":"json_schema","json_schema":{"name":"hive_replay","schema":schema}});
             }
-            auth(req)
+            auth(self.port, req).header("x-session-id", &self.session)
         } else {
             payload["options"] = json!({"temperature":0,"seed":42,"num_predict":limit});
             if let Some(schema) = schema {
@@ -227,12 +238,16 @@ impl Provider {
             return Err(error("Unsupported remote Codex tool."));
         }
         self.calls += 1;
-        let mut res = auth(client()?.post(format!("http://127.0.0.1:{}/v1/responses", self.port)))
-            .timeout(Duration::from_secs(180))
-            .json(&data)
-            .send()
-            .await
-            .map_err(|_| error("HiveRouter Responses unavailable."))?;
+        let mut res = auth(
+            self.port,
+            client()?.post(format!("http://127.0.0.1:{}/v1/responses", self.port)),
+        )
+        .header("x-session-id", &self.session)
+        .timeout(Duration::from_secs(180))
+        .json(&data)
+        .send()
+        .await
+        .map_err(|_| error("HiveRouter Responses unavailable."))?;
         if !res.status().is_success() {
             return Err(error(&format!(
                 "HiveRouter Responses returned {}.",

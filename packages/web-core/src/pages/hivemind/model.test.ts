@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  benchmarkOptions,
   replayModels,
   replayCost,
   replayVerdict,
@@ -104,4 +105,14 @@ it('treats an offline optional router separately from access errors', async () =
     Response.json({ success: false, message: 'Access denied' }, { status: 403 })
   );
   await expect(replayModels()).rejects.toThrow('Access denied');
+});
+
+it('offers advertised policies first without inventing an Auto route', () => {
+  expect(benchmarkOptions(['a/b', 'auto/fast', 'auto/balanced'])).toEqual({
+    auto: ['auto/fast', 'auto/balanced'],
+    direct: ['a/b'],
+    preferred: 'auto/balanced',
+  });
+  expect(benchmarkOptions(['a/b']).preferred).toBe('');
+  expect(benchmarkOptions(['auto/custom']).preferred).toBe('auto/custom');
 });

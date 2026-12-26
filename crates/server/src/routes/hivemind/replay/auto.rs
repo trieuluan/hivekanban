@@ -20,17 +20,29 @@ pub(in crate::routes::hivemind) struct Config {
     #[serde(default)]
     model_review: bool,
 }
+impl Config {
+    pub(in crate::routes::hivemind) fn remote(&self) -> bool {
+        self.route != "ollama" && self.consent
+    }
+}
 pub(in crate::routes::hivemind) async fn configure(
     pool: &SqlitePool,
     project: Uuid,
+    projects: Vec<Uuid>,
     config: Option<Config>,
     port: u16,
 ) -> Result<(), ApiError> {
+    let mut targets = vec![project];
+    targets.extend(projects);
     let Some(c) = config else {
-        sqlx::query("DELETE FROM hive_auto WHERE project=?")
-            .bind(project)
-            .execute(pool)
-            .await?;
+        let mut tx = pool.begin().await?;
+        for project in targets {
+            sqlx::query("DELETE FROM hive_auto WHERE project=?")
+                .bind(project)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
         return Ok(());
     };
     if !c.consent {
@@ -43,33 +55,32 @@ pub(in crate::routes::hivemind) async fn configure(
                 .ok_or_else(invalid)?
                 .0
         }
-        "codex" | "hiverouter"
-            if !c.model.starts_with("auto/")
-                && c.model != "auto"
-                && models(port).await?.contains(&c.model) =>
-        {
-            port
-        }
+        "codex" | "hiverouter" if models(port).await?.contains(&c.model) => port,
         _ => return Err(invalid()),
     };
     if c.route == "codex" {
         agent::cli_image()?;
     }
-    let result = sqlx::query(
-        "INSERT OR IGNORE INTO hive_auto(project,grant_id,route,model,port,model_review)
+    let mut tx = pool.begin().await?;
+    for project in targets {
+        sqlx::query("INSERT INTO hive_learning(project,enabled) VALUES(?,1) ON CONFLICT(project) DO UPDATE SET enabled=1").bind(project).execute(&mut *tx).await?;
+        let result = sqlx::query(
+            "INSERT OR IGNORE INTO hive_auto(project,grant_id,route,model,port,model_review)
        SELECT project,?,?,?,?,? FROM hive_learning WHERE project=? AND enabled=1",
-    )
-    .bind(Uuid::new_v4())
-    .bind(c.route)
-    .bind(c.model)
-    .bind(i64::from(endpoint))
-    .bind(c.model_review)
-    .bind(project)
-    .execute(pool)
-    .await?;
-    if result.rows_affected() != 1 {
-        return Err(stale());
+        )
+        .bind(Uuid::new_v4())
+        .bind(&c.route)
+        .bind(&c.model)
+        .bind(i64::from(endpoint))
+        .bind(c.model_review)
+        .bind(project)
+        .execute(&mut *tx)
+        .await?;
+        if result.rows_affected() != 1 {
+            return Err(stale());
+        }
     }
+    tx.commit().await?;
     Ok(())
 }
 

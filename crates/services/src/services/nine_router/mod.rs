@@ -1641,6 +1641,50 @@ pub fn spawn_autostart(settings: NineRouterSettings) {
     });
 }
 
+/// Require both the managed launcher and ownership of this listening socket.
+pub async fn managed_listener(port: u16) -> Option<u32> {
+    let pid = managed_pid()?;
+    #[cfg(unix)]
+    {
+        let out = tokio::process::Command::new("lsof")
+            .args([
+                "-a",
+                "-p",
+                &pid.to_string(),
+                "-nP",
+                &format!("-iTCP:{port}"),
+                "-sTCP:LISTEN",
+                "-t",
+            ])
+            .output()
+            .await
+            .ok()?;
+        if out.status.success()
+            && is_hivekanban_managed_pid(pid, &runtime_dir().to_string_lossy()).await
+        {
+            return Some(pid);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let out = tokio::process::Command::new("netstat.exe")
+            .args(["-ano", "-p", "tcp"])
+            .output()
+            .await
+            .ok()?;
+        if String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            fields.len() == 5
+                && fields[1] == format!("127.0.0.1:{port}")
+                && fields[3] == "LISTENING"
+                && fields[4] == pid.to_string()
+        }) {
+            return Some(pid);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -303,6 +303,8 @@ impl Client {
     /// missing (9router has never run on this machine).
     pub fn new(port: u16) -> Result<Self, ApiError> {
         let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(REQUEST_TIMEOUT)
             .build()
             .map_err(|e| ApiError::Network(e.to_string()))?;
@@ -334,6 +336,43 @@ impl Client {
 
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base)
+    }
+
+    /// Only the dedicated key for this installation. Never reuse arbitrary user keys.
+    pub async fn hive_key(&self, name: &str, create: bool) -> Result<Option<String>, ApiError> {
+        let body = self.send(self.http.get(self.url("/api/keys"))).await?;
+        let keys = body["keys"]
+            .as_array()
+            .ok_or_else(|| ApiError::Network("Invalid key list".into()))?;
+        let mut found = keys.iter().filter(|k| k["name"] == name);
+        let row = if let Some(k) = found.next() {
+            if found.next().is_some() || k["isActive"] == false || k["isActive"] == 0 {
+                return Ok(None);
+            }
+            k.clone()
+        } else if create {
+            self.send(
+                self.http
+                    .post(self.url("/api/keys"))
+                    .json(&json!({"name":name})),
+            )
+            .await?
+        } else {
+            return Ok(None);
+        };
+        Ok(row["key"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned))
+    }
+    pub async fn enable_hive_feedback(&self) -> Result<(), ApiError> {
+        self.send(
+            self.http
+                .patch(self.url("/api/settings"))
+                .json(&json!({"autoLearning":true,"autoFeedback":true})),
+        )
+        .await?;
+        Ok(())
     }
 
     pub async fn connections(&self) -> Result<Vec<Connection>, ApiError> {

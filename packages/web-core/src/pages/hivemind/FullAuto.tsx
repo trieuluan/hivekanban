@@ -1,7 +1,12 @@
 import { useMind } from './useMind';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { replayCost, replayModels, type Snapshot } from './model';
+import {
+  benchmarkOptions,
+  replayCost,
+  replayModels,
+  type Snapshot,
+} from './model';
 
 const field =
   'rounded border border-border bg-secondary text-normal p-2 min-w-0 max-w-full';
@@ -28,20 +33,28 @@ export function FullAuto({
   const current = data.automation.settings.find((s) => s.project === project);
   const local = data.replay.localModel;
   const [route, setRoute] = useState(local ? 'ollama' : 'hiverouter');
+  const [bulk, setBulk] = useState(false);
+  const others = data.projects.filter(
+    (p) =>
+      p.id !== project &&
+      !data.automation.settings.some((s) => s.project === p.id)
+  );
   const [remote, setRemote] = useState('');
   const [consent, setConsent] = useState(false);
   const models = useQuery({
-    queryKey: ['hivemind', 'replay-models'],
+    queryKey: ['hivemind', 'replay-models', data.keyReady],
     queryFn: replayModels,
     enabled: configure && !current && route !== 'ollama',
     retry: false,
     staleTime: 60000,
   });
+  const options = benchmarkOptions(models.data);
+  const selected = remote || options.preferred;
   const model =
     route === 'ollama'
       ? local
-      : !models.error && !models.isFetching && models.data?.includes(remote)
-        ? remote
+      : !models.error && !models.isFetching && models.data?.includes(selected)
+        ? selected
         : '';
   const codex = route === 'codex';
   const jobs = data.automation.results.filter(
@@ -75,6 +88,30 @@ export function FullAuto({
             >
               {tr('Stop Full-auto')}
             </button>
+            {data.automation.settings.length > 1 && (
+              <button
+                className={field}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      tr(
+                        'Stop Full-auto for all projects? Active guidance stays in place and automatic rollback stops.'
+                      )
+                    )
+                  )
+                    send({
+                      action: 'full_auto',
+                      project,
+                      projects: data.automation.settings
+                        .map((s) => s.project)
+                        .filter((id) => id !== project),
+                      config: null,
+                    });
+                }}
+              >
+                {tr('Stop Full-auto for all projects')}
+              </button>
+            )}
           </>
         )}
       </div>
@@ -185,23 +222,55 @@ export function FullAuto({
                 <select
                   aria-label={tr('Automatic replay model')}
                   className={field}
-                  value={remote}
+                  value={model || ''}
                   onChange={(e) => {
                     setRemote(e.target.value);
                     setConsent(false);
                   }}
                 >
-                  <option value="">
+                  <option value="" disabled>
                     {models.isFetching ? tr('Loading…') : tr('Select a model')}
                   </option>
-                  {models.data
-                    ?.filter((m) => m !== 'auto' && !m.startsWith('auto/'))
-                    .map((m) => (
+                  {options.auto.length > 0 && (
+                    <optgroup label={tr('Auto policies')}>
+                      {options.auto.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                          {m === options.preferred
+                            ? ' · ' + tr('Recommended')
+                            : ''}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <optgroup label={tr('Models and combos')}>
+                    {options.direct.map((m) => (
                       <option key={m}>{m}</option>
                     ))}
+                  </optgroup>
                 </select>
               )}
             </div>
+            {route !== 'ollama' && models.data && (
+              <div>
+                <button
+                  className={field}
+                  disabled={models.isFetching}
+                  onClick={() => void models.refetch()}
+                >
+                  {tr('Refresh models')}
+                </button>
+              </div>
+            )}
+            {route !== 'ollama' && models.data && (
+              <p className="text-low">
+                {tr(
+                  options.auto.length
+                    ? 'Both versions run on the same model. A model change invalidates the comparison.'
+                    : 'No Auto policies available. Check Auto Routing and key permissions.'
+                )}
+              </p>
+            )}
             {route !== 'ollama' && (models.error || models.data === null) && (
               <div role="status" className="flex gap-2 items-center">
                 {models.error
@@ -233,6 +302,31 @@ export function FullAuto({
                 )}
               </span>
             </label>
+            {others.length > 0 && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={bulk}
+                  onChange={(e) => {
+                    setBulk(e.target.checked);
+                    setConsent(false);
+                  }}
+                />
+                {tr('Apply to all current projects without Full-auto')} (
+                {others.length + 1})
+              </label>
+            )}
+            {bulk && (
+              <p>
+                {tr(
+                  'Recording will be enabled. Each project has a separate budget of up to five pairs per day.'
+                )}{' '}
+                {data.projects
+                  .filter((p) => p.id === project || others.includes(p))
+                  .map((p) => p.name)
+                  .join(', ')}
+              </p>
+            )}
             <label className="flex items-start gap-2">
               <input
                 type="checkbox"
@@ -241,7 +335,9 @@ export function FullAuto({
               />
               <span>
                 {tr(
-                  'Allow background replay of this project’s historical and future tasks, including pending suggestions and revisions of automatically rejected guidance. Send task titles, guidance and'
+                  bulk
+                    ? 'Allow background replay of past and future tasks for the listed projects. Send task titles, guidance and'
+                    : 'Allow background replay of this project’s historical and future tasks, including pending suggestions and revisions of automatically rejected guidance. Send task titles, guidance and'
                 )}{' '}
                 {codex
                   ? tr(
@@ -265,13 +361,25 @@ export function FullAuto({
             <button
               className="hm-primary"
               disabled={!consent || !model}
-              onClick={() =>
+              onClick={() => {
+                if (
+                  bulk &&
+                  !window.confirm(
+                    tr(
+                      'Enable replay and potential provider charges for all listed projects?'
+                    ) +
+                      ' ' +
+                      (others.length + 1)
+                  )
+                )
+                  return;
                 send({
                   action: 'full_auto',
+                  projects: bulk ? others.map((p) => p.id) : [],
                   project,
                   config: { model, route, consent, model_review: modelReview },
-                })
-              }
+                });
+              }}
             >
               {tr('Enable Full-auto')}
             </button>

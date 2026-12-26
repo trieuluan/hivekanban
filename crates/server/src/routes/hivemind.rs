@@ -1,3 +1,5 @@
+mod connection;
+pub(super) use connection::key as feedback_key;
 pub(super) mod benchmark;
 mod replay;
 use crate::{DeploymentImpl, error::ApiError};
@@ -52,13 +54,13 @@ fn catalog() -> Result<Vec<Value>, ApiError> {
 async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
     let pool = &d.db().pool;
     let projects= sqlx::query("SELECT p.id,p.name,COALESCE(l.enabled,0) enabled, p.orchestrator_prompt,COALESCE(l.sharing,0),l.benchmark_route,
-(SELECT COUNT(*) FROM hive_outbox o JOIN hive_runs h ON h.execution=o.execution WHERE h.project=p.id) FROM projects p LEFT JOIN hive_learning l ON l.project=p.id ORDER BY p.name")
+(SELECT COUNT(*) FROM hive_outbox o JOIN hive_runs h ON h.execution=o.execution WHERE h.project=p.id), (SELECT COUNT(*) FROM hive_runs WHERE project=p.id AND feedback_revision IS NOT NULL) FROM projects p LEFT JOIN hive_learning l ON l.project=p.id ORDER BY p.name")
 .fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
  Ok(json!({"id":r.try_get::<Uuid,_>(0)?,
 "name":r.try_get::<String,_>(1)?,
 "enabled":r.try_get::<bool,_>(2)?,
 "prompt":r.try_get::<String,_>(3)?,
-"feedbackPending":r.try_get::<i64,_>(6)?, "benchmarkRoute":r.try_get::<Option<String>,_>(5)?, "sharing":r.try_get::<bool,_>(4)?}))
+"feedbackSent":r.try_get::<i64,_>(7)?,"feedbackPending":r.try_get::<i64,_>(6)?, "benchmarkRoute":r.try_get::<Option<String>,_>(5)?, "sharing":r.try_get::<bool,_>(4)?}))
  }).collect::<Result<Vec<_>,_>>()?;
     let repos= sqlx::query("SELECT pr.project_id,r.id,r.display_name,r.setup_script,r.cleanup_script,r.dev_server_script,r.archive_script FROM project_repos pr JOIN repos r ON r.id=pr.repo_id")
 .fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
@@ -113,18 +115,28 @@ async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
 "content":r.try_get::<Option<String>,_>(2)?}))
  }).collect::<Result<Vec<_>,_>>()?;
     let port = d.config().read().await.nine_router.port;
+    let settings = d.config().read().await.nine_router.clone();
+    let caps = connection::capabilities(port).await;
+    let managed = settings.allow_management
+        && connection::manual().is_none()
+        && services::services::nine_router::managed_listener(port)
+            .await
+            .is_some();
     let replay = replay::catalog(pool).await?;
     let automation = auto::status(pool).await?;
     let benchmarks = benchmark::history(pool).await?;
     Ok(Json(ApiResponse::success(
-        json!({"automation":automation,"replay":replay,"benchmarks":benchmarks,"benchmarkModel":benchmark::route(port),"canShare":feedback_key().is_some(),"projects":projects,"repos":repos,"runs":runs,"notes":notes,"changes":changes,"history":history,"skills":catalog()?}),
+        json!({"automation":automation,"replay":replay,"benchmarks":benchmarks,"benchmarkModel":benchmark::route(port),"managedRouter":managed,"routerReady":managed||caps.is_some(),"feedbackReady":caps.as_ref().is_some_and(|v|v["feedback"]==true),"keyReady":feedback_key(port).is_some(),"canShare":managed || connection::manual().is_some(),"projects":projects,"repos":repos,"runs":runs,"notes":notes,"changes":changes,"history":history,"skills":catalog()?}),
     )))
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
+    ConnectRouter,
     FullAuto {
+        #[serde(default)]
+        projects: Vec<Uuid>,
         project: Uuid,
         config: Option<auto::Config>,
     },
@@ -139,6 +151,8 @@ enum Action {
         id: Uuid,
     },
     Sharing {
+        #[serde(default)]
+        projects: Vec<Uuid>,
         project: Uuid,
         enabled: bool,
     },
@@ -174,14 +188,25 @@ enum Action {
 async fn change(State(d): State<DeploymentImpl>, Json(input): Json<Action>) -> Response {
     let pool = &d.db().pool;
     match input {
-        Action::FullAuto { project, config } => {
-            auto::configure(
-                pool,
-                project,
-                config,
-                d.config().read().await.nine_router.port,
-            )
-            .await?
+        Action::ConnectRouter => {
+            let settings = d.config().read().await.nine_router.clone();
+            connection::connect(&settings, true, false).await?;
+        }
+        Action::FullAuto {
+            project,
+            config,
+            projects,
+        } => {
+            let settings = d.config().read().await.nine_router.clone();
+            if config.as_ref().is_some_and(|c| c.remote())
+                && settings.allow_management
+                && services::services::nine_router::managed_listener(settings.port)
+                    .await
+                    .is_some()
+            {
+                connection::connect(&settings, true, false).await?;
+            }
+            auto::configure(pool, project, projects, config, settings.port).await?
         }
         Action::Replay { input } => {
             let port = d.config().read().await.nine_router.port;
@@ -210,15 +235,27 @@ async fn change(State(d): State<DeploymentImpl>, Json(input): Json<Action>) -> R
             let port = d.config().read().await.nine_router.port;
             benchmark::manual(pool, id, port).await?;
         }
-        Action::Sharing { project, enabled } => {
-            if enabled && feedback_key().is_none() {
-                return Err(invalid());
+        Action::Sharing {
+            project,
+            enabled,
+            projects,
+        } => {
+            if enabled {
+                let settings = d.config().read().await.nine_router.clone();
+                connection::connect(&settings, true, true).await?;
             }
-            sqlx::query("UPDATE hive_learning SET sharing=? WHERE project=? AND enabled=1")
-                .bind(enabled)
-                .bind(project)
-                .execute(pool)
-                .await?;
+            let mut tx = pool.begin().await?;
+            for target in std::iter::once(project).chain(projects) {
+                if enabled {
+                    sqlx::query("INSERT INTO hive_learning(project,enabled,sharing) VALUES(?,1,1) ON CONFLICT(project) DO UPDATE SET enabled=1,sharing=1").bind(target).execute(&mut *tx).await?;
+                } else {
+                    sqlx::query("UPDATE hive_learning SET sharing=0 WHERE project=?")
+                        .bind(target)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+            tx.commit().await?;
         }
         Action::Learning { project, enabled } => {
             sqlx::query("INSERT INTO hive_learning(project,enabled) VALUES(?,?) ON CONFLICT(project) DO UPDATE SET enabled=excluded.enabled,sharing=sharing AND excluded.enabled").bind(project).bind(enabled).execute(pool).await?;
@@ -451,16 +488,9 @@ async fn decide(
     Ok(())
 }
 
-pub(super) fn feedback_key() -> Option<String> {
-    std::env::var("HIVEDECK_ROUTER_API_KEY")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-}
-
 // A receipt is useful only on the original loopback port, for one unambiguous
 // request, and only while the project still permits sharing.
 pub(super) fn start_feedback(d: DeploymentImpl) {
-    let Some(key) = feedback_key() else { return };
     tokio::spawn(async move {
         let Ok(client) = reqwest::Client::builder()
             .no_proxy()
@@ -472,8 +502,15 @@ pub(super) fn start_feedback(d: DeploymentImpl) {
         };
         let pool = &d.db().pool;
         loop {
+            let settings = d.config().read().await.nine_router.clone();
+            let port = settings.port;
+            if connection::manual().is_none() && (feedback_key(port).is_some() || sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM hive_learning WHERE sharing=1) OR EXISTS(SELECT 1 FROM hive_auto WHERE route!='ollama')").fetch_one(pool).await.unwrap_or(false)){
+               let _=connection::connect(&settings,false,false).await;
+            }
             tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-            let port = d.config().read().await.nine_router.port;
+            let Some(key) = feedback_key(port) else {
+                continue;
+            };
             let _ = sqlx::query("DELETE FROM hive_receipts WHERE execution IN (SELECT execution FROM hive_receipts WHERE created<unixepoch()-604800)")
                 .execute(pool)
                 .await;
@@ -485,6 +522,16 @@ pub(super) fn start_feedback(d: DeploymentImpl) {
                 .json(&payload)
                 .send()
                 .await;
+            if result.as_ref().is_ok_and(|r| r.status().is_success()) {
+                let _ = sqlx::query(
+                    "UPDATE hive_runs SET feedback_revision=? WHERE execution=? AND revision=?",
+                )
+                .bind(revision)
+                .bind(id)
+                .bind(revision)
+                .execute(pool)
+                .await;
+            }
             let retry = result.is_err()
                 || result.as_ref().is_ok_and(|r| {
                     r.status().is_server_error()

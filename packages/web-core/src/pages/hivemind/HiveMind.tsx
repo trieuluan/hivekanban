@@ -589,39 +589,130 @@ export function HiveMind() {
                       />
                       {tr('Record new card runs for')} {project.name}
                     </label>
+                    <div className="hm-row">
+                      <strong>
+                        HiveRouter ·{' '}
+                        {tr(
+                          !data.routerReady
+                            ? 'Offline'
+                            : data.keyReady
+                              ? 'Key connected'
+                              : data.managedRouter
+                                ? 'Ready to connect'
+                                : 'Manual setup required'
+                        )}
+                      </strong>
+                      {data.managedRouter && !data.keyReady && (
+                        <button
+                          className="hm-entry"
+                          onClick={() => send({ action: 'connect_router' })}
+                        >
+                          {tr('Connect managed key')}
+                        </button>
+                      )}
+                    </div>
+                    <p>
+                      {tr(
+                        data.managedRouter
+                          ? 'HiveDeck manages a dedicated key on this computer.'
+                          : data.keyReady
+                            ? 'Uses the configured HiveRouter API key'
+                            : 'Allow management of the embedded router or set HIVEDECK_ROUTER_API_KEY.'
+                      )}
+                    </p>
                     {project.enabled && (
                       <label>
                         <input
                           type="checkbox"
                           disabled={!data.canShare && !project.sharing}
                           checked={project.sharing}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            if (
+                              e.target.checked &&
+                              !data.feedbackReady &&
+                              data.managedRouter &&
+                              !window.confirm(
+                                tr(
+                                  'Enable local recording and verified feedback in HiveRouter for API keys?'
+                                )
+                              )
+                            )
+                              return;
                             send({
                               action: 'sharing',
                               project: scope,
                               enabled: e.target.checked,
-                            })
-                          }
+                            });
+                          }}
                         />
                         {tr(
-                          'Share verified Auto outcomes when one model handled the run ·'
-                        )}{' '}
-                        {tr(
-                          data.canShare
-                            ? 'Uses the configured HiveRouter API key'
-                            : 'Set HIVEDECK_ROUTER_API_KEY to connect'
+                          'Share verified results from single-model Auto runs without additional model calls'
                         )}
                       </label>
                     )}
-                    {project.sharing && (
-                      <p>
-                        {tr('Pending verified outcomes')} ·{' '}
-                        {project.feedbackPending ?? 0}.{' '}
-                        {tr(
-                          'Enable local recording and verified feedback in HiveRouter. Mixed-model runs are skipped.'
-                        )}
-                      </p>
-                    )}
+                    <p>
+                      {tr(
+                        data.feedbackReady
+                          ? 'Router accepts verified feedback'
+                          : 'Router feedback is off or unavailable'
+                      )}{' '}
+                      · {tr('Runs sent')} {project.feedbackSent ?? 0} ·{' '}
+                      {tr('Pending verified outcomes')}{' '}
+                      {project.feedbackPending ?? 0}
+                    </p>
+                    <div className="hm-row">
+                      {data.canShare && (
+                        <button
+                          className="hm-entry"
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                tr(
+                                  'Enable recording and sharing for all current projects and allow verified feedback in HiveRouter? This does not start paid replays.'
+                                ) +
+                                  ' ' +
+                                  data.projects.length
+                              )
+                            )
+                              send({
+                                action: 'sharing',
+                                project: scope,
+                                enabled: true,
+                                projects: data.projects
+                                  .filter((p) => p.id !== scope)
+                                  .map((p) => p.id),
+                              });
+                          }}
+                        >
+                          {tr('Enable recording and sharing for all projects')}{' '}
+                          ({data.projects.length})
+                        </button>
+                      )}
+                      {data.projects.some((p) => p.sharing) && (
+                        <button
+                          className="hm-entry"
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                tr(
+                                  'Stop sharing for all projects and discard pending feedback?'
+                                )
+                              )
+                            )
+                              send({
+                                action: 'sharing',
+                                project: scope,
+                                enabled: false,
+                                projects: data.projects
+                                  .filter((p) => p.id !== scope)
+                                  .map((p) => p.id),
+                              });
+                          }}
+                        >
+                          {tr('Stop sharing for all projects')}
+                        </button>
+                      )}
+                    </div>
                   </>
                 ) : (
                   <p>{tr('Choose a project to configure local learning.')}</p>
@@ -651,7 +742,7 @@ export function HiveMind() {
                         <strong>{tr('Controlled Full-auto')}</strong>
                         <span>
                           {tr(
-                            'Review permissions and choose a model before enabling.'
+                            'Replay a task with and without the proposed guidance. Both runs use tokens.'
                           )}
                         </span>
                       </button>

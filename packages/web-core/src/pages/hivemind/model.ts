@@ -87,10 +87,15 @@ export type Snapshot = {
   benchmarkModel: string | null;
   benchmarks: Benchmark[];
   canShare: boolean;
+  managedRouter?: boolean;
+  routerReady?: boolean;
+  feedbackReady?: boolean;
+  keyReady?: boolean;
   projects: {
     benchmarkRoute: string | null;
     sharing: boolean;
     feedbackPending?: number;
+    feedbackSent?: number;
     id: string;
     name: string;
     enabled: boolean;
@@ -303,4 +308,14 @@ export async function replayModels(): Promise<string[] | null> {
   if (!response.ok || !result.success)
     throw new Error(result.message || 'Unable to load HiveRouter models.');
   return result.data;
+}
+
+export function benchmarkOptions(models: string[] | null | undefined) {
+  const auto = models?.filter((m) => m.startsWith('auto/')) ?? [];
+  const direct =
+    models?.filter((m) => m !== 'auto' && !m.startsWith('auto/')) ?? [];
+  const preferred =
+    auto.find((m) => m === 'auto/balanced') ??
+    (auto.length === 1 ? auto[0] : '');
+  return { auto, direct, preferred };
 }

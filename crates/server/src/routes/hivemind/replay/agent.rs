@@ -305,6 +305,11 @@ impl Workflow<'_> {
                 "UPDATE hive_auto_trials SET snapshot_key=?1 WHERE id=?2 AND outcome='running' AND (snapshot_key IS NULL OR snapshot_key=?1)
                  RETURNING requests,recoveries,checkpoint,pinned_model")
                 .bind(key).bind(id).fetch_optional(self.pool).await?.ok_or_else(stale)?;
+            // Share the routing pin across the five pairs of this proposal, not the prompts.
+            provider.session = match (self.input.grant, self.input.change) {
+                (Some(grant), Some(change)) => format!("{grant}-{change}"),
+                _ => id.to_string(),
+            };
             provider.calls = calls as usize;
             provider.resolved = pin;
             recoveries = retries;
