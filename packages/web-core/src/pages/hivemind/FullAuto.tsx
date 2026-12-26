@@ -56,9 +56,10 @@ export function FullAuto({
       </div>
       <p>
         Replay five distinct cards. Apply generated review skills and overlays
-        only with more passing tests and zero regressions. Revert after two
-        consecutive verified failures on different cards using the same guidance
-        and check.
+        with no lost passes or new blockers. Require a test win or five equally
+        passing pairs within efficiency limits, with at least three wins of 5+
+        points and an average gain of 5+ points. Revert after two consecutive
+        verified failures on different cards using the same guidance and check.
       </p>
       <p className="text-sm text-low">
         Scripts, Captain prompts and custom instructions require review. Replay
@@ -74,7 +75,7 @@ export function FullAuto({
           {jobs.map((j) => (
             <p key={j.id}>
               {data.changes.find((c) => c.id === j.id)?.target} · {j.samples}/5
-              scored · {j.wins} {j.wins === 1 ? 'win' : 'wins'} ·{' '}
+              scored · {j.wins} test {j.wins === 1 ? 'win' : 'wins'} ·{' '}
               {j.last || 'Waiting for matching tasks'}
             </p>
           ))}

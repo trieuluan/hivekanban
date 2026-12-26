@@ -54,7 +54,7 @@ approve repository edits, installed extension changes or permissions.
   Use fresh offline containers for both arms without lifecycle scripts.
   Require five distinct issues and result commits under one grant, one
   resolved model, at least one improvement and no regression. A lost pass
-  rejects immediately. Ties alone cannot activate a change. Recheck the
+  rejects immediately. ADR-158 also allows measurable efficiency gains across equally passing pairs. Recheck the
   target, proposal, grant and supporting failures before activation.
 - Record which guidance was materialized for each supported execution.
   Roll back only an auto-activated version if its latest two verified runs

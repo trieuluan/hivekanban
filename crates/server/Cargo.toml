@@ -8,6 +8,7 @@ default-run = "server"
 uninlined-format-args = "allow"
 
 [dependencies]
+similar.workspace = true
 git2.workspace = true
 regex.workspace = true
 tar.workspace = true

@@ -14,6 +14,14 @@ async function run() {
     fs.mkdirSync(require('node:path').dirname(path),{recursive:true});
     fs.writeFileSync(path,text,{flag:'wx'});
   }
+  let edits=0, previous='{}';
+  function snapshot(){
+    const changes=collect();
+    const next=JSON.stringify(changes);
+    if(next!==previous) edits++;
+    previous=next;
+    return changes;
+  }
   let busy = false;
   const server = http.createServer(async (req,res)=>{
     if(req.method !== 'POST'||req.url !== '/v1/responses'||busy) return res.writeHead(403).end();
@@ -25,6 +33,7 @@ async function run() {
         body+=part;
         if(body.length>4000000) throw Error();
       }
+      snapshot();
       send({request:JSON.parse(body)});
       const {stream}=await receive();
       res.writeHead(200,{'Content-Type':'text/event-stream'});
@@ -49,23 +58,27 @@ async function run() {
   }
   if(await exited!==0||!complete) throw Error('CLI did not complete');
   server.close();
-  const changes=Object.create(null);
-  let count=0, bytes=0;
-  function visit(dir,depth){
-    if(depth>32) throw Error();
-    for(const name of fs.readdirSync(dir||'.')){
-      const path=dir?dir+'/'+name:name;
-      if(++count>256) throw Error();
-      const st=fs.lstatSync(path);
-      if(st.isDirectory()){visit(path,depth+1);continue;}
-      if(!st.isFile()||st.nlink!==1||(bytes+=st.size)>3000000) throw Error();
-      const data=read(path);
-      if(data!==files[path]) changes[path]=data;
+  function collect(){
+    const changes=Object.create(null);
+    let count=0, bytes=0;
+    function visit(dir,depth){
+      if(depth>32) throw Error();
+      for(const name of fs.readdirSync(dir||'.').sort()){
+        const path=dir?dir+'/'+name:name;
+        if(++count>256) throw Error();
+        const st=fs.lstatSync(path);
+        if(st.isDirectory()){visit(path,depth+1);continue;}
+        if(!st.isFile()||st.nlink!==1||(bytes+=st.size)>3000000) throw Error();
+        const data=read(path);
+        if(data!==files[path]) changes[path]=data;
+      }
     }
+    visit('',0);
+    return changes;
   }
-  visit('',0);
+  const changes=snapshot();
   if(Object.hasOwn(changes,test)||Object.keys(files).some(p=>!fs.existsSync(p))) throw Error();
-  send({changes,commands});
+  send({changes,commands,edits});
   process.stdin.destroy();
 }
 run().catch(()=>process.exit(1));

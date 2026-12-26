@@ -118,7 +118,7 @@ impl Workflow<'_> {
         let mut reply = json!({"files":workspace,"test":self.input.test,"model":options.model.rsplit('/').next(),"prompt":prompt});
         let first = provider.calls;
         let mut trace = vec![];
-        let (changes, commands) = loop {
+        let (changes, commands, edits) = loop {
             input
                 .write_all(format!("{reply}\n").as_bytes())
                 .await
@@ -148,13 +148,21 @@ impl Workflow<'_> {
                 }
                 let changes: Files =
                     serde_json::from_value(event["changes"].take()).map_err(|_| failed())?;
-                break (changes, event["commands"].as_u64().unwrap_or_default());
+                break (
+                    changes,
+                    event["commands"].as_u64().unwrap_or_default(),
+                    event["edits"]
+                        .as_u64()
+                        .filter(|n| (1..=41).contains(n))
+                        .ok_or_else(failed)?,
+                );
             }
         };
         if support.iter().any(|path| changes.contains_key(path)) {
             return Err(error("CLI edited a read-only dependency."));
         }
         let created = validate_changes(files, &changes, &self.input.test)?;
+        let quality = super::super::metrics::quality(files, &changes);
         let changed = changes.keys().cloned().collect::<Vec<_>>();
         let (path, before, after, test, original) = (
             self.repo.path.clone(),
@@ -193,7 +201,7 @@ impl Workflow<'_> {
         );
         Ok((
             stages,
-            json!({"arm":arm,"changed":changed,"created":created,"dependencies":support,"commands":commands,"steps":trace,"review":if self.input.grant.is_some(){"Scored by tests"}else{"Manual review required"}}),
+            json!({"arm":arm,"changed":changed,"created":created,"dependencies":support,"quality":quality,"edits":edits,"revisions":edits-1,"commands":commands,"steps":trace,"review":if self.input.grant.is_some(){"Scored by tests"}else{"Manual review required"}}),
         ))
     }
 }

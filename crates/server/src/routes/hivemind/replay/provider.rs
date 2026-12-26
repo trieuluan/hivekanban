@@ -66,6 +66,7 @@ pub struct Provider {
     requested: String,
     pub resolved: Option<String>,
     pub calls: usize,
+    pub(super) usage: super::metrics::Usage,
 }
 impl Provider {
     pub async fn new(port: u16, route: &str, model: &str, consent: bool) -> Result<Self, ApiError> {
@@ -94,6 +95,7 @@ impl Provider {
             requested,
             resolved: None,
             calls: 0,
+            usage: Default::default(),
         })
     }
 
@@ -177,6 +179,7 @@ impl Provider {
         {
             return Err(error("Resolved model changed. Pin one model and retry."));
         }
+        self.usage.record(&data);
         let text = if self.router {
             &data["choices"][0]["message"]["content"]
         } else {
@@ -250,6 +253,8 @@ impl Provider {
             }
             bytes.extend_from_slice(&chunk);
         }
-        String::from_utf8(bytes).map_err(|_| invalid())
+        let stream = String::from_utf8(bytes).map_err(|_| invalid())?;
+        self.usage.stream(&stream);
+        Ok(stream)
     }
 }

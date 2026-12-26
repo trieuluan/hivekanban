@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { replayVerdict, performanceBy, summarize, type Run } from './model';
+import {
+  replayCost,
+  replayVerdict,
+  performanceBy,
+  summarize,
+  type Run,
+} from './model';
 vi.mock('@/shared/lib/localApiTransport', () => ({
   makeLocalApiRequest: vi.fn(),
 }));
@@ -73,4 +79,11 @@ it('separates lifecycle status from verified project outcomes', () => {
     ])
   ).toBe('Scripts completed');
   expect(replayVerdict([{ ...a, passed: false }])).toBe('Failed');
+});
+
+it('distinguishes unknown, estimated and reported costs', () => {
+  expect(replayCost(null, false)).toBe('—');
+  expect(replayCost(0, false)).toBe('$0.0000');
+  expect(replayCost(0.000001, true)).toBe('≈ <$0.0001');
+  expect(replayCost(0.15368, true)).toBe('≈ $0.1537');
 });

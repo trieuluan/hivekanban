@@ -205,7 +205,18 @@ export function replayVerdict(rows: ReplayStage[]) {
   return verified.length === 2 ? 'Both passed' : 'Scripts completed';
 }
 
+export function replayCost(usd: number | null, estimated: boolean) {
+  if (usd === null) return '—';
+  const value = usd > 0 && usd < 0.0001 ? '<$0.0001' : '$' + usd.toFixed(4);
+  return estimated ? '≈ ' + value : value;
+}
+
 export type AgentReplay = {
+  comparison?: {
+    points: number;
+    eligible: boolean;
+    cost: number | null;
+  } | null;
   codex?: boolean;
   baseline?: ReplayStage[];
   route: string;
@@ -213,6 +224,25 @@ export type AgentReplay = {
   calls: number;
   arms: {
     arm: string;
+    order?: number;
+    edits?: number;
+    revisions?: number;
+    quality?: {
+      added: number;
+      removed: number;
+      blockers: number;
+      warnings: number;
+    } | null;
+    metrics?: {
+      calls: number;
+      ms: number;
+      tokens: number | null;
+      input: number | null;
+      output: number | null;
+      cached: number | null;
+      usd: number | null;
+      estimated: boolean;
+    };
     changed: string[];
     created?: string[];
     review: string;

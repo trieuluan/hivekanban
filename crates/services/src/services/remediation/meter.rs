@@ -54,6 +54,10 @@ impl Reading {
             _ => "unknown",
         }
     }
+    /// Reference USD for a single normalized request, before any subscription discount.
+    pub fn estimate_usd(&self) -> Option<f64> {
+        self.quote().map(|(usd, _, _)| usd)
+    }
     fn quote(&self) -> Option<(f64, f64, &'static str)> {
         let u = &self.usage;
         let name = u.model.as_deref()?;

@@ -240,7 +240,17 @@ impl Workflow<'_> {
         let mut rows = vec![];
         let mut reports = vec![];
         let socket = sandbox::socket().await?;
-        for (i, guidance) in instructions.iter().enumerate() {
+        let mut order = instructions.iter().enumerate().collect::<Vec<_>>();
+        if let Some(grant) = self.input.grant {
+            let done:i64=sqlx::query_scalar("SELECT count(*) FROM hive_auto_trials WHERE grant_id=? AND change_id=? AND outcome IN ('win','loss','tie')").bind(grant).bind(self.input.change).fetch_one(self.pool).await?;
+            if done % 2 == 1 {
+                order.reverse();
+            }
+        }
+        for (i, guidance) in order {
+            let start = Instant::now();
+            let before = provider.calls;
+            provider.usage = Default::default();
             let arm = if i == 0 { "A" } else { "B" };
             let name = format!("hivemind-agent-{}", Uuid::new_v4());
             let result = timeout(Duration::from_secs(if cli { 1200 } else { 600 }), async {
@@ -275,13 +285,22 @@ impl Workflow<'_> {
                 sandbox::docker(&socket).args(["rm", "-f", &name]).status(),
             )
             .await;
-            let (stages, trace) = result.map_err(|_| error("Agent time budget exhausted."))??;
+            let (stages, mut trace) =
+                result.map_err(|_| error("Agent time budget exhausted."))??;
+            trace["metrics"] = provider.usage.report(
+                provider.calls - before,
+                provider.resolved.as_deref().unwrap_or_default(),
+                start.elapsed().as_millis() as u64,
+            );
+            trace["order"] = json!(reports.len() + 1);
             rows.extend(stages);
             reports.push(trace);
         }
+        reports.sort_by_key(|v| v["arm"] == "B");
+        let comparison = super::metrics::compare(&reports);
         Ok((
             rows,
-            json!({"codex":cli,"baseline":baseline,"route":options.route,"requested":options.model,"calls":provider.calls,"arms":reports}),
+            json!({"codex":cli,"baseline":baseline,"route":options.route,"requested":options.model,"calls":provider.calls,"comparison":comparison,"arms":reports}),
             provider.resolved.ok_or_else(protocol)?,
         ))
     }
@@ -331,6 +350,8 @@ impl Workflow<'_> {
         let mut trace = vec![];
         let mut stages = vec![];
         let mut review = "Not reviewed";
+        let mut quality = Value::Null;
+        let mut edits = 0usize;
         let started = Instant::now();
         for _ in 0..10 {
             input
@@ -361,7 +382,7 @@ impl Workflow<'_> {
                 stages.extend(last);
                 return Ok((
                     stages,
-                    json!({"arm":arm,"changed":changes,"steps":trace,"review":review}),
+                    json!({"arm":arm,"edits":edits,"revisions":edits.saturating_sub(1),"quality":quality,"changed":changes,"steps":trace,"review":review}),
                 ));
             }
             self.check().await?;
@@ -370,6 +391,8 @@ impl Workflow<'_> {
             verify_scope(original, &current)?;
             let begin = Instant::now();
             if action == "test" {
+                edits += 1;
+                quality = super::metrics::quality(original, &current);
                 changes = current
                     .iter()
                     .filter(|(path, text)| original.get(*path) != Some(*text))

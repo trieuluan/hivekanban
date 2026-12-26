@@ -1,6 +1,7 @@
 mod agent;
 pub(in crate::routes) mod auto;
 mod dependencies;
+mod metrics;
 mod provider;
 pub(super) use provider::models;
 mod edit;

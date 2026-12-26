@@ -214,6 +214,12 @@ fn score(report: &Value) -> Option<&'static str> {
     {
         return None;
     }
+    if report["agent"]["arms"].as_array().is_some_and(|arms| {
+        arms.iter()
+            .any(|v| v["arm"] == "B" && v["quality"]["blockers"].as_u64().unwrap_or_default() > 0)
+    }) {
+        return Some("loss");
+    }
     match (verification(rows, "A")?, verification(rows, "B")) {
         (false, Some(true)) => Some("win"),
         (true, Some(false) | None) => Some("loss"),
@@ -228,8 +234,16 @@ async fn finish(pool: &SqlitePool, job: &Job) -> Result<bool, ApiError> {
     }
     // Only aggregate surviving, linked reports from this exact grant.
     let mut tx = pool.begin().await?;
-    let (n,wins,losses,models):(i64,i64,i64,i64)=sqlx::query_as(
-        "SELECT count(*),coalesce(sum(t.outcome='win'),0),coalesce(sum(t.outcome='loss'),0),count(DISTINCT t.model)
+    let (n,wins,losses,models,eligible,better,points):(i64,i64,i64,i64,i64,i64,i64)=sqlx::query_as(
+        "SELECT count(*),coalesce(sum(t.outcome='win'),0),coalesce(sum(t.outcome='loss'),0),count(DISTINCT t.model),
+         count(CASE WHEN json_extract(r.report,'$.agent.comparison.eligible')=1
+             AND json_extract(r.report,'$.agent.arms[0].arm')='A'
+             AND json_extract(r.report,'$.agent.arms[1].arm')='B'
+             AND (SELECT count(DISTINCT json_extract(j.value,'$.arm')) FROM json_each(r.report,'$.trials') j
+                WHERE json_extract(j.value,'$.task')='Verification' AND json_extract(j.value,'$.status')='Passed'
+                AND json_extract(j.value,'$.arm') IN ('A','B'))=2 THEN 1 END),
+         count(CASE WHEN json_extract(r.report,'$.agent.comparison.points')>=5 THEN 1 END),
+         coalesce(sum(json_extract(r.report,'$.agent.comparison.points')),0)
          FROM hive_auto_trials t JOIN hive_replays r ON t.replay=r.id AND r.change_id=t.change_id
          JOIN hive_replay_sources s ON s.execution=r.execution AND s.issue=t.issue AND s.repo=r.repo AND s.project=t.project AND s.result=t.reference
          WHERE t.grant_id=? AND t.change_id=? AND t.outcome IN ('win','tie','loss')")
@@ -241,6 +255,8 @@ async fn finish(pool: &SqlitePool, job: &Job) -> Result<bool, ApiError> {
         ("rejected", "Regression")
     } else if models != 1 {
         ("rejected", "Model changed")
+    } else if wins == 0 && eligible == n && better * 2 > n && points >= 5 * n {
+        ("active", "More efficient with equal verification")
     } else if wins == 0 {
         ("rejected", "No improvement")
     } else {
@@ -601,6 +617,9 @@ mod tests {
         assert_eq!(score(&report("Passed", "Blocked")), Some("loss"));
         assert_eq!(score(&report("Passed", "Passed")), Some("tie"));
         assert_eq!(score(&report("Blocked", "Passed")), None);
+        let mut blocked = report("Exit 1", "Passed");
+        blocked["agent"]["arms"] = json!([{"arm":"B","quality":{"blockers":1}}]);
+        assert_eq!(score(&blocked), Some("loss"));
         let mut r = report("Exit 1", "Passed");
         r["agent"]["baseline"][0]["status"] = json!("Passed");
         assert_eq!(score(&r), None);
@@ -714,6 +733,18 @@ mod decision_control {
     use super::*;
     #[tokio::test]
     async fn promotes_only_at_five_then_reverts_after_two_exposed_failures() {
+        exercise(true, [0; 5], true).await;
+    }
+    #[tokio::test]
+    async fn efficient_ties_activate_and_rollback_after_two_exposed_failures() {
+        exercise(false, [10, 10, 5, 0, 0], true).await;
+    }
+    #[tokio::test]
+    async fn no_activation_on_outliers_or_insufficient_average() {
+        exercise(false, [40, 40, 0, 0, 0], false).await;
+        exercise(false, [5, 5, 5, 0, 0], false).await;
+    }
+    async fn exercise(test_win: bool, points: [i64; 5], activate: bool) {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -780,8 +811,9 @@ mod decision_control {
             if n <= 5 {
                 let reference = format!("{n:040x}");
                 sqlx::query("INSERT INTO execution_process_repo_states(id,execution_process_id,repo_id,before_head_commit,after_head_commit,created_at,updated_at) VALUES(?1,?1,?2,?3,?4,datetime('now'),datetime('now'))").bind(id).bind(project).bind("0".repeat(40)).bind(&reference).execute(&pool).await.unwrap();
-                sqlx::query("INSERT INTO hive_replays(id,project,repo,execution,change_id,report) VALUES(?1,?2,?2,?1,?3,'{}')").bind(id).bind(project).bind(job.id).execute(&pool).await.unwrap();
-                sqlx::query("INSERT INTO hive_auto_trials(id,project,grant_id,change_id,issue,reference,outcome,model,replay) VALUES(?1,?2,?3,?4,?1,?5,?6,'control',?1)").bind(id).bind(project).bind(job.grant_id).bind(job.id).bind(reference).bind(if n==1{"win"}else{"tie"}).execute(&pool).await.unwrap();
+                let report = json!({"agent":{"arms":[{"arm":"A"},{"arm":"B"}],"comparison":{"eligible":true,"points":points[n as usize-1]}},"trials":[{"arm":"A","task":"Verification","status":"Passed"},{"arm":"B","task":"Verification","status":"Passed"}]});
+                sqlx::query("INSERT INTO hive_replays(id,project,repo,execution,change_id,report) VALUES(?1,?2,?2,?1,?3,?4)").bind(id).bind(project).bind(job.id).bind(report.to_string()).execute(&pool).await.unwrap();
+                sqlx::query("INSERT INTO hive_auto_trials(id,project,grant_id,change_id,issue,reference,outcome,model,replay) VALUES(?1,?2,?3,?4,?1,?5,?6,'control',?1)").bind(id).bind(project).bind(job.grant_id).bind(job.id).bind(reference).bind(if test_win && n==1{"win"}else{"tie"}).execute(&pool).await.unwrap();
                 assert_eq!(finish(&pool, &job).await.unwrap(), n == 5);
             }
             let state: String = sqlx::query_scalar("SELECT state FROM hive_changes WHERE id=?")
@@ -793,6 +825,7 @@ mod decision_control {
                 state,
                 match n {
                     1..=4 => "pending",
+                    _ if !activate => "rejected",
                     5 | 6 => "active",
                     _ => "reverted",
                 }
@@ -802,7 +835,7 @@ mod decision_control {
                     .await
                     .unwrap()
                     .len(),
-                usize::from(matches!(n, 5 | 6))
+                usize::from(activate && matches!(n, 5 | 6))
             );
         }
     }

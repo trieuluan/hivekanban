@@ -311,7 +311,7 @@ function Review({
         <p className="text-brand">
           Full-auto ·{' '}
           {evaluation.reason || evaluation.last || 'Awaiting eligible replays'}{' '}
-          · {evaluation.samples}/5 scored · {evaluation.wins} wins
+          · {evaluation.samples}/5 scored · {evaluation.wins} test wins
         </p>
       ) : (
         item.state === 'pending' && (

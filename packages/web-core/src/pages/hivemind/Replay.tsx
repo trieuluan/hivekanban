@@ -1,11 +1,120 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { replayModels, replayVerdict, type Snapshot } from './model';
+import {
+  replayCost,
+  type AgentReplay,
+  replayModels,
+  replayVerdict,
+  type Snapshot,
+} from './model';
 
 const field =
   'rounded border border-border bg-secondary text-normal p-2 min-w-0 w-full';
 const panel = 'rounded border border-border bg-panel p-base space-y-3';
 const phases = ['setup', 'cleanup', 'dev'];
+function ReplayMetrics({
+  agent,
+  bothPassed,
+}: {
+  agent: AgentReplay;
+  bothPassed: boolean;
+}) {
+  const { comparison, arms } = agent;
+  if (!arms.some((a) => a.metrics)) return null;
+  const count = (n: number | null) => n?.toLocaleString() ?? '—';
+  return (
+    <div className="space-y-2">
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-sm tabular-nums whitespace-nowrap">
+          <thead className="text-low">
+            <tr>
+              {[
+                'Arm',
+                'Tokens',
+                'USD',
+                'Time',
+                'Edits / retries',
+                'Diff',
+                'Warnings / blockers',
+              ].map((label) => (
+                <th key={label} className="pr-3 py-1">
+                  {label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {arms.map(
+              ({ arm, metrics: m, quality: q, order, edits, revisions }) =>
+                m && (
+                  <tr key={arm} className="border-t border-border">
+                    <th className="pr-3 py-2">
+                      {arm} · #{order}
+                    </th>
+                    <td className="pr-3">{count(m.tokens)}</td>
+                    <td className="pr-3">{replayCost(m.usd, m.estimated)}</td>
+                    <td className="pr-3">{(m.ms / 1000).toFixed(1)} s</td>
+                    <td className="pr-3">
+                      {edits} / {revisions}
+                    </td>
+                    <td className="pr-3">
+                      {q ? '+' + q.added + ' / −' + q.removed : '—'}
+                    </td>
+                    <td className={q?.blockers ? 'text-error' : ''}>
+                      {q ? q.warnings + ' / ' + q.blockers : '—'}
+                    </td>
+                  </tr>
+                )
+            )}
+          </tbody>
+        </table>
+      </div>
+      {comparison && bothPassed && (
+        <p className="font-medium">
+          B vs A · {comparison.points > 0 ? '+' : ''}
+          {comparison.points}{' '}
+          {Math.abs(comparison.points) === 1 ? 'point' : 'points'} ·{' '}
+          {comparison.eligible
+            ? comparison.points >= 5
+              ? 'Efficiency win'
+              : 'Below win threshold'
+            : comparison.cost === null
+              ? 'Comparable pricing unavailable'
+              : 'Outside efficiency limits'}
+        </p>
+      )}
+      <details className="text-sm text-low">
+        <summary className="cursor-pointer">
+          Token breakdown and scoring
+        </summary>
+        {arms.map(
+          ({ arm, metrics: m }) =>
+            m && (
+              <p key={arm}>
+                {arm} · {m.calls} requests · {count(m.input)} input (including{' '}
+                {count(m.cached)} cached) · {count(m.output)} output
+              </p>
+            )
+        )}
+        <p>
+          ≈ uses reference rates. A dash means unavailable. Edits count changed
+          snapshots. Retries exclude the first edit. Static checks flag added
+          debug statements, suppressions and unfinished work.
+        </p>
+        <p>
+          Lower is better for tokens (20%), USD (20%), time (25%), retries (15%)
+          and warnings (20%). Each gain uses the larger of A and B as the
+          denominator. A blocker in B prevents activation.
+        </p>
+        <p>
+          Efficiency requires comparable USD costs, no extra warnings, token and
+          cost scores of at least −20 each, and a time score of at least −25.
+        </p>
+      </details>
+    </div>
+  );
+}
+
 export function Replay({
   data,
   project,
@@ -497,6 +606,10 @@ export function Replay({
                     .join(' · ')}
                 </p>
               )}
+              <ReplayMetrics
+                agent={r.agent}
+                bothPassed={replayVerdict(r.trials) === 'Both passed'}
+              />
               {r.agent.arms.map((arm) => (
                 <div key={arm.arm} className="space-y-1">
                   <p>
