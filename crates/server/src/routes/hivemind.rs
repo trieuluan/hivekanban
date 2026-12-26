@@ -13,7 +13,14 @@ use uuid::Uuid;
 pub fn router() -> Router<DeploymentImpl> {
     Router::new()
         .route("/hivemind", get(snapshot).post(change))
+        .route("/hivemind/replay-models", get(replay_models))
         .route("/hivemind/count", get(pending_count))
+}
+async fn replay_models(State(d): State<DeploymentImpl>) -> Response {
+    let port = d.config().read().await.nine_router.port;
+    Ok(Json(ApiResponse::success(json!(
+        replay::models(port).await?
+    ))))
 }
 async fn pending_count(State(d): State<DeploymentImpl>) -> Response {
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM hive_changes WHERE state='pending'")
@@ -160,7 +167,10 @@ enum Action {
 async fn change(State(d): State<DeploymentImpl>, Json(input): Json<Action>) -> Response {
     let pool = &d.db().pool;
     match input {
-        Action::Replay { input } => replay::run(pool, input).await?,
+        Action::Replay { input } => {
+            let port = d.config().read().await.nine_router.port;
+            replay::run(pool, input, port).await?
+        }
         Action::AutoBenchmark { project, route } => {
             if route.is_some()
                 && route != benchmark::route(d.config().read().await.nine_router.port)

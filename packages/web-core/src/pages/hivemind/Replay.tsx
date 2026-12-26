@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { replayVerdict, type Snapshot } from './model';
+import { useQuery } from '@tanstack/react-query';
+import { replayModels, replayVerdict, type Snapshot } from './model';
 
 const field =
   'rounded border border-border bg-secondary text-normal p-2 min-w-0 w-full';
@@ -21,6 +22,12 @@ export function Replay({
   const [key, setKey] = useState('');
   const [change, setChange] = useState('');
   const [test, setTest] = useState('');
+  const [agentEnabled, setAgent] = useState(false);
+  const [route, setRoute] = useState('ollama');
+  const [routerModel, setRouterModel] = useState('');
+  const [paths, setPaths] = useState('');
+  const [consent, setConsent] = useState(false);
+  const [diagnostics, setDiagnostics] = useState(false);
   const [source, setSource] = useState('');
   const [runtime, setRuntime] = useState('node');
   const [lifecycle, setLifecycle] = useState(false);
@@ -40,6 +47,25 @@ export function Replay({
   const proposal = pending.find((c) => c.id === change);
   const script = !!proposal && phases.includes(proposal.kind);
   const guidance = !!proposal && !script;
+  const agent = agentEnabled && !!selected && !script;
+  const remote = agent && route === 'hiverouter';
+  const models = useQuery({
+    queryKey: ['hivemind', 'replay-models'],
+    queryFn: replayModels,
+    enabled: remote,
+    retry: false,
+    staleTime: 60000,
+  });
+  const files = paths
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const model = remote ? routerModel : localModel;
+  const canRun =
+    !!model &&
+    files.length > 0 &&
+    files.length <= 8 &&
+    (!remote || (consent && models.data?.includes(routerModel)));
   const scripts = script || !selected || lifecycle;
   const records = history.filter((r) => !project || r.project === project);
   return (
@@ -55,6 +81,8 @@ export function Replay({
             className="space-y-3"
             onSubmit={(e) => {
               e.preventDefault();
+              if (agent && !canRun) return;
+              setConsent(false);
               send({
                 action: 'replay',
                 input: {
@@ -65,7 +93,16 @@ export function Replay({
                   change: proposal?.id ?? null,
                   test: test.trim(),
                   runtime,
-                  source: guidance ? source.trim() : '',
+                  agent: agent
+                    ? {
+                        route,
+                        model,
+                        files,
+                        consent: remote && consent,
+                        diagnostics,
+                      }
+                    : null,
+                  source: guidance && !agent ? source.trim() : '',
                   port: scripts ? Number(port) : 0,
                   lifecycle: scripts,
                 },
@@ -82,6 +119,9 @@ export function Replay({
                     setRepo(e.target.value);
                     setKey('');
                     setChange('');
+                    setAgent(false);
+                    setConsent(false);
+                    setPaths('');
                     setTest('');
                     setSource('');
                     setLifecycle(false);
@@ -102,6 +142,9 @@ export function Replay({
                   onChange={(e) => {
                     setKey(e.target.value);
                     setChange('');
+                    setAgent(false);
+                    setConsent(false);
+                    setPaths('');
                     setLifecycle(false);
                   }}
                 >
@@ -122,7 +165,10 @@ export function Replay({
                 <select
                   className={field}
                   value={proposal?.id ?? ''}
-                  onChange={(e) => setChange(e.target.value)}
+                  onChange={(e) => {
+                    setChange(e.target.value);
+                    setConsent(false);
+                  }}
                 >
                   <option value="">
                     {selected ? 'Recorded before vs after' : 'Current scripts'}
@@ -157,11 +203,14 @@ export function Replay({
                       ? 'src/example.test.js'
                       : 'tests/test_example.py'
                   }
-                  onChange={(e) => setTest(e.target.value)}
+                  onChange={(e) => {
+                    setTest(e.target.value);
+                    setConsent(false);
+                  }}
                   required={!!selected && !script}
                 />
               </label>
-              {guidance && (
+              {guidance && !agent && (
                 <label>
                   Changed source file
                   <input
@@ -193,11 +242,140 @@ export function Replay({
               </p>
             )}
             {selected && !script && (
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={agentEnabled}
+                  onChange={(e) => {
+                    setAgent(e.target.checked);
+                    setConsent(false);
+                  }}
+                />
+                Run agent workflow{' '}
+                {guidance
+                  ? '· compare current and proposed guidance'
+                  : '· start from original commit'}
+              </label>
+            )}
+            {agent && (
+              <div className="space-y-3 rounded border border-border p-base">
+                <p className="font-medium text-high">
+                  Baseline → Plan → Edit → Test → Repair → Review
+                </p>
+                <div className="grid md:grid-cols-2 gap-3">
+                  <label>
+                    Inference route
+                    <select
+                      aria-label="Inference route"
+                      className={field}
+                      value={route}
+                      onChange={(e) => {
+                        setRoute(e.target.value);
+                        setConsent(false);
+                      }}
+                    >
+                      <option value="ollama">Local Ollama</option>
+                      <option value="hiverouter">HiveRouter</option>
+                    </select>
+                  </label>
+                  {remote ? (
+                    <label>
+                      HiveRouter model
+                      <select
+                        aria-label="HiveRouter model"
+                        className={field}
+                        required
+                        value={routerModel}
+                        onChange={(e) => {
+                          setRouterModel(e.target.value);
+                          setConsent(false);
+                        }}
+                      >
+                        <option value="">
+                          {models.isFetching
+                            ? 'Loading models…'
+                            : 'Choose a model or Auto policy'}
+                        </option>
+                        {models.data?.map((id) => (
+                          <option key={id}>{id}</option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : (
+                    <p className="self-end py-2">
+                      {localModel ||
+                        'Configure local Ollama or select HiveRouter.'}
+                    </p>
+                  )}
+                </div>
+                {remote && (
+                  <div className="flex gap-2 text-sm">
+                    <button
+                      type="button"
+                      className="text-brand"
+                      onClick={() => void models.refetch()}
+                    >
+                      Refresh models
+                    </button>
+                    {models.error?.message}
+                  </div>
+                )}
+                <label className="block">
+                  Editable files · one tracked path per line
+                  <textarea
+                    aria-label="Editable files"
+                    className={field + ' font-mono'}
+                    rows={3}
+                    required
+                    placeholder={'src/math.js\nsrc/format.js'}
+                    value={paths}
+                    onChange={(e) => {
+                      setPaths(e.target.value);
+                      setConsent(false);
+                    }}
+                  />
+                </label>
+                <p className="text-sm text-low">
+                  {files.length}/8 files · Up to {guidance ? 10 : 5} requests.
+                  Each retry runs on a clean snapshot. Only selected files or
+                  excerpts, task title, guidance and stage outcomes go to the
+                  model.
+                </p>
+                <label className="flex gap-2 items-center">
+                  <input
+                    type="checkbox"
+                    checked={diagnostics}
+                    onChange={(e) => {
+                      setDiagnostics(e.target.checked);
+                      setConsent(false);
+                    }}
+                  />
+                  Include up to 2 KiB of failed test output. It may contain
+                  sensitive data.
+                </label>
+                {remote && (
+                  <label className="flex gap-2 items-start">
+                    <input
+                      className="mt-1"
+                      type="checkbox"
+                      checked={consent}
+                      onChange={(e) => setConsent(e.target.checked)}
+                    />
+                    Allow this run to send the selected code and task context
+                    through HiveRouter. Providers may be external.
+                  </label>
+                )}
+              </div>
+            )}
+            {selected && !script && (
               <label className="flex gap-2">
                 <input
                   type="checkbox"
                   checked={lifecycle}
-                  onChange={(e) => setLifecycle(e.target.checked)}
+                  onChange={(e) => {
+                    setLifecycle(e.target.checked);
+                    setConsent(false);
+                  }}
                 />
                 Include configured lifecycle scripts
               </label>
@@ -222,7 +400,7 @@ export function Replay({
                 ))}
               </details>
             )}
-            {guidance && (
+            {guidance && !agent && (
               <p>
                 {localModel
                   ? 'Two requests to ' +
@@ -232,19 +410,28 @@ export function Replay({
               </p>
             )}
             <p className="text-low text-sm">
-              {script
-                ? 'Both versions run on the same snapshot. '
-                : selected
-                  ? 'Both runs use the selected test from the final commit. '
-                  : ''}
+              {agent
+                ? 'Edits stay in the sandbox. '
+                : script
+                  ? 'Both versions run on the same snapshot. '
+                  : selected
+                    ? 'Both runs use the selected test from the final commit. '
+                    : ''}
               Each run uses a fresh offline Docker container with a copy of
               committed files. Dependencies must already be available.
             </p>
             <button
-              disabled={busy || (guidance && !localModel)}
+              type="submit"
+              disabled={busy || (agent ? !canRun : guidance && !localModel)}
               className="rounded bg-brand px-3 py-1.5 font-medium text-white disabled:opacity-50"
             >
-              {busy ? 'Running…' : selected ? 'Replay task' : 'Test lifecycle'}
+              {busy
+                ? 'Running…'
+                : agent
+                  ? 'Run agent'
+                  : selected
+                    ? 'Replay task'
+                    : 'Test lifecycle'}
             </button>
           </form>
         )}
@@ -261,6 +448,49 @@ export function Replay({
               .filter(Boolean)
               .join(' · ')}
           </p>
+          {r.agent && (
+            <div className="space-y-2">
+              <p>
+                {r.agent.route} · {r.agent.requested} · {r.agent.calls} requests
+              </p>
+              {r.agent.baseline && (
+                <p className="text-low">
+                  Original run ·{' '}
+                  {r.agent.baseline
+                    .filter((t) => t.status !== 'Not configured')
+                    .map((t) => t.task + ' ' + t.status)
+                    .join(' · ')}
+                </p>
+              )}
+              {r.agent.arms.map((arm) => (
+                <div key={arm.arm} className="space-y-1">
+                  <p>
+                    {arm.arm} · {arm.changed.join(', ') || 'No edits applied'} ·
+                    Review · {arm.review}
+                  </p>
+                  <div className="flex flex-wrap gap-2 text-sm">
+                    {arm.steps.map((step, i) => (
+                      <span
+                        key={i}
+                        className={
+                          'rounded bg-secondary px-2 py-1 ' +
+                          (step.passed === false ? 'text-error' : 'text-low')
+                        }
+                      >
+                        {step.action}{' '}
+                        {step.passed === false
+                          ? 'failed'
+                          : step.passed
+                            ? 'passed'
+                            : ''}{' '}
+                        · {step.ms} ms
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
           <table className="w-full text-left">
             <thead>
               <tr>

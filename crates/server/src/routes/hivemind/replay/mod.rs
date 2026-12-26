@@ -1,3 +1,6 @@
+mod agent;
+mod provider;
+pub(super) use provider::models;
 mod edit;
 mod sandbox;
 mod snapshot;
@@ -14,6 +17,7 @@ fn error(s: &str) -> ApiError {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Input {
+    agent: Option<agent::Options>,
     project: Uuid,
     repo: Uuid,
     execution: Option<Uuid>,
@@ -129,7 +133,7 @@ async fn blocking<T: Send + 'static>(
         .await
         .map_err(|_| invalid())?
 }
-pub(super) async fn run(pool: &SqlitePool, input: Input) -> Result<(), ApiError> {
+pub(super) async fn run(pool: &SqlitePool, input: Input, router_port: u16) -> Result<(), ApiError> {
     let _slot = benchmark::SLOT
         .try_acquire()
         .map_err(|_| error("Another benchmark is running."))?;
@@ -162,14 +166,28 @@ pub(super) async fn run(pool: &SqlitePool, input: Input) -> Result<(), ApiError>
     }
     let mut candidate = scripts.clone();
     let mut guidance = None;
+    let mut agent_prompts = vec![];
+    let mut agent_report = Value::Null;
+    if input.agent.is_some() {
+        if input.execution.is_none() || input.test.is_empty() || !input.source.is_empty() {
+            return Err(invalid());
+        }
+        if change.is_none() {
+            agent_prompts.push(String::new());
+        }
+    }
     let mut mode = "Recorded commits";
     let mut model = None;
     let mut commits = [source.baseline.clone(), source.result.clone()];
     let mut arms = 2;
+    if !agent_prompts.is_empty() {
+        arms = 1;
+        mode = "Agent workflow";
+    }
     if let Some(p) = &change {
         match p.kind.as_str() {
             "setup" | "dev" | "cleanup" => {
-                if p.target != input.repo.to_string() || !input.lifecycle {
+                if input.agent.is_some() || p.target != input.repo.to_string() || !input.lifecycle {
                     return Err(invalid());
                 }
                 match p.kind.as_str() {
@@ -182,7 +200,7 @@ pub(super) async fn run(pool: &SqlitePool, input: Input) -> Result<(), ApiError>
             }
             "prompt" | "skill" | "overlay" => {
                 if input.execution.is_none()
-                    || input.source.is_empty()
+                    || (input.agent.is_none() && input.source.is_empty())
                     || input.source == input.test
                 {
                     return Err(invalid());
@@ -203,20 +221,26 @@ pub(super) async fn run(pool: &SqlitePool, input: Input) -> Result<(), ApiError>
                 if baseline.len().max(revised.len()) > 16384 {
                     return Err(invalid());
                 }
-                let (port, name) = edit::local()
-                    .ok_or_else(|| error("Choose a local Ollama model for task edits."))?;
-                let path = repo.path.clone();
-                let (before, after, file) = (
-                    source.baseline.clone(),
-                    source.result.clone(),
-                    input.source.clone(),
-                );
-                let snippet =
-                    blocking(move || snapshot::context(&path, &before, &after, &file)).await?;
-                model = Some(name);
-                guidance = Some((port, [baseline, revised], snippet));
-                commits[1] = source.baseline.clone();
-                mode = "Guidance replay";
+                if input.agent.is_some() {
+                    agent_prompts = vec![baseline, revised];
+                    mode = "Agent A/B";
+                    commits[1] = source.baseline.clone();
+                } else {
+                    let (port, name) = edit::local()
+                        .ok_or_else(|| error("Choose a local Ollama model for task edits."))?;
+                    let path = repo.path.clone();
+                    let (before, after, file) = (
+                        source.baseline.clone(),
+                        source.result.clone(),
+                        input.source.clone(),
+                    );
+                    let snippet =
+                        blocking(move || snapshot::context(&path, &before, &after, &file)).await?;
+                    model = Some(name);
+                    guidance = Some((port, [baseline, revised], snippet));
+                    commits[1] = source.baseline.clone();
+                    mode = "Guidance replay";
+                }
             }
             _ => return Err(invalid()),
         }
@@ -254,52 +278,73 @@ pub(super) async fn run(pool: &SqlitePool, input: Input) -> Result<(), ApiError>
         )
     };
     let mut trials = vec![];
-    for idx in 0..arms {
-        let arm = ["A", "B"][idx];
-        let script = if idx == 0 { &scripts } else { &candidate };
-        let mut edit = None;
-        if let Some((port, text, snippet)) = &guidance {
-            if proposal(pool, &input).await? != change {
-                return Err(stale());
-            }
-            let start = std::time::Instant::now();
-            edit = edit::generate(
-                *port,
-                model.as_deref().ok_or_else(invalid)?,
-                &text[idx],
-                &source.title,
-                snippet,
-            )
+    if let Some(options) = &input.agent {
+        let workflow = agent::Workflow {
+            pool,
+            input: &input,
+            repo: &repo,
+            task: &source,
+            change: &change,
+            image,
+            command: &command,
+            scripts: &scripts,
+        };
+        let (rows, agent, resolved) = workflow
+            .execute(router_port, options, &agent_prompts)
             .await?;
-            trials.push(json!({"arm":arm,"task":"Generate edit","passed":edit.is_some(),"status":if edit.is_some(){"Applied"}else{"Invalid edit"},"ms":start.elapsed().as_millis() as u64}));
-            if edit.is_none() {
-                for label in ["Setup", "Dev server", "Verification", "Cleanup", "Archive"] {
-                    trials.push(
+        trials = rows;
+        agent_report = agent;
+        model = Some(resolved);
+    } else {
+        for idx in 0..arms {
+            let arm = ["A", "B"][idx];
+            let script = if idx == 0 { &scripts } else { &candidate };
+            let mut edit = None;
+            if let Some((port, text, snippet)) = &guidance {
+                if proposal(pool, &input).await? != change {
+                    return Err(stale());
+                }
+                let start = std::time::Instant::now();
+                edit = edit::generate(
+                    *port,
+                    model.as_deref().ok_or_else(invalid)?,
+                    &text[idx],
+                    &source.title,
+                    snippet,
+                )
+                .await?;
+                trials.push(json!({"arm":arm,"task":"Generate edit","passed":edit.is_some(),"status":if edit.is_some(){"Applied"}else{"Invalid edit"},"ms":start.elapsed().as_millis() as u64}));
+                if edit.is_none() {
+                    for label in ["Setup", "Dev server", "Verification", "Cleanup", "Archive"] {
+                        trials.push(
                         json!({"arm":arm,"task":label,"passed":false,"status":"Blocked","ms":0}),
                     );
+                    }
+                    continue;
                 }
-                continue;
             }
+            let (path, id, reference, test, file) = (
+                repo.path.clone(),
+                commits[idx].clone(),
+                source.result.clone(),
+                input.test.clone(),
+                input.source.clone(),
+            );
+            let archive = blocking(move || {
+                snapshot::archive(
+                    &path,
+                    &id,
+                    &reference,
+                    &test,
+                    edit.as_ref()
+                        .map(|e| (file.as_str(), e.find.as_str(), e.replace.as_str())),
+                )
+            })
+            .await?;
+            trials.extend(
+                sandbox::evaluate(image, archive, script, &command, input.port, arm).await?,
+            );
         }
-        let (path, id, reference, test, file) = (
-            repo.path.clone(),
-            commits[idx].clone(),
-            source.result.clone(),
-            input.test.clone(),
-            input.source.clone(),
-        );
-        let archive = blocking(move || {
-            snapshot::archive(
-                &path,
-                &id,
-                &reference,
-                &test,
-                edit.as_ref()
-                    .map(|e| (file.as_str(), e.find.as_str(), e.replace.as_str())),
-            )
-        })
-        .await?;
-        trials.extend(sandbox::evaluate(image, archive, script, &command, input.port, arm).await?);
     }
     if repository(pool, &input).await? != repo
         || proposal(pool, &input).await? != change
@@ -310,7 +355,7 @@ pub(super) async fn run(pool: &SqlitePool, input: Input) -> Result<(), ApiError>
     let fingerprint = change
         .as_ref()
         .map(|p| format!("{:x}", Sha256::digest(p.content.as_bytes())));
-    let report = json!({"repo":input.repo,"mode":mode,"card":source.card,"commits":&commits[..arms],"reference":source.result,"image":image,"test":input.test,"model":model,"port":input.port,"source":input.source,"lifecycle":input.lifecycle,"proposal":change.as_ref().map(|p|&p.kind),"digest":fingerprint,"trials":trials});
+    let report = json!({"agent":agent_report,"repo":input.repo,"mode":mode,"card":source.card,"commits":&commits[..arms],"reference":source.result,"image":image,"test":input.test,"model":model,"port":input.port,"source":input.source,"lifecycle":input.lifecycle,"proposal":change.as_ref().map(|p|&p.kind),"digest":fingerprint,"trials":trials});
     let res=sqlx::query("INSERT INTO hive_replays(id,project,repo,execution,change_id,report)
         SELECT ?,?,?,?,?,? WHERE ? IS NULL OR EXISTS(SELECT 1 FROM hive_changes WHERE id=? AND state='pending' AND content=?)")
         .bind(Uuid::new_v4()).bind(input.project).bind(input.repo).bind(input.execution).bind(input.change).bind(report.to_string())

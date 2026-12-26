@@ -4,7 +4,11 @@ use std::{
     process::Stdio,
     time::{Duration, Instant},
 };
-use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+    time::timeout,
+};
 
 pub const NODE: &str =
     "node@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400";
@@ -12,7 +16,7 @@ pub const NODE: &str =
 fn unavailable() -> ApiError {
     error("Docker failed. Check the local daemon, pinned image and snapshot size.")
 }
-fn docker(socket: &str) -> Command {
+pub(super) fn docker(socket: &str) -> Command {
     let mut cmd = Command::new("docker");
     cmd.env_remove("DOCKER_CONTEXT")
         .env("DOCKER_HOST", socket)
@@ -23,7 +27,7 @@ fn docker(socket: &str) -> Command {
     cmd
 }
 
-async fn socket() -> Result<String, ApiError> {
+pub(super) async fn socket() -> Result<String, ApiError> {
     let output = timeout(
         Duration::from_secs(5),
         Command::new("docker")
@@ -120,7 +124,12 @@ impl Container {
         Ok(c)
     }
 
-    async fn stage(&self, script: &str, dev: Option<u16>) -> Result<(bool, String), ApiError> {
+    async fn stage(
+        &self,
+        script: &str,
+        dev: Option<u16>,
+        capture: Option<&mut String>,
+    ) -> Result<(bool, String), ApiError> {
         let mut cmd = docker(&self.socket);
         cmd.args([
             "exec",
@@ -138,10 +147,27 @@ impl Container {
         } else {
             cmd.arg("-s");
         }
+        if capture.is_some() {
+            cmd.stdout(Stdio::piped());
+        }
         let mut child = cmd
             .stdin(Stdio::piped())
             .spawn()
             .map_err(|_| unavailable())?;
+        let output = child.stdout.take().map(|mut stream| {
+            tokio::spawn(async move {
+                let mut first = vec![];
+                let mut buf = [0; 4096];
+                while let Ok(n) = stream.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let take = std::cmp::min(n, 2048 - first.len());
+                    first.extend_from_slice(&buf[..take]);
+                }
+                String::from_utf8_lossy(&first).to_string()
+            })
+        });
         let mut writer = child.stdin.take().ok_or_else(unavailable)?;
         let status = timeout(Duration::from_secs(31), async {
             writer.write_all(script.as_bytes()).await?;
@@ -151,6 +177,11 @@ impl Container {
         .await
         .map_err(|_| error("Sandbox timed out."))?
         .map_err(|_| unavailable())?;
+        if let (Some(out), Some(dest)) = (output, capture)
+            && !status.success()
+        {
+            *dest = out.await.unwrap_or_default();
+        }
         let code = status.code().unwrap_or(-1);
         let reason = match code {
             0 => "Passed".into(),
@@ -186,6 +217,18 @@ pub async fn evaluate(
     port: u16,
     arm: &str,
 ) -> Result<Vec<Value>, ApiError> {
+    evaluate_capture(image, file, scripts, check, port, arm, None).await
+}
+
+pub(super) async fn evaluate_capture(
+    image: &str,
+    file: File,
+    scripts: &Scripts,
+    check: &str,
+    port: u16,
+    arm: &str,
+    mut capture: Option<&mut String>,
+) -> Result<Vec<Value>, ApiError> {
     let container = Container::start(image, file).await?;
     let mut rows = vec![];
     let mut ready = true;
@@ -202,8 +245,18 @@ pub async fn evaluate(
         } else if !ready && matches!(task, "Verification" | "Dev server") {
             (false, "Blocked".to_string())
         } else {
+            let diag = if task == "Verification" {
+                capture.take()
+            } else {
+                None
+            };
+            let script = if diag.is_some() {
+                format!("exec 2>&1\n{script}")
+            } else {
+                script.to_owned()
+            };
             container
-                .stage(script, (task == "Dev server").then_some(port))
+                .stage(&script, (task == "Dev server").then_some(port), diag)
                 .await?
         };
         let status = if task == "Verification" && status == "Exit 83" {

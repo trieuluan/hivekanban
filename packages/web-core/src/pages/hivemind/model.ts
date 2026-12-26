@@ -156,6 +156,7 @@ export type ReplayData = {
     time: string;
     report: {
       repo?: string;
+      agent?: AgentReplay | null;
       mode: string;
       card: string;
       image: string;
@@ -182,4 +183,25 @@ export function replayVerdict(rows: ReplayStage[]) {
   if (!passes('B')) return 'Both failed';
   if (!passes('A')) return 'B passed';
   return verified.length === 2 ? 'Both passed' : 'Scripts completed';
+}
+
+export type AgentReplay = {
+  baseline?: ReplayStage[];
+  route: string;
+  requested: string;
+  calls: number;
+  arms: {
+    arm: string;
+    changed: string[];
+    review: string;
+    steps: { action: string; ms: number; passed?: boolean; files?: string[] }[];
+  }[];
+};
+
+export async function replayModels(): Promise<string[]> {
+  const response = await makeLocalApiRequest('/api/hivemind/replay-models', {});
+  const result = await response.json();
+  if (!response.ok || !result.success)
+    throw new Error(result.message || 'Unable to load HiveRouter models.');
+  return result.data;
 }

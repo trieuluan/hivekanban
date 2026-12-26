@@ -78,6 +78,18 @@ pub fn head(path: &str) -> Result<String, ApiError> {
         .to_string())
 }
 
+pub fn excerpt(path: &str, before: &str, after: &str, source: &str) -> Result<String, ApiError> {
+    let repo = Repository::open(path).map_err(|_| unavailable())?;
+    let original = String::from_utf8(read(&repo, before, source)?).map_err(|_| unavailable())?;
+    if original.trim().is_empty() {
+        return Err(error("An empty file cannot be used as edit context."));
+    }
+    if original.len() <= 8192 {
+        return Ok(original);
+    }
+    context(path, before, after, source)
+}
+
 pub fn context(path: &str, before: &str, after: &str, source: &str) -> Result<String, ApiError> {
     let repo = Repository::open(path).map_err(|_| unavailable())?;
     let old = String::from_utf8(read(&repo, before, source)?).map_err(|_| unavailable())?;
@@ -125,6 +137,22 @@ pub fn archive(
     test: &str,
     edit: Option<(&str, &str, &str)>,
 ) -> Result<File, ApiError> {
+    archive_batch(
+        path,
+        commit,
+        reference,
+        test,
+        &edit.into_iter().collect::<Vec<_>>(),
+    )
+}
+
+pub fn archive_batch(
+    path: &str,
+    commit: &str,
+    reference: &str,
+    test: &str,
+    edits: &[(&str, &str, &str)],
+) -> Result<File, ApiError> {
     let repo = Repository::open(path).map_err(|_| unavailable())?;
     let tree = tree(&repo, commit)?;
     let mut out = tar::Builder::new(tempfile::tempfile().map_err(|_| unavailable())?);
@@ -135,7 +163,7 @@ pub fn archive(
         let data = read(&repo, reference, test)?;
         append(&mut out, test, &data, false).map_err(|_| unavailable())?;
     }
-    if let Some((source, find, replace)) = edit {
+    for &(source, find, replace) in edits {
         if source == test || find.is_empty() {
             return Err(unavailable());
         }
@@ -147,7 +175,10 @@ pub fn archive(
             &mut out,
             source,
             text.replacen(find, replace, 1).as_bytes(),
-            false,
+            tree.get_path(Path::new(source))
+                .map_err(|_| unavailable())?
+                .filemode()
+                == 0o100755,
         )
         .map_err(|_| unavailable())?;
     }
@@ -156,7 +187,7 @@ pub fn archive(
             return TreeWalkResult::Skip;
         };
         let file = format!("{root}{name}");
-        if !permitted(&file) || file == test || edit.is_some_and(|x| x.0 == file) {
+        if !permitted(&file) || file == test || edits.iter().any(|x| x.0 == file) {
             return TreeWalkResult::Skip;
         }
         if e.kind() == Some(ObjectType::Tree) {
