@@ -117,8 +117,14 @@ impl Provider {
         let req = client()?.post(format!("http://127.0.0.1:{}/{path}", self.port));
         let mut payload = json!({"model":self.requested,"stream":false,"messages":[{"role":"system","content":system},{"role":"user","content":user}]});
         let edit = matches!(action, "edit" | "lines");
-        let limit = if edit { 1600 } else { 256 };
-        let schema = if action == "review" {
+        let limit = if edit || action == "author" {
+            1600
+        } else {
+            256
+        };
+        let schema = if action == "author" {
+            Some(super::auto::author::schema())
+        } else if action == "review" {
             Some(
                 json!({"type":"object","additionalProperties":false,"required":["decision"],"properties":{"decision":{"type":"string","enum":["APPROVE","REVISE"]}}}),
             )

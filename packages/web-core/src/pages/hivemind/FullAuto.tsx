@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { replayModels, type Snapshot } from './model';
+import { replayCost, replayModels, type Snapshot } from './model';
 
 const field =
   'rounded border border-border bg-secondary text-normal p-2 min-w-0 max-w-full';
@@ -18,6 +18,9 @@ export function FullAuto({
     data.automation.refinements?.filter((r) =>
       data.changes.some((c) => c.project === project && c.id === r.parent)
     ) ?? [];
+  const reviews =
+    data.automation.reviews?.filter((r) => r.project === project) ?? [];
+  const [modelReview, setModelReview] = useState(true);
   const current = data.automation.settings.find((s) => s.project === project);
   const local = data.replay.localModel;
   const [route, setRoute] = useState(local ? 'ollama' : 'hiverouter');
@@ -77,6 +80,15 @@ export function FullAuto({
             {current.used}/5 model pairs started in the last 24 hours ·{' '}
             {jobs.length} pending{' '}
             {jobs.length === 1 ? 'evaluation' : 'evaluations'}
+          </p>
+          <p className="text-sm text-low">
+            {current.modelReview
+              ? 'Model-written review steps · new cards only'
+              : 'Local templates · stop and re-enable to switch to model review'}
+            {current.modelReview && current.reviewSlot
+              ? ' · Next analysis available ' +
+                new Date(current.reviewSlot * 1000).toLocaleString()
+              : ''}
           </p>
           {current.used >= 5 && jobs.some((j) => j.last !== 'running') && (
             <p className="text-brand">
@@ -152,6 +164,20 @@ export function FullAuto({
           <label className="flex items-start gap-2">
             <input
               type="checkbox"
+              checked={modelReview}
+              onChange={(e) => {
+                setModelReview(e.target.checked);
+                setConsent(false);
+              }}
+            />
+            <span>
+              Let the selected model analyze rejected guidance and compose
+              conditional review steps. Test only on new cards.
+            </span>
+          </label>
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
               checked={consent}
               onChange={(e) => setConsent(e.target.checked)}
             />
@@ -167,6 +193,8 @@ export function FullAuto({
                 ? 'local Ollama'
                 : 'HiveRouter and its providers'}
               . Up to 5 pairs per 24 hours, {codex ? 80 : 10} calls per pair.{' '}
+              {modelReview &&
+                'Allow one additional analysis call per 24 hours using the rejected guidance and numeric replay results. '}
               {route !== 'ollama' &&
                 'Providers may be external and charge for usage.'}
             </span>
@@ -178,13 +206,48 @@ export function FullAuto({
               send({
                 action: 'full_auto',
                 project,
-                config: { model, route, consent },
+                config: { model, route, consent, model_review: modelReview },
               })
             }
           >
             Enable Full-auto
           </button>
         </>
+      )}
+      {reviews.length > 0 && (
+        <div className="border-t border-border pt-3 space-y-2">
+          <h3 className="text-high font-medium">Model analysis</h3>
+          {reviews.map((r) => (
+            <div className="space-y-1 break-words" key={r.parent}>
+              <p>
+                {data.changes.find((c) => c.id === r.parent)?.target} ·{' '}
+                {r.model} ·{' '}
+                {r.status === 'used' ? 'Analysis complete' : r.status}
+              </p>
+              {r.analysis &&
+                (r.status === 'failed' ? (
+                  <p className="text-error text-sm">{r.analysis}</p>
+                ) : (
+                  <details open={!/\d/.test(r.analysis)} className="text-sm">
+                    <summary className="text-low cursor-pointer">
+                      Model hypothesis · verify any numbers against the replay
+                      scores
+                    </summary>
+                    <p>{r.analysis}</p>
+                  </details>
+                ))}
+              {r.metrics && (
+                <p className="text-sm text-low">
+                  {r.metrics.tokens?.toLocaleString() ?? '—'} tokens ·{' '}
+                  {r.metrics.usd === null
+                    ? 'Cost unavailable'
+                    : replayCost(r.metrics.usd, r.metrics.estimated)}{' '}
+                  · {(r.metrics.ms / 1000).toFixed(1)} s
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
       )}
       {revisions.length > 0 && (
         <div className="border-t border-border pt-3 space-y-2">
@@ -217,10 +280,10 @@ export function FullAuto({
                     <summary className="cursor-pointer text-brand">
                       Compare guidance
                     </summary>
-                    <p className="text-low my-2">
+                    <p className="text-low my-2 whitespace-pre-wrap">
                       Rejected · {original?.content}
                     </p>
-                    <p>
+                    <p className="whitespace-pre-wrap">
                       Revision {r.depth} · {child.content}
                     </p>
                   </details>

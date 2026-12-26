@@ -1,6 +1,8 @@
-// Full-auto only changes project guidance generated from the fixed review template.
+// Full-auto accepts only generated templates and validated model-authored review steps.
 // A replay never writes to a checkout and a manual replay cannot vote.
 use super::*;
+#[path = "author.rs"]
+pub(super) mod author;
 #[path = "refine.rs"]
 mod refine;
 use db::models::hivemind::{CHECKS, guidance};
@@ -13,6 +15,8 @@ pub(in crate::routes::hivemind) struct Config {
     route: String,
     model: String,
     consent: bool,
+    #[serde(default)]
+    model_review: bool,
 }
 pub(in crate::routes::hivemind) async fn configure(
     pool: &SqlitePool,
@@ -50,13 +54,14 @@ pub(in crate::routes::hivemind) async fn configure(
         agent::cli_image()?;
     }
     let result = sqlx::query(
-        "INSERT OR IGNORE INTO hive_auto(project,grant_id,route,model,port)
-       SELECT project,?,?,?,? FROM hive_learning WHERE project=? AND enabled=1",
+        "INSERT OR IGNORE INTO hive_auto(project,grant_id,route,model,port,model_review)
+       SELECT project,?,?,?,?,? FROM hive_learning WHERE project=? AND enabled=1",
     )
     .bind(Uuid::new_v4())
     .bind(c.route)
     .bind(c.model)
     .bind(i64::from(endpoint))
+    .bind(c.model_review)
     .bind(project)
     .execute(pool)
     .await?;
@@ -67,10 +72,11 @@ pub(in crate::routes::hivemind) async fn configure(
 }
 
 pub(in crate::routes::hivemind) async fn status(pool: &SqlitePool) -> Result<Value, ApiError> {
-    let settings=sqlx::query_as::<_,(Uuid,String,String,i64,Option<i64>)>("SELECT project,route,model,
+    let settings=sqlx::query_as::<_,(Uuid,String,String,i64,Option<i64>,bool,Option<i64>)>("SELECT project,route,model,
         (SELECT count(*) FROM hive_auto_trials t WHERE t.project=a.project AND t.budgeted=1 AND t.started>unixepoch()-86400),
-        (SELECT min(started)+86400 FROM hive_auto_trials t WHERE t.project=a.project AND t.budgeted=1 AND t.started>unixepoch()-86400) FROM hive_auto a")
-        .fetch_all(pool).await?.into_iter().map(|(project,route,model,used,available)|json!({ "project":project,"route":route,"model":model,"used":used,"nextSlot":available})).collect::<Vec<_>>();
+        (SELECT min(started)+86400 FROM hive_auto_trials t WHERE t.project=a.project AND t.budgeted=1 AND t.started>unixepoch()-86400),a.model_review,
+        (SELECT max(started)+86400 FROM hive_model_reviews m WHERE m.project=a.project AND m.started>unixepoch()-86400) FROM hive_auto a")
+        .fetch_all(pool).await?.into_iter().map(|(project,route,model,used,available,enabled,review_slot)|json!({ "project":project,"route":route,"model":model,"used":used,"nextSlot":available,"modelReview":enabled,"reviewSlot":review_slot})).collect::<Vec<_>>();
     let results=sqlx::query_as::<_,(Uuid,Option<String>,i64,i64,Option<String>)>("SELECT c.id,d.reason,
         coalesce(d.samples,sum(CASE WHEN t.outcome IN ('win','tie','loss') THEN 1 ELSE 0 END)),
         coalesce(d.wins,sum(CASE WHEN t.outcome='win' THEN 1 ELSE 0 END)),
@@ -81,10 +87,12 @@ pub(in crate::routes::hivemind) async fn status(pool: &SqlitePool) -> Result<Val
         .fetch_all(pool).await?.into_iter().map(|(id,reason,samples,wins,last)|json!({"id":id,"reason":reason,"samples":samples,"wins":wins,"last":last})).collect::<Vec<_>>();
     let trials=sqlx::query_as::<_,(Uuid,String,String,String,Option<String>,String,bool,Option<i64>)>("SELECT t.project,i.simple_id,t.outcome,t.stage,t.test_path,t.diagnostic,t.budgeted,f.depth FROM hive_auto_trials t LEFT JOIN hive_refinements f ON f.child=t.change_id JOIN issues i ON i.id=t.issue ORDER BY t.rowid DESC LIMIT 100")
         .fetch_all(pool).await?.into_iter().map(|(project,card,outcome,stage,test,reason,budgeted,depth)|json!({"project":project,"card":card,"outcome":outcome,"stage":stage,"test":test,"reason":reason,"budgeted":budgeted,"revision":depth})).collect::<Vec<_>>();
+    let reviews=sqlx::query_as::<_,(Uuid,Uuid,String,String,Option<String>,Option<String>)>("SELECT project,parent,model,status,rationale,metrics FROM hive_model_reviews ORDER BY started DESC")
+        .fetch_all(pool).await?.into_iter().map(|(project,parent,model,status,rationale,metrics)|json!({"project":project,"parent":parent,"model":model,"status":status,"analysis":rationale,"metrics":metrics.and_then(|s|serde_json::from_str::<Value>(&s).ok())})).collect::<Vec<_>>();
     let refinements=sqlx::query_as::<_,(Uuid,Option<Uuid>,i64,Option<String>,String)>("SELECT parent,child,depth,strategy,diagnosis FROM hive_refinements ORDER BY rowid DESC")
         .fetch_all(pool).await?.into_iter().map(|(parent,child,depth,strategy,diagnosis)|json!({"parent":parent,"child":child,"depth":depth,"strategy":strategy,"diagnosis":diagnosis})).collect::<Vec<_>>();
     Ok(
-        json!({"refinements":refinements,"trials":trials,"settings":settings,"results":results,"cli":agent::cli_image().is_ok()}),
+        json!({"reviews":reviews,"refinements":refinements,"trials":trials,"settings":settings,"results":results,"cli":agent::cli_image().is_ok()}),
     )
 }
 
@@ -102,11 +110,20 @@ struct Job {
     content: String,
     basis: String,
     strategy: Option<String>,
+    #[sqlx(default)]
+    plan: Option<String>,
 }
 impl Job {
     fn safe(&self) -> bool {
         CHECKS.contains(&self.basis.as_str())
             && match self.strategy.as_deref() {
+                Some("model") => {
+                    self.plan
+                        .as_deref()
+                        .and_then(|plan| author::render(&self.basis, plan))
+                        .as_deref()
+                        == Some(&self.content)
+                }
                 Some(key) => {
                     refine::content(&self.basis, key).as_deref() == Some(self.content.as_str())
                 }
@@ -465,16 +482,28 @@ async fn attempt(
     }
     Err(error("No eligible test. Trying another task."))
 }
+async fn candidates(pool: &SqlitePool, job: &Job) -> Result<Vec<Card>, ApiError> {
+    // A model-authored plan must generalize beyond its training examples.
+    let cards=sqlx::query_as::<_,Card>("SELECT s.repo,s.execution,s.issue,s.baseline,s.result,r.path FROM hive_replay_sources s JOIN repos r ON r.id=s.repo
+        LEFT JOIN hive_runs h ON h.execution=s.execution
+        WHERE s.project=? AND NOT EXISTS(SELECT 1 FROM hive_auto_trials t WHERE t.grant_id=? AND t.change_id=? AND (t.issue=s.issue OR t.reference=s.result))
+        AND (?=0 OR NOT EXISTS(SELECT 1 FROM hive_auto_trials old WHERE old.project=s.project AND old.budgeted=1 AND (old.issue=s.issue OR old.reference=s.result)))
+        ORDER BY (h.check_kind=?) DESC,s.recorded DESC LIMIT 100")
+        .bind(job.project).bind(job.grant_id).bind(job.id).bind(job.strategy.as_deref()==Some("model")).bind(&job.basis).fetch_all(pool).await?;
+    Ok(cards)
+}
+
 async fn tick(pool: &SqlitePool, port: u16) -> Result<(), ApiError> {
     let Ok(_slot) = benchmark::SLOT.try_acquire() else {
         return Ok(());
     };
-    if let Err(err) = refine::queue(pool).await {
+    if let Err(err) = refine::queue(pool, port).await {
         tracing::warn!(?err, "HiveMind refinement deferred");
     }
-    let Some(job)=sqlx::query_as::<_,Job>("SELECT a.project,a.grant_id,a.route,a.model,a.port,c.id,c.kind,c.target,c.base,c.content,c.basis,f.strategy
+    let Some(job)=sqlx::query_as::<_,Job>("SELECT a.project,a.grant_id,a.route,a.model,a.port,c.id,c.kind,c.target,c.base,c.content,c.basis,f.strategy,m.plan
         FROM hive_auto a JOIN hive_changes c ON c.project=a.project LEFT JOIN hive_refinements f ON f.child=c.id
-        WHERE c.state='pending' AND c.basis<>'' AND c.kind IN ('skill','overlay') AND a.next_at<=unixepoch()
+        LEFT JOIN hive_model_reviews m ON m.parent=f.parent AND m.status='used'
+        WHERE (f.strategy IS NOT 'model' OR a.model_review=1) AND c.state='pending' AND c.basis<>'' AND c.kind IN ('skill','overlay') AND a.next_at<=unixepoch()
         AND (SELECT count(DISTINCT issue) FROM hive_runs WHERE project=c.project AND check_kind=c.basis AND verdict='fail')>=2
         AND NOT EXISTS(SELECT 1 FROM hive_changes x WHERE x.project=c.project AND x.kind=c.kind AND x.target=c.target AND x.state IN ('active','disabled'))
         ORDER BY a.next_at,coalesce((SELECT checked_at FROM hive_auto_scans WHERE change_id=c.id),0),c.created LIMIT 1")
@@ -508,11 +537,7 @@ async fn tick(pool: &SqlitePool, port: u16) -> Result<(), ApiError> {
     if exhausted {
         return Ok(());
     }
-    let cards=sqlx::query_as::<_,Card>("SELECT s.repo,s.execution,s.issue,s.baseline,s.result,r.path FROM hive_replay_sources s JOIN repos r ON r.id=s.repo
-        LEFT JOIN hive_runs h ON h.execution=s.execution
-        WHERE s.project=? AND NOT EXISTS(SELECT 1 FROM hive_auto_trials t WHERE t.grant_id=? AND t.change_id=? AND (t.issue=s.issue OR t.reference=s.result))
-        ORDER BY (h.check_kind=?) DESC,s.recorded DESC LIMIT 100")
-        .bind(job.project).bind(job.grant_id).bind(job.id).bind(&job.basis).fetch_all(pool).await?;
+    let cards = candidates(pool, &job).await?;
     let cli = job.route == "codex";
     let family = if job.basis.contains("pytest") {
         Some("python")
@@ -609,6 +634,7 @@ mod tests {
             content: guidance("npm test"),
             basis: "npm test".into(),
             strategy: None,
+            plan: None,
         };
         assert!(job.safe());
         job.content.push_str(" custom instruction");
@@ -789,6 +815,7 @@ mod decision_control {
             base: String::new(),
             basis: "npm test".into(),
             strategy: None,
+            plan: None,
             content: guidance("npm test"),
         };
         for query in [
@@ -864,8 +891,8 @@ mod decision_control {
                 usize::from(activate && matches!(n, 5 | 6))
             );
         }
-        refine::queue(&pool).await.unwrap();
-        refine::queue(&pool).await.unwrap();
+        refine::queue(&pool, 1234).await.unwrap();
+        refine::queue(&pool, 1234).await.unwrap();
         let children:Vec<(Uuid,String,String)>=sqlx::query_as("SELECT c.id,c.content,f.strategy FROM hive_refinements f JOIN hive_changes c ON f.child=c.id WHERE f.parent=? AND c.state='pending'")
             .bind(job.id).fetch_all(&pool).await.unwrap();
         if activate {
@@ -887,6 +914,75 @@ mod decision_control {
     }
 
     #[tokio::test]
+    async fn review_reservations_fail_closed_and_recheck_the_grant() {
+        let (pool, job) = exercise(false, [0; 5], false).await;
+        sqlx::query("DELETE FROM hive_changes WHERE state='pending'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(!author::reserve_review(&pool, &job).await.unwrap());
+        sqlx::query("UPDATE hive_auto SET model_review=1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            !author::reserve_review(&pool, &job).await.unwrap(),
+            "full replay budget"
+        );
+        sqlx::query("UPDATE hive_auto_trials SET started=started-86400")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(author::reserve_review(&pool, &job).await.unwrap());
+        assert!(!author::reserve_review(&pool, &job).await.unwrap());
+        sqlx::query("DELETE FROM hive_auto")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let snapshot = status(&pool).await.unwrap();
+        assert_eq!(snapshot["reviews"][0]["status"], "cancelled");
+        refine::queue(&pool, 1234).await.unwrap();
+        assert!(snapshot["refinements"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn drafted_steps_require_exact_content_and_independent_votes() {
+        let (pool, mut job) = exercise(false, [0; 5], false).await;
+        sqlx::query("DELETE FROM hive_changes WHERE state='pending'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE hive_auto SET model_review=1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let plan=json!([{"when":"Before editing","action":"compare","focus":"related call sites","limit":3},
+            {"when":"After verification","action":"review","focus":"validation results","limit":2}]).to_string();
+        sqlx::query("INSERT INTO hive_model_reviews(parent,project,grant_id,status,model,rationale,plan) VALUES(?,?,?,'ready','test','never inject this',?)")
+        .bind(job.id).bind(job.project).bind(job.grant_id).bind(&plan).execute(&pool).await.unwrap();
+        refine::queue(&pool, 1234).await.unwrap();
+        let (id,text,key):(Uuid,String,String)=sqlx::query_as("SELECT c.id,c.content,f.strategy FROM hive_refinements f JOIN hive_changes c ON f.child=c.id").fetch_one(&pool).await.unwrap();
+        assert_eq!(key, "model");
+        assert!(!text.contains("never inject this"));
+        job.id = id;
+        job.content = text;
+        job.strategy = Some(key);
+        assert!(!job.safe());
+        assert!(candidates(&pool, &job).await.unwrap().is_empty());
+        sqlx::query("UPDATE hive_auto_trials SET budgeted=0 WHERE rowid=(SELECT min(rowid) FROM hive_auto_trials)").execute(&pool).await.unwrap();
+        assert_eq!(
+            candidates(&pool, &job).await.unwrap().len(),
+            1,
+            "local preflight is not a holdout vote"
+        );
+        job.plan = Some(plan);
+        assert!(job.safe());
+        assert!(!finish(&pool, &job).await.unwrap());
+        job.content.push_str(" custom");
+        assert!(!job.safe());
+    }
+
+    #[tokio::test]
     async fn owner_rejection_ends_refinement() {
         let (pool, _) = exercise(false, [0; 5], false).await;
         let child: Uuid = sqlx::query_scalar("SELECT child FROM hive_refinements")
@@ -898,7 +994,7 @@ mod decision_control {
             .execute(&pool)
             .await
             .unwrap();
-        refine::queue(&pool).await.unwrap();
+        refine::queue(&pool, 1234).await.unwrap();
         let total: i64 = sqlx::query_scalar("SELECT count(*) FROM hive_changes")
             .fetch_one(&pool)
             .await
@@ -937,7 +1033,7 @@ mod decision_control {
                 FROM hive_auto_trials t JOIN hive_replays r ON r.execution=t.issue AND r.change_id=? WHERE t.change_id=?")
                 .bind(id).bind(initial).execute(&pool).await.unwrap();
             assert!(finish(&pool, &job).await.unwrap());
-            refine::queue(&pool).await.unwrap();
+            refine::queue(&pool, 1234).await.unwrap();
         }
         let (child, note): (Option<Uuid>, String) =
             sqlx::query_as("SELECT child,diagnosis FROM hive_refinements WHERE parent=?")

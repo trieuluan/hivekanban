@@ -35,6 +35,19 @@ export type Repo = {
 };
 export type Snapshot = {
   automation: {
+    reviews?: {
+      project: string;
+      parent: string;
+      model: string;
+      status: string;
+      analysis: string | null;
+      metrics: {
+        tokens: number | null;
+        usd: number | null;
+        estimated: boolean;
+        ms: number;
+      } | null;
+    }[];
     refinements?: {
       parent: string;
       child: string | null;
@@ -57,6 +70,8 @@ export type Snapshot = {
       route: string;
       model: string;
       used: number;
+      modelReview?: boolean;
+      reviewSlot?: number | null;
       nextSlot?: number | null;
     }[];
     results: {

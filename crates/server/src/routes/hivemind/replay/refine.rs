@@ -96,13 +96,21 @@ fn diagnose(reports: &[Value], previous: Option<&str>) -> (String, Option<&'stat
 }
 
 // Also recover an automatic rejection after a restart. Never replay an owner rejection.
-pub(super) async fn queue(pool: &SqlitePool) -> Result<(), ApiError> {
+pub(super) async fn queue(pool: &SqlitePool, port: u16) -> Result<(), ApiError> {
+    sqlx::query("UPDATE hive_model_reviews SET status='failed',rationale='Review interrupted. No guidance applied.' WHERE status='running' AND started<unixepoch()-300").execute(pool).await?;
     let mut tx = pool.begin().await?;
-    let Some(job)=sqlx::query_as::<_,Job>("SELECT a.project,a.grant_id,a.route,a.model,a.port,c.id,c.kind,c.target,c.base,c.content,c.basis,p.strategy
+    let Some(job)=sqlx::query_as::<_,Job>("SELECT a.project,a.grant_id,a.route,a.model,a.port,c.id,c.kind,c.target,c.base,c.content,c.basis,p.strategy,prior.plan
         FROM hive_auto a JOIN hive_changes c ON c.project=a.project
         JOIN hive_auto_decisions d ON d.change_id=c.id
         LEFT JOIN hive_refinements p ON p.child=c.id
-        WHERE c.state='rejected' AND d.reason IN ('No improvement','Regression') AND d.activation IS NULL
+        LEFT JOIN hive_model_reviews prior ON prior.parent=p.parent AND prior.status='used'
+        LEFT JOIN hive_model_reviews draft ON draft.parent=c.id
+        WHERE (draft.status IS NULL OR (draft.status='ready' AND draft.grant_id=a.grant_id))
+        AND (a.model_review=1 OR p.strategy IS NOT 'model')
+        AND (a.model_review=0 OR p.depth>=2 OR draft.status='ready' OR (
+           NOT EXISTS(SELECT 1 FROM hive_model_reviews u WHERE u.project=c.project AND u.started>unixepoch()-86400)
+           AND (SELECT count(*) FROM hive_auto_trials t WHERE t.project=c.project AND t.budgeted=1 AND t.started>unixepoch()-86400)<5))
+        AND c.state='rejected' AND d.reason IN ('No improvement','Regression') AND d.activation IS NULL
         AND c.kind IN ('skill','overlay') AND c.basis<>''
         AND NOT EXISTS(SELECT 1 FROM hive_refinements WHERE parent=c.id)
         AND NOT EXISTS(SELECT 1 FROM hive_changes x WHERE x.project=c.project AND x.target=c.target AND x.kind=c.kind AND x.state IN ('active','disabled','pending'))
@@ -121,16 +129,30 @@ pub(super) async fn queue(pool: &SqlitePool) -> Result<(), ApiError> {
         .filter_map(|s| serde_json::from_str::<Value>(s).ok())
         .filter(|r| r["automatic"] == true && score(r).is_some())
         .collect::<Vec<_>>();
-    let (mut diagnosis, choice) = diagnose(&reports, job.strategy.as_deref());
+    let (mut diagnosis, mut choice) = diagnose(&reports, job.strategy.as_deref());
+    let (enabled,plan):(bool,Option<String>)=sqlx::query_as("SELECT a.model_review,m.plan FROM hive_auto a LEFT JOIN hive_model_reviews m ON m.grant_id=a.grant_id AND m.parent=? AND m.status='ready' WHERE a.grant_id=?").bind(job.id).bind(job.grant_id).fetch_one(&mut *tx).await?;
+    let complete = job.safe() && reports.len() as i64 == expected && (1..=5).contains(&expected);
+    if enabled && complete && depth <= 2 {
+        if plan.is_none() {
+            tx.rollback().await?;
+            return author::generate(pool, &job, &reports, port).await;
+        }
+        choice = Some("model");
+    }
     let mut child = None;
     let mut strategy = None;
-    if !job.safe() || reports.len() as i64 != expected || !(1..=5).contains(&expected) {
+    if !complete {
         diagnosis.push_str(" · Stopped because evidence is incomplete or guidance changed");
     } else if depth > 2 {
         diagnosis.push_str(" · Two-revision limit reached");
     } else if let Some(key) = choice {
         let id = Uuid::new_v4();
-        let text = content(&job.basis, key).ok_or_else(invalid)?;
+        let text = if let Some(plan) = plan.as_deref() {
+            author::render(&job.basis, plan)
+        } else {
+            content(&job.basis, key)
+        }
+        .ok_or_else(invalid)?;
         let inserted=sqlx::query("INSERT INTO hive_changes(id,project,kind,target,base,content,basis)
             SELECT ?,project,kind,target,base,?,basis FROM hive_changes c WHERE id=? AND state='rejected'
             AND NOT EXISTS(SELECT 1 FROM hive_changes WHERE project=c.project AND kind=c.kind AND target=c.target AND content=?)
@@ -160,6 +182,9 @@ pub(super) async fn queue(pool: &SqlitePool) -> Result<(), ApiError> {
     .bind(diagnosis)
     .execute(&mut *tx)
     .await?;
+    if plan.is_some() {
+        sqlx::query("UPDATE hive_model_reviews SET status='used' WHERE parent=? AND grant_id=? AND status='ready'").bind(job.id).bind(job.grant_id).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
