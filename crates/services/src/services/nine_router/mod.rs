@@ -418,7 +418,7 @@ async fn probe(port: u16) -> Option<Probe> {
     let combos = models
         .data
         .iter()
-        .filter(|m| m.owned_by.as_deref() == Some("combo"))
+        .filter(|m| matches!(m.owned_by.as_deref(), Some("combo" | "hiverouter-auto")))
         // Per-session rotations (`coder-r2`) are HiveKanban's plumbing.
         .filter(|m| !rotation::is_rotation_name(&m.id))
         .map(|m| m.id.clone())
@@ -985,7 +985,10 @@ pub async fn handoff_combos(
     }
     models
         .into_iter()
-        .filter(|m| m.owned_by == "combo" && !rotation::is_rotation_name(&m.id))
+        .filter(|m| {
+            matches!(m.owned_by.as_str(), "combo" | "hiverouter-auto")
+                && !rotation::is_rotation_name(&m.id)
+        })
         .filter_map(|m| {
             let mut members = Vec::new();
             if let Some(combo) = combos.iter().find(|c| c.name == m.id) {

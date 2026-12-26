@@ -1,5 +1,7 @@
+import { pendingCount } from '@/pages/hivemind/model';
 import { useHiveWorld } from '@/shared/hooks/useHiveWorld';
 import {
+  BrainIcon,
   PlanetIcon,
   GaugeIcon,
   HardDrivesIcon,
@@ -53,6 +55,12 @@ export function SidebarRailNav({
     queryFn: () => nineRouterApi.getStatus(false),
     staleTime: 10_000,
     refetchInterval: 15_000,
+  });
+  const { data: pending = 0 } = useQuery({
+    queryKey: ['hivemind', 'count'],
+    queryFn: pendingCount,
+    refetchInterval: 60000,
+    staleTime: 30000,
   });
   const isRouterRunning =
     routerStatus?.state === 'running' || routerStatus?.state === 'external';
@@ -140,6 +148,22 @@ export function SidebarRailNav({
           />
         );
       })}
+      <div className="relative w-full">
+        <SidebarBarButton
+          label="HiveMind"
+          icon={BrainIcon}
+          className={cn(
+            'w-full px-0 py-1.5 h-auto [&>span:last-child]:text-[10px]',
+            pathname === '/hivemind' ? activeCls : idleCls
+          )}
+          onClick={() => void navigate({ to: '/hivemind' })}
+        />
+        {pending > 0 && (
+          <span className="pointer-events-none absolute top-0 right-0 rounded bg-brand px-1 text-[10px] text-white">
+            {pending}
+          </span>
+        )}
+      </div>
       <div className="relative w-full">
         <SidebarBarButton
           label={t('sidebar.router')}

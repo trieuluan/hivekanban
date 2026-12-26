@@ -1,0 +1,504 @@
+use crate::{DeploymentImpl, error::ApiError};
+use axum::{Json, Router, extract::State, routing::get};
+use deployment::Deployment;
+use executors::plugins;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{Row, SqlitePool};
+use utils::response::ApiResponse;
+use uuid::Uuid;
+
+pub fn router() -> Router<DeploymentImpl> {
+    Router::new()
+        .route("/hivemind", get(snapshot).post(change))
+        .route("/hivemind/count", get(pending_count))
+}
+async fn pending_count(State(d): State<DeploymentImpl>) -> Response {
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM hive_changes WHERE state='pending'")
+        .fetch_one(&d.db().pool)
+        .await?;
+    Ok(Json(ApiResponse::success(json!(count))))
+}
+type Response = Result<Json<ApiResponse<Value>>, ApiError>;
+fn invalid() -> ApiError {
+    ApiError::BadRequest("Invalid HiveMind action or scope".into())
+}
+fn stale() -> ApiError {
+    ApiError::Conflict("Target changed. Refresh and review the current version.".into())
+}
+fn catalog() -> Result<Vec<Value>, ApiError> {
+    let dir = utils::assets::asset_dir();
+    let mut entries = Vec::new();
+    for p in plugins::read_plugins(&dir).map_err(|_| stale())? {
+        for s in &p.skills {
+            if let Ok(base) = plugins::overlay_base(&dir, &p, s) {
+                entries.push(json!({"target":format!("{}/{}",p.name,s.name),"version":p.version,"base":base,"enabled":p.enabled&&s.enabled,"boards":s.boards,"roles":s.roles,"clis":s.clis}));
+            }
+        }
+    }
+    Ok(entries)
+}
+
+async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
+    let pool = &d.db().pool;
+    let projects= sqlx::query("SELECT p.id,p.name,COALESCE(l.enabled,0) enabled, p.orchestrator_prompt,COALESCE(l.sharing,0) FROM projects p LEFT JOIN hive_learning l ON l.project=p.id ORDER BY p.name")
+.fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
+ Ok(json!({"id":r.try_get::<Uuid,_>(0)?,
+"name":r.try_get::<String,_>(1)?,
+"enabled":r.try_get::<bool,_>(2)?,
+"prompt":r.try_get::<String,_>(3)?,
+"sharing":r.try_get::<bool,_>(4)?}))
+ }).collect::<Result<Vec<_>,_>>()?;
+    let repos= sqlx::query("SELECT pr.project_id,r.id,r.display_name,r.setup_script,r.cleanup_script,r.dev_server_script FROM project_repos pr JOIN repos r ON r.id=pr.repo_id")
+.fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
+ Ok(json!({"project":r.try_get::<Uuid,_>(0)?,
+"id":r.try_get::<Uuid,_>(1)?,
+"name":r.try_get::<String,_>(2)?,
+"setup":r.try_get::<Option<String>,_>(3)?,
+"cleanup":r.try_get::<Option<String>,_>(4)?,
+"dev":r.try_get::<Option<String>,_>(5)?}))
+ }).collect::<Result<Vec<_>,_>>()?;
+    let runs= sqlx::query("SELECT h.execution,h.project,i.simple_id,h.executor,h.status,h.verdict,h.check_kind,h.revision,h.recorded,h.evidence FROM hive_runs h JOIN issues i ON i.id=h.issue AND i.project_id=h.project ORDER BY h.recorded DESC LIMIT 500")
+.fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
+ Ok(json!({"id":r.try_get::<Uuid,_>(0)?,
+"project":r.try_get::<Uuid,_>(1)?,
+"card":r.try_get::<String,_>(2)?,
+"executor":r.try_get::<String,_>(3)?,
+"status":r.try_get::<String,_>(4)?,
+"verdict":r.try_get::<String,_>(5)?,
+"check":r.try_get::<String,_>(6)?,
+"revision":r.try_get::<i64,_>(7)?,
+"time":r.try_get::<String,_>(8)?,
+"evidence":r.try_get::<String,_>(9)?}))
+ }).collect::<Result<Vec<_>,_>>()?;
+    let changes= sqlx::query("SELECT id,project,kind,target,base,content,state,updated,basis FROM hive_changes ORDER BY updated DESC")
+.fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
+ Ok(json!({"id":r.try_get::<Uuid,_>(0)?,
+"project":r.try_get::<Uuid,_>(1)?,
+"kind":r.try_get::<String,_>(2)?,
+"target":r.try_get::<String,_>(3)?,
+"base":r.try_get::<String,_>(4)?,
+"content":r.try_get::<String,_>(5)?,
+"state":r.try_get::<String,_>(6)?,
+"time":r.try_get::<String,_>(7)?,
+"basis":r.try_get::<String,_>(8)?}))
+ }).collect::<Result<Vec<_>,_>>()?;
+    let history = sqlx::query(
+        "SELECT change_id,state,recorded FROM hive_history ORDER BY seq DESC LIMIT 500",
+    )
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|r| -> Result<Value, sqlx::Error> {
+        Ok(json!({"id":r.try_get::<Uuid,_>(0)?,
+"state":r.try_get::<String,_>(1)?,
+"time":r.try_get::<String,_>(2)?}))
+    })
+    .collect::<Result<Vec<_>, _>>()?;
+    let notes= sqlx::query("SELECT n.project,n.check_kind,m.content FROM hive_notes n LEFT JOIN project_memories m ON m.id=n.memory")
+.fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
+ Ok(json!({"project":r.try_get::<Uuid,_>(0)?,
+"check":r.try_get::<String,_>(1)?,
+"content":r.try_get::<Option<String>,_>(2)?}))
+ }).collect::<Result<Vec<_>,_>>()?;
+    Ok(Json(ApiResponse::success(
+        json!({"canShare":feedback_key().is_some(),"projects":projects,"repos":repos,"runs":runs,"notes":notes,"changes":changes,"history":history,"skills":catalog()?}),
+    )))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    Sharing {
+        project: Uuid,
+        enabled: bool,
+    },
+    Learning {
+        project: Uuid,
+        enabled: bool,
+    },
+    Verify {
+        id: Uuid,
+        revision: i64,
+        check: String,
+        verdict: String,
+    },
+    Revoke {
+        project: Uuid,
+        check: String,
+    },
+    Propose {
+        project: Uuid,
+        kind: String,
+        target: String,
+        base: String,
+        content: String,
+    },
+    Decide {
+        id: Uuid,
+        from: String,
+        to: String,
+        edit: Option<String>,
+    },
+}
+
+async fn change(State(d): State<DeploymentImpl>, Json(input): Json<Action>) -> Response {
+    let pool = &d.db().pool;
+    match input {
+        Action::Sharing { project, enabled } => {
+            if enabled && feedback_key().is_none() {
+                return Err(invalid());
+            }
+            sqlx::query("UPDATE hive_learning SET sharing=? WHERE project=? AND enabled=1")
+                .bind(enabled)
+                .bind(project)
+                .execute(pool)
+                .await?;
+        }
+        Action::Learning { project, enabled } => {
+            sqlx::query("INSERT INTO hive_learning(project,enabled) VALUES(?,?) ON CONFLICT(project) DO UPDATE SET enabled=excluded.enabled,sharing=sharing AND excluded.enabled").bind(project).bind(enabled).execute(pool).await?;
+        }
+        Action::Verify {
+            id,
+            revision,
+            check,
+            verdict,
+        } => {
+            if !db::models::hivemind::record(pool, id, revision, &check, &verdict, "owner").await? {
+                return Err(stale());
+            }
+        }
+        Action::Revoke { project, check } => {
+            sqlx::query("DELETE FROM project_memories WHERE source='distilled' AND id=(SELECT memory FROM hive_notes WHERE project=? AND check_kind=?)").bind(project).bind(check).execute(pool).await?;
+        }
+        Action::Propose {
+            project,
+            kind,
+            target,
+            base,
+            content,
+        } => {
+            if content.trim().is_empty()
+                || content.len() > 8192
+                || content.contains('\0')
+                || target.len() > 180
+                || base.len() > 65536
+            {
+                return Err(invalid());
+            }
+            validate_target(pool, project, &kind, &target, &base).await?;
+            sqlx::query(
+                "INSERT INTO hive_changes(id,project,kind,target,base,content) VALUES(?,?,?,?,?,?)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(project)
+            .bind(kind)
+            .bind(target)
+            .bind(base)
+            .bind(content)
+            .execute(pool)
+            .await?;
+        }
+        Action::Decide { id, from, to, edit } => decide(pool, id, &from, &to, edit).await?,
+    }
+    Ok(Json(ApiResponse::success(json!(true))))
+}
+
+async fn validate_target(
+    pool: &SqlitePool,
+    project: Uuid,
+    kind: &str,
+    target: &str,
+    base: &str,
+) -> Result<(), ApiError> {
+    match kind {
+        "setup" | "cleanup" | "dev" => {
+            let repo = Uuid::parse_str(target).map_err(|_| invalid())?;
+            let current:Option<String>=sqlx::query_scalar("SELECT CASE ? WHEN 'setup' THEN r.setup_script WHEN 'dev' THEN r.dev_server_script ELSE r.cleanup_script END FROM repos r JOIN project_repos pr ON r.id=pr.repo_id WHERE pr.project_id=? AND r.id=?").bind(kind).bind(project).bind(repo).fetch_one(pool).await?;
+            if current.unwrap_or_default() != base {
+                return Err(stale());
+            }
+        }
+        "prompt" if target == "Captain" => {
+            let current: String =
+                sqlx::query_scalar("SELECT orchestrator_prompt FROM projects WHERE id=?")
+                    .bind(project)
+                    .fetch_one(pool)
+                    .await?;
+            if current != base {
+                return Err(stale());
+            }
+        }
+        "overlay" => {
+            if !catalog()?.iter().any(|s| {
+                s["target"] == target
+                    && s["base"] == base
+                    && s["enabled"] == true
+                    && s["boards"]
+                        .as_array()
+                        .is_some_and(|boards| boards.is_empty() || boards.contains(&json!(project)))
+            }) {
+                return Err(stale());
+            }
+        }
+        "skill"
+            if base.is_empty() && plugins::valid_name(target) && target.starts_with("learned-") =>
+        {
+            if catalog()?.iter().any(|s| {
+                s["target"]
+                    .as_str()
+                    .and_then(|t| t.split_once('/'))
+                    .is_some_and(|(_, key)| key == target)
+            }) {
+                return Err(stale());
+            }
+        }
+        _ => return Err(invalid()),
+    }
+    Ok(())
+}
+
+async fn decide(
+    pool: &SqlitePool,
+    id: Uuid,
+    from: &str,
+    to: &str,
+    edit: Option<String>,
+) -> Result<(), ApiError> {
+    let (project, kind, target, base, content): (Uuid, String, String, String, String) =
+        sqlx::query_as(
+            "SELECT project,kind,target,base,content FROM hive_changes WHERE id=? AND state=?",
+        )
+        .bind(id)
+        .bind(from)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(stale)?;
+    let content = match edit {
+        Some(text)
+            if from == "pending"
+                && to == "active"
+                && !text.trim().is_empty()
+                && text.len() <= 8192
+                && !text.contains('\0') =>
+        {
+            text
+        }
+        Some(_) => return Err(invalid()),
+        None => content,
+    };
+    let managed = matches!(kind.as_str(), "overlay" | "skill");
+    if !(matches!(
+        (from, to),
+        ("pending", "active" | "rejected") | ("active", "reverted")
+    ) || managed
+        && matches!(
+            (from, to),
+            ("active", "disabled") | ("disabled", "active" | "reverted")
+        ))
+    {
+        return Err(invalid());
+    }
+    if to == "active" {
+        validate_target(pool, project, &kind, &target, &base).await?
+    }
+    let mut tx = pool.begin().await?;
+    let res = sqlx::query(
+        "UPDATE hive_changes SET state=?,content=?,updated=datetime('now','subsec') WHERE id=? AND state=?",
+    )
+    .bind(to)
+    .bind(&content)
+    .bind(id)
+    .bind(from)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| {
+        if e.as_database_error()
+            .is_some_and(|d| d.is_unique_violation())
+        {
+            stale()
+        } else {
+            e.into()
+        }
+    })?;
+    if res.rows_affected() != 1 {
+        return Err(stale());
+    }
+    if kind == "prompt" && to != "rejected" {
+        let (previous, next) = if to == "active" {
+            (&base, &content)
+        } else {
+            (&content, &base)
+        };
+        if sqlx::query(
+            "UPDATE projects SET orchestrator_prompt=? WHERE id=? AND orchestrator_prompt=?",
+        )
+        .bind(next)
+        .bind(project)
+        .bind(previous)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            != 1
+        {
+            return Err(stale());
+        }
+    }
+    if matches!(kind.as_str(), "setup" | "cleanup" | "dev") && to != "rejected" {
+        let (previous, next) = if to == "active" {
+            (&base, &content)
+        } else {
+            (&content, &base)
+        };
+        let repo = Uuid::parse_str(&target).map_err(|_| invalid())?;
+        let query = match kind.as_str() {
+            "setup" => {
+                "UPDATE repos SET setup_script=NULLIF(?,''),updated_at=datetime('now','subsec') WHERE id=? AND COALESCE(setup_script,'')=?"
+            }
+            "cleanup" => {
+                "UPDATE repos SET cleanup_script=NULLIF(?,''),updated_at=datetime('now','subsec') WHERE id=? AND COALESCE(cleanup_script,'')=?"
+            }
+            _ => {
+                "UPDATE repos SET dev_server_script=NULLIF(?,''),updated_at=datetime('now','subsec') WHERE id=? AND COALESCE(dev_server_script,'')=?"
+            }
+        };
+        let linked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM project_repos WHERE project_id=? AND repo_id=?)",
+        )
+        .bind(project)
+        .bind(repo)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !linked
+            || sqlx::query(query)
+                .bind(next)
+                .bind(repo)
+                .bind(previous)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+                != 1
+        {
+            return Err(stale());
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(super) fn feedback_key() -> Option<String> {
+    std::env::var("HIVEDECK_ROUTER_API_KEY")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+}
+
+// A receipt is useful only on the original loopback port, for one unambiguous
+// request, and only while the project still permits sharing.
+pub(super) fn start_feedback(d: DeploymentImpl) {
+    let Some(key) = feedback_key() else { return };
+    tokio::spawn(async move {
+        let Ok(client) = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+        else {
+            return;
+        };
+        let pool = &d.db().pool;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            let port = d.config().read().await.nine_router.port;
+            let _ = sqlx::query("DELETE FROM hive_receipts WHERE created<unixepoch()-604800")
+                .execute(pool)
+                .await;
+            let Ok(Some((id,request,revision,verdict,evidence)))=sqlx::query_as::<_,(Uuid,String,i64,String,String)>("SELECT o.execution,o.request,o.revision,h.verdict,h.evidence FROM hive_outbox o JOIN hive_receipts r ON r.request=o.request JOIN hive_runs h ON h.execution=o.execution JOIN hive_learning l ON l.project=h.project WHERE l.sharing=1 AND l.enabled=1 AND r.port=? AND o.attempts<5 AND o.due<=unixepoch() AND (SELECT COUNT(*) FROM hive_receipts WHERE execution=o.execution)=1 ORDER BY due LIMIT 1").bind(i64::from(port)).fetch_optional(pool).await else{continue};
+            let payload = json!({"eventId":id,"requestId":request,"revision":revision,"verdict":verdict,"taskType":"coding","phase":"implementation","evidenceKind":evidence});
+            let result = client
+                .post(format!("http://127.0.0.1:{port}/api/routing/feedback/v1"))
+                .bearer_auth(&key)
+                .json(&payload)
+                .send()
+                .await;
+            let retry = result.is_err()
+                || result
+                    .as_ref()
+                    .is_ok_and(|r| r.status().is_server_error() || r.status().as_u16() == 429);
+            let query = if retry {
+                "UPDATE hive_outbox SET due=unixepoch()+30*(1<<attempts),attempts=attempts+1 WHERE execution=? AND revision=?"
+            } else {
+                "DELETE FROM hive_outbox WHERE execution=? AND revision=?"
+            };
+            let _ = sqlx::query(query)
+                .bind(id)
+                .bind(revision)
+                .execute(pool)
+                .await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn hivemind_approvals_respect_edits_and_reject_stale_replays() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let id = Uuid::new_v4();
+        for query in [
+            "INSERT INTO projects(id,name,key) VALUES(?,'HiveMind','TEST')",
+            "INSERT INTO hive_changes(id,project,kind,target,base,content) VALUES(?1,?1,'prompt','Captain','','Draft')",
+            "INSERT INTO repos(id,name,path,display_name) VALUES(?,'repo','/demo','demo')",
+            "INSERT INTO project_repos(id,project_id,repo_id) VALUES(?1,?1,?1)",
+        ] {
+            sqlx::query(query).bind(id).execute(&pool).await.unwrap();
+        }
+        decide(&pool, id, "pending", "active", Some("Approved".into()))
+            .await
+            .unwrap();
+        assert!(decide(&pool, id, "pending", "active", None).await.is_err());
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT orchestrator_prompt FROM projects WHERE id=?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            "Approved"
+        );
+        sqlx::query("UPDATE projects SET orchestrator_prompt='Manual' WHERE id=?")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(decide(&pool, id, "active", "reverted", None).await.is_err());
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT state FROM hive_changes WHERE id=?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            "active"
+        );
+        let script = Uuid::new_v4();
+        sqlx::query("INSERT INTO hive_changes(id,project,kind,target,base,content) VALUES(?,?,'setup',?,'','echo example')").bind(script).bind(id).bind(id.to_string()).execute(&pool).await.unwrap();
+        decide(&pool, script, "pending", "active", None)
+            .await
+            .unwrap();
+        decide(&pool, script, "active", "reverted", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, Option<String>>("SELECT setup_script FROM repos WHERE id=?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+}

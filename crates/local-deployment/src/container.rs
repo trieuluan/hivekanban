@@ -485,7 +485,29 @@ impl LocalContainerService {
             launch.configured_model = selected.clone().or_else(configured);
             return Ok(selected.and_then(with_model));
         }
+        let role = if executor_action.is_review() {
+            ComboRole::Reviewer
+        } else if workspace.kind == Some(WorkspaceKind::Orchestrator) {
+            ComboRole::Planner
+        } else {
+            ComboRole::Coder
+        };
         let catalog = nine_router::reachable_combos(router.port).await;
+        let requested = selected.clone().or_else(configured);
+        let requires_auto = requested
+            .as_deref()
+            .or_else(|| router.roles.get(role))
+            .is_some_and(|id| {
+                id.starts_with("auto/")
+                    && !catalog
+                        .as_ref()
+                        .is_some_and(|list| list.iter().any(|name| name == id))
+            });
+        if requires_auto {
+            return Err(ContainerError::Other(anyhow!(
+                "HiveRouter Auto policy unavailable. Restore Router or select a different route."
+            )));
+        }
         if let Some(combos) = &catalog {
             router
                 .roles
@@ -514,13 +536,6 @@ impl LocalContainerService {
                 router.port
             );
         }
-        let role = if executor_action.is_review() {
-            ComboRole::Reviewer
-        } else if workspace.kind == Some(WorkspaceKind::Orchestrator) {
-            ComboRole::Planner
-        } else {
-            ComboRole::Coder
-        };
         let Some(route) = (match base {
             BaseCodingAgent::Codex => {
                 routing::codex_route(&router, role, codex::has_explicit_model(config))
@@ -566,6 +581,7 @@ impl LocalContainerService {
         // ADR-036: pin this session to one rotation of the combo, so it
         // keeps one provider (warm cache) while sessions spread over all.
         if router.rotate_per_session
+            && !model.starts_with("auto/")
             && nine_router::rotation::ROTATED_ROLES.contains(&role)
             && router.roles.get(role) == Some(model.as_str())
         {
@@ -1410,6 +1426,11 @@ impl LocalContainerService {
                             }
                         });
                     }
+                }
+                if ran_verification
+                    && let Err(error) = db::models::hivemind::observe(&db.pool, exec_id).await
+                {
+                    tracing::warn!(%error,"HiveMind verification history unavailable");
                 }
                 let store = self.msg_stores.read().await.get(&exec_id).cloned();
                 if let Some(store) = store {
@@ -4353,6 +4374,24 @@ impl ContainerService for LocalContainerService {
                     &selected_skills,
                 )
                 .map_err(|error| anyhow!("Failed to materialize plugin skills: {error}"))?;
+            }
+            if let Some(project) = memory_project_id {
+                match db::models::hivemind::active_skills(&self.db.pool, project).await {
+                    Ok(changes) => {
+                        if let Err(error) = executors::plugins::apply_hive_skills(
+                            &dir,
+                            cli,
+                            &mut env.skill_dirs,
+                            &execution_process.id.to_string(),
+                            &plugins,
+                            &selected_skills,
+                            &changes,
+                        ) {
+                            tracing::warn!(%error,"HiveMind skill unavailable");
+                        }
+                    }
+                    Err(error) => tracing::warn!(%error,"HiveMind unavailable"),
+                }
             }
             if cli == "droid" && !servers.is_empty() {
                 env.runtime_config_path = Some(

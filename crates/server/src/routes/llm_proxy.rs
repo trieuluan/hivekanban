@@ -146,8 +146,27 @@ async fn forward_request(
         Err(_) => return (StatusCode::BAD_REQUEST, "invalid HTTP method").into_response(),
     };
 
+    let mut feedback = None;
+    if route.upstream_label == "9router"
+        && let Some(key) = super::hivemind::feedback_key()
+    {
+        let port = deployment.config().read().await.nine_router.port;
+        let expected = format!("http://127.0.0.1:{port}/v1");
+        if route.upstream_base_url.trim_end_matches('/')==expected &&
+         sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM execution_processes e JOIN sessions s ON s.id=e.session_id JOIN issue_workspaces iw ON iw.workspace_id=s.workspace_id JOIN issues i ON i.id=iw.issue_id JOIN hive_learning l ON l.project=i.project_id WHERE e.id=? AND l.enabled=1 AND l.sharing=1)").bind(execution_id).fetch_one(&deployment.db().pool).await.unwrap_or(false){
+            feedback=Some((port,key));
+        }
+    }
     let mut upstream_req = proxy_client().request(reqwest_method, &upstream_url);
     for (name, value) in &headers {
+        if feedback.is_some()
+            && matches!(
+                name.as_str(),
+                "authorization" | "x-api-key" | "x-goog-api-key"
+            )
+        {
+            continue;
+        }
         if is_hop_by_hop_request_header(name.as_str()) || name.as_str() == "x-hiverouter-request" {
             continue;
         }
@@ -157,6 +176,9 @@ async fn forward_request(
         ) {
             upstream_req = upstream_req.header(rname, rval);
         }
+    }
+    if let Some((_, key)) = &feedback {
+        upstream_req = upstream_req.bearer_auth(key);
     }
     let request_id = Uuid::new_v4().to_string();
     if route.upstream_label == "9router" {
@@ -211,6 +233,25 @@ async fn forward_request(
     } else {
         request_id
     };
+    if let Some((port, _)) = feedback
+        && upstream_resp.status().is_success()
+        && let Some(request) = upstream_resp
+            .headers()
+            .get("x-hiverouter-request-id")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| Uuid::parse_str(v).ok())
+        && let Some(model) = &upstream_model_header
+    {
+        let _ = sqlx::query(
+            "INSERT OR IGNORE INTO hive_receipts(execution,request,model,port) VALUES(?,?,?,?)",
+        )
+        .bind(execution_id)
+        .bind(request.to_string())
+        .bind(model)
+        .bind(i64::from(port))
+        .execute(&deployment.db().pool)
+        .await;
+    }
     let resolved = upstream_model_header.clone();
     let upstream_window_header = upstream_resp
         .headers()

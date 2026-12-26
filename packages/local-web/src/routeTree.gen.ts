@@ -14,6 +14,7 @@ import { Route as AppRouteImport } from './routes/_app'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AppWorkspacesRouteImport } from './routes/_app.workspaces'
 import { Route as AppRouterRouteImport } from './routes/_app.router'
+import { Route as AppHivemindRouteImport } from './routes/_app.hivemind'
 import { Route as AppCommonTasksRouteImport } from './routes/_app.common-tasks'
 import { Route as AppChatRouteImport } from './routes/_app.chat'
 import { Route as AppArtifactsRouteImport } from './routes/_app.artifacts'
@@ -60,6 +61,11 @@ const AppWorkspacesRoute = AppWorkspacesRouteImport.update({
 const AppRouterRoute = AppRouterRouteImport.update({
   id: '/router',
   path: '/router',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppHivemindRoute = AppHivemindRouteImport.update({
+  id: '/hivemind',
+  path: '/hivemind',
   getParentRoute: () => AppRoute,
 } as any)
 const AppCommonTasksRoute = AppCommonTasksRouteImport.update({
@@ -205,6 +211,7 @@ export interface FileRoutesByFullPath {
   '/artifacts': typeof AppArtifactsRoute
   '/chat': typeof AppChatRoute
   '/common-tasks': typeof AppCommonTasksRoute
+  '/hivemind': typeof AppHivemindRoute
   '/router': typeof AppRouterRoute
   '/workspaces': typeof AppWorkspacesRoute
   '/operations/$screen': typeof AppOperationsScreenRoute
@@ -234,6 +241,7 @@ export interface FileRoutesByTo {
   '/artifacts': typeof AppArtifactsRoute
   '/chat': typeof AppChatRoute
   '/common-tasks': typeof AppCommonTasksRoute
+  '/hivemind': typeof AppHivemindRoute
   '/router': typeof AppRouterRoute
   '/workspaces': typeof AppWorkspacesRoute
   '/operations/$screen': typeof AppOperationsScreenRoute
@@ -265,6 +273,7 @@ export interface FileRoutesById {
   '/_app/artifacts': typeof AppArtifactsRoute
   '/_app/chat': typeof AppChatRoute
   '/_app/common-tasks': typeof AppCommonTasksRoute
+  '/_app/hivemind': typeof AppHivemindRoute
   '/_app/router': typeof AppRouterRoute
   '/_app/workspaces': typeof AppWorkspacesRoute
   '/_app/operations/$screen': typeof AppOperationsScreenRoute
@@ -296,6 +305,7 @@ export interface FileRouteTypes {
     | '/artifacts'
     | '/chat'
     | '/common-tasks'
+    | '/hivemind'
     | '/router'
     | '/workspaces'
     | '/operations/$screen'
@@ -325,6 +335,7 @@ export interface FileRouteTypes {
     | '/artifacts'
     | '/chat'
     | '/common-tasks'
+    | '/hivemind'
     | '/router'
     | '/workspaces'
     | '/operations/$screen'
@@ -355,6 +366,7 @@ export interface FileRouteTypes {
     | '/_app/artifacts'
     | '/_app/chat'
     | '/_app/common-tasks'
+    | '/_app/hivemind'
     | '/_app/router'
     | '/_app/workspaces'
     | '/_app/operations/$screen'
@@ -422,6 +434,13 @@ declare module '@tanstack/react-router' {
       path: '/router'
       fullPath: '/router'
       preLoaderRoute: typeof AppRouterRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/hivemind': {
+      id: '/_app/hivemind'
+      path: '/hivemind'
+      fullPath: '/hivemind'
+      preLoaderRoute: typeof AppHivemindRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/common-tasks': {
@@ -592,6 +611,7 @@ interface AppRouteChildren {
   AppArtifactsRoute: typeof AppArtifactsRoute
   AppChatRoute: typeof AppChatRoute
   AppCommonTasksRoute: typeof AppCommonTasksRoute
+  AppHivemindRoute: typeof AppHivemindRoute
   AppRouterRoute: typeof AppRouterRoute
   AppWorkspacesRoute: typeof AppWorkspacesRoute
   AppOperationsScreenRoute: typeof AppOperationsScreenRoute
@@ -618,6 +638,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppArtifactsRoute: AppArtifactsRoute,
   AppChatRoute: AppChatRoute,
   AppCommonTasksRoute: AppCommonTasksRoute,
+  AppHivemindRoute: AppHivemindRoute,
   AppRouterRoute: AppRouterRoute,
   AppWorkspacesRoute: AppWorkspacesRoute,
   AppOperationsScreenRoute: AppOperationsScreenRoute,

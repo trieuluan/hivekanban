@@ -40,6 +40,7 @@ pub mod filesystem;
 pub mod frontend;
 pub mod git_confirmations;
 pub mod health;
+mod hivemind;
 pub mod kanban;
 pub mod llm_proxy;
 pub mod local_kanban;
@@ -70,6 +71,7 @@ pub fn router(deployment: DeploymentImpl) -> IntoMakeService<Router> {
         crate::captain_loop::active(ws).is_some()
     }));
 
+    hivemind::start_feedback(deployment.clone());
     let protected_api_routes = Router::new()
         .route("/health", get(health::health_check))
         .route("/computer-use/host", get(computer_use::host))
@@ -81,6 +83,7 @@ pub fn router(deployment: DeploymentImpl) -> IntoMakeService<Router> {
         .merge(artifacts::router())
         .merge(pipelines::router())
         .merge(operations::router())
+        .merge(hivemind::router())
         .merge(resources::router())
         .merge(recurrent::router())
         .merge(kanban::router(&deployment))

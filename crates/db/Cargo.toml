@@ -20,5 +20,4 @@ strum.workspace = true
 strum_macros.workspace = true
 futures.workspace = true
 
-[dev-dependencies]
 tokio.workspace = true

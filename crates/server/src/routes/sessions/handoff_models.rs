@@ -151,7 +151,7 @@ impl Handoff {
             None => vec![],
         };
         let routed = router.routes_crew(config.executor);
-        let candidates = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut candidates = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             if routed {
                 nine_router::handoff_combos(router, self.reason == "quota").await
             } else {
@@ -160,6 +160,34 @@ impl Handoff {
         })
         .await
         .unwrap_or_default();
+        // Never replace a pinned model. During native recovery preserve the
+        // existing overlap filter and use verified cards only as a tiebreaker.
+        if !routed
+            && self.recovery()
+            && let Some(source) = self.source_turn
+        {
+            let preferred=sqlx::query_scalar::<_,String>(
+             "WITH measured AS (
+               SELECT h.issue,h.execution,h.verdict,MIN(u.model) AS name,h.recorded
+               FROM hive_runs h JOIN hive_learning l ON l.project=h.project AND l.enabled=1
+               JOIN usage_events u ON u.execution=h.execution
+               WHERE h.project=(SELECT project FROM hive_runs WHERE execution=?)
+                 AND h.executor=? AND h.verdict IN ('pass','fail')
+               GROUP BY h.execution HAVING COUNT(DISTINCT u.model)=1 AND SUM(u.source!='cli')=0
+             ), recent AS (
+               SELECT *,ROW_NUMBER() OVER(PARTITION BY issue,name ORDER BY recorded DESC) AS pos FROM measured
+             )
+             SELECT name FROM recent WHERE pos=1 AND name NOT IN ('auto','unknown','default','multiple')
+             GROUP BY name HAVING COUNT(*)>=3 AND SUM(verdict='pass')*2>COUNT(*)
+             ORDER BY (SUM(verdict='pass')+1.0)/(COUNT(*)+2) DESC,COUNT(*) DESC,name")
+             .bind(source).bind(config.executor.to_string()).fetch_all(&deployment.db().pool).await.unwrap_or_default();
+            candidates.sort_by_key(|(id, _)| {
+                preferred
+                    .iter()
+                    .position(|name| name == id)
+                    .unwrap_or(usize::MAX)
+            });
+        }
         Ok(choices(
             candidates,
             observed,

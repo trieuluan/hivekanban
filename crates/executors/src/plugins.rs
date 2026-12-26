@@ -3713,6 +3713,102 @@ pub fn opencode_skills_config(skill_dirs: &[PathBuf], existing: Option<&str>) ->
     config.to_string()
 }
 
+/// Bind an approved addition to the exact installed skill, not just its display name.
+pub fn overlay_base(
+    dir: &Path,
+    plugin: &InstalledPlugin,
+    skill: &PluginSkillEntry,
+) -> Result<String, PluginError> {
+    let file = resolve_rel_path(&plugin_asset_dir(dir, &plugin.name), &skill.path)?;
+    let hash = Sha256::digest(fs::read(file)?);
+    Ok(format!(
+        "{}:{}:{}:{hash:x}",
+        plugin.version, plugin.asset_hash, skill.path
+    ))
+}
+
+/// Run only after the normal installation, role, board and CLI filters.
+pub fn apply_hive_skills(
+    dir: &Path,
+    cli: &str,
+    dirs: &mut Vec<PathBuf>,
+    run: &str,
+    plugins: &[InstalledPlugin],
+    selected: &[SelectedSkill],
+    changes: &[(String, String, String, String)],
+) -> Result<(), PluginError> {
+    if changes.is_empty() || !cli_supports_skills(cli) || cli == "cursor_agent" {
+        return Ok(());
+    }
+    let root = dir.join("run_skills").join(run);
+    let (folder, arg) = match cli {
+        "claude_code" => (root.join("claude/.claude/skills"), root.join("claude")),
+        "opencode" => (root.join("opencode"), root.join("opencode")),
+        _ => (root.join("skills"), root.join("skills")),
+    };
+    for (kind, target, base, content) in changes {
+        if kind == "skill"
+            && valid_name(target)
+            && target.starts_with("learned-")
+            && !plugins
+                .iter()
+                .any(|p| p.skills.iter().any(|s| s.name == *target))
+        {
+            let dst = folder.join(target);
+            if dst.exists() {
+                continue;
+            }
+            fs::create_dir_all(&dst)?;
+            fs::write(
+                dst.join("SKILL.md"),
+                format!(
+                    "---\nname: {target}\ndescription: Project guidance for {target}\n---\n{content}\n"
+                ),
+            )?;
+            if !dirs.contains(&arg) {
+                dirs.push(arg.clone())
+            }
+            continue;
+        }
+        let Some((name, key)) = target.split_once('/') else {
+            continue;
+        };
+        if kind != "overlay"
+            || !valid_name(key)
+            || selected.iter().filter(|s| s.name == key).count() != 1
+            || !selected
+                .iter()
+                .any(|s| s.plugin_name == name && s.name == key)
+        {
+            continue;
+        }
+        let Some(plugin) = plugins.iter().find(|p| p.enabled && p.name == name) else {
+            continue;
+        };
+        let Some(skill) = plugin.skills.iter().find(|s| s.enabled && s.name == key) else {
+            continue;
+        };
+        if overlay_base(dir, plugin, skill).ok().as_ref() != Some(base) {
+            continue;
+        }
+        let file = folder.join(key).join("SKILL.md");
+        if !file.is_file()
+            || file.is_symlink()
+            || !file.canonicalize()?.starts_with(root.canonicalize()?)
+        {
+            continue;
+        }
+        let original = fs::read_to_string(&file)?;
+        let temp = tempfile::NamedTempFile::new_in(folder.join(key))?;
+        fs::write(
+            temp.path(),
+            format!("{original}\n\n## HiveMind · Project overlay\n\n{content}\n"),
+        )?;
+        temp.persist(file).map_err(|e| e.error)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3993,6 +4089,66 @@ mod tests {
 
     fn copy_dir_all(src: &Path, dst: &Path) {
         copy_dir_filtered(src, dst).unwrap();
+    }
+
+    #[test]
+    fn hivemind_overlay_only_affects_selected_run() {
+        let asset_dir = TempDir::new().unwrap();
+        let src_dir = TempDir::new().unwrap();
+        let plugin_src = src_dir.path().join("sample-plugin");
+        copy_dir_all(&fixture_dir(), &plugin_src);
+
+        let installed = install_plugin(
+            asset_dir.path(),
+            InstallPluginRequest {
+                source: plugin_src.to_string_lossy().to_string(),
+                version: Some("1.0.0".into()),
+                roles: Some(vec!["crew".into()]),
+                boards: Some(vec!["board-1".into()]),
+                secrets: BTreeMap::from([(
+                    "fixture-tool".into(),
+                    BTreeMap::from([("FIXTURE_API_KEY".into(), "secret-fixture-value".into())]),
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let dir = asset_dir.path();
+        let hash = compute_dir_hash(&plugin_asset_dir(dir, &installed.name)).unwrap();
+        let base = overlay_base(dir, &installed, &installed.skills[0]).unwrap();
+        let plugins = [installed];
+        for (run, board, key, applies) in [
+            ("match", "board-1", base.as_str(), true),
+            ("stale", "board-1", "stale", false),
+            ("other", "board-2", base.as_str(), false),
+        ] {
+            let selected = select_skills_for_run(dir, &plugins, "codex", "crew", Some(board));
+            let mut paths = materialize_run_skills(dir, run, "codex", &selected).unwrap();
+            let changes = [(
+                "overlay".into(),
+                "sample-plugin/fixture-skill".into(),
+                key.to_string(),
+                "Project-only guidance".into(),
+            )];
+            apply_hive_skills(dir, "codex", &mut paths, run, &plugins, &selected, &changes)
+                .unwrap();
+            let file = dir
+                .join("run_skills")
+                .join(run)
+                .join("skills/fixture-skill/SKILL.md");
+            assert_eq!(
+                fs::read_to_string(file)
+                    .unwrap_or_default()
+                    .contains("Project-only guidance"),
+                applies
+            );
+            assert_eq!(
+                compute_dir_hash(&plugin_asset_dir(dir, "sample-plugin")).unwrap(),
+                hash
+            );
+            cleanup_run_skills(dir, run);
+        }
     }
 
     #[test]
