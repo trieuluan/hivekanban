@@ -192,6 +192,9 @@ export function FullAuto({
           {revisions.map((r) => {
             const original = data.changes.find((c) => c.id === r.parent);
             const child = data.changes.find((c) => c.id === r.child);
+            const decision = data.automation.results.find(
+              (j) => j.id === r.child
+            )?.reason;
             return (
               <div className="space-y-1" key={r.parent}>
                 <p className="font-medium">
@@ -205,7 +208,10 @@ export function FullAuto({
                       child.state
                     : 'Stopped'}
                 </p>
-                <p className="text-low text-sm">{r.diagnosis}</p>
+                {decision && <p className="text-brand">{decision}</p>}
+                <p className="text-low text-sm">
+                  Rejected version · {r.diagnosis}
+                </p>
                 {child && (
                   <details className="text-sm">
                     <summary className="cursor-pointer text-brand">
