@@ -351,3 +351,67 @@ mod native {
         std::fs::remove_file(temp).unwrap();
     }
 }
+
+#[cfg(test)]
+mod benchmark_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn hivemind_queue_is_prospective_and_bound_to_consent() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::run_migrations(&pool).await.unwrap();
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,name,key) VALUES(?,'Suite','ABT')")
+            .bind(project)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO hive_learning(project,enabled) VALUES(?,1)")
+            .bind(project)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let jobs = || async {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM hive_benchmark_jobs")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        for (index, kind) in ["prompt", "dev", "overlay", "skill"]
+            .into_iter()
+            .enumerate()
+        {
+            if index == 1 {
+                sqlx::query("UPDATE hive_learning SET benchmark_route='test'")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            let id = Uuid::new_v4();
+            sqlx::query("INSERT INTO hive_changes(id,project,kind,target,base,content) VALUES(?,?,?,'sample','','text')").bind(id).bind(project).bind(kind).execute(&pool).await.unwrap();
+            assert_eq!(jobs().await, i64::from(index >= 2));
+            if index == 2 {
+                sqlx::query("UPDATE hive_changes SET state='rejected' WHERE id=?")
+                    .bind(id)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                assert_eq!(jobs().await, 0);
+            }
+        }
+        sqlx::query("UPDATE hive_learning SET enabled=0")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(jobs().await, 0);
+        let route: Option<String> = sqlx::query_scalar("SELECT benchmark_route FROM hive_learning")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(route.is_none());
+    }
+}

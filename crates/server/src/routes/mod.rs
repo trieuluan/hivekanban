@@ -71,6 +71,7 @@ pub fn router(deployment: DeploymentImpl) -> IntoMakeService<Router> {
         crate::captain_loop::active(ws).is_some()
     }));
 
+    hivemind::benchmark::start(deployment.clone());
     hivemind::start_feedback(deployment.clone());
     let protected_api_routes = Router::new()
         .route("/health", get(health::health_check))

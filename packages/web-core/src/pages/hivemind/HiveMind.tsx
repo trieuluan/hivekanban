@@ -5,6 +5,7 @@ import { BrainIcon, ArrowClockwiseIcon } from '@phosphor-icons/react';
 import {
   hiveQuery,
   performanceBy,
+  summarize,
   request,
   type Proposal,
   type Run,
@@ -399,7 +400,15 @@ function Review({
 }
 export function HiveMind() {
   const client = useQueryClient();
-  const query = useQuery(hiveQuery);
+  const query = useQuery({
+    ...hiveQuery,
+    refetchInterval: (q) =>
+      q.state.data?.changes.some(
+        (c) => c.job === 'queued' || c.job === 'running'
+      )
+        ? 4000
+        : false,
+  });
   const [tab, setTab] = useState('Inbox');
   const [scope, setScope] = useState('');
   const [editing, setEditing] = useState(false);
@@ -628,6 +637,131 @@ export function HiveMind() {
             ))}
             {!skills.length && <p>No installed skills in this scope.</p>}
             <h2>Project overlays and learned skills</h2>
+          </>
+        )}
+        {tab === 'Benchmarks' && (
+          <>
+            <section className={box}>
+              <h2 className="font-medium text-high">
+                Isolated A/B · Python expressions
+              </h2>
+              <p className={muted}>
+                A uses current guidance. B uses the saved proposal. Three tasks
+                run in alternating order with offline Docker grading. Review
+                results before approval.
+              </p>
+              {data.benchmarkModel ? (
+                <p>
+                  Six requests using {data.benchmarkModel}. Current and proposed
+                  instructions are sent to the provider. Charges may apply.
+                </p>
+              ) : (
+                <p>
+                  Set HIVEDECK_BENCHMARK_MODEL and install the pinned Docker
+                  image to enable trials.
+                </p>
+              )}
+              {project?.enabled && (
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={!!project.benchmarkRoute}
+                    disabled={!project.benchmarkRoute && !data.benchmarkModel}
+                    onChange={(e) =>
+                      send({
+                        action: 'auto_benchmark',
+                        project: project.id,
+                        route: e.target.checked ? data.benchmarkModel : null,
+                      })
+                    }
+                  />
+                  Automatically benchmark future prompts, skills and overlays in{' '}
+                  {project.name}
+                </label>
+              )}
+              {project?.benchmarkRoute &&
+                project.benchmarkRoute !== data.benchmarkModel && (
+                  <p>
+                    Paused. Turn off and re-enable to use the current model.
+                  </p>
+                )}
+              {pending
+                .filter((c) => ['prompt', 'skill', 'overlay'].includes(c.kind))
+                .map((c) => (
+                  <div key={c.id} className="flex gap-3 items-center">
+                    <span>
+                      {data.projects.find((p) => p.id === c.project)?.name} ·{' '}
+                      {c.target}
+                    </span>
+                    <button
+                      className={button}
+                      disabled={!data.benchmarkModel || c.job === 'running'}
+                      onClick={() => send({ action: 'benchmark', id: c.id })}
+                    >
+                      {c.job === 'running'
+                        ? 'Running…'
+                        : c.job === 'queued'
+                          ? 'Queued · Run now'
+                          : c.job === 'failed'
+                            ? 'Failed · Retry'
+                            : 'Run A/B'}
+                    </button>
+                  </div>
+                ))}
+              {!pending.some((c) =>
+                ['prompt', 'skill', 'overlay'].includes(c.kind)
+              ) && <p>No pending prompts, skills or overlays.</p>}
+              {mutation.isPending && (
+                <p role="status">Running paired trials…</p>
+              )}
+            </section>
+            {data.benchmarks?.map((b) => {
+              const change = changes.find((c) => c.id === b.change);
+              if (!change) return null;
+              return (
+                <section key={b.change + b.time} className={box}>
+                  <h3 className="font-medium text-high">
+                    {change.target} · {summarize(b.trials)}
+                  </h3>
+                  <p className={muted}>
+                    {b.model} · {b.time} UTC · {b.suite}
+                  </p>
+                  <table className="w-full text-left">
+                    <thead>
+                      <tr>
+                        <th>Test</th>
+                        <th>A · Current</th>
+                        <th>B · Proposed</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {b.trials
+                        .filter((t) => t.arm === 'A')
+                        .map((t) => (
+                          <tr key={t.task}>
+                            <td>{t.task}</td>
+                            {[
+                              t,
+                              b.trials.find(
+                                (r) => r.task === t.task && r.arm === 'B'
+                              ),
+                            ].map((r, i) => (
+                              <td key={i}>
+                                {r
+                                  ? (r.passed ? 'Pass' : 'Fail') +
+                                    ' · ' +
+                                    r.ms +
+                                    ' ms'
+                                  : '—'}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </section>
+              );
+            })}
           </>
         )}
         {['Agent Performance', 'Benchmarks'].includes(tab) && (

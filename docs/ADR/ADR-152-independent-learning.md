@@ -58,7 +58,7 @@ learning. Disable recording separately from revoking active guidance.
 
 ## Evaluation limits
 
-Benchmarks summarize observed verified results per card. They do not replay
-workloads in isolated environments or establish causal improvements. No model
+Card statistics summarize verified results. See [ADR-153](ADR-153-isolated-hivemind-benchmarks.md)
+for isolated synthetic comparisons of pending changes. No model
 weights are trained. Outcomes from executions with multiple Auto receipts stay
 local because attribution to one model would be ambiguous.

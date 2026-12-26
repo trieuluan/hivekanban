@@ -18,6 +18,7 @@ export type Proposal = {
   kind: string;
   target: string;
   content: string;
+  job?: string | null;
   basis?: string;
   base: string;
   state: string;
@@ -32,8 +33,11 @@ export type Repo = {
   dev: string | null;
 };
 export type Snapshot = {
+  benchmarkModel: string | null;
+  benchmarks: Benchmark[];
   canShare: boolean;
   projects: {
+    benchmarkRoute: string | null;
     sharing: boolean;
     id: string;
     name: string;
@@ -98,4 +102,28 @@ export async function pendingCount() {
   const response = await makeLocalApiRequest('/api/hivemind/count');
   if (!response.ok) return 0;
   return (await response.json()).data as number;
+}
+
+export type Benchmark = {
+  change: string;
+  model: string;
+  suite: string;
+  time: string;
+  trials: { task: string; arm: 'A' | 'B'; passed: boolean; ms: number }[];
+};
+
+export function summarize(trials: Benchmark['trials']) {
+  const pairs = new Map<string, Partial<Record<'A' | 'B', boolean>>>();
+  for (const t of trials) {
+    const pair = pairs.get(t.task) ?? {};
+    if (pair[t.arm] !== undefined) return 'Incomplete';
+    pair[t.arm] = t.passed;
+    pairs.set(t.task, pair);
+  }
+  if (!pairs.size || trials.length !== 2 * pairs.size) return 'Incomplete';
+  if (!trials.some((trial) => trial.passed)) return 'Neither passed';
+  if ([...pairs.values()].some((p) => p.A && !p.B)) return 'Regression';
+  return [...pairs.values()].some((p) => !p.A && p.B)
+    ? 'Improved on this suite'
+    : 'Tie';
 }
