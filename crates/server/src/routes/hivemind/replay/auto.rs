@@ -66,7 +66,7 @@ pub(in crate::routes::hivemind) async fn configure(
 
 pub(in crate::routes::hivemind) async fn status(pool: &SqlitePool) -> Result<Value, ApiError> {
     let settings=sqlx::query_as::<_,(Uuid,String,String,i64)>("SELECT project,route,model,
-        (SELECT count(*) FROM hive_auto_trials t WHERE t.project=a.project AND t.started>unixepoch()-86400) FROM hive_auto a")
+        (SELECT count(*) FROM hive_auto_trials t WHERE t.project=a.project AND t.budgeted=1 AND t.started>unixepoch()-86400) FROM hive_auto a")
         .fetch_all(pool).await?.into_iter().map(|(project,route,model,used)|json!({ "project":project,"route":route,"model":model,"used":used})).collect::<Vec<_>>();
     let results=sqlx::query_as::<_,(Uuid,Option<String>,i64,i64,Option<String>)>("SELECT c.id,d.reason,
         coalesce(d.samples,sum(CASE WHEN t.outcome IN ('win','tie','loss') THEN 1 ELSE 0 END)),
@@ -76,7 +76,11 @@ pub(in crate::routes::hivemind) async fn status(pool: &SqlitePool) -> Result<Val
         LEFT JOIN hive_auto_trials t ON t.change_id=c.id AND t.grant_id=a.grant_id
         WHERE d.change_id IS NOT NULL OR (a.project IS NOT NULL AND c.basis<>'' AND c.state='pending') GROUP BY c.id")
         .fetch_all(pool).await?.into_iter().map(|(id,reason,samples,wins,last)|json!({"id":id,"reason":reason,"samples":samples,"wins":wins,"last":last})).collect::<Vec<_>>();
-    Ok(json!({"settings":settings,"results":results,"cli":agent::cli_image().is_ok()}))
+    let trials=sqlx::query_as::<_,(Uuid,String,String,String,Option<String>,String,bool)>("SELECT t.project,i.simple_id,t.outcome,t.stage,t.test_path,t.diagnostic,t.budgeted FROM hive_auto_trials t JOIN issues i ON i.id=t.issue ORDER BY t.rowid DESC LIMIT 100")
+        .fetch_all(pool).await?.into_iter().map(|(project,card,outcome,stage,test,reason,budgeted)|json!({"project":project,"card":card,"outcome":outcome,"stage":stage,"test":test,"reason":reason,"budgeted":budgeted})).collect::<Vec<_>>();
+    Ok(
+        json!({"trials":trials,"settings":settings,"results":results,"cli":agent::cli_image().is_ok()}),
+    )
 }
 
 #[derive(sqlx::FromRow)]
@@ -122,7 +126,7 @@ struct Card {
     path: String,
 }
 
-fn discover(card: &Card, cli: bool) -> Option<(String, String, Vec<String>)> {
+fn discover(card: &Card, cli: bool) -> Option<Vec<Selection>> {
     let repo = git2::Repository::open(&card.path).ok()?;
     let tree = |id: &str| {
         repo.find_commit(git2::Oid::from_str(id).ok()?)
@@ -156,30 +160,41 @@ fn discover(card: &Card, cli: bool) -> Option<(String, String, Vec<String>)> {
         } else if delta.status() == git2::Delta::Modified
             && !short.contains(".test.")
             && !short.contains(".spec.")
-            && ["js", "mjs", "cjs", "py", "ts", "jsx", "tsx", "css"]
+            && ["js", "mjs", "cjs", "py", "ts", "jsx", "tsx", "css", "html"]
                 .iter()
                 .any(|ext| name.ends_with(&format!(".{ext}")))
         {
             files.push(name.to_string());
         }
     }
-    let (runtime, test) = tests.into_iter().find(|(rt, t)| check(rt, t).is_ok())?;
-    files.retain(|p| p.ends_with(".py") == (runtime == "python"));
-    agent::validate(&files, &test).ok()?;
-    let mut size = 0;
-    for f in &files {
-        let source = if cli {
-            snapshot::full(&card.path, &card.baseline, f)
-        } else {
-            snapshot::excerpt(&card.path, &card.baseline, &card.result, f)
-        }
-        .ok()?;
-        size += source.len();
-    }
-    if size > if cli { 1500000 } else { 32768 } {
-        return None;
-    }
-    Some((runtime.into(), test, files))
+    let choices = tests
+        .into_iter()
+        .filter_map(|(runtime, test)| {
+            check(runtime, &test).ok()?;
+            let mut files = files.clone();
+            files.retain(|p| p.ends_with(".py") == (runtime == "python"));
+            agent::validate(&files, &test).ok()?;
+            let mut size = 0;
+            for f in &files {
+                let source = if cli {
+                    snapshot::full(&card.path, &card.baseline, f)
+                } else {
+                    snapshot::excerpt(&card.path, &card.baseline, &card.result, f)
+                }
+                .ok()?;
+                size += source.len();
+            }
+            if size > if cli { 1500000 } else { 32768 } {
+                return None;
+            }
+            Some(Selection {
+                runtime: runtime.into(),
+                test,
+                files,
+            })
+        })
+        .collect::<Vec<_>>();
+    (!choices.is_empty()).then_some(choices)
 }
 
 fn verification(rows: &[Value], arm: &str) -> Option<bool> {
@@ -247,50 +262,182 @@ async fn finish(pool: &SqlitePool, job: &Job) -> Result<bool, ApiError> {
     Ok(true)
 }
 
+pub(super) async fn reserve(
+    pool: &SqlitePool,
+    id: Uuid,
+    calls: usize,
+    arm: &str,
+) -> Result<(), ApiError> {
+    let res=sqlx::query("UPDATE hive_auto_trials SET budgeted=1,stage=?,started=CASE WHEN budgeted=0 THEN unixepoch() ELSE started END
+        WHERE id=? AND outcome='running' AND EXISTS(SELECT 1 FROM hive_auto a WHERE a.grant_id=hive_auto_trials.grant_id)
+        AND (budgeted=1 OR (?=0 AND (SELECT COUNT(*) FROM hive_auto_trials t WHERE t.project=hive_auto_trials.project AND t.budgeted=1 AND t.started>unixepoch()-86400)<5))")
+        .bind(format!("Arm {arm} · request {}",calls+1)).bind(id).bind(calls as i64).execute(pool).await?;
+    if res.rows_affected() != 1 {
+        return Err(error("Replay stopped or budget exhausted."));
+    }
+    Ok(())
+}
+
+fn message(err: &ApiError) -> String {
+    match err {
+        ApiError::BadRequest(s) => s.chars().filter(|c| !c.is_control()).take(180).collect(),
+        ApiError::Conflict(_) => "Replay inputs or consent changed.".into(),
+        _ => "Internal replay error.".into(),
+    }
+}
+
+struct Selection {
+    runtime: String,
+    test: String,
+    files: Vec<String>,
+}
+async fn preflight(
+    card: &Card,
+    selection: &Selection,
+    cli: bool,
+) -> Result<std::collections::BTreeMap<String, String>, ApiError> {
+    let (image, cmd) = check(&selection.runtime, &selection.test)?;
+    let mut signature = String::new();
+    for (commit, expected) in [(&card.result, true), (&card.baseline, false)] {
+        let (path, id, reference, test) = (
+            card.path.clone(),
+            commit.clone(),
+            card.result.clone(),
+            selection.test.clone(),
+        );
+        let archive =
+            blocking(move || snapshot::archive(&path, &id, &reference, &test, None)).await?;
+        if expected {
+            let rows = sandbox::evaluate(image, archive, &Scripts::default(), &cmd, 0, "Reference")
+                .await?;
+            if verification(&rows, "Reference") != Some(true) {
+                return Err(error("Reference test did not pass."));
+            }
+        } else {
+            signature = probe(image, archive, &cmd, cli).await?;
+        }
+    }
+    if !cli {
+        return Ok(Default::default());
+    }
+    let (path, before, after, test, files) = (
+        card.path.clone(),
+        card.baseline.clone(),
+        card.result.clone(),
+        selection.test.clone(),
+        selection.files.clone(),
+    );
+    let (workspace, archive) = blocking(move || {
+        let workspace = dependencies::collect(&path, &before, &after, &test, &files)?;
+        let archive = dependencies::archive(&workspace)?;
+        Ok((workspace, archive))
+    })
+    .await?;
+    if probe(image, archive, &cmd, true).await? != signature {
+        return Err(error(
+            "CLI dependency check differs from the original snapshot.",
+        ));
+    }
+    Ok(workspace)
+}
+
+async fn probe(
+    image: &str,
+    archive: std::fs::File,
+    cmd: &str,
+    cli: bool,
+) -> Result<String, ApiError> {
+    // Compare only bounded local summaries. Never persist test output.
+    let mut summary = String::new();
+    let command = if cli {
+        format!(
+            "{cmd} >/tmp/tap 2>&1\nstatus=$?\ngrep -E '^# (pass|fail|tests) [0-9]+$|^not ok |Cannot find module|ENOENT|ERR_MODULE_NOT_FOUND' /tmp/tap | head -c 2048\nexit \"$status\""
+        )
+    } else {
+        cmd.into()
+    };
+    let rows = sandbox::evaluate_capture(
+        image,
+        archive,
+        &Scripts::default(),
+        &command,
+        0,
+        "Original",
+        Some(&mut summary),
+    )
+    .await?;
+    match verification(&rows, "Original") {
+        Some(false) => Ok(summary),
+        Some(true) => Err(error("Original already passes.")),
+        None => Err(error("Baseline did not produce a test verdict.")),
+    }
+}
+
 async fn attempt(
     pool: &SqlitePool,
     job: &Job,
+    id: Uuid,
     card: Card,
-    selection: (String, String, Vec<String>),
+    choices: Vec<Selection>,
 ) -> Result<(Uuid, Value), ApiError> {
-    let (runtime, test, files) = selection;
-    let (image, cmd) = check(&runtime, &test)?;
-    let (path, id, check_file) = (card.path, card.result, test.clone());
-    let archive = blocking(move || snapshot::archive(&path, &id, &id, &check_file, None)).await?;
-    let rows = sandbox::evaluate(image, archive, &Scripts::default(), &cmd, 0, "Reference").await?;
-    if verification(&rows, "Reference") != Some(true) {
-        return Err(invalid());
+    let cli = job.route == "codex";
+    let mut diagnostics = vec![];
+    for selection in choices.into_iter().take(12) {
+        let test = &selection.test;
+        sqlx::query("UPDATE hive_auto_trials SET stage='Preflight',test_path=? WHERE id=?")
+            .bind(test)
+            .bind(id)
+            .execute(pool)
+            .await?;
+        let workspace = match preflight(&card, &selection, cli).await {
+            Ok(files) => files,
+            Err(e) => {
+                diagnostics.push(format!("{test} · {}", message(&e)));
+                sqlx::query("UPDATE hive_auto_trials SET diagnostic=? WHERE id=?")
+                    .bind(diagnostics.join(" | "))
+                    .bind(id)
+                    .execute(pool)
+                    .await?;
+                continue;
+            }
+        };
+        let options = agent::Options {
+            route: if job.route == "ollama" {
+                "ollama"
+            } else {
+                "hiverouter"
+            }
+            .into(),
+            model: job.model.clone(),
+            files: selection.files,
+            consent: true,
+            diagnostics: false,
+            codex: cli,
+        };
+        let input = Input {
+            trial: Some(id),
+            workspace,
+            project: job.project,
+            grant: Some(job.grant_id),
+            repo: card.repo,
+            execution: Some(card.execution),
+            issue: Some(card.issue),
+            change: Some(job.id),
+            runtime: selection.runtime,
+            test: selection.test,
+            source: String::new(),
+            port: 0,
+            lifecycle: false,
+            agent: Some(options),
+        };
+        sqlx::query("UPDATE hive_auto_trials SET stage='Agent setup' WHERE id=?")
+            .bind(id)
+            .execute(pool)
+            .await?;
+        return execute(pool, input, job.port as u16).await;
     }
-    let options = agent::Options {
-        route: if job.route == "ollama" {
-            "ollama"
-        } else {
-            "hiverouter"
-        }
-        .into(),
-        model: job.model.clone(),
-        files,
-        consent: true,
-        diagnostics: false,
-        codex: job.route == "codex",
-    };
-    let input = Input {
-        project: job.project,
-        grant: Some(job.grant_id),
-        repo: card.repo,
-        execution: Some(card.execution),
-        issue: Some(card.issue),
-        change: Some(job.id),
-        runtime,
-        test,
-        source: String::new(),
-        port: 0,
-        lifecycle: false,
-        agent: Some(options),
-    };
-    execute(pool, input, job.port as u16).await
+    Err(error("No eligible test. Trying another task."))
 }
-
 async fn tick(pool: &SqlitePool, port: u16) -> Result<(), ApiError> {
     let Ok(_slot) = benchmark::SLOT.try_acquire() else {
         return Ok(());
@@ -321,7 +468,7 @@ async fn tick(pool: &SqlitePool, port: u16) -> Result<(), ApiError> {
         return Ok(());
     }
     let exhausted: bool = sqlx::query_scalar(
-        "SELECT count(*)>=5 FROM hive_auto_trials WHERE project=? AND started>unixepoch()-86400",
+        "SELECT count(*)>=5 FROM hive_auto_trials WHERE project=? AND budgeted=1 AND started>unixepoch()-86400",
     )
     .bind(job.project)
     .fetch_one(pool)
@@ -347,7 +494,10 @@ async fn tick(pool: &SqlitePool, port: u16) -> Result<(), ApiError> {
     let Some((card, selection)) = blocking(move || {
         Ok(cards.into_iter().find_map(|c| {
             discover(&c, cli)
-                .filter(|s| family.is_none_or(|r| s.0 == r))
+                .and_then(|mut choices| {
+                    choices.retain(|s| family.is_none_or(|r| s.runtime == r));
+                    (!choices.is_empty()).then_some(choices)
+                })
                 .map(|s| (c, s))
         }))
     })
@@ -356,27 +506,33 @@ async fn tick(pool: &SqlitePool, port: u16) -> Result<(), ApiError> {
         return Ok(());
     };
     let id = Uuid::new_v4();
-    let res=sqlx::query("INSERT OR IGNORE INTO hive_auto_trials(id,project,grant_id,change_id,issue,reference)
-        SELECT ?,project,grant_id,?,?,? FROM hive_auto WHERE grant_id=? AND
-        (SELECT count(*) FROM hive_auto_trials WHERE project=hive_auto.project AND started>unixepoch()-86400)<5")
+    let res=sqlx::query("INSERT OR IGNORE INTO hive_auto_trials(id,project,grant_id,change_id,issue,reference,budgeted)
+        SELECT ?,project,grant_id,?,?,?,0 FROM hive_auto WHERE grant_id=? AND
+        (SELECT count(*) FROM hive_auto_trials WHERE project=hive_auto.project AND budgeted=1 AND started>unixepoch()-86400)<5")
         .bind(id).bind(job.id).bind(card.issue).bind(&card.result).bind(job.grant_id).execute(pool).await?;
     if res.rows_affected() == 0 {
         return Ok(());
     }
-    let (outcome, replay, model) = match attempt(pool, &job, card, selection).await {
+    let (outcome, replay, model, detail) = match attempt(pool, &job, id, card, selection).await {
         Ok((replay, report)) => (
             score(&report).unwrap_or("inconclusive"),
             Some(replay),
             report["model"].as_str().map(str::to_owned),
+            if score(&report).is_some() {
+                String::new()
+            } else {
+                "No comparable verification verdicts.".into()
+            },
         ),
-        Err(_) => ("skipped", None, None),
+        Err(e) => ("skipped", None, None, message(&e)),
     };
     sqlx::query(
-        "UPDATE hive_auto_trials SET outcome=?,replay=?,model=? WHERE id=? AND outcome='running'",
+        "UPDATE hive_auto_trials SET outcome=?,replay=?,model=?,diagnostic=trim(diagnostic || ' | ' || ?, ' |') WHERE id=? AND outcome='running'",
     )
     .bind(outcome)
     .bind(replay)
     .bind(model)
+    .bind(detail)
     .bind(id)
     .execute(pool)
     .await?;
@@ -448,5 +604,206 @@ mod tests {
         let mut r = report("Exit 1", "Passed");
         r["agent"]["baseline"][0]["status"] = json!("Passed");
         assert_eq!(score(&r), None);
+    }
+}
+
+#[cfg(test)]
+mod preflight_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reserve_only_once_on_first_inference() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        sqlx::raw_sql("PRAGMA foreign_keys=OFF; INSERT INTO hive_auto(project,grant_id,route,model,port) VALUES(1,1,'codex','test',1234);").execute(&pool).await.unwrap();
+        let mut ids = vec![];
+        for n in 0..7 {
+            let id = Uuid::new_v4();
+            ids.push(id);
+            sqlx::query("INSERT INTO hive_auto_trials(id,project,grant_id,change_id,issue,reference,budgeted) VALUES(?,1,1,1,?,?,0)").bind(id).bind(n).bind(n.to_string()).execute(&pool).await.unwrap();
+        }
+        for id in &ids[1..6] {
+            reserve(&pool, *id, 0, "A").await.unwrap();
+        }
+        reserve(&pool, ids[1], 1, "B").await.unwrap();
+        assert!(reserve(&pool, ids[6], 0, "A").await.is_err());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT sum(budgeted) FROM hive_auto_trials")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            5
+        );
+        sqlx::query("DELETE FROM hive_auto")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(reserve(&pool, ids[1], 2, "B").await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the pinned Node Docker image"]
+    async fn test_selection_uses_second_test_and_baseline_dependencies() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        let commit = |after: bool| {
+            let mut tree = repo.treebuilder(None).unwrap();
+            for (name, text) in [
+                (
+                    "app.js",
+                    if after {
+                        "module.exports=1"
+                    } else {
+                        "module.exports=0"
+                    },
+                ),
+                ("index.html", if after { "after" } else { "before" }),
+                ("dep.js", "module.exports=require('./nested')"),
+                ("nested.js", "module.exports=1"),
+                ("a.test.js", if after { "process.exit(0)" } else { "" }),
+                (
+                    "b.test.js",
+                    if after {
+                        "require('fs').readFileSync(require('path').join(__dirname,'index.html'));if(require('./app')!==require('./dep'))process.exit(1)"
+                    } else {
+                        ""
+                    },
+                ),
+            ] {
+                tree.insert(name, repo.blob(text.as_bytes()).unwrap(), 0o100644)
+                    .unwrap();
+            }
+            let sig = git2::Signature::now("Test", "test@example.org").unwrap();
+            repo.commit(
+                None,
+                &sig,
+                &sig,
+                "test",
+                &repo.find_tree(tree.write().unwrap()).unwrap(),
+                &[],
+            )
+            .unwrap()
+            .to_string()
+        };
+        let card = Card {
+            repo: Uuid::new_v4(),
+            execution: Uuid::new_v4(),
+            issue: Uuid::new_v4(),
+            baseline: commit(false),
+            result: commit(true),
+            path: dir.path().to_string_lossy().into_owned(),
+        };
+        let choices = discover(&card, true).unwrap();
+        assert_eq!(choices.len(), 2);
+        assert!(preflight(&card, &choices[0], true).await.is_err());
+        let files = preflight(&card, &choices[1], true).await.unwrap();
+        assert_eq!(files["index.html"], "before");
+        assert_eq!(files["app.js"], "module.exports=0");
+        assert!(files.contains_key("nested.js"));
+        assert!(!files.contains_key("a.test.js"));
+    }
+}
+
+// A deterministic control: seeded votes, production decision and exposure paths.
+#[cfg(test)]
+mod decision_control {
+    use super::*;
+    #[tokio::test]
+    async fn promotes_only_at_five_then_reverts_after_two_exposed_failures() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let project = Uuid::new_v4();
+        let job = Job {
+            project,
+            grant_id: Uuid::new_v4(),
+            route: "codex".into(),
+            model: "control".into(),
+            port: 1234,
+            id: Uuid::new_v4(),
+            kind: "skill".into(),
+            target: "learned-npm-test-review".into(),
+            base: String::new(),
+            basis: "npm test".into(),
+            content: guidance("npm test"),
+        };
+        for query in [
+            "INSERT INTO projects(id,name,key) VALUES(?1,'Control','CTR')",
+            "INSERT INTO hive_learning(project,enabled) VALUES(?1,1)",
+            "INSERT INTO project_statuses(id,project_id,name,color) VALUES(?1,?1,'Review','#abcdef')",
+            "INSERT INTO repos(id,name,display_name,path) VALUES(?1,'fixture','fixture','/tmp/fixture')",
+            "INSERT INTO project_repos(id,project_id,repo_id) VALUES(?1,?1,?1)",
+        ] {
+            sqlx::query(query)
+                .bind(project)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query("INSERT INTO hive_auto(project,grant_id,route,model,port) VALUES(?,?,'codex','control',1234)").bind(project).bind(job.grant_id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO hive_changes(id,project,kind,target,base,content,basis) VALUES(?,?,'skill',?,'',?,'npm test')").bind(job.id).bind(project).bind(&job.target).bind(&job.content).execute(&pool).await.unwrap();
+        for n in 1..=7 {
+            let id = Uuid::new_v4();
+            sqlx::query("INSERT INTO issues(id,project_id,issue_number,simple_id,status_id,title) VALUES(?1,?2,?3,'CTR-'||?3,?2,'fixture')").bind(id).bind(project).bind(n).execute(&pool).await.unwrap();
+            for q in [
+                "INSERT INTO workspaces(id,branch) VALUES(?1,hex(?1))",
+                "INSERT INTO sessions(id,workspace_id,created_at,updated_at) VALUES(?1,?1,datetime('now'),datetime('now'))",
+                "INSERT INTO issue_workspaces(id,issue_id,workspace_id) VALUES(?1,?1,?1)",
+                "INSERT INTO execution_processes(id,session_id,run_reason,executor_action,status,started_at,created_at,updated_at) VALUES(?1,?1,'codingagent','{}','running',datetime('now'),datetime('now'),datetime('now'))",
+            ] {
+                sqlx::query(q).bind(id).execute(&pool).await.unwrap();
+            }
+            db::models::hivemind::expose(&pool, id, project, &job.target)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE execution_processes SET status='completed' WHERE id=?")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            if n <= 2 || n > 5 {
+                sqlx::query(
+                    "UPDATE hive_runs SET verdict='fail',check_kind='npm test' WHERE execution=?",
+                )
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+            if n <= 5 {
+                let reference = format!("{n:040x}");
+                sqlx::query("INSERT INTO execution_process_repo_states(id,execution_process_id,repo_id,before_head_commit,after_head_commit,created_at,updated_at) VALUES(?1,?1,?2,?3,?4,datetime('now'),datetime('now'))").bind(id).bind(project).bind("0".repeat(40)).bind(&reference).execute(&pool).await.unwrap();
+                sqlx::query("INSERT INTO hive_replays(id,project,repo,execution,change_id,report) VALUES(?1,?2,?2,?1,?3,'{}')").bind(id).bind(project).bind(job.id).execute(&pool).await.unwrap();
+                sqlx::query("INSERT INTO hive_auto_trials(id,project,grant_id,change_id,issue,reference,outcome,model,replay) VALUES(?1,?2,?3,?4,?1,?5,?6,'control',?1)").bind(id).bind(project).bind(job.grant_id).bind(job.id).bind(reference).bind(if n==1{"win"}else{"tie"}).execute(&pool).await.unwrap();
+                assert_eq!(finish(&pool, &job).await.unwrap(), n == 5);
+            }
+            let state: String = sqlx::query_scalar("SELECT state FROM hive_changes WHERE id=?")
+                .bind(job.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(
+                state,
+                match n {
+                    1..=4 => "pending",
+                    5 | 6 => "active",
+                    _ => "reverted",
+                }
+            );
+            assert_eq!(
+                db::models::hivemind::active_skills(&pool, project)
+                    .await
+                    .unwrap()
+                    .len(),
+                usize::from(matches!(n, 5 | 6))
+            );
+        }
     }
 }

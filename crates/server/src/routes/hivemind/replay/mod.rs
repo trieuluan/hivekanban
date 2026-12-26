@@ -1,5 +1,6 @@
 mod agent;
 pub(in crate::routes) mod auto;
+mod dependencies;
 mod provider;
 pub(super) use provider::models;
 mod edit;
@@ -20,6 +21,10 @@ fn error(s: &str) -> ApiError {
 pub(super) struct Input {
     #[serde(skip)]
     grant: Option<Uuid>,
+    #[serde(skip)]
+    trial: Option<Uuid>,
+    #[serde(skip)]
+    workspace: std::collections::BTreeMap<String, String>,
     agent: Option<agent::Options>,
     project: Uuid,
     repo: Uuid,

@@ -9,6 +9,7 @@ uninlined-format-args = "allow"
 
 [dependencies]
 git2.workspace = true
+regex.workspace = true
 tar.workspace = true
 sha2.workspace = true
 image = { version = "0.25", default-features = false, features = ["png","jpeg","webp"] }

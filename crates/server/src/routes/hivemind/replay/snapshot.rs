@@ -122,7 +122,7 @@ pub fn context(path: &str, before: &str, after: &str, source: &str) -> Result<St
     Ok(snippet)
 }
 
-fn append(
+pub(super) fn append(
     out: &mut tar::Builder<File>,
     path: &str,
     data: &[u8],

@@ -35,6 +35,15 @@ export type Repo = {
 };
 export type Snapshot = {
   automation: {
+    trials: {
+      project: string;
+      card: string;
+      test: string | null;
+      outcome: string;
+      reason: string;
+      stage: string;
+      budgeted: boolean;
+    }[];
     settings: { project: string; route: string; model: string; used: number }[];
     results: {
       id: string;

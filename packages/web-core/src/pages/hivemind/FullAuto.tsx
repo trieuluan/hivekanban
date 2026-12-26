@@ -13,6 +13,7 @@ export function FullAuto({
   data: Snapshot;
   send: (body: object) => void;
 }) {
+  const trials = data.automation.trials.filter((t) => t.project === project);
   const current = data.automation.settings.find((s) => s.project === project);
   const local = data.replay.localModel;
   const [route, setRoute] = useState(local ? 'ollama' : 'hiverouter');
@@ -66,13 +67,15 @@ export function FullAuto({
       {current ? (
         <>
           <p>
-            {current.used}/5 replay attempts in the last 24 hours ·{' '}
-            {jobs.length} pending evaluations
+            {current.used}/5 model pairs started in the last 24 hours ·{' '}
+            {jobs.length} pending{' '}
+            {jobs.length === 1 ? 'evaluation' : 'evaluations'}
           </p>
           {jobs.map((j) => (
             <p key={j.id}>
               {data.changes.find((c) => c.id === j.id)?.target} · {j.samples}/5
-              scored · {j.wins} wins · {j.last || 'Waiting for matching tasks'}
+              scored · {j.wins} {j.wins === 1 ? 'win' : 'wins'} ·{' '}
+              {j.last || 'Waiting for matching tasks'}
             </p>
           ))}
           <p className="text-sm text-low">
@@ -135,7 +138,7 @@ export function FullAuto({
               tasks, including pending suggestions. Send task titles, guidance
               and{' '}
               {codex
-                ? 'selected files, tests and shell output'
+                ? 'selected files, local source dependencies, tests and shell output'
                 : 'source excerpts'}{' '}
               to{' '}
               {route === 'ollama'
@@ -160,6 +163,41 @@ export function FullAuto({
             Enable Full-auto
           </button>
         </>
+      )}
+      {trials.length > 0 && (
+        <div className="border-t border-border pt-3 space-y-2">
+          <h3 className="text-high font-medium">Recent replay checks</h3>
+          <p className="text-sm text-low">
+            Local checks do not use the model budget. A pair counts from the
+            first inference request.
+          </p>
+          <div className="max-h-80 overflow-y-auto divide-y divide-border">
+            {trials.map((t, index) => (
+              <div key={index} className="py-2 space-y-1">
+                <div className="flex gap-2 items-center flex-wrap">
+                  <strong>{t.card}</strong>
+                  <span
+                    className={
+                      t.outcome === 'loss' ? 'text-error' : 'text-brand'
+                    }
+                  >
+                    {t.outcome}
+                  </span>
+                  <span className="text-sm text-low">{t.stage}</span>
+                  <span className="text-sm ml-auto">
+                    {t.budgeted ? '1 model pair' : 'Local only'}
+                  </span>
+                </div>
+                {t.test && (
+                  <p className="font-mono text-sm break-all">{t.test}</p>
+                )}
+                {t.reason && (
+                  <p className="text-sm text-low break-words">{t.reason}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
       )}
     </section>
   );
