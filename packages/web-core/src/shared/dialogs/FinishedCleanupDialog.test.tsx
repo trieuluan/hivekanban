@@ -79,13 +79,17 @@ it('requires confirmation, preserves review on cancel and counts only verified d
     await act(async () => {
       scan.resolve({ details: rows });
       await scan.promise;
-      // Let React Query deliver its batched notification.
-      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    // React Query may schedule its notification after the scan promise resolves.
+    await vi.waitFor(async () => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(indicator()).toBeNull();
     });
     expect(cleanup).toHaveBeenCalledWith(
       expect.objectContaining({ dry_run: true })
     );
-    expect(indicator()).toBeNull();
     await click('TEST-2');
     await click('cleanup.next');
     expect(confirm).toHaveBeenCalledWith(
