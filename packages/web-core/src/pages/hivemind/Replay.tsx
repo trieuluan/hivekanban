@@ -598,6 +598,15 @@ export function Replay({
                 {r.agent.codex && 'Codex CLI · '}
                 {r.agent.route} · {r.agent.requested} · {r.agent.calls} requests
               </p>
+              {!!r.agent.recoveries &&
+                r.agent.reservedRequests !== undefined && (
+                  <p className="text-brand">
+                    Recovered · {r.agent.recoveries} of 2 retries · 1 budget
+                    slot · {r.agent.reservedRequests} requests reserved,
+                    including {r.agent.reservedRequests - r.agent.calls} from
+                    interrupted work. Scores use completed arms only.
+                  </p>
+                )}
               {r.agent.baseline && (
                 <p className="text-low">
                   Original run ·{' '}

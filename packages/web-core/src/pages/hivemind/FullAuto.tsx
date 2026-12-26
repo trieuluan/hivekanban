@@ -90,26 +90,31 @@ export function FullAuto({
                 new Date(current.reviewSlot * 1000).toLocaleString()
               : ''}
           </p>
-          {current.used >= 5 && jobs.some((j) => j.last !== 'running') && (
-            <p className="text-brand">
-              Waiting for budget
-              {current.nextSlot
-                ? ' · Next slot ' +
-                  new Date(current.nextSlot * 1000).toLocaleString()
-                : ''}
-            </p>
-          )}
+          {current.used >= 5 &&
+            jobs.some(
+              (j) => j.last !== 'running' && j.last !== 'interrupted'
+            ) && (
+              <p className="text-brand">
+                Waiting for budget
+                {current.nextSlot
+                  ? ' · Next slot ' +
+                    new Date(current.nextSlot * 1000).toLocaleString()
+                  : ''}
+              </p>
+            )}
           {jobs.map((j) => (
             <p key={j.id}>
               {data.changes.find((c) => c.id === j.id)?.target} · {j.samples}/5
               scored · {j.wins} test {j.wins === 1 ? 'win' : 'wins'} ·{' '}
               {j.last === 'running'
                 ? 'Running'
-                : current.used >= 5
-                  ? 'Queued'
-                  : j.last
-                    ? 'Last result · ' + j.last
-                    : 'Waiting for matching tasks'}
+                : j.last === 'interrupted'
+                  ? 'Interrupted · checking recovery eligibility'
+                  : current.used >= 5
+                    ? 'Queued'
+                    : j.last
+                      ? 'Last result · ' + j.last
+                      : 'Waiting for matching tasks'}
             </p>
           ))}
           <p className="text-sm text-low">
@@ -298,7 +303,9 @@ export function FullAuto({
           <h3 className="text-high font-medium">Recent replay checks</h3>
           <p className="text-sm text-low">
             Local checks do not use the model budget. A pair counts from the
-            first inference request.
+            first inference request. Up to two recovery attempts can reuse the
+            same slot within 24 hours. Previous requests still count toward the
+            limit and may incur provider charges.
           </p>
           <div className="max-h-80 overflow-y-auto divide-y divide-border">
             {trials.map((t, index) => (

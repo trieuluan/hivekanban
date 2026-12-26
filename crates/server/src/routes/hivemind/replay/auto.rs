@@ -3,6 +3,8 @@
 use super::*;
 #[path = "author.rs"]
 pub(super) mod author;
+#[path = "recovery.rs"]
+mod recovery;
 #[path = "refine.rs"]
 mod refine;
 use db::models::hivemind::{CHECKS, guidance};
@@ -312,10 +314,13 @@ pub(super) async fn reserve(
     calls: usize,
     arm: &str,
 ) -> Result<(), ApiError> {
-    let res=sqlx::query("UPDATE hive_auto_trials SET budgeted=1,stage=?,started=CASE WHEN budgeted=0 THEN unixepoch() ELSE started END
-        WHERE id=? AND outcome='running' AND EXISTS(SELECT 1 FROM hive_auto a WHERE a.grant_id=hive_auto_trials.grant_id)
-        AND (budgeted=1 OR (?=0 AND (SELECT COUNT(*) FROM hive_auto_trials t WHERE t.project=hive_auto_trials.project AND t.budgeted=1 AND t.started>unixepoch()-86400)<5))")
-        .bind(format!("Arm {arm} · request {}",calls+1)).bind(id).bind(calls as i64).execute(pool).await?;
+    let res=sqlx::query("UPDATE hive_auto_trials SET budgeted=1,stage=?1,requests=requests+1,
+        calls_a=calls_a+(?2='A'),calls_b=calls_b+(?2='B'),touched=unixepoch(),started=CASE WHEN budgeted=0 THEN unixepoch() ELSE started END
+        WHERE id=?3 AND outcome='running' AND requests=?4 AND ?2 IN ('A','B')
+        AND EXISTS(SELECT 1 FROM hive_auto a WHERE a.grant_id=hive_auto_trials.grant_id
+          AND CASE WHEN a.route='codex' THEN requests<80 AND (CASE ?2 WHEN 'A' THEN calls_a ELSE calls_b END)<40 ELSE requests<10 END)
+        AND (budgeted=1 OR (?4=0 AND (SELECT COUNT(*) FROM hive_auto_trials t WHERE t.project=hive_auto_trials.project AND t.budgeted=1 AND t.started>unixepoch()-86400)<5))")
+        .bind(format!("Arm {arm} · request {}",calls+1)).bind(arm).bind(id).bind(calls as i64).execute(pool).await?;
     if res.rows_affected() != 1 {
         return Err(error("Replay stopped or budget exhausted."));
     }
@@ -528,6 +533,16 @@ async fn tick(pool: &SqlitePool, port: u16) -> Result<(), ApiError> {
     if finish(pool, &job).await? {
         return Ok(());
     }
+    if let Some((id, card, test)) = recovery::claim(pool, &job).await? {
+        let cli = job.route == "codex";
+        let (card, choices) = blocking(move || {
+            let mut choices = discover(&card, cli).unwrap_or_default();
+            choices.retain(|s| s.test == test);
+            Ok((card, choices))
+        })
+        .await?;
+        return complete(pool, &job, id, card, choices).await;
+    }
     let exhausted: bool = sqlx::query_scalar(
         "SELECT count(*)>=5 FROM hive_auto_trials WHERE project=? AND budgeted=1 AND started>unixepoch()-86400",
     )
@@ -570,35 +585,50 @@ async fn tick(pool: &SqlitePool, port: u16) -> Result<(), ApiError> {
     if res.rows_affected() == 0 {
         return Ok(());
     }
-    let (outcome, replay, model, detail) = match attempt(pool, &job, id, card, selection).await {
-        Ok((replay, report)) => (
-            score(&report).unwrap_or("inconclusive"),
-            Some(replay),
-            report["model"].as_str().map(str::to_owned),
-            if score(&report).is_some() {
-                String::new()
-            } else {
-                "No comparable verification verdicts.".into()
-            },
-        ),
-        Err(e) => ("skipped", None, None, message(&e)),
-    };
-    sqlx::query(
-        "UPDATE hive_auto_trials SET outcome=?,replay=?,model=?,diagnostic=trim(diagnostic || ' | ' || ?, ' |') WHERE id=? AND outcome='running'",
-    )
-    .bind(outcome)
-    .bind(replay)
-    .bind(model)
-    .bind(detail)
-    .bind(id)
-    .execute(pool)
-    .await?;
-    sqlx::query("UPDATE hive_auto SET next_at=unixepoch()+5 WHERE grant_id=?")
+    complete(pool, &job, id, card, selection).await
+}
+
+// Commit report and vote together so a restart cannot orphan a completed pair.
+pub(super) async fn record(
+    conn: &mut sqlx::SqliteConnection,
+    id: Uuid,
+    replay: Uuid,
+    report: &Value,
+) -> Result<(), ApiError> {
+    let verdict = score(report);
+    let res=sqlx::query("UPDATE hive_auto_trials SET outcome=?,replay=?,model=?,checkpoint=NULL,touched=unixepoch(),
+        diagnostic=trim(diagnostic || ' | ' || ?, ' |') WHERE id=? AND outcome='running' AND replay IS NULL AND budgeted=1
+        AND EXISTS(SELECT 1 FROM hive_auto WHERE grant_id=hive_auto_trials.grant_id)")
+        .bind(verdict.unwrap_or("inconclusive")).bind(replay).bind(report["model"].as_str())
+        .bind(if verdict.is_some(){""}else{"No comparable verification verdicts."}).bind(id).execute(conn).await?;
+    if res.rows_affected() != 1 {
+        return Err(stale());
+    }
+    Ok(())
+}
+
+async fn complete(
+    pool: &SqlitePool,
+    job: &Job,
+    id: Uuid,
+    card: Card,
+    selection: Vec<Selection>,
+) -> Result<(), ApiError> {
+    let mut retry = false;
+    if let Err(e) = attempt(pool, job, id, card, selection).await {
+        let detail = message(&e);
+        retry = recovery::transient(&detail);
+        sqlx::query("UPDATE hive_auto_trials SET outcome=CASE WHEN ? AND recoveries<2 AND budgeted=1 THEN 'interrupted' ELSE 'skipped' END,
+            touched=unixepoch(),diagnostic=trim(diagnostic || ' | ' || ?, ' |') WHERE id=? AND outcome='running'")
+            .bind(retry).bind(detail).bind(id).execute(pool).await?;
+    }
+    sqlx::query("UPDATE hive_auto SET next_at=unixepoch()+? WHERE grant_id=?")
+        .bind(if retry { 16 } else { 5 })
         .bind(job.grant_id)
         .execute(pool)
         .await?;
     validate_target(pool, job.project, &job.kind, &job.target, &job.base).await?;
-    finish(pool, &job).await?;
+    finish(pool, job).await?;
     Ok(())
 }
 
@@ -608,7 +638,7 @@ pub(in crate::routes) fn start(d: crate::DeploymentImpl) {
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             let port = d.config().read().await.nine_router.port;
-            let _=sqlx::query("UPDATE hive_auto_trials SET outcome='interrupted' WHERE outcome='running' AND started<unixepoch()-3600").execute(pool).await;
+            let _=sqlx::query("UPDATE hive_auto_trials SET outcome='interrupted' WHERE outcome='running' AND coalesce(touched,started)<unixepoch()-3600").execute(pool).await;
             if let Err(err) = tick(pool, port).await {
                 tracing::warn!(?err, "HiveMind auto evaluation deferred");
             }
@@ -794,6 +824,92 @@ mod decision_control {
     async fn no_activation_on_outliers_or_insufficient_average() {
         exercise(false, [40, 40, 0, 0, 0], false).await;
         exercise(false, [5, 5, 5, 0, 0], false).await;
+    }
+    #[tokio::test]
+    async fn interrupted_pair_keeps_slot_and_one_vote() {
+        let (pool, mut job) = exercise(false, [0; 5], false).await;
+        job.id = sqlx::query_scalar("SELECT child FROM hive_refinements")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let (id,started):(Uuid,i64)=sqlx::query_as("UPDATE hive_auto_trials SET change_id=?,test_path='a.test.js',outcome='interrupted',replay=NULL,requests=12,calls_a=9,calls_b=3,checkpoint='saved' WHERE rowid=1 RETURNING id,started").bind(job.id).fetch_one(&pool).await.unwrap();
+        let (claimed, _, test) = recovery::claim(&pool, &job).await.unwrap().unwrap();
+        assert_eq!(claimed, id);
+        assert_eq!(test, "a.test.js");
+        assert!(recovery::claim(&pool, &job).await.unwrap().is_none());
+        assert!(reserve(&pool, id, 0, "B").await.is_err());
+        reserve(&pool, id, 12, "B").await.unwrap();
+        assert!(reserve(&pool, id, 12, "B").await.is_err());
+        let row: (i64, i64, i64, i64, String) = sqlx::query_as(
+            "SELECT started,requests,calls_a,calls_b,checkpoint FROM hive_auto_trials WHERE id=?",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row, (started, 13, 9, 4, "saved".to_owned()));
+        assert_eq!(status(&pool).await.unwrap()["settings"][0]["used"], 5);
+        sqlx::query(
+            "UPDATE hive_auto_trials SET outcome='interrupted',touched=unixepoch()-20 WHERE id=?",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(recovery::claim(&pool, &job).await.unwrap().is_some());
+        sqlx::query(
+            "UPDATE hive_auto_trials SET outcome='interrupted',touched=unixepoch()-20 WHERE id=?",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(recovery::claim(&pool, &job).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn report_and_vote_are_idempotent_after_restart() {
+        let (pool, _) = exercise(false, [0; 5], false).await;
+        let (id, report): (Uuid, String) =
+            sqlx::query_as("SELECT id,report FROM hive_replays LIMIT 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let report: Value = serde_json::from_str(&report).unwrap();
+        sqlx::query("UPDATE hive_auto_trials SET outcome='running',replay=NULL,checkpoint='done' WHERE id=?").bind(id).execute(&pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        record(&mut tx, id, id, &report).await.unwrap();
+        tx.rollback().await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        record(&mut tx, id, id, &report).await.unwrap();
+        assert!(record(&mut tx, id, id, &report).await.is_err());
+        tx.commit().await.unwrap();
+        let row: (String, Uuid, Option<String>) =
+            sqlx::query_as("SELECT outcome,replay,checkpoint FROM hive_auto_trials WHERE id=?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(row, ("tie".to_owned(), id, None));
+    }
+
+    #[tokio::test]
+    async fn recovery_excludes_expired_slots_and_revoked_grants() {
+        let (pool, job) = exercise(false, [0; 5], false).await;
+        sqlx::query("UPDATE hive_auto_trials SET outcome='interrupted',requests=1,replay=NULL,test_path='x.test.js',started=unixepoch()-86400").execute(&pool).await.unwrap();
+        assert!(recovery::claim(&pool, &job).await.unwrap().is_none());
+        sqlx::query("UPDATE hive_auto_trials SET started=unixepoch(),calls_a=40,requests=40")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (id, _, _) = recovery::claim(&pool, &job).await.unwrap().unwrap();
+        assert!(reserve(&pool, id, 40, "A").await.is_err());
+        sqlx::query("DELETE FROM hive_auto")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(recovery::claim(&pool, &job).await.unwrap().is_none());
+        assert!(reserve(&pool, id, 40, "B").await.is_err());
     }
     async fn exercise(test_win: bool, points: [i64; 5], activate: bool) -> (SqlitePool, Job) {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()

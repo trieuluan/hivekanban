@@ -5,6 +5,7 @@ use super::{
     invalid, json, proposal, provider::Provider, repository, sandbox, snapshot, stale, task,
 };
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     process::Stdio,
@@ -149,6 +150,43 @@ fn review_decision(text: &str, passed: bool) -> &'static str {
 fn protocol() -> ApiError {
     error("Offline agent interrupted. Check Docker and the pinned Python image.")
 }
+fn restore(
+    saved: &str,
+    pin: Option<&str>,
+    requests: usize,
+) -> Result<(Vec<Value>, Vec<Value>), ApiError> {
+    let (rows, reports): (Vec<Value>, Vec<Value>) =
+        serde_json::from_str(saved).map_err(|_| protocol())?;
+    let mut remaining = requests;
+    let mut seen = std::collections::HashSet::new();
+    if pin.is_none_or(str::is_empty) || !(1..=2).contains(&reports.len()) {
+        return Err(protocol());
+    }
+    for report in &reports {
+        let arm = report["arm"].as_str().ok_or_else(protocol)?;
+        if !matches!(arm, "A" | "B")
+            || !seen.insert(arm)
+            || !rows
+                .iter()
+                .any(|row| row["arm"] == arm && row["task"] == "Verification")
+        {
+            return Err(protocol());
+        }
+        let used = report["metrics"]["calls"]
+            .as_u64()
+            .filter(|n| (1..=40).contains(n))
+            .ok_or_else(protocol)?;
+        remaining = remaining.checked_sub(used as usize).ok_or_else(protocol)?;
+    }
+    if rows
+        .iter()
+        .any(|row| !row["arm"].as_str().is_some_and(|a| seen.contains(a)))
+    {
+        return Err(protocol());
+    }
+    Ok((rows, reports))
+}
+
 impl Workflow<'_> {
     async fn reserve(&self, calls: usize, arm: &str) -> Result<(), ApiError> {
         if let Some(id) = self.input.trial {
@@ -237,8 +275,43 @@ impl Workflow<'_> {
             return Err(error("No reproducible failure."));
         }
         let feedback = format!("Original run: {} {diag}", summary(&baseline));
-        let mut rows = vec![];
-        let mut reports = vec![];
+        let mut rows: Vec<Value> = vec![];
+        let mut reports: Vec<Value> = vec![];
+        let mut recoveries = 0i64;
+        if let Some(id) = self.input.trial {
+            // Fingerprint all replay inputs. Persist only metrics and clean verification
+            // results, never a container filesystem or model conversation.
+            let key = format!(
+                "{:x}",
+                Sha256::digest(
+                    json!([
+                        self.input.repo,
+                        self.input.execution,
+                        self.task.baseline,
+                        self.task.result,
+                        self.task.title,
+                        self.input.test,
+                        options.files,
+                        instructions,
+                        options.model,
+                        options.route,
+                        self.image,
+                        if cli { Some(cli_image()?) } else { None }
+                    ])
+                    .to_string()
+                )
+            );
+            let (calls,retries,checkpoint,pin):(i64,i64,Option<String>,Option<String>)=sqlx::query_as(
+                "UPDATE hive_auto_trials SET snapshot_key=?1 WHERE id=?2 AND outcome='running' AND (snapshot_key IS NULL OR snapshot_key=?1)
+                 RETURNING requests,recoveries,checkpoint,pinned_model")
+                .bind(key).bind(id).fetch_optional(self.pool).await?.ok_or_else(stale)?;
+            provider.calls = calls as usize;
+            provider.resolved = pin;
+            recoveries = retries;
+            if let Some(saved) = checkpoint {
+                (rows, reports) = restore(&saved, provider.resolved.as_deref(), provider.calls)?;
+            }
+        }
         let socket = sandbox::socket().await?;
         let mut order = instructions.iter().enumerate().collect::<Vec<_>>();
         if let Some(grant) = self.input.grant {
@@ -252,6 +325,9 @@ impl Workflow<'_> {
             let before = provider.calls;
             provider.usage = Default::default();
             let arm = if i == 0 { "A" } else { "B" };
+            if reports.iter().any(|r| r["arm"] == arm) {
+                continue;
+            }
             let name = format!("hivemind-agent-{}", Uuid::new_v4());
             let result = timeout(Duration::from_secs(if cli { 1200 } else { 600 }), async {
                 if cli {
@@ -295,12 +371,35 @@ impl Workflow<'_> {
             trace["order"] = json!(reports.len() + 1);
             rows.extend(stages);
             reports.push(trace);
+            if let Some(id) = self.input.trial {
+                let checkpoint = json!([rows, reports]).to_string();
+                let saved = sqlx::query(
+                    "UPDATE hive_auto_trials SET checkpoint=?1,pinned_model=?2,touched=unixepoch()
+                    WHERE id=?3 AND outcome='running' AND requests=?4 AND recoveries=?5
+                    AND (pinned_model IS NULL OR pinned_model=?2)
+                    AND EXISTS(SELECT 1 FROM hive_auto WHERE grant_id=hive_auto_trials.grant_id)",
+                )
+                .bind(checkpoint)
+                .bind(&provider.resolved)
+                .bind(id)
+                .bind(provider.calls as i64)
+                .bind(recoveries)
+                .execute(self.pool)
+                .await?;
+                if saved.rows_affected() != 1 {
+                    return Err(stale());
+                }
+            }
         }
         reports.sort_by_key(|v| v["arm"] == "B");
         let comparison = super::metrics::compare(&reports);
+        let measured: u64 = reports
+            .iter()
+            .filter_map(|r| r["metrics"]["calls"].as_u64())
+            .sum();
         Ok((
             rows,
-            json!({"codex":cli,"baseline":baseline,"route":options.route,"requested":options.model,"calls":provider.calls,"comparison":comparison,"arms":reports}),
+            json!({"codex":cli,"baseline":baseline,"route":options.route,"requested":options.model,"calls":measured,"reservedRequests":provider.calls,"recoveries":recoveries,"comparison":comparison,"arms":reports}),
             provider.resolved.ok_or_else(protocol)?,
         ))
     }
@@ -508,5 +607,29 @@ mod tests {
         );
         assert_eq!(review_decision("APPROVE", false), "Inconclusive");
         assert_eq!(review_decision("REVISE", true), "Revise");
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::*;
+    #[test]
+    fn restores_verified_arm_without_reissuing_its_calls() {
+        let stages = json!([{"arm":"A","task":"Verification","status":"Passed"}]);
+        let trace = json!({"arm":"A","metrics":{"calls":9}});
+        let saved = json!([stages, [trace]]).to_string();
+        let (_, reports) = restore(&saved, Some("pinned"), 12).unwrap();
+        assert_eq!(reports.as_slice(), std::slice::from_ref(&trace));
+        assert!(restore(&saved, None, 12).is_err());
+        assert!(restore(&saved, Some("pinned"), 8).is_err());
+        assert!(
+            restore(
+                &json!([stages, [trace, trace]]).to_string(),
+                Some("pinned"),
+                18
+            )
+            .is_err()
+        );
+        assert!(restore(&json!([[], [trace]]).to_string(), Some("pinned"), 12).is_err());
     }
 }

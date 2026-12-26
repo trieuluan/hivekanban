@@ -385,13 +385,18 @@ async fn execute(
         .map(|p| format!("{:x}", Sha256::digest(p.content.as_bytes())));
     let replay_id = Uuid::new_v4();
     let report = json!({"automatic":input.grant.is_some(),"agent":agent_report,"repo":input.repo,"mode":mode,"card":source.card,"commits":&commits[..arms],"reference":source.result,"image":image,"test":input.test,"model":model,"port":input.port,"source":input.source,"lifecycle":input.lifecycle,"proposal":change.as_ref().map(|p|&p.kind),"digest":fingerprint,"trials":trials});
+    let mut tx = pool.begin().await?;
     let res=sqlx::query("INSERT INTO hive_replays(id,project,repo,execution,change_id,report)
         SELECT ?,?,?,?,?,? WHERE ? IS NULL OR EXISTS(SELECT 1 FROM hive_changes WHERE id=? AND state='pending' AND content=?)")
         .bind(replay_id).bind(input.project).bind(input.repo).bind(input.execution).bind(input.change).bind(report.to_string())
-        .bind(input.change).bind(input.change).bind(change.map(|p|p.content)).execute(pool).await?;
+        .bind(input.change).bind(input.change).bind(change.map(|p|p.content)).execute(&mut *tx).await?;
     if res.rows_affected() != 1 {
         return Err(stale());
     }
+    if let Some(id) = input.trial {
+        auto::record(&mut tx, id, replay_id, &report).await?;
+    }
+    tx.commit().await?;
     Ok((replay_id, report))
 }
 

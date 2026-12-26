@@ -26,6 +26,7 @@ async function run() {
   const server = http.createServer(async (req,res)=>{
     if(req.method !== 'POST'||req.url !== '/v1/responses'||busy) return res.writeHead(403).end();
     busy=true;
+    let heartbeat;
     try {
       let body='';
       req.setEncoding('utf8');
@@ -34,12 +35,16 @@ async function run() {
         if(body.length>4000000) throw Error();
       }
       snapshot();
-      send({request:JSON.parse(body)});
-      const {stream}=await receive();
+      const request=JSON.parse(body);
+      // Keep the local CLI SSE connection alive while the upstream stream is buffered.
       res.writeHead(200,{'Content-Type':'text/event-stream'});
+      res.flushHeaders();
+      heartbeat=setInterval(()=>res.write(': waiting\n\n'),10000);
+      send({request});
+      const {stream}=await receive();
       res.end(stream);
-    } catch {res.writeHead(502).end();}
-    finally {busy=false;}
+    } catch {if(res.headersSent) res.destroy(); else res.writeHead(502).end();}
+    finally {clearInterval(heartbeat);busy=false;}
   });
   await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
   const base='http://127.0.0.1:'+server.address().port+'/v1';

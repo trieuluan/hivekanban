@@ -252,6 +252,8 @@ export type AgentReplay = {
   route: string;
   requested: string;
   calls: number;
+  recoveries?: number;
+  reservedRequests?: number;
   arms: {
     arm: string;
     order?: number;
