@@ -402,6 +402,10 @@
     "noMatches": "Không có kết quả"
   },
   "contextUsage": {
+    "unresolved": "Chưa xác định model",
+    "usingBackup": "Đang dùng combo dự phòng",
+    "backup": "Combo dự phòng",
+    "switchedFrom": "Đã chuyển từ",
     "label": "Mức dùng context",
     "emptyTooltip": "Mức dùng context sẽ hiện sau lần trả lời tới",
     "tooltip": "Context: {{percentage}}% · {{used}} / {{total}} token",

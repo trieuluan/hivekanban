@@ -129,6 +129,17 @@ pub struct ContextCategoryMetric {
 #[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
 #[ts(export)]
 pub struct ContextBreakdown {
+    /// Distinguishes overlapping proxy responses. Never expose request IDs.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub proxy_request: Option<String>,
+    // Original routing expression, separate from the resolved provider/model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_combo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_model: Option<String>,
     pub source: String,
     pub categories: Vec<ContextCategoryMetric>,
     pub payload_tokens: u32,

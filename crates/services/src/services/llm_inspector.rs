@@ -336,8 +336,6 @@ pub struct LlmInspector {
     routes: Arc<DashMap<(Uuid, String), LlmProxyRoute>>,
     /// Key: session_id
     telemetry: Arc<DashMap<Uuid, ContextBreakdown>>,
-    /// Key: session_id -> resolved context window from 9router combo/model lookup
-    context_windows: Arc<DashMap<Uuid, u32>>,
     /// Key: session_id -> upstream 9router returned 400 context_length_exceeded
     overflow_sessions: Arc<DashMap<Uuid, bool>>,
     /// Key: session_id -> last time HiveKanban triggered auto-compact (cooldown guard)
@@ -397,26 +395,30 @@ impl LlmInspector {
         if usage.model_context_window == 0 || usage.total_tokens == 0 {
             return;
         }
-        if self.telemetry.get(&id).is_some_and(|v| {
-            v.upstream.as_deref() == Some("9router") && v.model_context_window.is_some()
-        }) {
-            return;
-        }
-        self.telemetry.insert(
-            id,
-            ContextBreakdown {
-                source: "cli".into(),
-                categories: vec![],
-                payload_tokens: usage.total_tokens,
-                model: usage.model,
-                upstream: None,
-                input_tokens: usage.input_tokens,
-                output_tokens: usage.output_tokens,
-                cache_read_tokens: usage.cache_read_tokens,
-                cache_creation_tokens: usage.cache_creation_tokens,
-                model_context_window: Some(usage.model_context_window),
-            },
-        );
+        let cli = ContextBreakdown {
+            proxy_request: None,
+            requested_model: None,
+            fallback_combo: None,
+            previous_model: None,
+            source: "cli".into(),
+            categories: vec![],
+            payload_tokens: usage.total_tokens,
+            model: usage.model,
+            upstream: None,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_creation_tokens: usage.cache_creation_tokens,
+            model_context_window: Some(usage.model_context_window),
+        };
+        self.telemetry
+            .entry(id)
+            .and_modify(|entry| {
+                if entry.upstream.as_deref() != Some("9router") {
+                    *entry = cli.clone();
+                }
+            })
+            .or_insert(cli);
     }
 
     /// Returns `Some(reason)` when a measured session has hit the configured threshold of its
@@ -466,40 +468,23 @@ impl LlmInspector {
     pub fn record_upstream_model_headers(
         &self,
         session_id: Uuid,
+        request: &str,
         model: Option<String>,
         context_window: Option<u32>,
+        fallback: Option<String>,
     ) {
-        let resolved_window = context_window.filter(|&w| w > 0);
-        if let Some(window) = resolved_window {
-            self.context_windows.insert(session_id, window);
-        }
-        self.telemetry.entry(session_id).and_modify(|existing| {
-            if let Some(ref m) = model
-                && (!is_combo_alias(m) || existing.model.is_none())
-            {
-                existing.model = Some(m.clone());
+        if let Some(mut current) = self.telemetry.get_mut(&session_id)
+            && current.proxy_request.as_deref() == Some(request)
+            && current.upstream.as_deref() == Some("9router")
+        {
+            // A response owns the whole tuple. Never carry limits across models.
+            if model != current.model {
+                current.previous_model = current.model.take();
             }
-            if let Some(w) = resolved_window {
-                existing.model_context_window = Some(w);
-            }
-        });
-    }
-
-    fn resolve_context_window(
-        &self,
-        session_id: Uuid,
-        model: Option<&str>,
-        upstream: Option<&str>,
-    ) -> Option<u32> {
-        if let Some(entry) = self.context_windows.get(&session_id) {
-            return Some(*entry.value());
+            current.model = model;
+            current.model_context_window = context_window.filter(|&w| w > 0);
+            current.fallback_combo = fallback;
         }
-        if upstream == Some("9router") {
-            return None;
-        }
-        model
-            .filter(|m| !is_combo_alias(m))
-            .map(infer_context_window)
     }
 
     /// Analyze an outgoing LLM request JSON body and update the session's context breakdown.
@@ -509,6 +494,7 @@ impl LlmInspector {
         path: &str,
         body: &[u8],
         upstream_label: &str,
+        request: &str,
     ) {
         let Ok(json) = serde_json::from_slice::<Value>(body) else {
             return;
@@ -517,39 +503,47 @@ impl LlmInspector {
         // Never use rough character-based estimates for context %; wait for real upstream usage.
         breakdown.payload_tokens = 0;
         breakdown.upstream = Some(upstream_label.to_string());
-        breakdown.model_context_window = self.resolve_context_window(
-            session_id,
-            breakdown.model.as_deref(),
-            Some(upstream_label),
-        );
-
+        let routed = upstream_label == "9router";
+        if routed {
+            breakdown.requested_model = breakdown.model.take();
+            breakdown.proxy_request = Some(request.to_owned());
+        } else {
+            breakdown.model_context_window = breakdown.model.as_deref().map(infer_context_window);
+        }
         self.telemetry
             .entry(session_id)
             .and_modify(|existing| {
-                existing.source = breakdown.source.clone();
-                existing.categories = breakdown.categories.clone();
-                if let Some(ref req_model) = breakdown.model {
-                    let keep_existing_real_model = existing
-                        .model
-                        .as_deref()
-                        .is_some_and(|m| !is_combo_alias(m))
-                        && is_combo_alias(req_model);
-                    if !keep_existing_real_model {
-                        existing.model = Some(req_model.clone());
-                    }
-                    existing.model_context_window = self.resolve_context_window(
-                        session_id,
-                        existing.model.as_deref().or(Some(req_model)),
-                        Some(upstream_label),
-                    );
+                breakdown.input_tokens = existing.input_tokens;
+                breakdown.output_tokens = existing.output_tokens;
+                breakdown.cache_read_tokens = existing.cache_read_tokens;
+                breakdown.cache_creation_tokens = existing.cache_creation_tokens;
+                breakdown.payload_tokens = existing.payload_tokens;
+                // Keep the last confirmed selection while the same route is pending.
+                if routed
+                    && existing.requested_model.is_some()
+                    && existing.requested_model == breakdown.requested_model
+                {
+                    breakdown.model.clone_from(&existing.model);
+                    breakdown
+                        .previous_model
+                        .clone_from(&existing.previous_model);
+                    breakdown
+                        .fallback_combo
+                        .clone_from(&existing.fallback_combo);
+                    breakdown.model_context_window = existing.model_context_window;
                 }
-                existing.upstream = breakdown.upstream.clone();
+                *existing = breakdown.clone();
             })
             .or_insert(breakdown);
     }
 
     /// Accumulate response usage metrics (tokens & model) for the session.
-    pub fn record_response_usage(&self, session_id: Uuid, usage: ResponseUsageSnapshot) {
+    pub fn record_response_usage(
+        &self,
+        session_id: Uuid,
+        request: &str,
+        usage: ResponseUsageSnapshot,
+    ) {
         if !usage.has_usage && usage.model.is_none() {
             return;
         }
@@ -557,24 +551,16 @@ impl LlmInspector {
         self.telemetry
             .entry(session_id)
             .and_modify(|existing| {
-                if let Some(ref model) = usage.model {
-                    let keep_existing_real_model = existing
-                        .model
-                        .as_deref()
-                        .is_some_and(|m| !is_combo_alias(m))
-                        && is_combo_alias(model);
-                    if !keep_existing_real_model {
-                        existing.model = Some(model.clone());
-                    }
-                    existing.model_context_window = self.resolve_context_window(
-                        session_id,
-                        existing.model.as_deref().or(Some(model)),
-                        existing.upstream.as_deref(),
-                    );
+                let routed = existing.upstream.as_deref() == Some("9router");
+                let current = !routed || existing.proxy_request.as_deref() == Some(request);
+                // SSE may echo an alias or strip the provider prefix.
+                if !routed && let Some(ref model) = usage.model {
+                    existing.model = Some(model.clone());
+                    existing.model_context_window = Some(infer_context_window(model));
                 }
                 if usage.has_usage {
                     let prompt_tokens = usage.prompt_tokens();
-                    if prompt_tokens > 0 {
+                    if current && prompt_tokens > 0 {
                         existing.payload_tokens = prompt_tokens;
                     }
                     existing.input_tokens =
@@ -602,6 +588,10 @@ impl LlmInspector {
                 }
             })
             .or_insert_with(|| ContextBreakdown {
+                proxy_request: None,
+                requested_model: None,
+                fallback_combo: None,
+                previous_model: None,
                 source: "proxy".to_string(),
                 categories: Vec::new(),
                 payload_tokens: if usage.has_usage {
@@ -837,6 +827,10 @@ pub fn analyze_payload(path: &str, json: &Value) -> ContextBreakdown {
     let _ = path;
 
     ContextBreakdown {
+        proxy_request: None,
+        requested_model: None,
+        fallback_combo: None,
+        previous_model: None,
         source: "proxy".to_string(),
         categories,
         payload_tokens,
@@ -1098,15 +1092,6 @@ pub fn estimate_json_tokens(val: &Value) -> u32 {
 }
 
 /// Infer context window size from a model identifier when the CLI doesn't emit one.
-fn is_combo_alias(model: &str) -> bool {
-    let base = model
-        .trim()
-        .split_once("-r")
-        .and_then(|(b, n)| n.parse::<usize>().ok().map(|_| b))
-        .unwrap_or_else(|| model.trim());
-    matches!(base, "fast" | "coder" | "planner" | "reviewer")
-}
-
 pub fn infer_context_window(model: &str) -> u32 {
     let m = model.to_ascii_lowercase();
     if m.contains("[1m]") || m.contains("-1m") || m.contains("deepseek-v4") {
@@ -1196,6 +1181,90 @@ mod tests {
     }
 
     #[test]
+    fn router_tracks_selection_per_request_even_with_late_streams() {
+        let inspector = LlmInspector::new();
+        let id = Uuid::new_v4();
+        let route = "auto/best~night-shift";
+        let start = |key: &str| {
+            inspector.inspect_request_payload(
+                id,
+                "/messages",
+                br#"{"model":"auto/best~night-shift"}"#,
+                "9router",
+                key,
+            )
+        };
+        let read = || inspector.get_session_telemetry(id).unwrap();
+        start("a");
+        assert_eq!(read().model, None);
+        inspector.record_upstream_model_headers(
+            id,
+            "a",
+            Some("edge/vendor/one".into()),
+            Some(411111),
+            None,
+        );
+        start("b");
+        assert_eq!(read().model.as_deref(), Some("edge/vendor/one"));
+        inspector.record_upstream_model_headers(
+            id,
+            "b",
+            Some("other/two".into()),
+            Some(322222),
+            Some("night-shift".into()),
+        );
+        inspector.record_upstream_model_headers(
+            id,
+            "a",
+            Some("late/one".into()),
+            Some(555555),
+            None,
+        );
+        for (request, input) in [("b", 50), ("a", 100)] {
+            inspector.record_response_usage(
+                id,
+                request,
+                ResponseUsageSnapshot {
+                    model: Some(route.into()),
+                    has_usage: true,
+                    input_tokens: input,
+                    ..Default::default()
+                },
+            );
+        }
+        inspector.record_cli_usage(
+            id,
+            serde_json::from_value(serde_json::json!({
+                "model":route, "total_tokens":90,"model_context_window":999999
+            }))
+            .unwrap(),
+        );
+        let data = read();
+        assert_eq!(data.requested_model.as_deref(), Some(route));
+        assert_eq!(data.model.as_deref(), Some("other/two"));
+        assert_eq!(data.previous_model.as_deref(), Some("edge/vendor/one"));
+        assert_eq!(data.fallback_combo.as_deref(), Some("night-shift"));
+        assert_eq!(data.model_context_window, Some(322222));
+        assert_eq!(data.payload_tokens, 50);
+        assert_eq!(data.input_tokens, Some(150));
+        let encoded = serde_json::to_value(&data).unwrap();
+        assert!(encoded.get("proxy_request").is_none());
+        start("c");
+        inspector.record_upstream_model_headers(id, "c", Some("other/three".into()), None, None);
+        assert_eq!(read().model_context_window, None);
+        assert_eq!(read().fallback_combo, None);
+        inspector.inspect_request_payload(
+            id,
+            "/messages",
+            br#"{"model":"my-custom-pool"}"#,
+            "9router",
+            "d",
+        );
+        assert_eq!(read().model, None);
+        assert_eq!(read().requested_model.as_deref(), Some("my-custom-pool"));
+    }
+
+    #[test]
     fn cache_is_counted_once_for_both_input_conventions() {
         let inspector = LlmInspector::new();
         let id = Uuid::new_v4();
@@ -1203,6 +1272,7 @@ mod tests {
         for (inclusive, input, expected_new) in [(true, 100, 70), (false, 70, 140)] {
             inspector.record_response_usage(
                 id,
+                "test",
                 ResponseUsageSnapshot {
                     input_tokens: input,
                     cache_read_tokens: 30,
@@ -1243,6 +1313,10 @@ mod tests {
     #[test]
     fn take_auto_compact_reason_triggers_on_85_percent_and_400_with_cooldown() {
         let make_breakdown = |payload_tokens: u32, window: u32, upstream: &str| ContextBreakdown {
+            proxy_request: None,
+            requested_model: None,
+            fallback_combo: None,
+            previous_model: None,
             source: "proxy".to_string(),
             categories: Vec::new(),
             payload_tokens,

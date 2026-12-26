@@ -405,6 +405,10 @@
     "noMatches": "No matches"
   },
   "contextUsage": {
+    "unresolved": "Model not reported",
+    "usingBackup": "Using backup combo",
+    "backup": "Backup combo",
+    "switchedFrom": "Switched from",
     "label": "Context usage",
     "emptyTooltip": "Context usage appears after the next reply",
     "tooltip": "Context: {{percentage}}% · {{used}} / {{total}} tokens",

@@ -27,6 +27,9 @@ export interface ContextBreakdown {
   payload_tokens: number;
   model?: string | null;
   upstream?: string | null;
+  requested_model?: string | null;
+  fallback_combo?: string | null;
+  previous_model?: string | null;
   input_tokens?: number | null;
   output_tokens?: number | null;
   cache_read_tokens?: number | null;
@@ -53,7 +56,7 @@ function clamp(value: number, min: number, max: number) {
 const formatTokens = (n: number) => {
   if (n >= 1_000_000) {
     const m = n / 1_000_000;
-    return m % 1 === 0 ? `${m}M` : `${m.toFixed(1)}M`;
+    return `${Number(m.toFixed(2))}M`;
   }
   if (n >= 1_000) {
     const k = n / 1_000;
@@ -88,10 +91,17 @@ export function ContextUsageGauge({
     data: ContextBreakdown | null;
   } | null>(null);
   const breakdown = saved && saved.sessionId === sessionId ? saved.data : null;
+  const routed = breakdown?.upstream === '9router';
+  // Older saved sessions stored the Auto expression in the model field.
+  const legacyRoute =
+    routed && !breakdown.requested_model && breakdown.model?.startsWith('auto/')
+      ? breakdown.model
+      : null;
+  const requested = breakdown?.requested_model ?? legacyRoute ?? '';
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const [coords, setCoords] = useState<{ left: number; top: number } | null>(
-    null,
+    null
   );
 
   useEffect(() => {
@@ -100,10 +110,13 @@ export function ContextUsageGauge({
       return;
     }
     let cancelled = false;
+    let fetching = false;
     const fetchBreakdown = async () => {
+      if (fetching) return;
+      fetching = true;
       try {
         const res = await fetch(
-          `/api/sessions/${encodeURIComponent(sessionId)}/context-breakdown`,
+          `/api/sessions/${encodeURIComponent(sessionId)}/context-breakdown`
         );
         if (!res.ok) return;
         const json = (await res.json()) as {
@@ -115,6 +128,8 @@ export function ContextUsageGauge({
         }
       } catch {
         // Ignore transient network errors while backend restarts
+      } finally {
+        fetching = false;
       }
     };
 
@@ -148,12 +163,13 @@ export function ContextUsageGauge({
     calibratedCategories,
     contextWindow,
   } = useMemo(() => {
-    const windowSize =
-      breakdown?.upstream === '9router' && breakdown.model_context_window
-        ? breakdown.model_context_window
-        : tokenUsageInfo?.model_context_window ||
-          breakdown?.model_context_window ||
-          0;
+    const windowSize = routed
+      ? legacyRoute
+        ? 0
+        : (breakdown.model_context_window ?? 0)
+      : tokenUsageInfo?.model_context_window ||
+        breakdown?.model_context_window ||
+        0;
 
     // Use one source for the whole ratio. Mixing a live numerator with
     // persisted input (or vice versa) combines different turns.
@@ -179,8 +195,8 @@ export function ContextUsageGauge({
       return {
         percentage: 0,
         formattedUsed: '0',
-        formattedTotal: '0',
-        formattedFree: '0',
+        formattedTotal: '—',
+        formattedFree: '—',
         status: 'empty' as const,
         cacheHitPct: null as number | null,
         sessionIn: 0,
@@ -195,11 +211,14 @@ export function ContextUsageGauge({
       };
     }
 
-    const effectiveWindow = windowSize > 0 ? windowSize : 200_000;
-    const pct = Math.min(100, (usedTokens / effectiveWindow) * 100);
+    const effectiveWindow = windowSize;
+    const pct = effectiveWindow
+      ? Math.min(100, (usedTokens / effectiveWindow) * 100)
+      : 0;
 
     let statusValue: 'low' | 'medium' | 'high' | 'critical' | 'empty';
-    if (pct < 50) statusValue = 'low';
+    if (!effectiveWindow) statusValue = 'empty';
+    else if (pct < 50) statusValue = 'low';
     else if (pct < 75) statusValue = 'medium';
     else if (pct < 90) statusValue = 'high';
     else statusValue = 'critical';
@@ -238,8 +257,8 @@ export function ContextUsageGauge({
     return {
       percentage: pct,
       formattedUsed: formatTokens(usedTokens),
-      formattedTotal: formatTokens(effectiveWindow),
-      formattedFree: formatTokens(freeTokens),
+      formattedTotal: effectiveWindow ? formatTokens(effectiveWindow) : '—',
+      formattedFree: effectiveWindow ? formatTokens(freeTokens) : '—',
       status: statusValue,
       cacheHitPct: hitPct,
       sessionIn: totalIn,
@@ -250,7 +269,7 @@ export function ContextUsageGauge({
       calibratedCategories: calibrated,
       contextWindow: effectiveWindow,
     };
-  }, [tokenUsageInfo, breakdown]);
+  }, [tokenUsageInfo, breakdown, routed, legacyRoute]);
 
   useEffect(() => {
     if (!open) return;
@@ -260,7 +279,7 @@ export function ContextUsageGauge({
       const width = 340;
       const left = Math.max(
         12,
-        Math.min(window.innerWidth - width - 12, rect.right - width),
+        Math.min(window.innerWidth - width - 12, rect.right - width)
       );
       const top = Math.max(12, rect.top - 8);
       setCoords({ left, top });
@@ -315,6 +334,13 @@ export function ContextUsageGauge({
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - progress);
 
+  const [route, backup] = requested.startsWith('auto/')
+    ? requested.split('~', 2)
+    : [requested];
+  const resolved = legacyRoute ? null : breakdown?.model;
+  const slash = resolved?.indexOf('/') ?? -1;
+  const provider = routed && slash > 0 ? resolved?.slice(0, slash) : null;
+  const model = provider ? resolved?.slice(slash + 1) : resolved;
   const roundedPct = Math.round(percentage);
   const usedRatio = clamp(percentage, 0, 100);
   const hasCategories = calibratedCategories.length > 0;
@@ -330,7 +356,7 @@ export function ContextUsageGauge({
             'inline-flex items-center gap-1 rounded border border-border/60 bg-secondary/60 px-1.5 py-0.5',
             'hover:bg-panel transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand',
             open && 'border-brand/50 bg-panel',
-            className,
+            className
           )}
           aria-expanded={open}
           aria-label={
@@ -367,7 +393,7 @@ export function ContextUsageGauge({
               strokeDashoffset={dashOffset}
               className={cn(
                 progressColor,
-                'transition-all duration-500 ease-out',
+                'transition-all duration-500 ease-out'
               )}
             />
           </svg>
@@ -402,18 +428,50 @@ export function ContextUsageGauge({
                   </span>
                   {breakdown?.upstream && (
                     <span className="rounded bg-brand/15 px-1.5 py-0.5 text-[10px] font-medium text-brand">
-                      via {breakdown.upstream}
+                      via {routed ? 'HiveRouter' : breakdown.upstream}
                     </span>
                   )}
                 </div>
-                <div className="truncate text-2xs text-low">
-                  {breakdown?.model ||
-                    tokenUsageInfo?.model ||
-                    fallbackModel ||
-                    'Phân bổ context và token phiên hiện tại'}
-                </div>
+                {routed ? (
+                  <div className="mt-1 space-y-0.5 break-all text-2xs text-low">
+                    <div className="font-medium text-normal">
+                      {model || t('contextUsage.unresolved')}
+                    </div>
+                    <div>
+                      {[provider, route !== resolved && route]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                    {breakdown.fallback_combo ? (
+                      <div className="text-brand">
+                        {t('contextUsage.usingBackup')} ·{' '}
+                        {breakdown.fallback_combo}
+                      </div>
+                    ) : backup ? (
+                      <div>
+                        {t('contextUsage.backup')} · {backup}
+                      </div>
+                    ) : null}
+                    {breakdown.previous_model && (
+                      <div>
+                        {t('contextUsage.switchedFrom')} ·{' '}
+                        {breakdown.previous_model}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="truncate text-2xs text-low">
+                    {model ||
+                      tokenUsageInfo?.model ||
+                      fallbackModel ||
+                      t('contextUsage.label')}
+                  </div>
+                )}
               </div>
-              <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-2xs font-medium tabular-nums text-normal">
+              <span
+                title={contextWindow ? String(contextWindow) : undefined}
+                className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-2xs font-medium tabular-nums text-normal"
+              >
                 {formattedUsed} / {formattedTotal}
               </span>
             </div>
@@ -437,7 +495,7 @@ export function ContextUsageGauge({
                     pct:
                       sessionIn + sessionOut > 0
                         ? Math.round(
-                            (sessionOut / (sessionIn + sessionOut)) * 100,
+                            (sessionOut / (sessionIn + sessionOut)) * 100
                           )
                         : 0,
                     color: '#fbbf24',
@@ -499,7 +557,7 @@ export function ContextUsageGauge({
                         key={cat.key}
                         className={cn(
                           cat.color,
-                          'h-full transition-all duration-300',
+                          'h-full transition-all duration-300'
                         )}
                         style={{ width: `${clamp(cat.pct, 0.5, 100)}%` }}
                         title={`${cat.label}: ${formatTokens(cat.tokens)}`}
@@ -624,7 +682,7 @@ export function ContextUsageGauge({
               </div>
             )}
           </div>,
-          document.body,
+          document.body
         )}
     </>
   );

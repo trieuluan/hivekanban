@@ -20,7 +20,7 @@ it('distinguishes pending, zero and measured cache while streaming', () => {
     <ContextUsageGauge
       tokenUsageInfo={{ ...context, input_tokens: 100, cache_read_tokens: 0 }}
       isRunning
-    />,
+    />
   );
   expect(screen.getByText('0%')).toBeTruthy();
   ui.rerender(
@@ -33,7 +33,7 @@ it('distinguishes pending, zero and measured cache while streaming', () => {
         output_tokens: 500,
       }}
       isRunning
-    />,
+    />
   );
   expect(screen.getByText('70%')).toBeTruthy();
 });
@@ -49,10 +49,10 @@ it('never combines live input with stale cached tokens or a different session', 
           data: { input_tokens: 25, cache_read_tokens: 75, categories: [] },
         }),
       })
-      .mockImplementation(() => new Promise(() => {})),
+      .mockImplementation(() => new Promise(() => {}))
   );
   const ui = render(
-    <ContextUsageGauge sessionId="a" tokenUsageInfo={context} isRunning />,
+    <ContextUsageGauge sessionId="a" tokenUsageInfo={context} isRunning />
   );
   await screen.findByRole('button');
   fireEvent.click(screen.getByRole('button'));
@@ -62,11 +62,79 @@ it('never combines live input with stale cached tokens or a different session', 
       sessionId="a"
       tokenUsageInfo={{ ...context, input_tokens: 25 }}
       isRunning
-    />,
+    />
   );
   expect(screen.queryByText('75%')).toBeNull();
   ui.rerender(
-    <ContextUsageGauge sessionId="b" tokenUsageInfo={context} isRunning />,
+    <ContextUsageGauge sessionId="b" tokenUsageInfo={context} isRunning />
   );
   expect(screen.getByText('Đang cập nhật…')).toBeTruthy();
+});
+it('keeps provider and nested model separate and distinguishes a configured backup from a used one', async () => {
+  const data = {
+    upstream: '9router',
+    model: 'edge/vendor/model-one',
+    requested_model: 'auto/best~night-shift',
+    model_context_window: 400000,
+    categories: [],
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ success: true, data: { ...data } }),
+    }))
+  );
+  const ui = render(
+    <ContextUsageGauge sessionId="route" tokenUsageInfo={context} />
+  );
+  fireEvent.click(screen.getByRole('button'));
+  expect(await screen.findByText('vendor/model-one')).toBeTruthy();
+  expect(screen.getByText('via HiveRouter')).toBeTruthy();
+  expect(screen.getByText('edge · auto/best')).toBeTruthy();
+  expect(screen.getByText('contextUsage.backup · night-shift')).toBeTruthy();
+  expect(screen.getByTitle('400000')).toBeTruthy();
+  Object.assign(data, {
+    model: 'other/model-two',
+    fallback_combo: 'night-shift',
+    previous_model: data.model,
+    model_context_window: null,
+  });
+  ui.rerender(
+    <ContextUsageGauge
+      sessionId="route"
+      tokenUsageInfo={{ ...context, total_tokens: 192000 }}
+    />
+  );
+  expect(await screen.findByText('model-two')).toBeTruthy();
+  expect(
+    screen.getByText('contextUsage.usingBackup · night-shift')
+  ).toBeTruthy();
+  expect(
+    screen.getByText('contextUsage.switchedFrom · edge/vendor/model-one')
+  ).toBeTruthy();
+  expect(screen.queryByTitle('400000')).toBeNull();
+  expect(screen.getByRole('button', { expanded: true }).textContent).toBe('—');
+});
+it('does not present a legacy Auto alias as a resolved model or reuse its window', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: {
+          upstream: '9router',
+          model: 'auto/best~saved',
+          model_context_window: 200000,
+          categories: [],
+        },
+      }),
+    }))
+  );
+  render(<ContextUsageGauge sessionId="legacy" tokenUsageInfo={context} />);
+  fireEvent.click(screen.getByRole('button'));
+  expect(await screen.findByText('contextUsage.unresolved')).toBeTruthy();
+  expect(screen.getByText('auto/best')).toBeTruthy();
+  expect(screen.queryByTitle('200000')).toBeNull();
 });
