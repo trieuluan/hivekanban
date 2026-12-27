@@ -154,13 +154,34 @@ async fn forward_request(
 
     let mut feedback = None;
     let port = deployment.config().read().await.nine_router.port;
-    if route.upstream_label == "9router"
-        && let Some(key) = super::hivemind::feedback_key(port)
-    {
-        let expected = format!("http://127.0.0.1:{port}/v1");
-        if route.upstream_base_url.trim_end_matches('/')==expected &&
-         sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM execution_processes e JOIN sessions s ON s.id=e.session_id JOIN issue_workspaces iw ON iw.workspace_id=s.workspace_id JOIN issues i ON i.id=iw.issue_id JOIN hive_learning l ON l.project=i.project_id WHERE e.id=? AND l.enabled=1 AND l.sharing=1)").bind(execution_id).fetch_one(&deployment.db().pool).await.unwrap_or(false){
-            feedback=Some((port,key));
+    let base = route.upstream_base_url.trim_end_matches('/');
+    let local_inference = inference
+        && route.upstream_label == "9router"
+        && base.strip_suffix("/v1").unwrap_or(base) == format!("http://127.0.0.1:{port}")
+        && matches!(
+            rest.as_str(),
+            "messages"
+                | "v1/messages"
+                | "chat/completions"
+                | "v1/chat/completions"
+                | "responses"
+                | "v1/responses"
+        );
+    // Captain has a project but no issue workspace. Use the same learning
+    // identity as Crew without assigning the Crew verdict to Captain.
+    if local_inference && let Some(key) = super::hivemind::feedback_key(port) {
+        let scope=sqlx::query_scalar::<_,bool>(
+            "SELECT w.kind IS 'orchestrator' FROM execution_processes e
+             JOIN sessions s ON s.id=e.session_id JOIN workspaces w ON w.id=s.workspace_id
+             LEFT JOIN issue_workspaces iw ON iw.workspace_id=w.id
+             LEFT JOIN issues i ON i.id=iw.issue_id
+             LEFT JOIN hive_learning l ON l.project=CASE WHEN w.kind='orchestrator'
+                THEN w.captain_project_id ELSE i.project_id END
+             WHERE e.id=? AND w.archived=0 AND e.dropped=0
+             GROUP BY w.id HAVING COUNT(l.project)=COUNT(*) AND MIN(l.enabled AND l.sharing)=1 AND COUNT(DISTINCT l.project)=1")
+            .bind(execution_id).fetch_optional(&deployment.db().pool).await.unwrap_or_default();
+        if let Some(captain) = scope {
+            feedback = Some((port, key, captain));
         }
     }
     let mut upstream_req = proxy_client().request(reqwest_method, &upstream_url);
@@ -183,29 +204,13 @@ async fn forward_request(
             upstream_req = upstream_req.header(rname, rval);
         }
     }
-    if let Some((_, key)) = &feedback {
+    if let Some((_, key, _)) = &feedback {
         upstream_req = upstream_req.bearer_auth(key);
     }
     if route.upstream_label == "9router" {
         upstream_req = upstream_req.header("x-hiverouter-request", &request_id);
     }
-    let captain_candidate = inference
-        && route.upstream_label == "9router"
-        && route
-            .upstream_base_url
-            .trim_end_matches('/')
-            .trim_end_matches("/v1")
-            == format!("http://127.0.0.1:{port}")
-        && matches!(
-            rest.as_str(),
-            "messages"
-                | "v1/messages"
-                | "chat/completions"
-                | "v1/chat/completions"
-                | "responses"
-                | "v1/responses"
-        );
-    let payload = captain_candidate.then(|| body.clone());
+    let payload = local_inference.then(|| body.clone());
     if !body.is_empty() {
         upstream_req = upstream_req.body(body);
     }
@@ -275,7 +280,7 @@ async fn forward_request(
     } else {
         request_id
     };
-    if let Some((port, _)) = feedback
+    if let Some((port, _, false)) = feedback
         && inference
         && upstream_resp.status().is_success()
     {

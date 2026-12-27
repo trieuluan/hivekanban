@@ -262,6 +262,7 @@ mod tests {
         let id = Uuid::new_v4();
         for q in [
             "INSERT INTO projects(id,name,key) VALUES(?,'Test','TST')",
+            "INSERT INTO hive_learning(project,enabled,sharing) VALUES(?,1,1)",
             "INSERT INTO workspaces(id,branch,kind,captain_project_id) VALUES(?1,'demo','orchestrator',?1)",
             "INSERT INTO sessions(id,workspace_id,created_at,updated_at) VALUES(?1,?1,datetime('now'),datetime('now'))",
             "INSERT INTO execution_processes(id,session_id,run_reason,executor_action,status,started_at,created_at,updated_at) VALUES(?1,?1,'codingagent','{}','running',datetime('now'),datetime('now'),datetime('now'))",
@@ -303,7 +304,7 @@ mod tests {
             "max_tokens":max_tokens,
         });
         let response = forward_request(
-            d,
+            d.clone(),
             id,
             "anthropic".into(),
             "v1/messages".into(),
@@ -320,5 +321,58 @@ mod tests {
         relay.abort();
         let data = String::from_utf8_lossy(&body);
         assert!(data.contains("message_stop") && data.contains("content_block_delta"));
+
+        if std::env::var_os("HIVEDECK_TEST_CONTINUATION").is_some() {
+            // Require the managed identity, with no client-provided key.
+            d.config().write().await.nine_router.port = port;
+            d.llm_inspector().register_route(
+                id,
+                "anthropic",
+                id,
+                format!("http://127.0.0.1:{port}"),
+                "9router",
+            );
+            let mut messages = Vec::new();
+            for _ in 0..48 {
+                messages.push(json!({"role":"user","content":"hello"}));
+                messages.push(json!({"role":"assistant","content":"hi"}));
+            }
+            messages.extend([
+                json!({"role":"user","content":"Review the sample. Reply only OK after result. No more tools."}),
+                json!({"role":"assistant","content":[{"type":"tool_use","id":"call_a","name":"sample0","input":{}}]}),
+                json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"call_a","content":"OK"}]}),
+            ]);
+            let tools=(0..51).map(|i|json!({"name":format!("sample{i}"),"description":"Read sample","input_schema":{"type":"object","properties":{}}})).collect::<Vec<_>>();
+            let mut headers = HeaderMap::new();
+            headers.insert("content-type", "application/json".parse().unwrap());
+            let payload = json!({"model":model,"messages":messages,"tools":tools,"stream":true,"max_tokens":max_tokens});
+            let response = forward_request(
+                d.clone(),
+                id,
+                "anthropic".into(),
+                "v1/messages".into(),
+                None,
+                Method::POST,
+                headers,
+                Bytes::from(payload.to_string()),
+            )
+            .await;
+            assert_eq!(response.status(), 200);
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(text.contains("message_stop") && !text.contains("tool_use"));
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT COUNT(*) FROM hive_receipts WHERE execution=?"
+                )
+                .bind(id)
+                .fetch_one(&d.db().pool)
+                .await
+                .unwrap(),
+                0
+            );
+        }
     }
 }

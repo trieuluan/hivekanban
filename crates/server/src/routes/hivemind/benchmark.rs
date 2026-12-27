@@ -381,7 +381,7 @@ mod tests {
             id,
             "fixture",
             id,
-            format!("http://127.0.0.1:{port}/v1"),
+            format!("http://127.0.0.1:{port}"),
             "9router",
         );
         let app = crate::routes::llm_proxy::router(&d);
@@ -431,6 +431,15 @@ mod tests {
         start_feedback(d.clone());
         tokio::time::sleep(Duration::from_secs(21)).await;
         assert_eq!(count().await, 0);
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT feedback_revision=revision FROM hive_runs WHERE execution=?"
+            )
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        );
         println!("Verify Router event {id} with verdict pass");
     }
 }
