@@ -9,6 +9,8 @@ fn fresh_turn(payload: &[u8]) -> bool {
     };
     if body.get("previous_response_id").is_some()
         || body.get("conversation").is_some()
+        || body.get("continuationToken").is_some()
+        || body.get("container").is_some()
         || body.get("background").is_some()
         || body.get("mcp_servers").is_some()
         || body.get("tools").is_some_and(|tools| {
@@ -26,10 +28,27 @@ fn fresh_turn(payload: &[u8]) -> bool {
     if messages.is_string() {
         return true;
     }
-    let Some(last) = messages.as_array().and_then(|m| m.last()) else {
+    // Claude Code can append environment notes after the current turn.
+    // Skip only plain instruction messages, never a tool-bearing envelope.
+    let Some(last) = messages.as_array().and_then(|messages| {
+        messages.iter().rev().find(|m| {
+            !matches!(m["role"].as_str(), Some("system" | "developer"))
+                || m.get("type").is_some_and(|kind| kind != "message")
+                || ["tool_call_id", "tool_calls", "function_call"]
+                    .iter()
+                    .any(|field| m.get(*field).is_some())
+                || !(m["content"].is_string()
+                    || m["content"].as_array().is_some_and(|parts| {
+                        parts.iter().all(|part| {
+                            matches!(part["type"].as_str(), Some("text" | "input_text"))
+                        })
+                    }))
+        })
+    }) else {
         return false;
     };
     last["role"] == "user"
+        && last.get("type").is_none_or(|kind| kind == "message")
         && ["tool_call_id", "tool_calls", "function_call"]
             .iter()
             .all(|key| last.get(*key).is_none())
@@ -142,10 +161,14 @@ mod tests {
             json!({"input":"hi","previous_response_id":"prior"}),
             json!({"input":"hi","tools":[{"type":"web_search"}]}),
             json!({"input":"hi","mcp_servers":[{}]}),
+            json!({"messages":[{"role":"tool","content":"done"},{"role":"system","content":"note"}]}),
+            json!({"messages":[{"role":"user","content":"go"},{"role":"system","content":[{"type":"tool_use"}]}]}),
+            json!({"input":[{"role":"user","type":"function_call_output","content":"text"}]}),
             json!({}),
         ] {
             assert!(!fresh_turn(body.to_string().as_bytes()));
         }
+        assert!(fresh_turn(br#"{"messages":[{"role":"user","content":"hello"},{"role":"system","content":[{"type":"text","text":"note"}]}]}"#));
         assert!(fresh_turn(br#"{"messages":[{"role":"tool"},{"role":"assistant"},{"role":"user","content":"next"}]}"#));
     }
 
@@ -207,6 +230,8 @@ mod tests {
         let terminal =
             "HTTP/1.1 503 Unavailable\r\nx-should-retry: false\r\nContent-Length: 0\r\n\r\n";
         assert_eq!(fixture(terminal, USER, true, 1).await.0.status(), 503);
+        let payment = "HTTP/1.1 402 Payment Required\r\nContent-Length: 0\r\n\r\n";
+        assert_eq!(fixture(payment, USER, true, 1).await.0.status(), 402);
         for (payload, active) in [
             (USER, false),
             (r#"{"messages":[{"role":"tool","content":"done"}]}"#, true),
@@ -268,11 +293,14 @@ mod tests {
         if let Ok(key) = std::env::var("HIVEDECK_TEST_KEY") {
             headers.insert("x-api-key", key.parse().unwrap());
         }
+        let max_tokens = std::env::var("HIVEDECK_TEST_MAX_TOKENS")
+            .map(|v| v.parse::<u32>().unwrap())
+            .unwrap_or(64);
         let payload = json!({
             "model": model,
             "messages": [{"role":"user","content":"Reply only OK"}],
             "stream":true,
-            "max_tokens":64,
+            "max_tokens":max_tokens,
         });
         let response = forward_request(
             d,
