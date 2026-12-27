@@ -203,6 +203,7 @@ impl MsgStore {
             Some((futures::stream::iter(batch), next))
         })
         .flatten()
+        .fuse()
         .boxed()
     }
 
@@ -427,6 +428,7 @@ mod tests {
                     serde_json::to_value(expected).unwrap()
                 );
             }
+            assert!(stream.next().await.is_none());
             assert!(stream.next().await.is_none());
         }
         assert_eq!(store.get_history().len(), 4);

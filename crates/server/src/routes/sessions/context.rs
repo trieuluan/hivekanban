@@ -230,7 +230,7 @@ pub(super) async fn activity_events(
             }
         }
     });
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+    Ok(Sse::new(futures_util::StreamExt::fuse(stream)).keep_alive(KeepAlive::default()))
 }
 
 pub(super) async fn activity(

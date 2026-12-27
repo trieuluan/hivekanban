@@ -10,12 +10,15 @@ use axum::{
 };
 use bytes::Bytes;
 use deployment::Deployment;
-use futures_util::{StreamExt, stream};
+use futures_util::StreamExt;
 use services::services::llm_inspector::SseUsageExtractor;
 use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
 use crate::DeploymentImpl;
+
+mod recovery;
 
 static PROXY_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
@@ -186,22 +189,58 @@ async fn forward_request(
     if route.upstream_label == "9router" {
         upstream_req = upstream_req.header("x-hiverouter-request", &request_id);
     }
+    let captain_candidate = inference
+        && route.upstream_label == "9router"
+        && route
+            .upstream_base_url
+            .trim_end_matches('/')
+            .trim_end_matches("/v1")
+            == format!("http://127.0.0.1:{port}")
+        && matches!(
+            rest.as_str(),
+            "messages"
+                | "v1/messages"
+                | "chat/completions"
+                | "v1/chat/completions"
+                | "responses"
+                | "v1/responses"
+        );
+    let payload = captain_candidate.then(|| body.clone());
     if !body.is_empty() {
         upstream_req = upstream_req.body(body);
     }
 
-    let upstream_resp = match upstream_req.send().await {
-        Ok(resp) => resp,
-        Err(err) => {
-            tracing::warn!("LLM inspector proxy upstream error for {upstream_url}: {err}");
-            return (
-                StatusCode::BAD_GATEWAY,
-                format!("LLM proxy upstream error: {err}"),
-            )
-                .into_response();
-        }
+    let active_captain = async || {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(
+                SELECT 1 FROM execution_processes e
+                JOIN sessions s ON s.id=e.session_id
+                JOIN workspaces w ON w.id=s.workspace_id
+                WHERE e.id=? AND e.status='running' AND w.kind='orchestrator'
+                  AND w.archived=0 AND w.captain_project_id IS NOT NULL
+            )",
+        )
+        .bind(execution_id)
+        .fetch_one(&deployment.db().pool)
+        .await
+        .unwrap_or(false)
     };
+    let (upstream_resp, first) =
+        match recovery::send(upstream_req, payload, &request_id, active_captain).await {
+            Ok(resp) => resp,
+            Err(err) => {
+                tracing::warn!(%request_id, %execution_id, "LLM proxy upstream request failed");
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    format!("LLM proxy upstream error: {err}"),
+                )
+                    .into_response();
+            }
+        };
 
+    if !upstream_resp.status().is_success() {
+        tracing::warn!(%execution_id, %request_id, status = %upstream_resp.status(), "LLM proxy received error response");
+    }
     let upstream_model_header = upstream_resp
         .headers()
         .get("x-9router-model")
@@ -314,7 +353,7 @@ async fn forward_request(
     let mut err_peek = Vec::new();
 
     tokio::spawn(async move {
-        let mut stream = upstream_resp.bytes_stream();
+        let mut stream = futures_util::stream::iter(first).chain(upstream_resp.bytes_stream());
         let mut extractor = SseUsageExtractor::default();
         let mut interrupted = false;
         while let Some(item) = stream.next().await {
@@ -334,6 +373,7 @@ async fn forward_request(
                     }
                 }
                 Err(err) => {
+                    tracing::warn!(%proxy_request, %execution_id, "LLM stream interrupted after response committed, no replay");
                     interrupted = true;
                     let _ = tx.send(Err(std::io::Error::other(err.to_string()))).await;
                     break;
@@ -393,9 +433,7 @@ async fn forward_request(
         }
     });
 
-    let rx_stream = stream::unfold(rx, |mut rx| async move {
-        rx.recv().await.map(|item| (item, rx))
-    });
+    let rx_stream = ReceiverStream::new(rx);
     let mut response = Response::new(Body::from_stream(rx_stream));
     *response.status_mut() = status;
     *response.headers_mut() = resp_headers;

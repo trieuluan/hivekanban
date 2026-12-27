@@ -29,6 +29,7 @@ worktree-manager.workspace = true
 workspace-manager.workspace = true
 preview-proxy.workspace = true
 tokio.workspace = true
+tokio-stream.workspace = true
 shlex.workspace = true
 tokio-util.workspace = true
 axum.workspace = true

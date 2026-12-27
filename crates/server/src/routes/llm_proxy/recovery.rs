@@ -1,0 +1,296 @@
+// Retry a single inference, never the Captain process or a tool invocation.
+use bytes::Bytes;
+use reqwest::{RequestBuilder, Response};
+use serde_json::Value;
+
+fn fresh_turn(payload: &[u8]) -> bool {
+    let Ok(body) = serde_json::from_slice::<Value>(payload) else {
+        return false;
+    };
+    if body.get("previous_response_id").is_some()
+        || body.get("conversation").is_some()
+        || body.get("background").is_some()
+        || body.get("mcp_servers").is_some()
+        || body.get("tools").is_some_and(|tools| {
+            !tools.as_array().is_some_and(|list| {
+                list.iter().all(|tool| {
+                    matches!(tool["type"].as_str(), Some("function" | "custom"))
+                        || (tool.get("type").is_none() && tool["input_schema"].is_object())
+                })
+            })
+        })
+    {
+        return false;
+    }
+    let messages = body.get("messages").unwrap_or(&body["input"]);
+    if messages.is_string() {
+        return true;
+    }
+    let Some(last) = messages.as_array().and_then(|m| m.last()) else {
+        return false;
+    };
+    last["role"] == "user"
+        && ["tool_call_id", "tool_calls", "function_call"]
+            .iter()
+            .all(|key| last.get(*key).is_none())
+        && (last["content"].is_string()
+            || last["content"].as_array().is_some_and(|parts| {
+                !parts.is_empty()
+                    && parts.iter().all(|p| {
+                        matches!(
+                            p["type"].as_str(),
+                            Some(
+                                "text"
+                                    | "input_text"
+                                    | "image"
+                                    | "input_image"
+                                    | "image_url"
+                                    | "document"
+                            )
+                        )
+                    })
+            }))
+}
+
+type First = Option<Result<Bytes, reqwest::Error>>;
+
+pub(super) async fn send(
+    request: RequestBuilder,
+    payload: Option<Bytes>,
+    request_id: &str,
+    active: impl AsyncFnOnce() -> bool,
+) -> reqwest::Result<(Response, First)> {
+    let Some((body, retry)) =
+        payload.and_then(|body| request.try_clone().map(|retry| (body, retry)))
+    else {
+        return request.send().await.map(|r| (r, None));
+    };
+    // No bytes may reach the caller until retry eligibility is settled.
+    // Once handed off, even a partial tool event is a hard replay boundary.
+    let mut result = request.send().await;
+    let mut first = None;
+    let reason = match &mut result {
+        Err(e) if e.is_connect() || e.is_timeout() || e.is_request() => "connection",
+        Ok(r)
+            if r.headers()
+                .get("x-should-retry")
+                .is_some_and(|h| h == "false") =>
+        {
+            return result.map(|r| (r, None));
+        }
+        Ok(r) if matches!(r.status().as_u16(), 502..=504) => "gateway",
+        Ok(r)
+            if r.status().is_success()
+                && r.headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|s| s.starts_with("text/event-stream")) =>
+        {
+            match r.chunk().await {
+                Ok(Some(data)) => {
+                    first = Some(Ok(data));
+                    return result.map(|r| (r, first));
+                }
+                Err(e) => {
+                    first = Some(Err(e));
+                    "before_first_chunk"
+                }
+                Ok(None) => {
+                    *r = Response::from(
+                        axum::http::Response::builder()
+                            .status(502)
+                            .body("Empty upstream stream")
+                            .unwrap(),
+                    );
+                    "empty_stream"
+                }
+            }
+        }
+        _ => return result.map(|r| (r, None)),
+    };
+    if !fresh_turn(&body) {
+        tracing::warn!(%request_id,reason,"No replay for tool continuation or unknown request");
+        return result.map(|r| (r, first));
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    if !active().await {
+        tracing::debug!(%request_id,reason,"No active project Captain, skipping recovery");
+        return result.map(|r| (r, first));
+    }
+    drop(result);
+    tracing::warn!(%request_id, reason,"Retrying Captain inference once before delivery");
+    let response = retry.send().await?;
+    tracing::info!(%request_id, status = %response.status(),"Captain recovery response");
+    Ok((response, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    #[test]
+    fn tool_exchange_never_replays() {
+        for body in [
+            json!({"messages":[{"role":"user","content":[{"type":"tool_result"},{"type":"text"}]}]}),
+            json!({"messages":[{"role":"tool","content":"ok"}]}),
+            json!({"input":[{"type":"function_call_output"}]}),
+            json!({"input":"hi","previous_response_id":"prior"}),
+            json!({"input":"hi","tools":[{"type":"web_search"}]}),
+            json!({"input":"hi","mcp_servers":[{}]}),
+            json!({}),
+        ] {
+            assert!(!fresh_turn(body.to_string().as_bytes()));
+        }
+        assert!(fresh_turn(br#"{"messages":[{"role":"tool"},{"role":"assistant"},{"role":"user","content":"next"}]}"#));
+    }
+
+    async fn fixture(
+        first: &'static str,
+        payload: &'static str,
+        active: bool,
+        count: usize,
+    ) -> (Response, First) {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
+        let mock = tokio::spawn(async move {
+            for n in 0..count {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 2048];
+                assert!(socket.read(&mut buf).await.unwrap() > 0);
+                let reply = if n == 0 {
+                    first
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK"
+                };
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let request = super::super::proxy_client()
+            .post(url)
+            .body(payload)
+            .timeout(std::time::Duration::from_secs(4));
+        let result = send(
+            request,
+            Some(Bytes::from_static(payload.as_bytes())),
+            "test",
+            async || active,
+        )
+        .await
+        .unwrap();
+        mock.await.unwrap();
+        result
+    }
+
+    const USER: &str = r#"{"messages":[{"role":"user","content":"hello"}]}"#;
+    const DOWN: &str = "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n";
+
+    #[tokio::test]
+    async fn recovers_only_before_delivery() {
+        for failed in [
+            "",
+            DOWN,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100\r\n\r\n",
+        ] {
+            let (r, _) = fixture(failed, USER, true, 2).await;
+            assert_eq!(r.text().await.unwrap(), "OK");
+        }
+        let partial = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 500\r\n\r\ndata: tool_use\n\n";
+        let (r, first) = fixture(partial, USER, true, 1).await;
+        assert!(first.unwrap().unwrap().starts_with(b"data:"));
+        assert!(r.bytes().await.is_err());
+        let terminal =
+            "HTTP/1.1 503 Unavailable\r\nx-should-retry: false\r\nContent-Length: 0\r\n\r\n";
+        assert_eq!(fixture(terminal, USER, true, 1).await.0.status(), 503);
+        for (payload, active) in [
+            (USER, false),
+            (r#"{"messages":[{"role":"tool","content":"done"}]}"#, true),
+        ] {
+            assert_eq!(fixture(DOWN, payload, active, 1).await.0.status(), 503);
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated assets and a live HiveRouter on HIVEDECK_TEST_ROUTER_PORT"]
+    async fn captain_live_recovery() {
+        use super::super::*;
+        use tokio::net::TcpStream;
+        use tokio_util::sync::CancellationToken;
+        let dir = std::path::PathBuf::from(std::env::var("HIVEKANBAN_ASSET_DIR").unwrap());
+        assert!(
+            dir.is_absolute()
+                && !dir.exists()
+                && dir.starts_with(std::env::temp_dir().canonicalize().unwrap())
+        );
+        std::fs::create_dir(&dir).unwrap();
+        let port = std::env::var("HIVEDECK_TEST_ROUTER_PORT")
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let d = DeploymentImpl::new(CancellationToken::new()).await.unwrap();
+        let id = Uuid::new_v4();
+        for q in [
+            "INSERT INTO projects(id,name,key) VALUES(?,'Test','TST')",
+            "INSERT INTO workspaces(id,branch,kind,captain_project_id) VALUES(?1,'demo','orchestrator',?1)",
+            "INSERT INTO sessions(id,workspace_id,created_at,updated_at) VALUES(?1,?1,datetime('now'),datetime('now'))",
+            "INSERT INTO execution_processes(id,session_id,run_reason,executor_action,status,started_at,created_at,updated_at) VALUES(?1,?1,'codingagent','{}','running',datetime('now'),datetime('now'),datetime('now'))",
+        ] {
+            sqlx::query(q).bind(id).execute(&d.db().pool).await.unwrap();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = listener.local_addr().unwrap();
+        d.config().write().await.nine_router.port = local.port();
+        d.llm_inspector().register_route(
+            id,
+            "anthropic",
+            id,
+            format!("http://{local}/v1"),
+            "9router",
+        );
+        let relay = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 2048];
+            first.read_exact(&mut buf[..1]).await.unwrap();
+            drop(first);
+            let (mut second, _) = listener.accept().await.unwrap();
+            let mut live = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut second, &mut live).await;
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", "application/json".parse().unwrap());
+        let model = std::env::var("HIVEDECK_TEST_ROUTE").unwrap_or_else(|_| "auto/fast".into());
+        if let Ok(key) = std::env::var("HIVEDECK_TEST_KEY") {
+            headers.insert("x-api-key", key.parse().unwrap());
+        }
+        let payload = json!({
+            "model": model,
+            "messages": [{"role":"user","content":"Reply only OK"}],
+            "stream":true,
+            "max_tokens":64,
+        });
+        let response = forward_request(
+            d,
+            id,
+            "anthropic".into(),
+            "v1/messages".into(),
+            None,
+            Method::POST,
+            headers,
+            Bytes::from(payload.to_string()),
+        )
+        .await;
+        assert_eq!(response.status(), 200);
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        relay.abort();
+        let data = String::from_utf8_lossy(&body);
+        assert!(data.contains("message_stop") && data.contains("content_block_delta"));
+    }
+}
