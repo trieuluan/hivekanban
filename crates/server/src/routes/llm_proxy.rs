@@ -194,7 +194,9 @@ async fn forward_request(
         {
             continue;
         }
-        if is_hop_by_hop_request_header(name.as_str()) || name.as_str() == "x-hiverouter-request" {
+        if is_hop_by_hop_request_header(name.as_str())
+            || matches!(name.as_str(), "x-hiverouter-request" | "x-hiverouter-role")
+        {
             continue;
         }
         if let (Ok(rname), Ok(rval)) = (
@@ -204,8 +206,11 @@ async fn forward_request(
             upstream_req = upstream_req.header(rname, rval);
         }
     }
-    if let Some((_, key, _)) = &feedback {
-        upstream_req = upstream_req.bearer_auth(key);
+    if let Some((_, key, captain)) = &feedback {
+        upstream_req = upstream_req.bearer_auth(key).header(
+            "x-hiverouter-role",
+            if *captain { "captain" } else { "crew" },
+        );
     }
     if route.upstream_label == "9router" {
         upstream_req = upstream_req.header("x-hiverouter-request", &request_id);
@@ -280,7 +285,7 @@ async fn forward_request(
     } else {
         request_id
     };
-    if let Some((port, _, false)) = feedback
+    if let Some((port, _, _)) = feedback
         && inference
         && upstream_resp.status().is_success()
     {

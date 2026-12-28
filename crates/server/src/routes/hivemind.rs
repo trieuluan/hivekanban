@@ -54,7 +54,7 @@ fn catalog() -> Result<Vec<Value>, ApiError> {
 async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
     let pool = &d.db().pool;
     let projects= sqlx::query("SELECT p.id,p.name,COALESCE(l.enabled,0) enabled, p.orchestrator_prompt,COALESCE(l.sharing,0),l.benchmark_route,
-(SELECT COUNT(*) FROM hive_outbox o JOIN hive_runs h ON h.execution=o.execution WHERE h.project=p.id), (SELECT COUNT(*) FROM hive_runs WHERE project=p.id AND feedback_revision IS NOT NULL) FROM projects p LEFT JOIN hive_learning l ON l.project=p.id ORDER BY p.name")
+(SELECT COUNT(*) FROM hive_pending_feedback WHERE project=p.id), (SELECT COUNT(*) FROM hive_runs WHERE project=p.id AND feedback_revision IS NOT NULL)+(SELECT COUNT(*) FROM hive_captain_feedback WHERE project=p.id AND feedback_revision IS NOT NULL) FROM projects p LEFT JOIN hive_learning l ON l.project=p.id ORDER BY p.name")
 .fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
  Ok(json!({"id":r.try_get::<Uuid,_>(0)?,
 "name":r.try_get::<String,_>(1)?,
@@ -514,8 +514,31 @@ pub(super) fn start_feedback(d: DeploymentImpl) {
             let _ = sqlx::query("DELETE FROM hive_receipts WHERE execution IN (SELECT execution FROM hive_receipts WHERE created<unixepoch()-604800)")
                 .execute(pool)
                 .await;
-            let Ok(Some((id,request,revision,verdict,evidence)))=sqlx::query_as::<_,(Uuid,String,i64,String,String)>("SELECT o.execution,o.request,o.revision,h.verdict,h.evidence FROM hive_outbox o JOIN hive_feedback_target r ON r.request=o.request AND r.execution=o.execution JOIN hive_runs h ON h.execution=o.execution JOIN hive_learning l ON l.project=h.project WHERE l.sharing=1 AND l.enabled=1 AND r.port=? AND h.revision=o.revision AND o.due<=unixepoch() ORDER BY due LIMIT 1").bind(i64::from(port)).fetch_optional(pool).await else{continue};
-            let payload = json!({"eventId":id,"requestId":request,"revision":revision,"verdict":verdict,"taskType":"coding","phase":"implementation","evidenceKind":evidence});
+            let Ok(Some((id, request, revision, verdict, evidence, role))) =
+                sqlx::query_as::<_, (Uuid, String, i64, String, String, String)>(
+                    "SELECT o.execution,o.request,o.revision,o.verdict,o.evidence,o.role
+                 FROM hive_pending_feedback o JOIN hive_feedback_target r USING(request,execution)
+                 JOIN hive_learning l ON l.project=o.project
+                 WHERE l.sharing=1 AND l.enabled=1 AND r.port=? AND o.due<=unixepoch()
+                 ORDER BY o.due LIMIT 1",
+                )
+                .bind(i64::from(port))
+                .fetch_optional(pool)
+                .await
+            else {
+                continue;
+            };
+            // Older routers reject role metadata as malformed. Keep the
+            // queued revision until the managed router has been updated.
+            if !connection::capabilities(port)
+                .await
+                .is_some_and(|caps| caps["roleFeedback"] == true && caps["feedback"] == true)
+            {
+                continue;
+            }
+            let captain = role == "captain";
+            let phase = if captain { "review" } else { "implementation" };
+            let payload = json!({"eventId":id,"requestId":request,"revision":revision,"verdict":verdict,"phase":phase,"evidenceKind":evidence,"role":role});
             let result = client
                 .post(format!("http://127.0.0.1:{port}/api/routing/feedback/v1"))
                 .bearer_auth(&key)
@@ -523,9 +546,11 @@ pub(super) fn start_feedback(d: DeploymentImpl) {
                 .send()
                 .await;
             if result.as_ref().is_ok_and(|r| r.status().is_success()) {
-                let _ = sqlx::query(
-                    "UPDATE hive_runs SET feedback_revision=? WHERE execution=? AND revision=?",
-                )
+                let _ = sqlx::query(if captain {
+                    "UPDATE hive_captain_feedback SET feedback_revision=? WHERE execution=? AND revision=?"
+                } else {
+                    "UPDATE hive_runs SET feedback_revision=? WHERE execution=? AND revision=?"
+                })
                 .bind(revision)
                 .bind(id)
                 .bind(revision)
@@ -537,7 +562,13 @@ pub(super) fn start_feedback(d: DeploymentImpl) {
                     r.status().is_server_error()
                         || matches!(r.status().as_u16(), 401 | 403 | 408 | 429)
                 });
-            let query = if retry {
+            let query = if captain && retry {
+                "UPDATE hive_captain_feedback SET due=unixepoch()+30*(1<<MIN(attempts,7)),attempts=attempts+1 WHERE execution=? AND revision=?"
+            } else if captain && result.as_ref().is_ok_and(|r| r.status().is_success()) {
+                continue;
+            } else if captain {
+                "DELETE FROM hive_captain_feedback WHERE execution=? AND revision=?"
+            } else if retry {
                 "UPDATE hive_outbox SET due=unixepoch()+30*(1<<MIN(attempts,7)),attempts=attempts+1 WHERE execution=? AND revision=?"
             } else {
                 "DELETE FROM hive_outbox WHERE execution=? AND revision=?"

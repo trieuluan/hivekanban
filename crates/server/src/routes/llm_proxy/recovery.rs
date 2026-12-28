@@ -371,13 +371,14 @@ mod tests {
             }
             assert_eq!(
                 sqlx::query_scalar::<_, i64>(
-                    "SELECT COUNT(*) FROM hive_receipts WHERE execution=?"
+                    "SELECT COUNT(*) FROM hive_receipts WHERE execution=? AND port=?"
                 )
                 .bind(id)
+                .bind(i64::from(port))
                 .fetch_one(&d.db().pool)
                 .await
                 .unwrap(),
-                0
+                1
             );
         }
     }

@@ -440,6 +440,64 @@ mod tests {
             .await
             .unwrap()
         );
-        println!("Verify Router event {id} with verdict pass");
+        // Same key and model, independent Captain execution and review receipt.
+        let turn = Uuid::new_v4();
+        for q in [
+            "INSERT INTO workspaces(id,branch,kind,captain_project_id) VALUES(?1,'review','orchestrator',?2)",
+            "INSERT INTO sessions(id,workspace_id,created_at,updated_at) VALUES(?1,?1,datetime('now'),datetime('now'))",
+            "INSERT INTO execution_processes(id,session_id,run_reason,executor_action,status,started_at,created_at,updated_at) VALUES(?1,?1,'codingagent','{}','running',datetime('now'),datetime('now'),datetime('now'))",
+        ] {
+            let mut query = sqlx::query(q).bind(turn);
+            if q.contains("?2") {
+                query = query.bind(id);
+            }
+            query.execute(pool).await.unwrap();
+        }
+        d.llm_inspector().register_route(
+            turn,
+            "fixture",
+            turn,
+            format!("http://127.0.0.1:{port}"),
+            "9router",
+        );
+        let answer:Value=reqwest::Client::new().post(format!("http://{addr}/{turn}/fixture/v1/chat/completions"))
+            .header("x-hiverouter-role","crew")
+            .json(&json!({"model":"auto/best","stream":false,"max_tokens":80,"messages":[{"role":"user","content":"Return only the number 5"}]}))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(
+            answer["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap()
+                .trim(),
+            "5"
+        );
+        sqlx::query("UPDATE execution_processes SET status='completed' WHERE id=?")
+            .bind(turn)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(
+                "SELECT verdict FROM hive_pending_feedback WHERE execution=?"
+            )
+            .bind(turn)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+            "unknown"
+        );
+        sqlx::query("INSERT INTO captain_acceptances(receipt,issue,captain,turn,execution,summary) VALUES(?1,?2,?1,?1,?2,'fixture')").bind(turn).bind(id).execute(pool).await.unwrap();
+        sqlx::query("UPDATE issues SET completed_at=datetime((SELECT accepted_at FROM captain_acceptances WHERE turn=?),'unixepoch')").bind(turn).execute(pool).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(21)).await;
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT feedback_revision=revision FROM hive_captain_feedback WHERE execution=?"
+            )
+            .bind(turn)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        );
+        println!("Verified Crew {id} and Captain {turn}");
     }
 }

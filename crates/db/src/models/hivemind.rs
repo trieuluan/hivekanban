@@ -285,6 +285,66 @@ mod native {
     }
 
     #[tokio::test]
+    async fn captain_quality_requires_exact_acceptance_and_active_sharing() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::run_migrations(&pool).await.unwrap();
+        let id = Uuid::new_v4();
+        for q in [
+            "INSERT INTO projects(id,name,key) VALUES(?,'Test','TST')",
+            "INSERT INTO project_statuses(id,project_id,name,color) VALUES(?1,?1,'In Review','#888888')",
+            "INSERT INTO hive_learning(project,enabled,sharing) VALUES(?,1,1)",
+            "INSERT INTO issues(id,project_id,issue_number,simple_id,status_id,title) VALUES(?1,?1,1,'TST-1',?1,'Sample')",
+            "INSERT INTO workspaces(id,branch,kind,captain_project_id) VALUES(?1,'demo','orchestrator',?1)",
+            "INSERT INTO sessions(id,workspace_id,created_at,updated_at) VALUES(?1,?1,datetime('now'),datetime('now'))",
+            "INSERT INTO execution_processes(id,session_id,run_reason,executor_action,status,started_at,created_at,updated_at) VALUES(?1,?1,'codingagent','{}','running',datetime('now'),datetime('now'),datetime('now'))",
+            "INSERT INTO hive_receipts(execution,request,model,port) VALUES(?1,'first','demo',1234),(?1,'second','demo',1234)",
+            "UPDATE execution_processes SET status='completed' WHERE id=?",
+        ] {
+            sqlx::query(q).bind(id).execute(&pool).await.unwrap();
+        }
+        let verdict = || {
+            sqlx::query_scalar::<_,String>("SELECT verdict FROM hive_pending_feedback WHERE role='captain' AND request='first'").fetch_optional(&pool)
+        };
+        assert_eq!(verdict().await.unwrap().as_deref(), Some("unknown"));
+        sqlx::query(
+            "INSERT INTO captain_acceptances VALUES(?1,?1,?1,?1,randomblob(16),'ok',unixepoch())",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE issues SET completed_at=datetime((SELECT accepted_at FROM captain_acceptances),'unixepoch')").execute(&pool).await.unwrap();
+        assert_eq!(verdict().await.unwrap().as_deref(), Some("pass"));
+        sqlx::query("UPDATE hive_captain_feedback SET feedback_revision=revision")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(verdict().await.unwrap().is_none());
+        sqlx::query("UPDATE issues SET completed_at=NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(verdict().await.unwrap().as_deref(), Some("unknown"));
+        sqlx::query("INSERT INTO hive_receipts(execution,request,model,port) VALUES(?,'third','different',1234)").bind(id).execute(&pool).await.unwrap();
+        assert!(verdict().await.unwrap().is_none());
+        sqlx::query("UPDATE hive_learning SET sharing=0")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM hive_receipts")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
     async fn standalone_verification_persists_and_feedback_is_optional() {
         let temp = std::env::temp_dir().join(format!("hive-{}.sqlite", Uuid::new_v4()));
         let url = format!("sqlite://{}?mode=rwc", temp.display());
@@ -360,6 +420,21 @@ mod native {
             sqlx::query_scalar::<_, String>("SELECT request FROM hive_outbox").fetch_optional(&pool)
         };
         assert_eq!(target().await.unwrap().as_deref(), Some("a"));
+        let backfill = include_str!("../../migrations/20261228000002_verified_backfill.sql");
+        sqlx::query("DELETE FROM hive_outbox")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            sqlx::raw_sql(backfill).execute(&pool).await.unwrap();
+            assert_eq!(target().await.unwrap().as_deref(), Some("a"));
+        }
+        sqlx::raw_sql("DELETE FROM hive_outbox; UPDATE hive_runs SET feedback_revision=revision")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(backfill).execute(&pool).await.unwrap();
+        assert!(target().await.unwrap().is_none());
         for (model, port, attributable) in
             [("other", 1234, 1), ("demo", 1235, 1), ("demo", 1234, 0)]
         {
