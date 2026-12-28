@@ -17,6 +17,10 @@
         "null"
       ]
     },
+    "plan": {
+      "type": "boolean",
+      "default": false
+    },
     "agent": {
       "type": [
         "string",

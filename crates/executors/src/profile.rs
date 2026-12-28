@@ -282,10 +282,55 @@ impl ExecutorConfigs {
 
     /// Load executor profiles from file or defaults
     pub fn load() -> Self {
+        let mut profiles = Self::load_saved();
+        profiles.add_plan_defaults();
+        profiles
+    }
+
+    // Keep generated presets virtual so future changes to DEFAULT flow through.
+    // Never replace a saved profile, including legacy unchecked PLAN entries.
+    fn add_plan_defaults(&mut self) {
+        for (executor, profile) in &mut self.executors {
+            if crate::permissions::require_plan_support(*executor).is_err()
+                || profile.configurations.iter().any(|(key, agent)| {
+                    key != "DEFAULT"
+                        && agent.get_preset_options().permission_policy
+                            == Some(PermissionPolicy::Plan)
+                })
+            {
+                continue;
+            }
+            let Some(base) = profile.configurations.get("DEFAULT") else {
+                continue;
+            };
+            let Ok(mut value) = serde_json::to_value(base) else {
+                continue;
+            };
+            let Some(fields) = value
+                .as_object_mut()
+                .and_then(|m| m.values_mut().next())
+                .and_then(|v| v.as_object_mut())
+            else {
+                continue;
+            };
+            fields.remove("model");
+            fields.insert("plan".into(), true.into());
+            let Ok(plan) = serde_json::from_value::<CodingAgent>(value) else {
+                continue;
+            };
+            let mut key = "PLAN".to_owned();
+            while profile.configurations.contains_key(&key) {
+                key.push_str("_AUTO");
+            }
+            profile.configurations.insert(key, plan);
+        }
+    }
+
+    fn load_saved() -> Self {
         let profiles_path = workspace_utils::assets::profiles_path();
 
         // Load defaults first
-        let mut defaults = Self::from_defaults();
+        let mut defaults = Self::builtins();
         defaults.canonicalise();
 
         // Try to load user overrides
@@ -317,13 +362,14 @@ impl ExecutorConfigs {
     /// Save user profile overrides to file (only saves what differs from defaults)
     pub fn save_overrides(&self) -> Result<(), ProfileError> {
         let profiles_path = workspace_utils::assets::profiles_path();
-        let mut defaults = Self::from_defaults();
+        let mut defaults = Self::builtins();
         defaults.canonicalise();
 
         // Canonicalise current config before computing overrides
         let mut self_clone = self.clone();
         self_clone.canonicalise();
 
+        self_clone.omit_generated(Self::load_saved());
         // Compute differences from defaults
         let overrides = Self::compute_overrides(&defaults, &self_clone)?;
 
@@ -337,6 +383,20 @@ impl ExecutorConfigs {
 
         tracing::info!("Saved profile overrides to {:?}", profiles_path);
         Ok(())
+    }
+
+    fn omit_generated(&mut self, mut saved: Self) {
+        let original = saved.clone();
+        saved.add_plan_defaults();
+        for (executor, profile) in &mut self.executors {
+            if let Some(key) = saved.plan_variant(*executor)
+                && !original.has_variant(*executor, &key)
+                && profile.configurations.get(&key)
+                    == saved.executors[executor].configurations.get(&key)
+            {
+                profile.configurations.remove(&key);
+            }
+        }
     }
 
     /// Deep merge defaults with user overrides
@@ -451,6 +511,15 @@ impl ExecutorConfigs {
             .map(|(name, _)| name)
     }
 
+    /// PLAN remains an intent marker for older clients, even when the actual
+    /// selected preset is named differently.
+    pub fn is_plan_preset(&self, executor: BaseCodingAgent, name: &str) -> bool {
+        name.eq_ignore_ascii_case("PLAN")
+            || self
+                .plan_variant(executor)
+                .is_some_and(|key| key.eq_ignore_ascii_case(name))
+    }
+
     pub fn plan_variant(&self, executor: BaseCodingAgent) -> Option<String> {
         let mut plans = self.planning_profiles(executor);
         let one = plans.next()?;
@@ -493,6 +562,12 @@ impl ExecutorConfigs {
 
     /// Load from the new v3 defaults
     pub fn from_defaults() -> Self {
+        let mut defaults = Self::builtins();
+        defaults.add_plan_defaults();
+        defaults
+    }
+
+    fn builtins() -> Self {
         serde_json::from_str(DEFAULT_PROFILES_JSON).unwrap_or_else(|e| {
             tracing::error!("Failed to parse embedded default_profiles.json: {}", e);
             panic!("Default profiles v3 JSON is invalid")
@@ -870,6 +945,12 @@ mod tests {
         assert!(!profiles.normalize_config_variant(&mut whitespace_cfg));
         assert_eq!(whitespace_cfg.variant, None);
 
+        profiles
+            .executors
+            .get_mut(&BaseCodingAgent::ClaudeCode)
+            .unwrap()
+            .configurations
+            .remove("PLAN");
         let mut claude_plan = ExecutorConfig::new(BaseCodingAgent::ClaudeCode);
         claude_plan.variant = Some("plan".to_string());
         assert!(profiles.normalize_config_variant(&mut claude_plan));
@@ -883,11 +964,66 @@ mod tests {
 
     #[test]
     fn get_coding_agent_with_fallback_returns_default_for_missing_variant() {
-        let profiles = ExecutorConfigs::from_defaults();
+        let profiles = ExecutorConfigs::builtins();
         let missing_plan =
             ExecutorProfileId::with_variant(BaseCodingAgent::ClaudeCode, "PLAN".to_string());
         assert!(profiles.get_coding_agent(&missing_plan).is_none());
         let fallback = profiles.get_coding_agent_with_fallback(&missing_plan);
         assert!(matches!(fallback, Some(CodingAgent::ClaudeCode(_))));
+    }
+}
+
+#[cfg(test)]
+mod plan_defaults_tests {
+    use super::*;
+    #[test]
+    fn native_plan_coverage_and_roundtrip() {
+        let mut p = ExecutorConfigs::from_defaults();
+        for executor in p.executors.keys() {
+            assert_eq!(
+                p.plan_variant(*executor).is_some(),
+                crate::permissions::require_plan_support(*executor).is_ok(),
+                "{executor}"
+            );
+        }
+        p.omit_generated(ExecutorConfigs::builtins());
+        assert_eq!(p, ExecutorConfigs::builtins());
+    }
+    #[test]
+    fn marked_custom_plan_is_not_replaced_or_duplicated() {
+        let mut saved = ExecutorConfigs::from_defaults();
+        let e = BaseCodingAgent::ClaudeCode;
+        let map = &mut saved.executors.get_mut(&e).unwrap().configurations;
+        let preset = map.remove("PLAN").unwrap();
+        map.insert("CUSTOM".into(), preset);
+        let mut loaded = saved.clone();
+        loaded.add_plan_defaults();
+        assert_eq!(loaded.plan_variant(e).as_deref(), Some("CUSTOM"));
+        assert!(loaded.is_plan_preset(e, "custom"));
+        loaded.omit_generated(saved.clone());
+        assert_eq!(loaded, saved);
+    }
+
+    #[test]
+    fn saved_names_and_pins_survive() {
+        let mut saved = ExecutorConfigs::builtins();
+        let e = BaseCodingAgent::Codex;
+        let map = &mut saved.executors.get_mut(&e).unwrap().configurations;
+        let CodingAgent::Codex(c) = map.get_mut("DEFAULT").unwrap() else {
+            panic!()
+        };
+        c.model = Some("custom".into());
+        map.insert("PLAN".into(), map["DEFAULT"].clone());
+        let mut live = saved.clone();
+        live.add_plan_defaults();
+        assert_eq!(live.plan_variant(e).as_deref(), Some("PLAN_AUTO"));
+        assert!(
+            live.executors[&e].configurations["PLAN_AUTO"]
+                .get_preset_options()
+                .model_id
+                .is_none()
+        );
+        live.omit_generated(saved.clone());
+        assert_eq!(live, saved);
     }
 }

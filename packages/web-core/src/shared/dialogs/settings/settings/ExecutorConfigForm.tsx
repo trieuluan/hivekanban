@@ -449,7 +449,7 @@ export function ExecutorConfigForm({
     if ('plan' in props) {
       ui.plan = {
         'ui:help':
-          'Đánh dấu một hồ sơ để tự chọn khi lập kế hoạch. Nếu không có, Crew dùng Default với quyền Plan.',
+          'Chọn một Profile cho Plan. Khi chưa chọn, Crew tạo Profile Plan từ Default và để trống model.',
       };
     }
     if ('model' in props) {

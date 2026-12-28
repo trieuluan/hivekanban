@@ -42,6 +42,48 @@ pub fn launch_role(planning: bool, review: bool, captain: bool) -> ComboRole {
     }
 }
 
+/// Common to the launch path and the settings preview. A phase never pins Plan.
+pub fn model_choices(
+    config: &executors::profile::ExecutorConfig,
+    profiles: &executors::profile::ExecutorConfigs,
+    policy: &crate::services::captain_policy::Policy,
+    planning: bool,
+    routed: bool,
+) -> (Option<String>, Option<String>) {
+    use executors::executors::{StandardCodingAgentExecutor, claude};
+    let explicit = |s: &String| !s.trim().is_empty() && s != claude::DEFAULT_MODEL_ID;
+    let configured = config.model_id.clone().filter(explicit).or_else(|| {
+        profiles
+            .get_coding_agent_with_fallback(&config.profile_id())
+            .and_then(|a| a.get_preset_options().model_id)
+            .filter(explicit)
+    });
+    let phase = config
+        .crew_phase
+        .as_deref()
+        .filter(|_| !planning && configured.is_none())
+        .and_then(|phase| policy.phase_model(phase, config.executor, routed))
+        .map(str::to_owned);
+    (configured, phase)
+}
+
+pub fn agent_route(
+    base: executors::executors::BaseCodingAgent,
+    router: &NineRouterSettings,
+    role: ComboRole,
+    pinned: bool,
+) -> Option<AgentRoute> {
+    use executors::executors::BaseCodingAgent::*;
+    if !router.routes_crew(base) {
+        return None;
+    }
+    match base {
+        Codex => codex_route(router, role, pinned),
+        ClaudeCode | ClaudeCodeHeaded => claude_route(router, role, pinned),
+        _ => openai_compat_route(router, role, pinned),
+    }
+}
+
 impl RoleCombos {
     /// Only decorate the launch copy, after validating the plain policy IDs.
     pub fn attach_fallbacks(&mut self, saved: &Self, live: &[String], supported: &[String]) {
@@ -237,6 +279,49 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn generated_plan_and_turn_pin_are_independent_of_default() {
+        use executors::{
+            executors::{BaseCodingAgent, CodingAgent},
+            profile::{ExecutorConfig, ExecutorConfigs},
+        };
+        let mut profiles = ExecutorConfigs::from_defaults();
+        let agent = BaseCodingAgent::Codex;
+        let default = profiles
+            .executors
+            .get_mut(&agent)
+            .unwrap()
+            .configurations
+            .get_mut("DEFAULT")
+            .unwrap();
+        let CodingAgent::Codex(c) = default else {
+            panic!()
+        };
+        c.model = Some("private-default".into());
+        let mut cfg = ExecutorConfig::new(agent);
+        let policy = crate::services::captain_policy::Policy::default();
+        assert_eq!(
+            model_choices(&cfg, &profiles, &policy, false, true)
+                .0
+                .as_deref(),
+            Some("private-default")
+        );
+        executors::permissions::resolve(&mut cfg, None, true, &profiles).unwrap();
+        assert_eq!(
+            model_choices(&cfg, &profiles, &policy, true, true),
+            (None, None)
+        );
+        cfg.model_id = Some("specific".into());
+        assert_eq!(
+            model_choices(&cfg, &profiles, &policy, true, true)
+                .0
+                .as_deref(),
+            Some("specific")
+        );
+        let mut router = settings(true);
+        router.bypassed_agents.push(agent);
+        assert!(agent_route(agent, &router, ComboRole::Planner, false).is_none());
+    }
     fn settings(route: bool) -> NineRouterSettings {
         NineRouterSettings {
             route_agents: route,

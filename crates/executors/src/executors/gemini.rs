@@ -34,6 +34,8 @@ pub struct Gemini {
     pub append_prompt: AppendPrompt,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default)]
+    pub plan: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yolo: Option<bool>,
     #[serde(flatten)]
@@ -211,7 +213,9 @@ impl StandardCodingAgentExecutor for Gemini {
             model_id: self.model.clone(),
             agent_id: None,
             reasoning_id: None,
-            permission_policy: Some(if self.yolo.unwrap_or(false) {
+            permission_policy: Some(if self.plan {
+                PermissionPolicy::Plan
+            } else if self.yolo.unwrap_or(false) {
                 PermissionPolicy::Auto
             } else {
                 PermissionPolicy::Supervised
@@ -290,6 +294,7 @@ mod tests {
     #[test]
     fn native_captain_plan_uses_profile_dirs_without_yolo() {
         let gemini = Gemini {
+            plan: false,
             append_prompt: AppendPrompt::default(),
             model: None,
             yolo: Some(true),
@@ -318,6 +323,7 @@ mod tests {
     #[test]
     fn crew_keeps_yolo_flag() {
         let gemini = Gemini {
+            plan: false,
             append_prompt: AppendPrompt::default(),
             model: None,
             yolo: Some(true),

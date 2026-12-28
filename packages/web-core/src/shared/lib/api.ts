@@ -1551,7 +1551,22 @@ export const telegramApi = {
 };
 
 // Embedded 9router sidecar (ADR-026)
+export interface RoutingPreviewRow {
+  agent: string;
+  phase: 'plan' | 'implementation' | 'review' | 'captain' | 'fast';
+  profile: string;
+  role: string;
+  routed: boolean;
+  source: 'profile' | 'phase' | 'role' | 'native';
+  model: string | null;
+  unavailable: boolean;
+}
+
 export const nineRouterApi = {
+  preview: async (): Promise<RoutingPreviewRow[]> =>
+    handleApiResponse<RoutingPreviewRow[]>(
+      await makeRequest('/api/router/preview')
+    ),
   getStatus: async (checkUpdates = false): Promise<NineRouterStatus> => {
     const response = await makeRequest(
       `/api/router/status${checkUpdates ? '?check_updates=true' : ''}`

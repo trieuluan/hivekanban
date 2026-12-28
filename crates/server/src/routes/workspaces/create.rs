@@ -1803,6 +1803,10 @@ mod captain_executor_tests {
     #[test]
     fn apply_plan_first_to_kickoff_respects_executor_and_status() {
         let mut profiles = ExecutorConfigs::from_defaults();
+        // Exercise legacy installations without generated plan presets.
+        for profile in profiles.executors.values_mut() {
+            profile.configurations.remove("PLAN");
+        }
         let agy_default = profiles
             .get_coding_agent(&ExecutorProfileId::new(BaseCodingAgent::Antigravity))
             .expect("ANTIGRAVITY default profile exists");

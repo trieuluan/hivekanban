@@ -36,6 +36,8 @@ pub struct MimoCode {
     pub append_prompt: AppendPrompt,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default)]
+    pub plan: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", alias = "mode")]
@@ -488,7 +490,9 @@ impl StandardCodingAgentExecutor for MimoCode {
             model_id: self.model.clone(),
             agent_id: self.agent.clone(),
             reasoning_id: None,
-            permission_policy: Some(if self.yolo.unwrap_or(false) {
+            permission_policy: Some(if self.plan {
+                PermissionPolicy::Plan
+            } else if self.yolo.unwrap_or(false) {
                 PermissionPolicy::Auto
             } else {
                 PermissionPolicy::Supervised
@@ -592,6 +596,7 @@ mod tests {
         let base = empty_env();
 
         let supervised = MimoCode {
+            plan: false,
             append_prompt: AppendPrompt::default(),
             model: None,
             variant: None,
@@ -626,6 +631,7 @@ mod tests {
         let mut base = empty_env();
         base.captain_plan = true;
         let captain_mimo = MimoCode {
+            plan: false,
             append_prompt: AppendPrompt::default(),
             model: None,
             variant: None,

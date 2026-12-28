@@ -1251,7 +1251,24 @@
       "routing": {
         "on": "Routing on",
         "enable": "Route agents through HiveRouter",
-        "enableHint": "Each role can use a combo, Auto or the agent default.",
+        "preview": {
+          "title": "Routing preview",
+          "agent": "Choose agent",
+          "hint": "Saved defaults for new runs. Card and session overrides can change these routes.",
+          "plan": "Crew planning",
+          "implementation": "Implementation",
+          "review": "Code review",
+          "captain": "Captain",
+          "fast": "Helper tasks",
+          "direct": "Direct",
+          "profile": "Profile model",
+          "phase": "Phase model",
+          "unavailable": "Route unconfirmed",
+          "manage": "Manage profiles",
+          "refresh": "Refresh",
+          "error": "Unable to load routing preview."
+        },
+        "enableHint": "Crew uses planner in Plan mode and coder for implementation. Turn and profile models take priority.",
         "notRunning": "HiveRouter isn't running, so agents currently run without it. Start it on this page.",
         "roles": "Routing by role",
         "agentDefault": "Agent default",
@@ -1260,10 +1277,10 @@
         "scope": "Applies to Claude Code (headless and headed), Codex, OpenCode, Gemini, Qwen Code, and Droid. Cursor Agent, Copilot, and Amp still run directly.",
         "precedence": "An explicitly chosen model takes priority over the role route.",
         "usedFor": {
-          "planner": "Orchestrator sessions. Also Claude's \"opus\" and \"fable\" aliases.",
-          "coder": "Workspace and task runs. Also Claude's \"sonnet\" alias.",
-          "reviewer": "Code review runs.",
-          "fast": "Claude's background calls (titles, summaries): the \"haiku\" alias."
+          "planner": "Captain and Crew in Plan mode.",
+          "coder": "Crew implementation and fixes.",
+          "reviewer": "Crew code reviews.",
+          "fast": "Claude helper tasks such as titles and summaries."
         },
         "rotate": "Rotate combos per session",
         "rotateHint": "Each agent session stays on one model of the combo; new sessions start on different models, so every provider's quota gets used. Off: every session starts at the top of the combo and falls through in order (prompt cache stays warm either way).",

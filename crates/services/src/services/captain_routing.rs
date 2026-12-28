@@ -205,22 +205,23 @@ impl Policy {
             };
         // Existing reviews are authoritative. A fresh owner choice takes
         // precedence over presets, which in turn precede automatic selection.
-        let planning = |preset: Option<&str>| {
+        let profiles = ExecutorConfigs::get_cached();
+        let planning = |agent: Agent, preset: Option<&str>| {
             d.pending_plan
                 || (!d.approved
                     && d.plan_first.unwrap_or_else(|| {
-                        preset.map_or(automatic, |v| v.eq_ignore_ascii_case("PLAN"))
+                        preset.map_or(automatic, |v| profiles.is_plan_preset(agent, v))
                     }))
         };
         let route = |agent: Agent, variant: Option<String>, reason| -> Result<Route> {
             ensure!(agent.to_string() != "QA_MOCK", "Unsupported Captain target");
-            let plan_first = planning(variant.as_deref());
+            let plan_first = planning(agent, variant.as_deref());
             let variant = if plan_first {
-                ExecutorConfigs::get_cached().plan_variant(agent)
+                profiles.plan_variant(agent)
             } else {
                 variant
                     .map(canonical_variant_key)
-                    .filter(|v| v != "DEFAULT" && v != "PLAN" && !plan_first)
+                    .filter(|v| v != "DEFAULT" && !profiles.is_plan_preset(agent, v))
             };
             if let Some(v) = &variant {
                 ensure!(configured(agent, v), "Missing variant {agent}/{v}");
@@ -277,7 +278,7 @@ impl Policy {
         if rules.economy
             && preset.is_none()
             && phase == "implementation"
-            && !planning(None)
+            && !planning(agent, None)
             && d.simple_verified
             && !d.complex_design
             && (d.docs_only
@@ -342,7 +343,8 @@ mod tests {
     use serde_json::json;
     fn available() -> BTreeMap<String, Vec<String>> {
         BTreeMap::from([
-            ("CLAUDE_CODE".into(), vec!["FAST".into()]),
+            ("CLAUDE_CODE".into(), vec!["FAST".into(), "PLAN".into()]),
+            ("CODEX".into(), vec!["PLAN".into()]),
             ("ANTIGRAVITY".into(), vec!["PLAN".into()]),
         ])
     }
@@ -436,7 +438,7 @@ mod tests {
                         );
                         assert_eq!(r.mockup_approval, approval);
                         assert_eq!(r.plan_first, expected);
-                        assert_eq!(r.variant.as_deref(), None);
+                        assert_eq!(r.variant.as_deref(), expected.then_some("PLAN"));
                     }
                 }
             }
@@ -456,7 +458,7 @@ mod tests {
         );
         assert!(native.plan_first);
         assert_eq!(native.executor, Agent::Codex);
-        assert!(native.variant.is_none());
+        assert_eq!(native.variant.as_deref(), Some("PLAN"));
         assert!(!native.mockup_approval);
         p.planning_mode = PlanningMode::Always;
         for d in [
@@ -540,7 +542,7 @@ mod tests {
             .unwrap();
         assert_eq!(route.executor, Agent::Antigravity);
         assert!(route.plan_first);
-        assert!(route.variant.is_none());
+        assert_eq!(route.variant.as_deref(), Some("PLAN"));
     }
     #[test]
     fn economy_requires_known_safe_inputs() {
@@ -600,7 +602,7 @@ mod tests {
         let r = p.dispatch(d(), Agent::Codex, &available()).unwrap();
         assert_eq!(r.executor, Agent::Antigravity);
         assert!(r.plan_first);
-        assert!(r.variant.is_none());
+        assert_eq!(r.variant.as_deref(), Some("PLAN"));
         p.rules.overrides = false;
         assert_eq!(
             p.dispatch(d(), Agent::Codex, &available()).unwrap().reason,

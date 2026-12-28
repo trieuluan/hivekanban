@@ -58,6 +58,8 @@ pub struct Opencode {
     /// Enable auto-compaction when the context length approaches the model's context window limit
     #[serde(default = "default_to_true")]
     pub auto_compact: bool,
+    #[serde(default)]
+    pub plan: bool,
     #[serde(flatten)]
     pub cmd: CmdOverrides,
     #[serde(skip)]
@@ -802,7 +804,9 @@ impl StandardCodingAgentExecutor for Opencode {
             model_id: self.model.clone(),
             agent_id: self.agent.clone(),
             reasoning_id: self.variant.clone(),
-            permission_policy: Some(if self.auto_approve {
+            permission_policy: Some(if self.plan {
+                PermissionPolicy::Plan
+            } else if self.auto_approve {
                 PermissionPolicy::Auto
             } else {
                 PermissionPolicy::Supervised
@@ -1092,6 +1096,7 @@ mod tests {
     fn headed_captain_does_not_force_permissions() {
         let headed = OpencodeHeaded {
             inner: Opencode {
+                plan: false,
                 append_prompt: AppendPrompt::default(),
                 model: None,
                 variant: None,

@@ -450,7 +450,7 @@ impl LocalContainerService {
         executor_action: &ExecutorAction,
         env: &mut ExecutionEnv,
     ) -> Result<Option<ExecutorAction>, ContainerError> {
-        use executors::executors::{claude, codex};
+        use executors::executors::claude;
         use services::services::nine_router::{self, routing};
 
         let (Some(base), Some(config)) = (
@@ -462,35 +462,19 @@ impl LocalContainerService {
         let mut router = self.config.read().await.nine_router.clone();
         let routed = router.routes_crew(base);
         let planning = env.planning_crew || captain_plan(executor_action);
-        let selected = config
-            .crew_phase
-            .as_deref()
-            .filter(|_| !planning)
-            .and_then(|phase| {
-                services::services::captain_policy::Policy::current()
-                    .phase_model(phase, base, routed)
-                    .map(str::to_owned)
-            });
+        let (pin, selected) = routing::model_choices(
+            config,
+            &executors::profile::ExecutorConfigs::get_cached(),
+            &services::services::captain_policy::Policy::current(),
+            planning,
+            routed,
+        );
+        let configured = || pin.clone();
         let with_model = |model| {
             let mut action = executor_action.clone();
             action.executor_config_mut()?.model_id = Some(model);
             Some(action)
         };
-        let profile_model = || {
-            executors::profile::ExecutorConfigs::get_cached()
-                .get_coding_agent_with_fallback(&config.profile_id())
-                .and_then(|agent| agent.get_preset_options().model_id)
-        };
-        let configured = || {
-            config
-                .model_id
-                .clone()
-                .filter(|id| !id.trim().is_empty() && id != claude::DEFAULT_MODEL_ID)
-                .or_else(profile_model)
-        };
-        let selected = selected.filter(|_| {
-            configured().is_none_or(|v| v.trim().is_empty() || v == claude::DEFAULT_MODEL_ID)
-        });
         if !routed {
             launch.configured_model = selected.clone().or_else(configured);
             return Ok(selected.and_then(with_model));
@@ -545,23 +529,7 @@ impl LocalContainerService {
                 router.port
             );
         }
-        let Some(route) = (match base {
-            BaseCodingAgent::Codex => {
-                routing::codex_route(&router, role, codex::has_explicit_model(config))
-            }
-            BaseCodingAgent::ClaudeCode | BaseCodingAgent::ClaudeCodeHeaded => {
-                routing::claude_route(&router, role, claude::has_explicit_model(config))
-            }
-            _ => {
-                let explicit = config
-                    .model_id
-                    .as_deref()
-                    .is_some_and(|m| !m.trim().is_empty());
-                let pinned = config.crew_phase.is_some()
-                    && profile_model().is_some_and(|id| !id.trim().is_empty());
-                routing::openai_compat_route(&router, role, explicit || pinned)
-            }
-        }) else {
+        let Some(route) = routing::agent_route(base, &router, role, pin.is_some()) else {
             return Ok(None);
         };
         let model = selected

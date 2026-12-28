@@ -45,6 +45,8 @@ pub struct Antigravity {
     pub append_prompt: AppendPrompt,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default)]
+    pub plan: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -253,11 +255,13 @@ impl StandardCodingAgentExecutor for Antigravity {
             model_id: self.model.clone(),
             agent_id: None,
             reasoning_id: self.effort.clone(),
-            permission_policy: Some(
+            permission_policy: Some(if self.plan {
+                PermissionPolicy::Plan
+            } else {
                 self.runtime_policy
                     .clone()
-                    .unwrap_or(PermissionPolicy::Auto),
-            ),
+                    .unwrap_or(PermissionPolicy::Auto)
+            }),
         }
     }
 

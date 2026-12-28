@@ -1,3 +1,6 @@
+import { useQuery } from '@tanstack/react-query';
+import { nineRouterApi } from '@/shared/lib/api';
+import { SettingsDialog } from '@/shared/dialogs/settings/SettingsDialog';
 import { useState } from 'react';
 import {
   ROLES,
@@ -208,6 +211,7 @@ export function RoutingView({
           )}
         </section>
 
+        <RoutePreview settings={settings} status={status} />
         <section
           aria-labelledby="routing-roles"
           className={cn('space-y-2', !settings.route_agents && 'opacity-60')}
@@ -455,5 +459,132 @@ export function RoutingView({
         </section>
       </div>
     </div>
+  );
+}
+
+function RoutePreview({
+  settings,
+  status,
+}: {
+  settings: NineRouterSettings;
+  status: NineRouterStatus;
+}) {
+  const { t } = useTranslation('settings');
+  const [choice, choose] = useState('');
+  const { data, error, isFetching, refetch } = useQuery({
+    queryKey: [
+      'router-preview',
+      settings,
+      status.state,
+      status.combos,
+      status.auto_policies,
+    ],
+    queryFn: nineRouterApi.preview,
+    staleTime: 0,
+    retry: false,
+  });
+  const agents = Array.from(new Set(data?.map((row) => row.agent))).sort();
+  const firstPlanner = agents.find((id) =>
+    data?.some((row) => row.agent === id && row.routed && row.phase === 'plan')
+  );
+  const agent = agents.includes(choice) ? choice : (firstPlanner ?? agents[0]);
+  return (
+    <section className="rounded-lg border border-border bg-secondary p-base space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-high">
+          {t('settings.router.routing.preview.title')}
+        </h3>
+        {agent && (
+          <div className="min-w-48">
+            <SettingsSelect
+              ariaLabel={t('settings.router.routing.preview.agent')}
+              value={agent}
+              options={agents.map((value) => ({
+                value,
+                label:
+                  CLI_ROUTING_ENTRIES.find((e) => e.agent === value)?.label ??
+                  value.replaceAll('_', ' '),
+              }))}
+              onChange={choose}
+            />
+          </div>
+        )}
+      </div>
+      <p className="text-xs text-low">
+        {t('settings.router.routing.preview.hint')}
+      </p>
+      {error ? (
+        <p role="alert" className="text-warning">
+          {t('settings.router.routing.preview.error')}
+        </p>
+      ) : (
+        <div className="divide-y divide-border" aria-busy={isFetching}>
+          {data
+            ?.filter((row) => row.agent === agent)
+            .map((row) => {
+              const [model, backup] = row.model?.split('~') ?? [];
+              return (
+                <div
+                  key={row.phase}
+                  className="grid grid-cols-2 gap-2 py-2 text-sm md:grid-cols-4 items-center"
+                >
+                  <span className="font-medium text-high">
+                    {t(`settings.router.routing.preview.${row.phase}`)}
+                  </span>
+                  <span className="font-mono text-xs break-all">
+                    {row.profile}
+                  </span>
+                  <span className="text-low">
+                    {row.routed
+                      ? row.role
+                      : t('settings.router.routing.preview.direct')}
+                  </span>
+                  <div className="break-words">
+                    <span className="font-mono text-sm text-high">
+                      {model || t('settings.router.routing.agentDefault')}
+                    </span>
+                    {backup && (
+                      <div className="text-xs text-low">
+                        {t('settings.router.routing.backup')} · {backup}
+                      </div>
+                    )}
+                    {(row.source === 'profile' || row.source === 'phase') && (
+                      <div className="text-xs text-low">
+                        {t(`settings.router.routing.preview.${row.source}`)}
+                      </div>
+                    )}
+                    {row.unavailable && (
+                      <div className="text-xs text-warning">
+                        {t('settings.router.routing.preview.unavailable')}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+        </div>
+      )}
+      <div className="flex gap-4 text-xs text-normal">
+        <button
+          type="button"
+          className="hover:underline"
+          onClick={() =>
+            void SettingsDialog.show({ initialSection: 'agents' }).then(
+              () => refetch(),
+              () => refetch()
+            )
+          }
+        >
+          {t('settings.router.routing.preview.manage')} ↗
+        </button>
+        <button
+          type="button"
+          disabled={isFetching}
+          onClick={() => void refetch()}
+        >
+          {t('settings.router.routing.preview.refresh')}
+        </button>
+      </div>
+    </section>
   );
 }

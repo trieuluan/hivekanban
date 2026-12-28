@@ -1251,7 +1251,24 @@
       "routing": {
         "on": "Đang định tuyến",
         "enable": "Cho agent đi qua HiveRouter",
-        "enableHint": "Mỗi vai trò có thể dùng combo, Auto hoặc model mặc định của agent.",
+        "preview": {
+          "title": "Xem trước định tuyến",
+          "agent": "Chọn agent",
+          "hint": "Theo cấu hình đã lưu cho lượt mới. Lựa chọn trực tiếp trên thẻ hoặc trong phiên có thể thay đổi kết quả.",
+          "plan": "Crew lập kế hoạch",
+          "implementation": "Crew triển khai",
+          "review": "Review code",
+          "captain": "Captain",
+          "fast": "Tác vụ phụ",
+          "direct": "Trực tiếp",
+          "profile": "Theo Profile",
+          "phase": "Theo giai đoạn",
+          "unavailable": "Chưa xác nhận được tuyến",
+          "manage": "Quản lý Profile",
+          "refresh": "Làm mới",
+          "error": "Không tải được bản xem trước."
+        },
+        "enableHint": "Crew vào Plan dùng tuyến planner, khi triển khai dùng coder. Model chọn cho lượt chạy hoặc trong Profile được ưu tiên.",
         "notRunning": "HiveRouter chưa chạy nên agent hiện chạy không qua nó. Khởi động ở trang này.",
         "roles": "Định tuyến theo vai trò",
         "agentDefault": "Mặc định của agent",
@@ -1260,10 +1277,10 @@
         "scope": "Áp dụng cho Claude Code (headless và headed), Codex, OpenCode, Gemini, Qwen Code và Droid. Cursor Agent, Copilot và Amp vẫn chạy trực tiếp.",
         "precedence": "Model chỉ định trực tiếp được ưu tiên hơn tuyến của vai trò.",
         "usedFor": {
-          "planner": "Phiên thuyền trưởng. Cũng là alias \"opus\" và \"fable\" của Claude.",
-          "coder": "Lượt chạy workspace và task. Cũng là alias \"sonnet\" của Claude.",
-          "reviewer": "Lượt review code.",
-          "fast": "Các lệnh gọi nền của Claude (tiêu đề, tóm tắt): alias \"haiku\"."
+          "planner": "Captain điều phối và Crew trong chế độ Plan.",
+          "coder": "Crew triển khai tính năng và sửa lỗi.",
+          "reviewer": "Crew đánh giá mã nguồn.",
+          "fast": "Tác vụ nền của Claude như đặt tiêu đề và tóm tắt."
         },
         "rotate": "Xoay vòng combo theo phiên",
         "rotateHint": "Mỗi phiên agent ở yên một model của combo; phiên mới bắt đầu ở model khác nên quota của mọi provider đều được dùng. Tắt: mọi phiên bắt đầu từ đầu combo và chuyển xuống theo thứ tự khi model hết lượt (cache prompt vẫn giữ trong cả hai cách).",

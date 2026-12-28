@@ -55,6 +55,121 @@ async fn get_status(
     Ok(ResponseJson(ApiResponse::success(status)))
 }
 
+async fn preview(
+    State(deployment): State<DeploymentImpl>,
+) -> ResponseJson<ApiResponse<serde_json::Value>> {
+    use executors::{
+        permissions,
+        profile::{ExecutorConfig, ExecutorConfigs},
+    };
+    use serde_json::json;
+    use services::services::{captain_policy::Policy, nine_router::routing};
+    let settings = settings(&deployment).await;
+    let catalog = if settings.route_agents {
+        nine_router::reachable_catalog(settings.port).await
+    } else {
+        None
+    };
+    let profiles = ExecutorConfigs::get_cached();
+    let policy = Policy::current();
+    let mut rows = Vec::new();
+    for &base in profiles.executors.keys() {
+        let routed = settings.routes_crew(base);
+        for phase in ["plan", "implementation", "review", "captain", "fast"] {
+            let captain = phase == "captain";
+            let planning = phase == "plan";
+            if (captain && !base.supports_captain())
+                || (planning && permissions::require_plan_support(base).is_err())
+            {
+                continue;
+            }
+            let helper = phase == "fast";
+            if helper
+                && (!routed
+                    || !matches!(
+                        base,
+                        executors::executors::BaseCodingAgent::ClaudeCode
+                            | executors::executors::BaseCodingAgent::ClaudeCodeHeaded
+                    ))
+            {
+                continue;
+            }
+            let mut cfg = ExecutorConfig::new(base);
+            if !captain && !helper && !planning {
+                cfg.crew_phase = Some(phase.into());
+                if policy.enabled && policy.phase_agent(phase) == Some(base.to_string().as_str()) {
+                    cfg.variant = policy
+                        .rules
+                        .variants
+                        .get(phase)
+                        .cloned()
+                        .filter(|v| !profiles.is_plan_preset(base, v) && v != "DEFAULT");
+                }
+            }
+            let mut unavailable =
+                permissions::resolve(&mut cfg, None, planning, &profiles).is_err();
+            let plan = planning
+                || cfg.permission_policy == Some(executors::model_selector::PermissionPolicy::Plan);
+            let role = if helper {
+                nine_router::ComboRole::Fast
+            } else {
+                routing::launch_role(plan, phase == "review", captain)
+            };
+            let (pin, selected) = if helper {
+                (None, None)
+            } else {
+                routing::model_choices(&cfg, &profiles, &policy, plan, routed)
+            };
+            let mut router = settings.clone();
+            if routed {
+                if let Some(roles) = catalog
+                    .as_ref()
+                    .and_then(|c| c.roles_for(&settings, selected.as_deref()).ok())
+                {
+                    router.roles = roles;
+                } else {
+                    unavailable = true;
+                }
+            }
+            let source = if pin.is_some() {
+                "profile"
+            } else if selected.is_some() {
+                "phase"
+            } else if routed {
+                "role"
+            } else {
+                "native"
+            };
+            let model = pin
+                .or(selected)
+                .or_else(|| routing::agent_route(base, &router, role, false).and_then(|r| r.model));
+            if routed
+                && model.as_deref().is_some_and(|m| {
+                    m.starts_with("auto/")
+                        && !catalog.as_ref().is_some_and(|c| {
+                            c.combos
+                                .iter()
+                                .any(|name| name == m.split('~').next().unwrap_or(m))
+                        })
+                })
+            {
+                unavailable = true;
+            }
+            rows.push(json!({
+                "agent": base.to_string(),
+                "phase": phase,
+                "profile": if helper {"—"} else {cfg.variant.as_deref().unwrap_or("DEFAULT")},
+                "role": role.combo_name(),
+                "routed": routed,
+                "source": source,
+                "model": model,
+                "unavailable": unavailable
+            }));
+        }
+    }
+    ResponseJson(ApiResponse::success(json!(rows)))
+}
+
 async fn install(State(deployment): State<DeploymentImpl>) -> StatusResponse {
     nine_router::install(&settings(&deployment).await)
         .await
@@ -228,6 +343,7 @@ async fn get_logs(
 pub(super) fn router() -> Router<DeploymentImpl> {
     Router::new()
         .route("/router/status", get(get_status))
+        .route("/router/preview", get(preview))
         .route("/router/logs", get(get_logs))
         .route("/router/install", post(install))
         .route("/router/start", post(start))
