@@ -32,7 +32,7 @@ pub(super) fn wake(workspace: Uuid, urgent: bool) {
 #[derive(sqlx::FromRow)]
 pub(crate) struct Notice {
     id: Uuid,
-    notice_id: Uuid,
+    pub(crate) notice_id: Uuid,
     notice: String,
     created_at: chrono::DateTime<chrono::Utc>,
 }

@@ -2,7 +2,7 @@
 pub mod browser;
 pub mod discovery;
 pub mod hooks;
-pub mod scope;
+
 use super::project_config::{is_cancelled_status_name, is_finished_status};
 use anyhow::{Context, Result, ensure};
 use command_group::AsyncCommandGroup;

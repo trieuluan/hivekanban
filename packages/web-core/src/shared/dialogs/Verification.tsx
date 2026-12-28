@@ -66,7 +66,10 @@ type Report = {
   checks: { command: string; state: State; log: string }[];
 };
 
-async function request<T>(url: string, config?: Config): Promise<T> {
+async function request<T>(
+  url: string,
+  config?: Config | { repositories: string[]; granted: boolean }
+): Promise<T> {
   const response = await makeLocalApiRequest(
     url,
     config
@@ -89,6 +92,96 @@ function useConfig(projectId: string) {
   });
 }
 
+const trustLabels = {
+  no_git: 'Chưa có Git',
+  unavailable: 'Không truy cập được',
+  trusted: 'Đã tin cậy',
+  changed: 'Kho đã thay đổi',
+  pending: 'Chưa cấp quyền',
+};
+type Trust = {
+  repos: {
+    id: string;
+    name: string;
+    state: keyof typeof trustLabels;
+    granted: boolean;
+  }[];
+  custom: boolean;
+  enabled: boolean;
+};
+function RepositoryChecks({ projectId }: { projectId: string }) {
+  const url = `/v1/projects/${projectId}/verification/trust`;
+  const client = useQueryClient();
+  const key = ['verification-trust', projectId];
+  const { data, isError } = useQuery({
+    queryKey: key,
+    queryFn: () => request<Trust>(url),
+  });
+  const change = useMutation({
+    mutationFn: (granted: boolean) =>
+      request<Trust>(url, {
+        repositories: data?.repos.map((r) => r.id) ?? [],
+        granted,
+      }),
+    onSuccess: (saved) => client.setQueryData(key, saved),
+  });
+  if (!data)
+    return (
+      <p>{isError ? 'Không tải được quyền kho mã' : 'Đang kiểm tra kho mã…'}</p>
+    );
+  if (!data.repos.length) return null;
+  const ready = data.repos.every((r) => r.state === 'trusted') && data.enabled;
+  const grantable = data.repos.every(
+    (r) => r.state !== 'no_git' && r.state !== 'unavailable'
+  );
+  return (
+    <section className="rounded-lg border border-border p-3 space-y-2 text-sm">
+      <strong>
+        Kiểm thử tự động ·{' '}
+        {data.custom
+          ? 'Theo cấu hình dự án'
+          : ready
+            ? 'Bật theo kho mã'
+            : 'Chưa bật cho tất cả kho'}
+      </strong>
+      {data.repos.map((r) => (
+        <div key={r.id} className="flex justify-between gap-2">
+          <span>{r.name}</span>
+          <span>{trustLabels[r.state]}</span>
+        </div>
+      ))}
+      <p className="text-low">
+        Quyền chạy kiểm thử áp dụng cho các dự án dùng chung kho trên máy này.
+        Cấu hình kiểm thử riêng bên dưới được ưu tiên.
+      </p>
+      {!ready && grantable && !data.custom && (
+        <button
+          type="button"
+          className="text-brand"
+          disabled={change.isPending}
+          onClick={() => change.mutate(true)}
+        >
+          Cho phép chạy kiểm thử trên các kho này
+        </button>
+      )}
+      {data.repos.some((r) => r.granted) && (
+        <button
+          type="button"
+          className="text-low"
+          disabled={change.isPending}
+          onClick={() => change.mutate(false)}
+        >
+          Thu hồi quyền kiểm thử tự động trên các kho này
+        </button>
+      )}
+      {change.isError && (
+        <p role="alert">
+          Không thể cập nhật quyền. Kiểm tra lại danh sách kho.
+        </p>
+      )}
+    </section>
+  );
+}
 export function VerificationSettings({
   projectId,
   compact = false,
@@ -131,7 +224,7 @@ export function VerificationSettings({
         }}
       >
         <GearIcon size={15} />
-        {!compact && `Hooks & Xác minh · ${data?.enabled ? 'Bật' : 'Tắt'}`}
+        {!compact && `Xác minh bắt buộc · ${data?.enabled ? 'Bật' : 'Tắt'}`}
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-xl max-h-[85vh] overflow-y-auto">
@@ -141,6 +234,7 @@ export function VerificationSettings({
             so với nhánh đích. Chỉ bật cho dự án tin cậy vì script và mã kiểm
             thử chạy trên máy này.
           </DialogDescription>
+          {open && <RepositoryChecks projectId={projectId} />}
           {!draft ? (
             <p>{isError ? 'Không tải được cấu hình' : 'Đang tải…'}</p>
           ) : (
@@ -153,7 +247,7 @@ export function VerificationSettings({
                     setDraft({ ...draft, enabled: e.target.checked })
                   }
                 />
-                Bật xác minh cho dự án
+                Bật xác minh bắt buộc cho dự án
               </label>
               <div className="rounded-lg border border-border p-3 space-y-2">
                 {(Object.keys(commands) as Check[]).map((k) => (

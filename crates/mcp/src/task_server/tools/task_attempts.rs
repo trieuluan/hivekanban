@@ -58,7 +58,7 @@ struct StartWorkspaceRequest {
     )]
     executor: String,
     #[schemars(
-        description = "Optional executor profile preset variant (e.g. 'PLAN' on ANTIGRAVITY, 'FAST', 'DEFAULT'). For native Plan mode on CLAUDE_CODE or CODEX, prefer `plan_first: true` instead of `variant: 'PLAN'`."
+        description = "Optional installed profile. Omit to use Default. Set plan_first to request planning and automatically select the marked Plan profile."
     )]
     variant: Option<String>,
     #[schemars(description = "Repository selection for the workspace")]
@@ -541,33 +541,19 @@ fn resolve_start_workspace_config(
         }
     });
 
-    let mut effective_plan_mode = issue_plan_first;
-    if let Some(ref v) = variant
-        && !profiles.has_variant(base_executor, v)
-    {
-        if v == "PLAN" && !existing_approved {
-            effective_plan_mode = true;
-        }
-        tracing::warn!(
-            executor = %base_executor,
-            variant = %v,
-            "start_workspace requested unconfigured variant; falling back to DEFAULT"
-        );
-        variant = None;
+    if variant.is_none() && !explicit_default && !issue_plan_first {
+        variant = executors::profile::infer_variant_from_card_text(workspace_prompt, base_executor);
     }
-
-    if variant.is_none() && !explicit_default {
-        if issue_plan_first && profiles.has_variant(base_executor, "PLAN") {
-            variant = Some("PLAN".to_string());
-        } else if let Some(inferred) =
-            executors::profile::infer_variant_from_card_text(workspace_prompt, base_executor)
-        {
-            if profiles.has_variant(base_executor, &inferred) {
-                variant = Some(inferred);
-            } else if inferred == "PLAN" && !existing_approved {
-                effective_plan_mode = true;
-            }
-        }
+    let legacy_plan = variant.as_deref() == Some("PLAN");
+    let effective_plan_mode = issue_plan_first || (!existing_approved && legacy_plan);
+    if effective_plan_mode {
+        variant = profiles.plan_variant(base_executor);
+    } else if legacy_plan
+        || variant
+            .as_ref()
+            .is_some_and(|v| !profiles.has_variant(base_executor, v))
+    {
+        variant = None;
     }
 
     let permission_policy =
@@ -665,7 +651,7 @@ mod tests {
             false,
             &profiles,
         );
-        assert_eq!(v4.as_deref(), Some("PLAN"));
+        assert_eq!(v4, None);
         assert_eq!(pol4, Some(PermissionPolicy::Plan));
         assert_eq!(p4, "Redesign UI");
 

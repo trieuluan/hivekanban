@@ -461,11 +461,11 @@ impl LocalContainerService {
         };
         let mut router = self.config.read().await.nine_router.clone();
         let routed = router.routes_crew(base);
-        let planning = (routed && env.planning_crew) || captain_plan(executor_action);
+        let planning = env.planning_crew || captain_plan(executor_action);
         let selected = config
             .crew_phase
             .as_deref()
-            .filter(|_| !planning && config.model_id.is_none())
+            .filter(|_| !planning)
             .and_then(|phase| {
                 services::services::captain_policy::Policy::current()
                     .phase_model(phase, base, routed)
@@ -481,7 +481,16 @@ impl LocalContainerService {
                 .get_coding_agent_with_fallback(&config.profile_id())
                 .and_then(|agent| agent.get_preset_options().model_id)
         };
-        let configured = || config.model_id.clone().or_else(profile_model);
+        let configured = || {
+            config
+                .model_id
+                .clone()
+                .filter(|id| !id.trim().is_empty() && id != claude::DEFAULT_MODEL_ID)
+                .or_else(profile_model)
+        };
+        let selected = selected.filter(|_| {
+            configured().is_none_or(|v| v.trim().is_empty() || v == claude::DEFAULT_MODEL_ID)
+        });
         if !routed {
             launch.configured_model = selected.clone().or_else(configured);
             return Ok(selected.and_then(with_model));
@@ -493,21 +502,7 @@ impl LocalContainerService {
         );
         let probe = nine_router::reachable_catalog(router.port).await;
         let catalog = probe.as_ref().map(|p| &p.combos);
-        let inherit_plan = planning
-            && config
-                .variant
-                .as_deref()
-                .is_some_and(|v| v.eq_ignore_ascii_case("plan"))
-            && routing::inherit_planner(
-                &router,
-                config.model_id.as_deref(),
-                profile_model().as_deref(),
-            );
-        let requested = if inherit_plan {
-            None
-        } else {
-            selected.clone().or_else(configured)
-        };
+        let requested = selected.clone().or_else(configured);
         let requires_auto = requested
             .as_deref()
             .filter(|id| !id.trim().is_empty() && *id != claude::DEFAULT_MODEL_ID)
@@ -551,17 +546,11 @@ impl LocalContainerService {
             );
         }
         let Some(route) = (match base {
-            BaseCodingAgent::Codex => routing::codex_route(
-                &router,
-                role,
-                !inherit_plan && codex::has_explicit_model(config),
-            ),
+            BaseCodingAgent::Codex => {
+                routing::codex_route(&router, role, codex::has_explicit_model(config))
+            }
             BaseCodingAgent::ClaudeCode | BaseCodingAgent::ClaudeCodeHeaded => {
-                routing::claude_route(
-                    &router,
-                    role,
-                    !inherit_plan && claude::has_explicit_model(config),
-                )
+                routing::claude_route(&router, role, claude::has_explicit_model(config))
             }
             _ => {
                 let explicit = config
@@ -570,7 +559,7 @@ impl LocalContainerService {
                     .is_some_and(|m| !m.trim().is_empty());
                 let pinned = config.crew_phase.is_some()
                     && profile_model().is_some_and(|id| !id.trim().is_empty());
-                routing::openai_compat_route(&router, role, !inherit_plan && (explicit || pinned))
+                routing::openai_compat_route(&router, role, explicit || pinned)
             }
         }) else {
             return Ok(None);
@@ -1455,12 +1444,6 @@ impl LocalContainerService {
                             }
                         });
                     }
-                }
-                if (ran_verification
-                    || ctx.execution_process.status == ExecutionProcessStatus::Completed)
-                    && let Err(error) = db::models::hivemind::observe(&db.pool, exec_id).await
-                {
-                    tracing::warn!(%error,"HiveMind verification history unavailable");
                 }
                 let store = self.msg_stores.read().await.get(&exec_id).cloned();
                 if let Some(store) = store {
@@ -4404,38 +4387,6 @@ impl ContainerService for LocalContainerService {
                     &selected_skills,
                 )
                 .map_err(|error| anyhow!("Failed to materialize plugin skills: {error}"))?;
-            }
-            if let Some(project) = memory_project_id {
-                match db::models::hivemind::active_skills(&self.db.pool, project).await {
-                    Ok(changes) => {
-                        match executors::plugins::apply_hive_skills(
-                            &dir,
-                            cli,
-                            &mut env.skill_dirs,
-                            &execution_process.id.to_string(),
-                            &plugins,
-                            &selected_skills,
-                            &changes,
-                        ) {
-                            Err(error) => tracing::warn!(%error,"HiveMind skill unavailable"),
-                            Ok(targets) => {
-                                for target in targets {
-                                    if let Err(error) = db::models::hivemind::expose(
-                                        &self.db.pool,
-                                        execution_process.id,
-                                        project,
-                                        &target,
-                                    )
-                                    .await
-                                    {
-                                        tracing::warn!(%error,"HiveMind exposure unavailable");
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Err(error) => tracing::warn!(%error,"HiveMind unavailable"),
-                }
             }
             if cli == "droid" && !servers.is_empty() {
                 env.runtime_config_path = Some(

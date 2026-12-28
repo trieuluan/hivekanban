@@ -605,9 +605,6 @@ export function ModelSelectorContainer({
           selectedPreset
         );
       }
-      if (!supportsNativePlan && presets.includes('PLAN')) {
-        onPresetSelect?.('PLAN');
-      }
       onIssuePlanFirstChange?.(true);
       onOverrideChange({ permission_policy: PermissionPolicy.PLAN });
       return;

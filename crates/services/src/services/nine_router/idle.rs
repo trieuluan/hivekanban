@@ -13,7 +13,12 @@ fn compatible(current: &str, target: &str) -> bool {
         && versions::is_newer(target, current)
 }
 async fn idle(pool: &SqlitePool) -> bool {
-    sqlx::query_scalar::<_,bool>("SELECT NOT EXISTS(SELECT 1 FROM execution_processes WHERE status='running') AND NOT EXISTS(SELECT 1 FROM hive_auto_trials WHERE outcome='running') AND NOT EXISTS(SELECT 1 FROM hive_benchmark_jobs WHERE state='running')").fetch_one(pool).await.unwrap_or(false)
+    sqlx::query_scalar::<_, bool>(
+        "SELECT NOT EXISTS(SELECT 1 FROM execution_processes WHERE status='running')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false)
 }
 pub(super) async fn valid(port: u16) -> bool {
     let Ok(client) = reqwest::Client::builder()
@@ -32,9 +37,9 @@ pub(super) async fn valid(port: u16) -> bool {
     else {
         return false;
     };
-    res.json::<serde_json::Value>().await.is_ok_and(|v| {
-        v["version"] == 1 && v["roleFeedback"] == true && v["backgroundQuota"]["version"] == 1
-    })
+    res.json::<serde_json::Value>()
+        .await
+        .is_ok_and(|v| v["version"] == 1 && v["policies"].is_array())
 }
 
 pub async fn refresh(

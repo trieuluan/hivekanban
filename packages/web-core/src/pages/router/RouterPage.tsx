@@ -1,4 +1,3 @@
-import { Resources } from '../hivemind/Resources';
 import { useQueryClient } from '@tanstack/react-query';
 import { assignedAuto } from './roleRoutes';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -38,7 +37,7 @@ type RouterAction =
   | 'restart'
   | 'update'
   | 'rollback';
-type Tab = 'resources' | 'dashboard' | 'combos' | 'routing' | 'logs';
+type Tab = 'dashboard' | 'combos' | 'routing' | 'logs';
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
@@ -310,14 +309,7 @@ export function RouterPage() {
   const [status, setStatus] = useState<NineRouterStatus | null>(null);
   const [pending, setPending] = useState<RouterAction | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>(() =>
-    sessionStorage.getItem('hivemind:resources') === '1'
-      ? 'resources'
-      : 'dashboard'
-  );
-  useEffect(() => {
-    sessionStorage.removeItem('hivemind:resources');
-  }, []);
+  const [tab, setTab] = useState<Tab>('dashboard');
 
   const [checking, setChecking] = useState(false);
   const [checkedNoUpdate, setCheckedNoUpdate] = useState(false);
@@ -409,8 +401,6 @@ export function RouterPage() {
 
   const main = (() => {
     if (!status) return null;
-    if (tab === 'resources')
-      return <Resources openRouting={() => setTab('routing')} />;
     if (tab === 'logs') return <LogsView />;
     if (tab === 'routing' && settings) {
       return (
@@ -498,7 +488,6 @@ export function RouterPage() {
   })();
 
   const TAB_LABELS: Record<Tab, string> = {
-    resources: 'HiveMind',
     dashboard: t('settings.router.tabs.dashboard'),
     combos: t('settings.router.tabs.combos'),
     routing: t('settings.router.tabs.routing'),
@@ -621,32 +610,32 @@ export function RouterPage() {
           <AnimatedTabs
             activeId={tab}
             onSelect={(id) => setTab(id as Tab)}
-            items={(
-              ['dashboard', 'combos', 'routing', 'resources', 'logs'] as const
-            ).map((id) => ({
-              id,
-              label: (
-                <>
-                  <span>{TAB_LABELS[id]}</span>
-                  {id === 'routing' && settings?.route_agents && (
-                    <span
-                      className="inline-block size-1.5 rounded-full bg-success"
-                      aria-label={t('settings.router.routing.on')}
-                    />
-                  )}
-                  {id === 'routing' && settings && (
-                    <span className="text-xs text-low tabular-nums">
-                      {count}/4 Auto
-                    </span>
-                  )}
-                  {id === 'combos' && status && status.combos.length > 0 && (
-                    <span className="text-xs text-low tabular-nums">
-                      {status.combos.length}
-                    </span>
-                  )}
-                </>
-              ),
-            }))}
+            items={(['dashboard', 'combos', 'routing', 'logs'] as const).map(
+              (id) => ({
+                id,
+                label: (
+                  <>
+                    <span>{TAB_LABELS[id]}</span>
+                    {id === 'routing' && settings?.route_agents && (
+                      <span
+                        className="inline-block size-1.5 rounded-full bg-success"
+                        aria-label={t('settings.router.routing.on')}
+                      />
+                    )}
+                    {id === 'routing' && settings && (
+                      <span className="text-xs text-low tabular-nums">
+                        {count}/4 Auto
+                      </span>
+                    )}
+                    {id === 'combos' && status && status.combos.length > 0 && (
+                      <span className="text-xs text-low tabular-nums">
+                        {status.combos.length}
+                      </span>
+                    )}
+                  </>
+                ),
+              })
+            )}
             tabClassName="px-3 py-1 text-sm"
           />
         </nav>

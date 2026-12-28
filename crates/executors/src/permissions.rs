@@ -138,6 +138,7 @@ pub fn resolve(
     profiles: &ExecutorConfigs,
 ) -> Result<(), &'static str> {
     let plan = planning
+        || cfg.permission_policy == Some(Mode::Plan)
         || cfg
             .variant
             .as_deref()
@@ -184,6 +185,11 @@ pub fn resolve(
     {
         return Err("Unknown permission profile. Select an installed profile.");
     }
+    // Legacy PLAN is a request for restricted planning, never authority
+    // to select an unchecked model. Native Plan is enforced on Default too.
+    if plan {
+        cfg.variant = profiles.plan_variant(cfg.executor);
+    }
     let dropped_plan = profiles.normalize_config_variant(cfg);
     let agent = profiles
         .get_coding_agent(&cfg.profile_id())
@@ -201,6 +207,33 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_marked_plan_presets_are_eligible() {
+        let mut profiles = ExecutorConfigs::from_defaults();
+        let mut cfg = ExecutorConfig::new(Agent::Codex);
+        let mut agent = profiles.get_coding_agent(&cfg.profile_id()).unwrap();
+        profiles
+            .executors
+            .get_mut(&cfg.executor)
+            .unwrap()
+            .set_variant("PLAN".into(), agent.clone())
+            .unwrap();
+        cfg.variant = Some("PLAN".into());
+        resolve(&mut cfg, None, true, &profiles).unwrap();
+        assert_eq!(cfg.variant, None);
+        assert_eq!(cfg.permission_policy, Some(Mode::Plan));
+        agent.apply_overrides(&cfg);
+        profiles
+            .executors
+            .get_mut(&cfg.executor)
+            .unwrap()
+            .set_variant("STRATEGY".into(), agent)
+            .unwrap();
+        cfg.model_id = Some("explicit".into());
+        resolve(&mut cfg, None, true, &profiles).unwrap();
+        assert_eq!(cfg.variant.as_deref(), Some("STRATEGY"));
+        assert_eq!(cfg.model_id.as_deref(), Some("explicit"));
+    }
     #[test]
     fn native_plan_keeps_executor_and_selects_plan_agent() {
         let profiles = ExecutorConfigs::from_defaults();

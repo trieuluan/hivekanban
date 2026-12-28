@@ -195,8 +195,8 @@ async fn enforce_planning_executor_config(
     let profiles = executors::profile::ExecutorConfigs::get_cached();
     let _ = pool;
     executor_config.permission_policy = Some(executors::model_selector::PermissionPolicy::Plan);
-    if executor_config.variant.is_none() && profiles.has_variant(executor_config.executor, "PLAN") {
-        executor_config.variant = Some("PLAN".into());
+    if executor_config.variant.is_none() {
+        executor_config.variant = profiles.plan_variant(executor_config.executor);
     }
     profiles.normalize_config_variant(executor_config);
 }

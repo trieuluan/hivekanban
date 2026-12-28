@@ -446,13 +446,19 @@ export function ExecutorConfigForm({
         'ui:field': 'KeyValueField',
       },
     };
+    if ('plan' in props) {
+      ui.plan = {
+        'ui:help':
+          'Đánh dấu một hồ sơ để tự chọn khi lập kế hoạch. Nếu không có, Crew dùng Default với quyền Plan.',
+      };
+    }
     if ('model' in props) {
       ui.model = hiveRouter.isRouted
         ? {
             'ui:widget': 'ModelComboboxWidget',
             'ui:placeholder': 'Mặc định theo vai trò',
             'ui:help':
-              'Để trống để dùng cấu hình theo vai trò khi bắt đầu mỗi lượt. Crew dùng Planner khi lập kế hoạch và Coder khi viết mã. Model chọn riêng cho lượt hoặc giai đoạn được ưu tiên.',
+              'Để trống để dùng cấu hình theo vai trò khi bắt đầu mỗi lượt. Crew dùng Planner khi lập kế hoạch và Coder khi viết mã. Model của lượt được ưu tiên trước hồ sơ, sau đó mới đến giai đoạn và vai trò.',
           }
         : {
             'ui:widget': 'ModelComboboxWidget',

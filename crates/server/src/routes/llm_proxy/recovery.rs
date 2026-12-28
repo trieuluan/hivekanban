@@ -306,7 +306,7 @@ mod tests {
         let id = Uuid::new_v4();
         for q in [
             "INSERT INTO projects(id,name,key) VALUES(?,'Test','TST')",
-            "INSERT INTO hive_learning(project,enabled,sharing) VALUES(?,1,1)",
+            "INSERT INTO router_clients(project) VALUES(?)",
             "INSERT INTO workspaces(id,branch,kind,captain_project_id) VALUES(?1,'demo','orchestrator',?1)",
             "INSERT INTO sessions(id,workspace_id,created_at,updated_at) VALUES(?1,?1,datetime('now'),datetime('now'))",
             "INSERT INTO execution_processes(id,session_id,run_reason,executor_action,status,started_at,created_at,updated_at) VALUES(?1,?1,'codingagent','{}','running',datetime('now'),datetime('now'),datetime('now'))",
@@ -508,17 +508,6 @@ mod tests {
                     1
                 );
             }
-            assert_eq!(
-                sqlx::query_scalar::<_, i64>(
-                    "SELECT COUNT(*) FROM hive_receipts WHERE execution=? AND port=?"
-                )
-                .bind(id)
-                .bind(i64::from(port))
-                .fetch_one(&d.db().pool)
-                .await
-                .unwrap(),
-                1
-            );
         }
     }
 }

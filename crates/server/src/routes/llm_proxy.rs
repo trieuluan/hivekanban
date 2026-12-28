@@ -152,8 +152,9 @@ async fn forward_request(
         Err(_) => return (StatusCode::BAD_REQUEST, "invalid HTTP method").into_response(),
     };
 
-    let mut feedback = None;
-    let port = deployment.config().read().await.nine_router.port;
+    let mut client_identity = None;
+    let router = deployment.config().read().await.nine_router.clone();
+    let port = router.port;
     let base = route.upstream_base_url.trim_end_matches('/');
     let local_inference = inference
         && route.upstream_label == "9router"
@@ -167,26 +168,30 @@ async fn forward_request(
                 | "responses"
                 | "v1/responses"
         );
-    // Captain has a project but no issue workspace. Use the same learning
-    // identity as Crew without assigning the Crew verdict to Captain.
-    if local_inference && let Some(key) = super::hivemind::feedback_key(port) {
-        let scope=sqlx::query_scalar::<_,bool>(
+    if local_inference {
+        let scope = sqlx::query_scalar::<_, bool>(
             "SELECT w.kind IS 'orchestrator' FROM execution_processes e
              JOIN sessions s ON s.id=e.session_id JOIN workspaces w ON w.id=s.workspace_id
              LEFT JOIN issue_workspaces iw ON iw.workspace_id=w.id
              LEFT JOIN issues i ON i.id=iw.issue_id
-             LEFT JOIN hive_learning l ON l.project=CASE WHEN w.kind='orchestrator'
+             LEFT JOIN router_clients l ON l.project=CASE WHEN w.kind='orchestrator'
                 THEN w.captain_project_id ELSE i.project_id END
              WHERE e.id=? AND w.archived=0 AND e.dropped=0
-             GROUP BY w.id HAVING COUNT(l.project)=COUNT(*) AND MIN(l.enabled AND l.sharing)=1 AND COUNT(DISTINCT l.project)=1")
-            .bind(execution_id).fetch_optional(&deployment.db().pool).await.unwrap_or_default();
-        if let Some(captain) = scope {
-            feedback = Some((port, key, captain));
+             GROUP BY w.id HAVING COUNT(l.project)=COUNT(*) AND COUNT(DISTINCT l.project)=1",
+        )
+        .bind(execution_id)
+        .fetch_optional(&deployment.db().pool)
+        .await
+        .unwrap_or_default();
+        if let Some(captain) = scope
+            && let Some(key) = super::router_connection::client_key(&router).await
+        {
+            client_identity = Some((key, captain));
         }
     }
     let mut upstream_req = proxy_client().request(reqwest_method, &upstream_url);
     for (name, value) in &headers {
-        if feedback.is_some()
+        if client_identity.is_some()
             && matches!(
                 name.as_str(),
                 "authorization" | "x-api-key" | "x-goog-api-key"
@@ -195,7 +200,10 @@ async fn forward_request(
             continue;
         }
         if is_hop_by_hop_request_header(name.as_str())
-            || matches!(name.as_str(), "x-hiverouter-request" | "x-hiverouter-role")
+            || matches!(
+                name.as_str(),
+                "x-hiverouter-request" | "x-hiverouter-role" | "x-hiverouter-strategy"
+            )
         {
             continue;
         }
@@ -206,7 +214,10 @@ async fn forward_request(
             upstream_req = upstream_req.header(rname, rval);
         }
     }
-    if let Some((_, key, captain)) = &feedback {
+    if local_inference {
+        upstream_req = upstream_req.header("x-hiverouter-strategy", "operational");
+    }
+    if let Some((key, captain)) = &client_identity {
         upstream_req = upstream_req.bearer_auth(key);
         if !auxiliary {
             upstream_req = upstream_req.header(
@@ -288,33 +299,6 @@ async fn forward_request(
     } else {
         request_id
     };
-    if let Some((port, _, _)) = feedback
-        && inference
-        && !auxiliary
-        && upstream_resp.status().is_success()
-    {
-        let receipt = upstream_resp
-            .headers()
-            .get("x-hiverouter-request-id")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| Uuid::parse_str(v).ok());
-        let attributable = receipt.is_some()
-            && upstream_model_header.is_some()
-            && !upstream_resp
-                .headers()
-                .contains_key("x-hiverouter-fallback");
-        // Retain an explicit blocker for successful non-Auto turns in a mixed run.
-        let _ = sqlx::query(
-            "INSERT OR IGNORE INTO hive_receipts(execution,request,model,port,attributable) VALUES(?,?,?,?,?)",
-        )
-        .bind(execution_id)
-        .bind(receipt.map(|id| id.to_string()).unwrap_or_else(||proxy_request.clone()))
-        .bind(upstream_model_header.as_deref().unwrap_or_default())
-        .bind(i64::from(port))
-        .bind(attributable)
-        .execute(&deployment.db().pool)
-        .await;
-    }
     let resolved = upstream_model_header.clone();
     let upstream_window_header = upstream_resp
         .headers()

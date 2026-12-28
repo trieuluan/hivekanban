@@ -693,13 +693,9 @@ pub(crate) fn apply_plan_first_to_kickoff_with_profiles(
         return;
     }
 
-    if executor_config.variant.is_none()
-        && executor_config.model_id.is_none()
-        && profiles.has_variant(executor_config.executor, "PLAN")
-    {
-        executor_config.variant = Some("PLAN".to_string());
+    if executor_config.variant.is_none() {
+        executor_config.variant = profiles.plan_variant(executor_config.executor);
     }
-
     enable_plan_mode_for_kickoff(executor_config);
 }
 
@@ -736,21 +732,17 @@ pub(crate) fn apply_card_directive_variant_fallback_with_approval(
         return;
     }
 
-    if card_text.contains("<!-- vk:plan-mode:start -->")
-        && profiles.has_variant(executor_config.executor, "PLAN")
-    {
-        executor_config.variant = Some("PLAN".to_string());
-        return;
-    }
-
-    if let Some(inferred) =
-        executors::profile::infer_variant_from_card_text(card_text, executor_config.executor)
-    {
-        if profiles.has_variant(executor_config.executor, &inferred) {
-            executor_config.variant = Some(inferred);
-        } else if inferred == "PLAN" && !is_plan_approved {
+    let inferred =
+        executors::profile::infer_variant_from_card_text(card_text, executor_config.executor);
+    if card_text.contains("<!-- vk:plan-mode:start -->") || inferred.as_deref() == Some("PLAN") {
+        if !is_plan_approved {
+            executor_config.variant = profiles.plan_variant(executor_config.executor);
             enable_plan_mode_for_kickoff(executor_config);
         }
+    } else if let Some(v) = inferred
+        && profiles.has_variant(executor_config.executor, &v)
+    {
+        executor_config.variant = Some(v);
     }
 }
 
@@ -900,15 +892,16 @@ async fn start_captain_loop(
         let executor = serde_json::to_string(&executor_config.profile_id())
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
         sqlx::query(
-            "INSERT INTO captain_loop_intent(workspace,project,generation,executor,body)
-          VALUES(?,?,?,?,?) ON CONFLICT(project) DO UPDATE SET workspace=excluded.workspace,
-          generation=excluded.generation,executor=excluded.executor,body=excluded.body",
+            "INSERT INTO captain_loop_intent(workspace,project,generation,executor,body,checkpoint)
+          VALUES(?,?,?,?,?,?) ON CONFLICT(project) DO UPDATE SET workspace=excluded.workspace,
+          generation=excluded.generation,executor=excluded.executor,body=excluded.body,checkpoint=excluded.checkpoint,dispatched=NULL,candidate=NULL,notices=NULL",
         )
         .bind(workspace_id)
         .bind(project)
         .bind(generation)
         .bind(executor)
         .bind(&tick_prompt)
+        .bind(baseline.as_ref().and_then(|b|serde_json::to_string(b).ok()))
         .execute(pool)
         .await?;
     }
@@ -932,11 +925,11 @@ async fn start_captain_loop(
 /// Reattach the watcher only. Never replay an Owner message or start Crew here.
 pub async fn restore_captains(deployment: &DeploymentImpl) -> Result<(), sqlx::Error> {
     let pool = &deployment.db().pool;
-    let intents:Vec<(Uuid,Uuid,Uuid,String,String)>=sqlx::query_as(
-        "SELECT l.workspace,l.project,l.generation,l.executor,l.body FROM captain_loop_intent l
+    let intents:Vec<(Uuid,Uuid,Uuid,String,String,Option<String>)>=sqlx::query_as(
+        "SELECT l.workspace,l.project,l.generation,l.executor,l.body,l.checkpoint FROM captain_loop_intent l
          JOIN workspaces w ON w.id=l.workspace AND w.kind='orchestrator' AND w.archived=0 AND w.captain_project_id=l.project")
          .fetch_all(pool).await?;
-    for (workspace, project, prior, raw, body) in intents {
+    for (workspace, project, prior, raw, body, saved) in intents {
         // Legacy watchers stored just the executor name.
         let Ok(profile) = serde_json::from_str::<ExecutorProfileId>(&raw)
             .or_else(|_| serde_json::from_str(&raw).map(ExecutorProfileId::new))
@@ -979,9 +972,7 @@ pub async fn restore_captains(deployment: &DeploymentImpl) -> Result<(), sqlx::E
                 config,
                 body,
                 generation,
-                crate::captain_loop::watch_state(deployment, Some(project))
-                    .await
-                    .ok(),
+                saved.and_then(|raw| serde_json::from_str(&raw).ok()),
             );
         }
     }
@@ -1857,7 +1848,8 @@ mod captain_executor_tests {
             permission_policy: Some(PermissionPolicy::Auto),
         };
         apply_plan_first_to_kickoff_with_profiles(&mut agy_cfg, &pending_meta, &profiles);
-        assert_eq!(agy_cfg.variant.as_deref(), Some("PLAN"));
+        assert_eq!(agy_cfg.variant, None);
+        assert_eq!(agy_cfg.permission_policy, Some(PermissionPolicy::Plan));
 
         let mut explicit_model_cfg = ExecutorConfig {
             executor: BaseCodingAgent::Antigravity,
@@ -1897,7 +1889,11 @@ mod captain_executor_tests {
             "Execution agent: ANTIGRAVITY PLAN\nTier: standard",
             &profiles,
         );
-        assert_eq!(directive_agy.variant.as_deref(), Some("PLAN"));
+        assert_eq!(directive_agy.variant, None);
+        assert_eq!(
+            directive_agy.permission_policy,
+            Some(PermissionPolicy::Plan)
+        );
 
         let mut tier_agy = ExecutorConfig::new(BaseCodingAgent::Antigravity);
         apply_card_directive_variant_fallback(
@@ -1905,7 +1901,8 @@ mod captain_executor_tests {
             "Execution agent: ANTIGRAVITY\nTier: design-plan",
             &profiles,
         );
-        assert_eq!(tier_agy.variant.as_deref(), Some("PLAN"));
+        assert_eq!(tier_agy.variant, None);
+        assert_eq!(tier_agy.permission_policy, Some(PermissionPolicy::Plan));
 
         let mut fast_claude = ExecutorConfig::new(BaseCodingAgent::ClaudeCode);
         apply_card_directive_variant_fallback(&mut fast_claude, "Tier: fast", &profiles);

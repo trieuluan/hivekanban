@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-#[derive(sqlx::FromRow, Debug, Default)]
+#[derive(sqlx::FromRow, Debug, Default, serde::Serialize, serde::Deserialize)]
 struct Card {
     id: Uuid,
     revision: Uuid,
@@ -23,7 +23,7 @@ struct Card {
     waiting: BTreeSet<(Uuid, String)>,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BoardState(BTreeMap<Uuid, Card>);
 
 #[derive(Default, Debug)]
@@ -182,6 +182,38 @@ mod tests {
         (pool, p, captain)
     }
 
+    #[tokio::test]
+    async fn failed_delivery_survives_restart_and_only_success_advances_checkpoint() {
+        use super::super::checkpoint;
+        let (pool, p, c) = fixture().await;
+        let initial = snapshot(&pool, p).await;
+        sqlx::query("INSERT INTO captain_loop_intent(workspace,project,generation,executor,body,checkpoint) VALUES(?1,?2,?1,'test','test',?3)").bind(c).bind(p).bind(serde_json::to_string(&initial).unwrap()).execute(&pool).await.unwrap();
+        edit(&pool, p, None, "new task").await;
+        let board = snapshot(&pool, p).await;
+        let mut last = Some(initial);
+        for status in ["failed", "completed"] {
+            checkpoint::stage(&pool, c, c, &board, &[]).await.unwrap();
+            if status == "failed" {
+                assert!(!checkpoint::settle(&pool, c, &mut last).await.unwrap());
+            }
+            sqlx::query("UPDATE execution_processes SET status=? WHERE id=?")
+                .bind(status)
+                .bind(c)
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert!(checkpoint::settle(&pool, c, &mut last).await.unwrap());
+            let saved: String = sqlx::query_scalar("SELECT checkpoint FROM captain_loop_intent")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            let restored = serde_json::from_str(&saved).unwrap();
+            assert_eq!(
+                board.delta(&restored, None).events.is_empty(),
+                status == "completed"
+            );
+        }
+    }
     async fn snapshot(pool: &SqlitePool, p: Uuid) -> BoardState {
         BoardState::read(pool, Some(p), vec![]).await.unwrap()
     }

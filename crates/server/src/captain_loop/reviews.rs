@@ -68,6 +68,15 @@ pub(super) async fn due(pool: &SqlitePool, project: Uuid) -> Result<Vec<Review>,
                 tracing::warn!(%error,"Could not read task progress");
                 " Progress unavailable. Inspect the card and last execution.".into()
             });
+            // Only the latest completed Crew run can supply discovery evidence.
+            // A check is advisory. It never authorizes acceptance or a Git action.
+            let observation=sqlx::query_scalar::<_,String>("SELECT o.report FROM verification_observations o JOIN execution_processes e ON e.id=o.execution WHERE o.project=? AND e.status='completed' AND e.id=(SELECT id FROM execution_processes WHERE session_id=? AND run_reason='codingagent' AND dropped=0 ORDER BY created_at DESC,rowid DESC LIMIT 1)")
+              .bind(project).bind(item.source).fetch_optional(pool).await?;
+            if let Some(report)=observation.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+               && let Some(checks)=report["checks"].as_array() && !checks.is_empty(){
+               let count=|state:&str|checks.iter().filter(|c|c["state"]==state).count();
+               item.checkpoint.push_str(&format!("\nAdvisory checks: {} passed, {} failed, {} blocked, partial={}. Inspect failures before retrying.",count("passed"),count("failed"),count("blocked"),report["partial"]));
+            }
         } else if item.reason == "plan" {
             if let Ok(review) = services::services::plan_first::review(pool, item.issue).await {
                 let reference = review.captain_ref(item.issue).unwrap_or_else(|| "unavailable".into());
@@ -843,7 +852,7 @@ mod tests {
             "INSERT INTO issues(id,project_id,issue_number,simple_id,status_id,title) VALUES(?1,?1,1,'TST-1',?1,'Parent')",
             "INSERT INTO issues(id,project_id,issue_number,simple_id,status_id,title,parent_issue_id,extension_metadata) VALUES(?2,?1,2,'TST-2',?1,'Child',?1,json_object('agent_child',1))",
             "INSERT INTO workspaces(id,branch,kind,captain_project_id) VALUES(?1,'watch','orchestrator',?1)",
-            "INSERT INTO captain_loop_intent VALUES(?1,?1,randomblob(16),'test','watch')",
+            "INSERT INTO captain_loop_intent(workspace,project,generation,executor,body) VALUES(?1,?1,randomblob(16),'test','watch')",
             "INSERT INTO workspaces(id,branch) VALUES(?2,'crew')",
             "INSERT INTO issue_workspaces(id,issue_id,workspace_id) VALUES(?2,?2,?2)",
             "INSERT INTO sessions(id,workspace_id) VALUES(?2,?2)",

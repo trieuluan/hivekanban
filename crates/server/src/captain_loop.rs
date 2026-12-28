@@ -11,6 +11,7 @@
 //! There is at most one loop per captain workspace (the global captain and
 //! one per project, ADR-032). Project watchers restore only explicit, still-scoped intent.
 
+mod checkpoint;
 pub(crate) mod reviews;
 mod signals;
 pub(crate) use signals::BoardState;
@@ -61,7 +62,7 @@ pub const HEARTBEAT: Duration = Duration::from_secs(30 * 60);
 const DEBOUNCE: Duration = Duration::from_secs(20);
 /// How often the loop checks the fingerprint.
 const POLL: Duration = Duration::from_secs(15);
-/// Consecutive failed ticks after which the loop gives up.
+/// After a burst, keep watching with bounded exponential backoff.
 const MAX_FAILURES: u32 = 3;
 
 #[derive(Clone, Debug)]
@@ -224,6 +225,13 @@ enum Step {
     Stop(&'static str),
 }
 
+fn retry_delay(failures: u32) -> Duration {
+    if failures < MAX_FAILURES {
+        return POLL;
+    }
+    (POLL * (1u32 << (failures - MAX_FAILURES + 1).min(10))).min(HEARTBEAT)
+}
+
 async fn run(
     deployment: DeploymentImpl,
     info: LoopInfo,
@@ -238,10 +246,11 @@ async fn run(
     let mut failures = 0u32;
     let mut last_board = baseline;
     let reason = loop {
+        let poll = retry_delay(failures);
         let git_wake = tokio::select! {
             _ = token.cancelled() => break "stopped",
-            _ = tokio::time::sleep(POLL) => false,
-            _ = changes.recv() => false,
+            _ = tokio::time::sleep(poll) => false,
+            _ = changes.recv(), if failures < MAX_FAILURES => false,
             _ = async {
                 while let Ok(ws)=git.recv().await {
                     if ws==info.workspace_id {break;}
@@ -264,15 +273,11 @@ async fn run(
         .await
         {
             Ok(Step::Wait | Step::Ticked) => {}
-            Ok(Step::Failed) if failures >= MAX_FAILURES => break "too many failed ticks",
             Ok(Step::Failed) => {}
             Ok(Step::Stop(reason)) => break reason,
             Err(e) => {
                 failures += 1;
                 tracing::warn!("captain loop tick failed: {e}");
-                if failures >= MAX_FAILURES {
-                    break "too many failed ticks";
-                }
             }
         }
     };
@@ -363,6 +368,12 @@ async fn step(
         .bind(workspace.id).bind(project).bind(loop_id).fetch_one(pool).await? {
         return Ok(Step::Stop("project loop replaced"));
     }
+    if latest.status != ExecutionProcessStatus::Running
+        && project_id.is_some()
+        && !checkpoint::settle(pool, loop_id, last_board).await?
+    {
+        return Ok(Step::Wait);
+    }
     let git = auto_steer::pending(pool, workspace.id, latest.session_id, project_id).await?;
     if !git.is_empty() && !is_current(workspace.id, loop_id) {
         return Ok(Step::Stop("loop cancelled"));
@@ -394,6 +405,7 @@ async fn step(
         None => vec![],
     };
     if git.is_empty() && !changed && reviews.is_empty() {
+        *failures = 0;
         if changes.echoes > 0 {
             tracing::info!(workspace=%info.workspace_id, turn=%latest.id, cards=changes.echoes, "Captain tick skipped: own writes only");
             *last_board = Some(board);
@@ -415,9 +427,6 @@ async fn step(
     let previous_failed = latest.status == ExecutionProcessStatus::Failed;
     if previous_failed {
         *failures += 1;
-        if *failures >= MAX_FAILURES {
-            return Ok(Step::Failed);
-        }
     }
     let Some(session) = Session::find_by_id(pool, latest.session_id).await? else {
         return Ok(Step::Stop("captain session missing"));
@@ -451,7 +460,8 @@ async fn step(
     };
     targets.extend(reviews.iter().map(|r| r.issue));
     reviews::append(&mut message, &reviews);
-    if !plan_only && !targets.is_empty() && targets.len() <= 8 {
+    if !plan_only && !targets.is_empty() {
+        message.push_str("\nReconcile current state first. Never repeat a tool, Git operation or dispatch whose outcome is uncertain.");
         for (issue, reasons) in &changes.events {
             message.push_str(&format!(
                 "\nEvent {issue}: {}",
@@ -487,6 +497,7 @@ async fn step(
         return Ok(Step::Failed);
     };
     let Some(turn) = result.0.into_data() else {
+        *failures += 1;
         return Ok(Step::Failed);
     };
     if turn.queued || turn.delivered_to_live_session {
@@ -507,11 +518,13 @@ async fn step(
     }
     tracing::info!(workspace=%info.workspace_id, execution=%turn.execution_process.id, events=?changes.events.iter().take(8).collect::<Vec<_>>(), changed_cards=changes.events.len(), echoes=changes.echoes, reviews=reviews.len(), "Captain tick dispatched");
     // A dedicated plan review cannot acknowledge other board work.
-    if !plan_only || !changed {
-        *last_board = Some(board);
-    }
     if !plan_only {
-        auto_steer::ack(pool, &git).await?;
+        if project_id.is_some() {
+            checkpoint::stage(pool, loop_id, turn.execution_process.id, &board, &git).await?;
+        } else {
+            *last_board = Some(board);
+            auto_steer::ack(pool, &git).await?;
+        }
     }
     reviews::delivered(pool, &reviews, turn.execution_process.id).await?;
     Ok(Step::Ticked)
@@ -536,10 +549,17 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        STARTUP_MARKER, TICK_MARKER, clear_owner_chat_prompt, is_owner_chat_turn,
-        record_prompt_turn_source, split_loop_prompt, startup_message, tick_message,
+        HEARTBEAT, MAX_FAILURES, POLL, STARTUP_MARKER, TICK_MARKER, clear_owner_chat_prompt,
+        is_owner_chat_turn, record_prompt_turn_source, retry_delay, split_loop_prompt,
+        startup_message, tick_message,
     };
 
+    #[test]
+    fn retry_delay_is_bounded() {
+        assert_eq!(retry_delay(0), POLL);
+        assert!(retry_delay(MAX_FAILURES) > POLL);
+        assert_eq!(retry_delay(u32::MAX), HEARTBEAT);
+    }
     #[test]
     fn startup_message_is_a_marked_tick() {
         let msg = startup_message("Read the board.");

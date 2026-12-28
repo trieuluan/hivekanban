@@ -42,23 +42,6 @@ pub fn launch_role(planning: bool, review: bool, captain: bool) -> ComboRole {
     }
 }
 
-/// PLAN presets may still name the role directly after enabling Auto.
-/// Only migrate that inherited alias. Per-run selections always win.
-pub fn inherit_planner(
-    settings: &NineRouterSettings,
-    run: Option<&str>,
-    preset: Option<&str>,
-) -> bool {
-    let role = ComboRole::Planner;
-    run.is_none_or(|id| {
-        id.trim().is_empty() || id == executors::executors::claude::DEFAULT_MODEL_ID
-    }) && settings
-        .roles
-        .get(role)
-        .is_some_and(|id| id.starts_with("auto/"))
-        && preset.is_some_and(|id| id == role.combo_name())
-}
-
 impl RoleCombos {
     /// Only decorate the launch copy, after validating the plain policy IDs.
     pub fn attach_fallbacks(&mut self, saved: &Self, live: &[String], supported: &[String]) {
@@ -250,20 +233,6 @@ mod tests {
         }
         assert_eq!(launch_role(false, true, false), ComboRole::Reviewer);
         assert_eq!(launch_role(false, false, true), ComboRole::Planner);
-    }
-
-    #[test]
-    fn plan_preserves_custom_models_and_run_overrides() {
-        let mut settings = NineRouterSettings::default();
-        settings.roles.planner = Some("auto/custom".into());
-        settings.auto_fallbacks.planner = Some("old-plan".into());
-        let alias = ComboRole::Planner.combo_name();
-        assert!(inherit_planner(&settings, None, Some(alias)));
-        assert!(!inherit_planner(&settings, Some(alias), Some(alias)));
-        assert!(!inherit_planner(&settings, None, Some("old-plan")));
-        assert!(!inherit_planner(&settings, None, Some("vendor/custom")));
-        settings.roles.planner = None;
-        assert!(!inherit_planner(&settings, None, Some("planner")));
     }
 
     use super::*;

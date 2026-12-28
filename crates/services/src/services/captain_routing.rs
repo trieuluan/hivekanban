@@ -215,8 +215,8 @@ impl Policy {
         let route = |agent: Agent, variant: Option<String>, reason| -> Result<Route> {
             ensure!(agent.to_string() != "QA_MOCK", "Unsupported Captain target");
             let plan_first = planning(variant.as_deref());
-            let variant = if plan_first && configured(agent, "PLAN") {
-                Some("PLAN".into())
+            let variant = if plan_first {
+                ExecutorConfigs::get_cached().plan_variant(agent)
             } else {
                 variant
                     .map(canonical_variant_key)
@@ -331,12 +331,8 @@ pub fn escalation(
         last.executor != default || last.variant.as_deref().unwrap_or("DEFAULT") != variant;
     let technical = (different && available && (last.executor == default || can_switch))
         .then(|| serde_json::json!({"executor":default,"variant":variant}));
-    let layout = (design
-        && policy["planning_mode"] != "manual"
-        && profiles
-            .get("ANTIGRAVITY")
-            .is_some_and(|names| names.iter().any(|v| v == "PLAN")))
-    .then(|| serde_json::json!({"executor":"ANTIGRAVITY","variant":"PLAN"}));
+    let layout = (design && policy["planning_mode"] != "manual")
+        .then(|| serde_json::json!({"executor":last.executor,"plan_first":true}));
     Some(serde_json::json!({"technical":technical,"layout":layout,"stop_fast":fast}))
 }
 
@@ -440,7 +436,7 @@ mod tests {
                         );
                         assert_eq!(r.mockup_approval, approval);
                         assert_eq!(r.plan_first, expected);
-                        assert_eq!(r.variant.as_deref(), expected.then_some("PLAN"));
+                        assert_eq!(r.variant.as_deref(), None);
                     }
                 }
             }
@@ -543,7 +539,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(route.executor, Agent::Antigravity);
-        assert_eq!(route.variant.as_deref(), Some("PLAN"));
+        assert!(route.plan_first);
+        assert!(route.variant.is_none());
     }
     #[test]
     fn economy_requires_known_safe_inputs() {
@@ -602,7 +599,8 @@ mod tests {
         };
         let r = p.dispatch(d(), Agent::Codex, &available()).unwrap();
         assert_eq!(r.executor, Agent::Antigravity);
-        assert_eq!(r.variant.as_deref(), Some("PLAN"));
+        assert!(r.plan_first);
+        assert!(r.variant.is_none());
         p.rules.overrides = false;
         assert_eq!(
             p.dispatch(d(), Agent::Codex, &available()).unwrap().reason,

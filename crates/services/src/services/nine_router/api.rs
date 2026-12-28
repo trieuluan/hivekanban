@@ -339,7 +339,7 @@ impl Client {
     }
 
     /// Only the dedicated key for this installation. Never reuse arbitrary user keys.
-    pub async fn hive_key(&self, name: &str, create: bool) -> Result<Option<String>, ApiError> {
+    pub async fn managed_key(&self, name: &str) -> Result<Option<String>, ApiError> {
         let body = self.send(self.http.get(self.url("/api/keys"))).await?;
         let keys = body["keys"]
             .as_array()
@@ -350,13 +350,6 @@ impl Client {
                 return Ok(None);
             }
             k.clone()
-        } else if create {
-            self.send(
-                self.http
-                    .post(self.url("/api/keys"))
-                    .json(&json!({"name":name})),
-            )
-            .await?
         } else {
             return Ok(None);
         };
@@ -365,16 +358,6 @@ impl Client {
             .filter(|v| !v.is_empty())
             .map(str::to_owned))
     }
-    pub async fn enable_hive_feedback(&self) -> Result<(), ApiError> {
-        self.send(
-            self.http
-                .patch(self.url("/api/settings"))
-                .json(&json!({"autoLearning":true,"autoFeedback":true})),
-        )
-        .await?;
-        Ok(())
-    }
-
     pub async fn connections(&self) -> Result<Vec<Connection>, ApiError> {
         let body = self.send(self.http.get(self.url("/api/providers"))).await?;
         Ok(body

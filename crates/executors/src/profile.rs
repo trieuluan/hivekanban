@@ -437,9 +437,34 @@ impl ExecutorConfigs {
         Ok(overrides)
     }
 
+    /// Default supplies the fallback, never an implicit named Plan preset.
+    fn planning_profiles(&self, executor: BaseCodingAgent) -> impl Iterator<Item = &String> {
+        self.executors
+            .get(&executor)
+            .into_iter()
+            .flat_map(|p| p.configurations.iter())
+            .filter(|(name, agent)| {
+                name.as_str() != "DEFAULT"
+                    && agent.get_preset_options().permission_policy
+                        == Some(crate::model_selector::PermissionPolicy::Plan)
+            })
+            .map(|(name, _)| name)
+    }
+
+    pub fn plan_variant(&self, executor: BaseCodingAgent) -> Option<String> {
+        let mut plans = self.planning_profiles(executor);
+        let one = plans.next()?;
+        plans.next().is_none().then(|| one.clone())
+    }
+
     /// Validate that merged profiles are consistent and valid
     fn validate_merged(merged: &Self) -> Result<(), ProfileError> {
         for (executor_key, profile) in &merged.executors {
+            if merged.planning_profiles(*executor_key).nth(1).is_some() {
+                return Err(ProfileError::Validation(format!(
+                    "Select only one Plan profile for {executor_key}"
+                )));
+            }
             // Ensure default configuration exists
             let default_config = profile.configurations.get("DEFAULT").ok_or_else(|| {
                 ProfileError::Validation(format!(

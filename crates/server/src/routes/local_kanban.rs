@@ -1764,6 +1764,49 @@ async fn verification_hooks() -> Result<ResponseJson<Vec<verification::hooks::Gr
         .map(ResponseJson)
         .map_err(|e| ApiError::BadRequest(e.to_string()))
 }
+#[derive(Deserialize)]
+struct VerificationTrust {
+    repositories: Vec<Uuid>,
+    granted: bool,
+}
+
+async fn repository_checks(
+    State(d): State<DeploymentImpl>,
+    Path(project): Path<Uuid>,
+) -> Result<ResponseJson<Value>, ApiError> {
+    let pool = &d.db().pool;
+    let rows:Vec<(Uuid,String,String,Option<String>)>=sqlx::query_as("SELECT r.id,r.name,r.path,t.identity FROM project_repos p JOIN repos r ON r.id=p.repo_id LEFT JOIN verification_trust t ON t.repo=r.id AND t.granted=1 WHERE p.project_id=? ORDER BY r.id")
+ .bind(project).fetch_all(pool).await?;
+    let mut repos = Vec::new();
+    for (id, name, path, key) in rows {
+        let state =
+            verification::discovery::trust_state(std::path::Path::new(&path), key.as_deref()).await;
+        repos.push(json!({"id":id,"name":name,"state":state,"granted":key.is_some()}));
+    }
+    let (custom,enabled):(bool,bool)=sqlx::query_as("SELECT EXISTS(SELECT 1 FROM verification_settings WHERE project_id=?1),coalesce(o.observe,p.observe) FROM verification_policy p LEFT JOIN verification_overrides o ON o.project=?1").bind(project).fetch_one(pool).await?;
+    Ok(ResponseJson(
+        json!({"repos":repos,"custom":custom,"enabled":enabled}),
+    ))
+}
+
+async fn set_repository_checks(
+    State(d): State<DeploymentImpl>,
+    Path(project): Path<Uuid>,
+    ResponseJson(change): ResponseJson<VerificationTrust>,
+) -> Result<ResponseJson<Value>, ApiError> {
+    verification::discovery::configure(
+        &d.db().pool,
+        project,
+        Some(change.granted),
+        change.granted,
+        !change.granted,
+        change.repositories,
+    )
+    .await
+    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    repository_checks(State(d), Path(project)).await
+}
+
 async fn verification_settings(
     State(d): State<DeploymentImpl>,
     Path(id): Path<Uuid>,
@@ -1796,6 +1839,10 @@ async fn verification_history(
 pub fn router() -> Router<DeploymentImpl> {
     Router::new()
         .route("/v1/verification/hooks", get(verification_hooks))
+        .route(
+            "/v1/projects/{id}/verification/trust",
+            get(repository_checks).put(set_repository_checks),
+        )
         .route(
             "/v1/projects/{id}/verification",
             get(verification_settings).put(configure_verification),

@@ -782,7 +782,6 @@ pub struct AgentPresetOptionsQuery {
 }
 
 async fn get_agent_preset_options(
-    State(deployment): State<DeploymentImpl>,
     Query(query): Query<AgentPresetOptionsQuery>,
 ) -> ResponseJson<ApiResponse<executors::profile::ExecutorConfig>> {
     let profiles = ExecutorConfigs::get_cached();
@@ -792,7 +791,7 @@ async fn get_agent_preset_options(
         ExecutorProfileId::new(query.executor)
     };
 
-    let mut options = match profiles.get_coding_agent(&profile_id) {
+    let options = match profiles.get_coding_agent(&profile_id) {
         Some(agent) => agent.get_preset_options(),
         None => {
             // Return a default config if not found
@@ -800,18 +799,6 @@ async fn get_agent_preset_options(
         }
     };
 
-    // Do not turn a legacy role alias into a per-run override in the composer.
-    let router = &deployment.config().read().await.nine_router;
-    if profile_id.variant.as_deref() == Some("PLAN")
-        && router.routes_crew(query.executor)
-        && services::services::nine_router::routing::inherit_planner(
-            router,
-            None,
-            options.model_id.as_deref(),
-        )
-    {
-        options.model_id = None;
-    }
     ResponseJson(ApiResponse::success(options))
 }
 

@@ -2108,7 +2108,7 @@ mod tests {
             .execute(&pool)
             .await?;
         sqlx::query(
-            "INSERT INTO captain_loop_intent VALUES(?1,?2,randomblob(16),'CLAUDE_CODE','watch')",
+            "INSERT INTO captain_loop_intent(workspace,project,generation,executor,body) VALUES(?1,?2,randomblob(16),'CLAUDE_CODE','watch')",
         )
         .bind(captain_ws)
         .bind(id)

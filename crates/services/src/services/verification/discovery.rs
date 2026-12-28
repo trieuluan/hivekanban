@@ -61,7 +61,6 @@ pub async fn configure(
     grant: bool,
     revoke: bool,
     mut expected: Vec<Uuid>,
-    port: u16,
 ) -> Result<()> {
     let repos:Vec<(Uuid,String)>=sqlx::query_as("SELECT r.id,r.path FROM repos r JOIN project_repos p ON r.id=p.repo_id WHERE p.project_id=? ORDER BY r.id").bind(project).fetch_all(pool).await?;
     ensure!(!repos.is_empty(), "Missing repository");
@@ -81,30 +80,17 @@ pub async fn configure(
     let current:Vec<(Uuid,String)>=sqlx::query_as("SELECT r.id,r.path FROM repos r JOIN project_repos p ON r.id=p.repo_id WHERE p.project_id=? ORDER BY r.id").bind(project).fetch_all(&mut *tx).await?;
     ensure!(repos == current, "Repository selection changed");
     if revoke {
-        sqlx::query("DELETE FROM hive_scope WHERE repo IN (SELECT repo_id FROM project_repos WHERE project_id=?)").bind(project).execute(&mut *tx).await?;
         ensure!(
             enabled == Some(false),
             "Revocation must disable observation"
         );
-        sqlx::query("UPDATE hive_trust SET granted=0,changed=unixepoch() WHERE repo IN (SELECT repo_id FROM project_repos WHERE project_id=?)").bind(project).execute(&mut *tx).await?;
+        sqlx::query("UPDATE verification_trust SET granted=0,changed=unixepoch() WHERE repo IN (SELECT repo_id FROM project_repos WHERE project_id=?)").bind(project).execute(&mut *tx).await?;
     }
     for (id, key) in scopes {
-        sqlx::query("INSERT INTO hive_trust(repo,identity,granted) VALUES(?,?,1) ON CONFLICT(repo) DO UPDATE SET identity=excluded.identity,granted=1,changed=unixepoch()").bind(id).bind(key).execute(&mut *tx).await?;
-        // A local grant covers future projects on this exact checkout only.
-        sqlx::query("INSERT OR IGNORE INTO hive_scope(repo,sharing,model,port) VALUES(?,0,NULL,?)")
-            .bind(id)
-            .bind(i64::from(port))
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query("INSERT INTO verification_trust(repo,identity,granted) VALUES(?,?,1) ON CONFLICT(repo) DO UPDATE SET identity=excluded.identity,granted=1,changed=unixepoch()").bind(id).bind(key).execute(&mut *tx).await?;
     }
-    sqlx::query("INSERT INTO hive_overrides(project,observe) VALUES(?,?) ON CONFLICT(project) DO UPDATE SET observe=excluded.observe,revision=revision+1").bind(project).bind(enabled).execute(&mut *tx).await?;
-    if grant {
-        sqlx::query("INSERT OR IGNORE INTO hive_learning(project,enabled) VALUES(?,1)")
-            .bind(project)
-            .execute(&mut *tx)
-            .await?;
-    }
-    sqlx::query("INSERT INTO hive_policy_history(project,version,snapshot) SELECT project,revision,json_object('observe',observe,'confirmed',?,'revoked',?) FROM hive_overrides WHERE project=?").bind(grant).bind(revoke).bind(project).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO verification_overrides(project,observe) VALUES(?,?) ON CONFLICT(project) DO UPDATE SET observe=excluded.observe,revision=revision+1").bind(project).bind(enabled).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO verification_policy_history(project,version,snapshot) SELECT project,revision,json_object('observe',observe,'confirmed',?,'revoked',?) FROM verification_overrides WHERE project=?").bind(grant).bind(revoke).bind(project).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -116,7 +102,7 @@ async fn allowed(
     dir: &Path,
     work: &Path,
 ) -> Result<i64> {
-    let (key,version):(String,i64)=sqlx::query_as("SELECT t.identity,coalesce(o.revision,p.version) FROM hive_trust t JOIN project_repos r ON r.repo_id=t.repo JOIN hive_policy p LEFT JOIN hive_overrides o ON o.project=r.project_id LEFT JOIN hive_learning l ON l.project=r.project_id WHERE t.granted=1 AND t.repo=? AND r.project_id=? AND coalesce(o.observe,p.observe)=1 AND coalesce(l.enabled,1)=1 AND NOT EXISTS(SELECT 1 FROM verification_settings WHERE project_id=r.project_id)").bind(repo).bind(project).fetch_one(pool).await?;
+    let (key,version):(String,i64)=sqlx::query_as("SELECT t.identity,coalesce(o.revision,p.version) FROM verification_trust t JOIN project_repos r ON r.repo_id=t.repo JOIN verification_policy p LEFT JOIN verification_overrides o ON o.project=r.project_id WHERE t.granted=1 AND t.repo=? AND r.project_id=? AND coalesce(o.observe,p.observe)=1 AND NOT EXISTS(SELECT 1 FROM verification_settings WHERE project_id=r.project_id)").bind(repo).bind(project).fetch_one(pool).await?;
     ensure!(identity(dir).await? == key, "Repository identity changed");
     let common = PathBuf::from(
         git(
@@ -216,7 +202,7 @@ pub async fn observe(pool: &SqlitePool, ctx: &ExecutionContext) -> Result<()> {
         return Ok(());
     }
     let id = ctx.execution_process.id;
-    let Some(project):Option<Uuid>=sqlx::query_scalar("SELECT i.project_id FROM issues i JOIN issue_workspaces w ON i.id=w.issue_id WHERE w.workspace_id=? AND EXISTS(SELECT 1 FROM project_repos r JOIN hive_trust t ON t.repo=r.repo_id AND t.granted=1 WHERE r.project_id=i.project_id) AND NOT EXISTS(SELECT 1 FROM verification_settings WHERE project_id=i.project_id)").bind(ctx.workspace.id).fetch_optional(pool).await? else{return Ok(())};
+    let Some(project):Option<Uuid>=sqlx::query_scalar("SELECT i.project_id FROM issues i JOIN issue_workspaces w ON i.id=w.issue_id WHERE w.workspace_id=? AND EXISTS(SELECT 1 FROM project_repos r JOIN verification_trust t ON t.repo=r.repo_id AND t.granted=1 WHERE r.project_id=i.project_id) AND NOT EXISTS(SELECT 1 FROM verification_settings WHERE project_id=i.project_id)").bind(ctx.workspace.id).fetch_optional(pool).await? else{return Ok(())};
     let config = Config::default();
     let snap = snapshot(pool, ctx, &config, true).await?;
     let root = Path::new(
@@ -262,9 +248,6 @@ pub async fn observe(pool: &SqlitePool, ctx: &ExecutionContext) -> Result<()> {
     let Some(mut version) = observed else {
         return Ok(());
     };
-    // Current and future projects inherit only the previously authorized local scope.
-    // An existing disabled row always wins. Never infer remote grants.
-    sqlx::query("INSERT OR IGNORE INTO hive_learning(project,enabled) SELECT ?1,1 WHERE NOT EXISTS(SELECT 1 FROM project_repos r LEFT JOIN hive_trust t ON t.repo=r.repo_id WHERE r.project_id=?1 AND coalesce(t.granted,0)=0)").bind(project).execute(pool).await?;
     let _checking = Checking::start(id);
     let mut checks = vec![];
 
@@ -321,7 +304,7 @@ pub async fn observe(pool: &SqlitePool, ctx: &ExecutionContext) -> Result<()> {
     );
     let report = json!({"partial":partial,"revision":snap.revision,"checks":checks,"reason":if checks.is_empty(){"No trusted test detected"}else{""}});
     sqlx::query(
-        "INSERT OR IGNORE INTO hive_observations(execution,project,version,report) VALUES(?,?,?,?)",
+        "INSERT OR IGNORE INTO verification_observations(execution,project,version,report) VALUES(?,?,?,?)",
     )
     .bind(id)
     .bind(project)
@@ -397,23 +380,15 @@ mod tests {
             .execute(&pool)
             .await?;
         sqlx::query("INSERT INTO workspace_repos(id,workspace_id,repo_id,target_branch) VALUES(?1,?1,?1,'main')").bind(id).execute(&pool).await?;
-        super::super::scope::authorize(
-            &pool,
-            vec![(id, repo.to_string_lossy().into_owned())],
-            false,
-            None,
-            1234,
-        )
-        .await?;
         sqlx::query("INSERT INTO project_repos(id,project_id,repo_id) VALUES(?1,?1,?1)")
             .bind(id)
             .execute(&pool)
             .await?;
-        super::super::scope::reconcile(&pool).await?;
+        configure(&pool, id, Some(true), true, false, vec![id]).await?;
         let ctx = ExecutionProcess::load_context(&pool, id).await?;
         observe(&pool, &ctx).await?;
         let report: String =
-            sqlx::query_scalar("SELECT report FROM hive_observations WHERE execution=?")
+            sqlx::query_scalar("SELECT report FROM verification_observations WHERE execution=?")
                 .bind(id)
                 .fetch_one(&pool)
                 .await?;
@@ -425,28 +400,6 @@ mod tests {
             .bind(id)
             .execute(&pool)
             .await?;
-        sqlx::query("UPDATE hive_learning SET sharing=1")
-            .execute(&pool)
-            .await?;
-        sqlx::query("INSERT INTO hive_receipts(execution,request,model,port) VALUES(?1,'first','demo',1234),(?1,'next','demo',1234)").bind(id).execute(&pool).await?;
-        db::models::hivemind::backfill(&pool).await?;
-        db::models::hivemind::observe(&pool, id).await?;
-        let stored: (String, i64, String) =
-            sqlx::query_as("SELECT verdict,revision,check_kind FROM hive_runs WHERE execution=?")
-                .bind(id)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(stored, ("pass".into(), 1, "npm test".into()));
-        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM hive_pending_feedback WHERE role='crew' AND verdict='pass' AND revision=1").fetch_one(&pool).await?,1);
-        assert!(db::models::hivemind::record(&pool, id, 1, "npm test", "unknown", "owner").await?);
-        db::models::hivemind::backfill(&pool).await?;
-        assert_eq!(
-            sqlx::query_scalar::<_, String>("SELECT verdict FROM hive_runs WHERE execution=?")
-                .bind(id)
-                .fetch_one(&pool)
-                .await?,
-            "unknown"
-        );
         assert!(
             git(&checkout, &["diff", "--cached", "--name-only"])
                 .await?
