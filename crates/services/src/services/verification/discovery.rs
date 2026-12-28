@@ -228,6 +228,7 @@ pub async fn observe(pool: &SqlitePool, ctx: &ExecutionContext) -> Result<()> {
     .canonicalize()?;
     let mut jobs = BTreeMap::new();
     let mut observed = None;
+    let mut partial = false;
     for (repo_id, tree) in &snap.trees {
         let repo = ctx
             .repos
@@ -246,14 +247,17 @@ pub async fn observe(pool: &SqlitePool, ctx: &ExecutionContext) -> Result<()> {
             continue;
         }
         let Ok(version) = allowed(pool, project, *repo_id, &repo.path, &work).await else {
+            partial = true;
             continue;
         };
         observed = Some(version);
+        let before = jobs.len();
         for path in diff.split_terminator('\0') {
             if let Some((dir, cmd)) = detect(&work, path) {
                 jobs.insert((version, *repo_id, work.clone(), dir, cmd), path.to_owned());
             }
         }
+        partial |= jobs.len() == before;
     }
     let Some(mut version) = observed else {
         return Ok(());
@@ -261,6 +265,7 @@ pub async fn observe(pool: &SqlitePool, ctx: &ExecutionContext) -> Result<()> {
     // Current and future projects inherit only the previously authorized local scope.
     // An existing disabled row always wins. Never infer remote grants.
     sqlx::query("INSERT OR IGNORE INTO hive_learning(project,enabled) SELECT ?1,1 WHERE NOT EXISTS(SELECT 1 FROM project_repos r LEFT JOIN hive_trust t ON t.repo=r.repo_id WHERE r.project_id=?1 AND coalesce(t.granted,0)=0)").bind(project).execute(pool).await?;
+    let _checking = Checking::start(id);
     let mut checks = vec![];
 
     static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
@@ -304,17 +309,17 @@ pub async fn observe(pool: &SqlitePool, ctx: &ExecutionContext) -> Result<()> {
             "Policy changed"
         );
         let state = match run_command(pool, id, &isolated, bin, args, remaining, true).await {
-            Ok((true, _)) => "passed",
-            Ok((false, _)) => "failed",
+            Ok((true, _, _)) => "passed",
+            Ok((false, _, _)) => "failed",
             Err(_) => "blocked",
         };
-        checks.push(json!({"repo":repo_id,"directory":dir.strip_prefix(&root)?,"command":cmd,"state":state,"source":"manifest"}));
+        checks.push(json!({"repo":repo_id,"directory":dir.strip_prefix(&root)?,"command":cmd,"state":state,"source":"manifest","confirmedFailure":state=="failed"}));
     }
     ensure!(
         snapshot(pool, ctx, &config, true).await?.revision == snap.revision,
         "Changed during observation"
     );
-    let report = json!({"revision":snap.revision,"checks":checks,"reason":if checks.is_empty(){"No trusted test detected"}else{""}});
+    let report = json!({"partial":partial,"revision":snap.revision,"checks":checks,"reason":if checks.is_empty(){"No trusted test detected"}else{""}});
     sqlx::query(
         "INSERT OR IGNORE INTO hive_observations(execution,project,version,report) VALUES(?,?,?,?)",
     )
@@ -416,6 +421,32 @@ mod tests {
         assert_eq!(report["checks"][0]["command"], "npm test");
         assert_eq!(report["checks"][0]["state"], "passed");
         assert!(!checkout.join("generated").exists());
+        sqlx::query("UPDATE execution_processes SET status='completed' WHERE id=?")
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE hive_learning SET sharing=1")
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO hive_receipts(execution,request,model,port) VALUES(?1,'first','demo',1234),(?1,'next','demo',1234)").bind(id).execute(&pool).await?;
+        db::models::hivemind::backfill(&pool).await?;
+        db::models::hivemind::observe(&pool, id).await?;
+        let stored: (String, i64, String) =
+            sqlx::query_as("SELECT verdict,revision,check_kind FROM hive_runs WHERE execution=?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(stored, ("pass".into(), 1, "npm test".into()));
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM hive_pending_feedback WHERE role='crew' AND verdict='pass' AND revision=1").fetch_one(&pool).await?,1);
+        assert!(db::models::hivemind::record(&pool, id, 1, "npm test", "unknown", "owner").await?);
+        db::models::hivemind::backfill(&pool).await?;
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT verdict FROM hive_runs WHERE execution=?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await?,
+            "unknown"
+        );
         assert!(
             git(&checkout, &["diff", "--cached", "--name-only"])
                 .await?

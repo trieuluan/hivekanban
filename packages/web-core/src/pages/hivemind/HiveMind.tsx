@@ -1,3 +1,4 @@
+import { byIssue, resultState } from './results';
 import {
   verificationStatus,
   verificationHint,
@@ -119,9 +120,11 @@ export function HiveMind() {
   const navigation = useAppNavigation();
   const tr = useMind();
   const client = useQueryClient();
+  const [page, setPage] = useState<Page>('Overview');
   const query = useQuery({
     ...hiveQuery,
     refetchInterval: (q) =>
+      page === 'Experiences' ||
       q.state.data?.automation.settings.length ||
       q.state.data?.changes.some(
         (c) => c.job === 'queued' || c.job === 'running'
@@ -129,7 +132,7 @@ export function HiveMind() {
         ? 4000
         : false,
   });
-  const [page, setPage] = useState<Page>('Overview');
+
   const [scopeId, setScopeId] = useState(
     () => localStorage.getItem(initialScope) ?? ''
   );
@@ -221,7 +224,14 @@ export function HiveMind() {
   const matches = (...fields: string[]) =>
     fields.join(' ').toLowerCase().includes(filter.trim().toLowerCase());
   const filteredRuns = runs.filter((r) =>
-    matches(r.card, r.executor, r.check, tr.status(r.verdict))
+    matches(
+      r.card,
+      projectName(r.project),
+      r.executor,
+      r.check,
+      tr.status(resultState(r)),
+      ...(r.observation?.checks.map((c) => c.command) ?? [])
+    )
   );
   const items = changesOn(page, changes).filter((c) =>
     matches(
@@ -428,7 +438,7 @@ export function HiveMind() {
             {actionable.length
               ? tr('Waiting for review') + ' · ' + actionable.length
               : latest
-                ? latest.card + ' · ' + tr.status(latest.verdict)
+                ? latest.card + ' · ' + tr.status(resultState(latest))
                 : tr(first ? 'Learn from completed work' : 'All caught up')}
           </h2>
           <p>
@@ -510,7 +520,7 @@ export function HiveMind() {
               <span
                 className={r.verdict === 'pass' ? 'text-success' : 'text-low'}
               >
-                {r.check || r.executor} · {tr.status(r.verdict)}
+                {r.check || r.executor} · {tr.status(resultState(r))}
               </span>
               <time>{tr.time(r.time)}</time>
             </button>
@@ -670,7 +680,19 @@ export function HiveMind() {
             </div>
           )}
           {area === 'History' && <Activity runs={runs} />}
-          {area === 'Tests' && <TestSummary runs={filteredRuns} />}
+          {page === 'Experiences' && (
+            <>
+              {data.checking
+                ?.filter((c) => !scope || c.project === scope)
+                .map((c) => (
+                  <div className="hm-card hm-row" role="status" key={c.id}>
+                    <b>{c.card}</b>
+                    {tr('Verifying')}
+                  </div>
+                ))}
+              <TestSummary runs={filteredRuns} />
+            </>
+          )}
           {page === 'Inbox' && (
             <section className="hm-card carbon-inbox">
               <h2>
@@ -1028,25 +1050,50 @@ export function HiveMind() {
           {page === 'Experiences' && (
             <>
               <div className="hm-row">
-                <h2>{tr('Verify results')}</h2>
+                <h2>{tr('Crew test results')}</h2>
                 {search}
               </div>
               <p>
                 {tr(
-                  'Latest 500 captured runs across all projects. Report only checks you verified. A completed process alone has no verdict.'
+                  'Latest 500 runs across projects. Expand an issue for checks and corrections. Missing evidence requires no action.'
                 )}
               </p>
-              {filteredRuns.map((r) => (
-                <Evidence
-                  key={r.id}
-                  checks={data.checks ?? []}
-                  run={r}
-                  send={send}
-                  enabled={
-                    !!data.projects.find((p) => p.id === r.project)?.enabled
-                  }
-                />
-              ))}
+              {filteredRuns.length > 0 && (
+                <div className="hm-card hm-results">
+                  {byIssue(filteredRuns).map((group) => {
+                    const latestRun = group[0];
+                    const state = resultState(latestRun);
+                    return (
+                      <details key={latestRun.project + '/' + latestRun.card}>
+                        <summary>
+                          <span>
+                            <b>{latestRun.card}</b> · {group.length}{' '}
+                            {tr('runs')}
+                          </span>
+                          <span>
+                            {!scope && projectName(latestRun.project) + ' · '}
+                            {latestRun.executor}
+                          </span>
+                          <span>{tr.time(latestRun.time)}</span>
+                          <b data-state={state}>{tr.status(state)}</b>
+                        </summary>
+                        {group.map((r) => (
+                          <Evidence
+                            key={r.id + ':' + r.revision}
+                            checks={data.checks ?? []}
+                            run={r}
+                            send={send}
+                            enabled={
+                              !!data.projects.find((p) => p.id === r.project)
+                                ?.enabled
+                            }
+                          />
+                        ))}
+                      </details>
+                    );
+                  })}
+                </div>
+              )}
               {!filteredRuns.length && (
                 <p className="hm-card">
                   {tr(
@@ -1115,7 +1162,7 @@ export function HiveMind() {
                               setFilter(r.card);
                             }}
                           >
-                            {r.card} · {tr.status(r.verdict)}
+                            {r.card} · {tr.status(resultState(r))}
                           </button>
                         ))}
                     </details>

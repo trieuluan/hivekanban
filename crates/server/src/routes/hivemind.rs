@@ -51,6 +51,39 @@ fn catalog() -> Result<Vec<Value>, ApiError> {
     Ok(entries)
 }
 
+// Keep logs, prompts and internal notes out of the dashboard.
+fn report_summary(raw: Option<String>) -> Option<Value> {
+    let report = serde_json::from_str::<Value>(&raw?).ok()?;
+    let checks = report["checks"]
+        .as_array()?
+        .iter()
+        .map(|c| {
+            json!({
+                "directory":c["directory"].as_str().unwrap_or_default(),
+                "command":c["command"].as_str().unwrap_or_default(),
+                "state":c["state"].as_str().unwrap_or("blocked"),
+                "confirmedFailure":c["confirmedFailure"].as_bool()
+            })
+        })
+        .collect::<Vec<_>>();
+    let revisions: Vec<_> = report["revision"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    Some(
+        json!({"revision":revisions,"checks":checks,"state":report["state"].as_str(),"partial":report["partial"]==true,
+        "reason":report["reason"].as_str().unwrap_or_default()}),
+    )
+}
+#[test]
+fn hivemind_report_excludes_logs_and_rejects_invalid_data() {
+    assert!(report_summary(Some("invalid".into())).is_none());
+    let input = json!({"revision":["snapshot"],"state":"passed","checks":[{"command":"cargo check","log":"private","state":"passed"}],"note":"private"});
+    let summary = report_summary(Some(input.to_string())).unwrap();
+    assert_eq!(summary["checks"][0]["command"], "cargo check");
+    assert!(!summary.to_string().contains("private"));
+}
 async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
     let pool = &d.db().pool;
     use futures_util::{StreamExt, stream};
@@ -100,7 +133,13 @@ async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
 "cleanup":r.try_get::<Option<String>,_>(4)?,
 "trustState":states.get(&r.try_get::<Uuid,_>(1)?),"path":r.try_get::<String,_>(7)?,"archive":r.try_get::<Option<String>,_>(6)?,"dev":r.try_get::<Option<String>,_>(5)?}))
  }).collect::<Result<Vec<_>,_>>()?;
-    let runs= sqlx::query("SELECT h.execution,h.project,i.simple_id,h.executor,h.status,h.verdict,h.check_kind,h.revision,h.recorded,h.evidence,(SELECT report FROM hive_observations WHERE execution=h.execution) FROM hive_runs h JOIN issues i ON i.id=h.issue AND i.project_id=h.project ORDER BY h.recorded DESC LIMIT 500")
+    let mut checking = Vec::new();
+    for id in services::services::verification::checking() {
+        if let Some((project,card))=sqlx::query_as::<_,(Uuid,String)>("SELECT i.project_id,i.simple_id FROM execution_processes e JOIN sessions s ON s.id=e.session_id JOIN issue_workspaces w ON w.workspace_id=s.workspace_id JOIN issues i ON i.id=w.issue_id WHERE e.id=? AND e.status='running' AND e.dropped=0").bind(id).fetch_optional(pool).await?{
+            checking.push(json!({"id":id,"project":project,"card":card}));
+        }
+    }
+    let runs= sqlx::query("SELECT h.execution,h.project,i.simple_id,h.executor,h.status,h.verdict,h.check_kind,h.revision,h.recorded,h.evidence,(SELECT report FROM hive_observations WHERE execution=h.execution AND project=h.project),(SELECT report FROM verification_reports WHERE execution_id=h.execution) FROM hive_runs h JOIN issues i ON i.id=h.issue AND i.project_id=h.project ORDER BY h.recorded DESC,h.rowid DESC LIMIT 500")
 .fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
  Ok(json!({"id":r.try_get::<Uuid,_>(0)?,
 "project":r.try_get::<Uuid,_>(1)?,
@@ -111,7 +150,8 @@ async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
 "check":r.try_get::<String,_>(6)?,
 "revision":r.try_get::<i64,_>(7)?,
 "time":r.try_get::<String,_>(8)?,
-"observation":r.try_get::<Option<String>,_>(10)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"evidence":r.try_get::<String,_>(9)?}))
+"inheritedReport":r.try_get::<Option<String>,_>(10)?.is_some(),
+"observation":report_summary(r.try_get::<Option<String>,_>(11)?.or(r.try_get::<Option<String>,_>(10)?)),"evidence":r.try_get::<String,_>(9)?}))
  }).collect::<Result<Vec<_>,_>>()?;
     let changes= sqlx::query("SELECT id,project,kind,target,base,content,state,updated,basis,(SELECT state FROM hive_benchmark_jobs WHERE change_id=hive_changes.id) FROM hive_changes ORDER BY updated DESC")
 .fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
@@ -155,7 +195,7 @@ async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
     let automation = auto::status(pool).await?;
     let benchmarks = benchmark::history(pool).await?;
     Ok(Json(ApiResponse::success(
-        json!({"observationDefault":default_observation,"policies":caps.as_ref().map(|v|v["policies"].clone()),"checks":db::models::hivemind::CHECKS,"automation":automation,"replay":replay,"benchmarks":benchmarks,"benchmarkModel":benchmark::route(port),"managedRouter":managed,"routerReady":managed||caps.is_some(),"feedbackReady":caps.as_ref().is_some_and(|v|v["feedback"]==true),"keyReady":feedback_key(port).is_some(),"canShare":managed || connection::manual().is_some(),"projects":projects,"repos":repos,"runs":runs,"notes":notes,"changes":changes,"history":history,"skills":catalog()?}),
+        json!({"observationDefault":default_observation,"policies":caps.as_ref().map(|v|v["policies"].clone()),"checks":db::models::hivemind::CHECKS,"automation":automation,"replay":replay,"benchmarks":benchmarks,"benchmarkModel":benchmark::route(port),"managedRouter":managed,"routerReady":managed||caps.is_some(),"feedbackReady":caps.as_ref().is_some_and(|v|v["feedback"]==true),"keyReady":feedback_key(port).is_some(),"canShare":managed || connection::manual().is_some(),"projects":projects,"repos":repos,"checking":checking,"runs":runs,"notes":notes,"changes":changes,"history":history,"skills":catalog()?}),
     )))
 }
 
@@ -603,6 +643,9 @@ pub(super) fn start_feedback(d: DeploymentImpl) {
             return;
         };
         let pool = &d.db().pool;
+        if let Err(error) = db::models::hivemind::backfill(pool).await {
+            tracing::warn!(%error,"Crew verification recovery deferred");
+        }
         loop {
             if let Err(error) = services::services::verification::scope::reconcile(pool).await {
                 tracing::warn!(%error,"HiveMind trust reconciliation deferred");

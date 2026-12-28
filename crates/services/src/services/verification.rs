@@ -24,6 +24,27 @@ use tokio::{
 };
 use uuid::Uuid;
 
+// Only in-flight checks. Never turn an interrupted process into a durable pending task.
+static CHECKING: std::sync::Mutex<Vec<Uuid>> = std::sync::Mutex::new(Vec::new());
+struct Checking(Uuid);
+impl Checking {
+    fn start(id: Uuid) -> Self {
+        CHECKING.lock().unwrap_or_else(|e| e.into_inner()).push(id);
+        Self(id)
+    }
+}
+impl Drop for Checking {
+    fn drop(&mut self) {
+        CHECKING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|id| *id != self.0);
+    }
+}
+pub fn checking() -> Vec<Uuid> {
+    CHECKING.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -146,6 +167,8 @@ struct Report {
 }
 #[derive(Debug, Serialize, Deserialize)]
 struct Step {
+    #[serde(default, rename = "confirmedFailure")]
+    confirmed_failure: bool,
     command: String,
     state: String,
     log: String,
@@ -419,9 +442,62 @@ async fn run(
     dir: &Path,
     check: Check,
     seconds: u64,
-) -> Result<(bool, String)> {
+) -> Result<(bool, String, bool)> {
     let (bin, args) = check.command();
     run_command(pool, id, dir, bin, args, seconds, false).await
+}
+
+// An arbitrary package script exiting nonzero may just be missing its toolchain.
+// Accept only a dedicated test exit code or a runner summary with failed tests.
+fn confirmed_failure(bin: &str, code: Option<i32>, log: &str) -> bool {
+    if bin == "python3" {
+        return code == Some(1);
+    }
+    if !matches!(code, Some(1 | 101)) {
+        return false;
+    }
+    log.lines().any(|line| {
+        let line = line.trim();
+        if bin == "cargo"
+            && (line.starts_with("error[E")
+                || line.starts_with("error: ")
+                    && log.contains("--> ")
+                    && log.contains("could not compile"))
+        {
+            return true;
+        }
+        if line.contains("error TS") && line.contains("): error TS") {
+            return true;
+        }
+        (line.starts_with("test result: FAILED.")
+            || line.starts_with("Tests:")
+            || line.starts_with("Tests  "))
+            && line
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|w| {
+                    w[0].parse::<usize>().is_ok_and(|n| n > 0)
+                        && w[1].trim_end_matches([',', ';']) == "failed"
+                })
+    })
+}
+
+#[test]
+fn ambiguous_failure_is_not_a_regression() {
+    assert!(!confirmed_failure("npm", Some(1), "module missing"));
+    assert!(!confirmed_failure("python3", Some(5), "no tests ran"));
+    assert!(confirmed_failure("python3", Some(1), ""));
+    assert!(confirmed_failure(
+        "cargo",
+        Some(101),
+        "test result: FAILED. 0 passed; 1 failed;"
+    ));
+    assert!(!confirmed_failure(
+        "npm",
+        Some(1),
+        "Tests: 0 failed, 3 passed"
+    ));
 }
 
 async fn run_command(
@@ -432,7 +508,7 @@ async fn run_command(
     args: &str,
     seconds: u64,
     observation: bool,
-) -> Result<(bool, String)> {
+) -> Result<(bool, String, bool)> {
     let mut command = Command::new(bin);
     let home = if observation {
         Some(tempfile::tempdir()?)
@@ -489,7 +565,11 @@ async fn run_command(
                 .any(|s| log.contains(s)),
         "Missing dependency or command for {bin}"
     );
-    Ok((status.success(), log))
+    let confirmed = !status.success() && confirmed_failure(bin, status.code(), &log);
+    if observation && !status.success() {
+        ensure!(confirmed, "No conclusive test failure");
+    }
+    Ok((status.success(), log, confirmed))
 }
 
 pub async fn active(pool: &SqlitePool, ctx: &ExecutionContext) -> Result<Option<Config>> {
@@ -539,6 +619,7 @@ pub async fn verify(
     is_retry: bool,
     commit: impl std::future::Future<Output = bool>,
 ) -> Result<(bool, Option<String>)> {
+    let _checking = Checking::start(ctx.execution_process.id);
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let previous = if is_retry {
         let row: Option<String> = sqlx::query_scalar(
@@ -581,6 +662,7 @@ pub async fn verify(
             );
             let (bin, args) = check.command();
             r.checks.push(Step {
+                confirmed_failure: false,
                 command: format!(
                     "{} · {bin} {args}",
                     dir.file_name().unwrap().to_string_lossy()
@@ -589,8 +671,9 @@ pub async fn verify(
                 log: String::new(),
             });
             persist(pool, ctx, c, &r).await?;
-            let (pass, log) = run(pool, id, &dir, check, c.seconds).await?;
+            let (pass, log, confirmed) = run(pool, id, &dir, check, c.seconds).await?;
             let step = r.checks.last_mut().unwrap();
+            step.confirmed_failure = confirmed;
             step.log = log;
             step.state = if pass { "passed" } else { "failed" }.into();
             if !pass {
@@ -743,8 +826,8 @@ mod tests {
             "compile_error!(\"expected diagnostic\");",
         )
         .unwrap();
-        let (pass, log) = run(&pool, id, path, Check::Rust, 30).await.unwrap();
-        assert!(!pass && log.contains("expected diagnostic"));
+        let (pass, log, confirmed) = run(&pool, id, path, Check::Rust, 30).await.unwrap();
+        assert!(!pass && confirmed && log.contains("expected diagnostic"));
         std::fs::write(
             path.join("build.rs"),
             "fn main() {std::thread::sleep(std::time::Duration::from_secs(30));}",
@@ -786,6 +869,7 @@ mod tests {
             state: "failed".to_string(),
             revision: vec![rev.into()],
             checks: vec![Step {
+                confirmed_failure: true,
                 state: "failed".into(),
                 command: "cargo check".into(),
                 log: log.into(),

@@ -103,6 +103,7 @@ pub(super) async fn step(pool: &SqlitePool, id: Uuid) -> Result<Step> {
     }
     log.truncate(log.floor_char_boundary(8192));
     Ok(Step {
+        confirmed_failure: state == "failed",
         command: "CDP · preview_qa".into(),
         state: state.into(),
         log,

@@ -1436,7 +1436,8 @@ impl LocalContainerService {
                         });
                     }
                 }
-                if ran_verification
+                if (ran_verification
+                    || ctx.execution_process.status == ExecutionProcessStatus::Completed)
                     && let Err(error) = db::models::hivemind::observe(&db.pool, exec_id).await
                 {
                     tracing::warn!(%error,"HiveMind verification history unavailable");

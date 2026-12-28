@@ -1,4 +1,5 @@
 import { selectable, repositoryStatus } from './verification';
+import { resultState } from './results';
 import { useMind } from './useMind';
 import { useState } from 'react';
 import type { Run, Snapshot } from './model';
@@ -50,12 +51,16 @@ export function TestSummary({ runs }: { runs: Run[] }) {
   return (
     <section className="hm-card carbon-tests">
       <div className="hm-row">
-        {(['pass', 'fail', 'unknown'] as const).map((state) => (
-          <span key={state}>
-            {tr.status(state)}{' '}
-            <strong>{runs.filter((r) => r.verdict === state).length}</strong>
-          </span>
-        ))}
+        {Array.from(new Set(['pass', 'fail', ...runs.map(resultState)])).map(
+          (state) => (
+            <span key={state}>
+              {tr.status(state)}{' '}
+              <strong>
+                {runs.filter((r) => resultState(r) === state).length}
+              </strong>
+            </span>
+          )
+        )}
       </div>
       <div className="carbon-history">
         {runs
@@ -64,9 +69,13 @@ export function TestSummary({ runs }: { runs: Run[] }) {
           .map((r) => (
             <i
               key={r.id}
-              data-state={r.verdict}
+              data-state={resultState(r)}
               title={
-                r.card + ' · ' + tr.status(r.verdict) + ' · ' + tr.time(r.time)
+                r.card +
+                ' · ' +
+                tr.status(resultState(r)) +
+                ' · ' +
+                tr.time(r.time)
               }
             />
           ))}

@@ -529,5 +529,13 @@
   "Project override": "Thiết lập riêng",
   "Shared HiveMind policy": "Chính sách chung của HiveMind",
   "This folder has no Git metadata. Automatic tests are skipped.": "Thư mục này chưa có Git nên HiveMind bỏ qua kiểm thử tự động.",
-  "Check repository permissions in Trust scope below.": "Kiểm tra quyền của từng kho trong Phạm vi tin cậy bên dưới."
+  "Check repository permissions in Trust scope below.": "Kiểm tra quyền của từng kho trong Phạm vi tin cậy bên dưới.",
+  "Insufficient evidence": "Không đủ dữ liệu",
+  "Cleared": "Đã xóa xác nhận",
+  "Partial coverage": "Chỉ kiểm tra một phần",
+  "Skipped": "Bỏ qua",
+  "Verifying": "Đang xác minh",
+  "runs": "lượt",
+  "Crew test results": "Kết quả kiểm thử Crew",
+  "Latest 500 runs across projects. Expand an issue for checks and corrections. Missing evidence requires no action.": "Tối đa 500 lượt gần nhất trên các dự án. Mỗi thẻ hiển thị lượt mới nhất. Mở thẻ để xem chi tiết hoặc điều chỉnh. Bạn không cần xử lý các lượt thiếu dữ liệu."
 }

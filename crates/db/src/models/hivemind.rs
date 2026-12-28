@@ -22,7 +22,7 @@ pub async fn expose(
     Ok(())
 }
 
-pub const CHECKS: [&str; 8] = [
+pub const CHECKS: [&str; 12] = [
     "cargo check",
     "pnpm check",
     "python3 -m pytest -q",
@@ -31,40 +31,14 @@ pub const CHECKS: [&str; 8] = [
     "pnpm run check",
     "npm test",
     "pytest",
+    "cargo test --offline --locked",
+    "flutter test --no-pub",
+    "pnpm test",
+    "npm run check",
 ];
 
-/// Read only structured results produced by the verification runner. Skip
-/// interrupted, blocked or ambiguous reports. Never learn from tool output.
-pub async fn observe(pool: &SqlitePool, id: Uuid) -> Result<(), sqlx::Error> {
-    let report:Option<String>=sqlx::query_scalar("SELECT v.report FROM verification_reports v JOIN hive_runs h ON h.execution=v.execution_id WHERE h.execution=? AND h.revision=0")
- .bind(id).fetch_optional(pool).await?;
-    let Some(report) = report else { return Ok(()) };
-    let Ok(r) = serde_json::from_str::<serde_json::Value>(&report) else {
-        return Ok(());
-    };
-    let verdict = match r["state"].as_str() {
-        Some("passed") => "pass",
-        Some("failed") => "fail",
-        _ => return Ok(()),
-    };
-    let Some(steps) = r["checks"].as_array().filter(|items| !items.is_empty()) else {
-        return Ok(());
-    };
-    let check = CHECKS[..3]
-        .iter()
-        .copied()
-        .find(|cmd| {
-            steps.iter().all(|step| {
-                step["command"]
-                    .as_str()
-                    .and_then(|v| v.rsplit_once(" · "))
-                    .is_some_and(|(_, name)| name == *cmd)
-            })
-        })
-        .unwrap_or("Crew verification");
-    record(pool, id, 0, check, verdict, "test").await?;
-    Ok(())
-}
+mod evidence;
+pub use evidence::{backfill, observe};
 
 /// Only propose an overlay when exactly one enabled Crew skill matches.
 /// Ambiguous matches are left for manual selection in HiveMind.
@@ -368,7 +342,7 @@ mod native {
                 "INSERT INTO issue_workspaces(id,issue_id,workspace_id) VALUES(?1,?1,?1)",
                 "INSERT INTO sessions(id,workspace_id,created_at,updated_at) VALUES(?1,?1,datetime('now'),datetime('now'))",
                 "INSERT INTO execution_processes(id,session_id,run_reason,executor_action,status,started_at,created_at,updated_at) VALUES(?1,?1,'codingagent','{}','running',datetime('now'),datetime('now'),datetime('now'))",
-                r#"INSERT INTO verification_reports VALUES(?1,?1,'{}','{"state":"passed","checks":[{"command":"repo · cargo check","state":"passed"}]}')"#,
+                r#"INSERT INTO verification_reports VALUES(?1,?1,'{}','{"state":"passed","revision":["00000000-0000-0000-0000-000000000001 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],"checks":[{"command":"repo · cargo check","state":"passed"}]}')"#,
                 "UPDATE execution_processes SET status='completed' WHERE id=?",
             ] {
                 sqlx::query(q).bind(id).execute(&pool).await.unwrap();

@@ -1,3 +1,4 @@
+import { resultState } from './results';
 import { useMind } from './useMind';
 import { pluginsApi } from '@/shared/dialogs/settings/settings/plugins/pluginsApi';
 import { useState } from 'react';
@@ -27,13 +28,14 @@ export function Evidence({
   return (
     <div className={box}>
       <div className="flex items-center gap-2 flex-wrap">
-        <b className="text-high">{run.card}</b>
+        <code title={run.id}>{run.id.slice(0, 8)}</code>
         <span>{run.executor}</span>
         <span className={muted}>
           {tr.time(run.time)} {tr('Process')} {tr.status(run.status)}
         </span>
         <span className="ml-auto font-ibm-plex-mono">
-          {run.check} · {tr.status(run.verdict)}{' '}
+          {run.check && run.check + ' · '}
+          {tr.status(resultState(run))}{' '}
           {run.revision > 0 &&
             ' · ' +
               (run.evidence === 'test' ? tr('Crew verification') : tr('Owner'))}
@@ -41,11 +43,16 @@ export function Evidence({
       </div>
       {run.observation && (
         <div className="hm-stack">
-          <small>{tr('Observation only')}</small>
-          {run.observation.checks.map((c) => (
-            <div key={c.directory + c.command} className="hm-row">
+          <small>
+            {run.inheritedReport
+              ? tr('Observation only')
+              : tr('Crew verification')}
+          </small>
+          {run.observation.checks.map((c, index) => (
+            <div key={index + c.directory + c.command} className="hm-row">
               <code>
-                {c.directory} · {c.command}
+                {c.directory && c.directory + ' · '}
+                {c.command}
               </code>
               <b>{tr.status(c.state)}</b>
             </div>
@@ -54,7 +61,9 @@ export function Evidence({
           <details>
             <summary>{tr('Revision')}</summary>
             {run.observation.revision.map((v) => (
-              <code key={v}>{v}</code>
+              <code className="block break-all" key={v}>
+                {v}
+              </code>
             ))}
           </details>
         </div>

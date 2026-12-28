@@ -1,10 +1,18 @@
 import { makeLocalApiRequest } from '@/shared/lib/localApiTransport';
 
 export type Run = {
+  inheritedReport?: boolean;
   observation?: {
+    partial?: boolean;
+    state?: string | null;
     revision: string[];
     reason: string;
-    checks: { directory: string; command: string; state: string }[];
+    checks: {
+      directory: string;
+      command: string;
+      state: string;
+      confirmedFailure?: boolean | null;
+    }[];
   } | null;
   id: string;
   project: string;
@@ -128,6 +136,7 @@ export type Snapshot = {
     clis: string[];
   }[];
   notes: { project: string; check: string; content: string | null }[];
+  checking?: { id: string; project: string; card: string }[];
   runs: Run[];
   changes: Proposal[];
   history: { id: string; time: string; state: string }[];
