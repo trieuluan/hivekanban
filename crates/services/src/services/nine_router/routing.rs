@@ -1,6 +1,6 @@
 //! Route agent runs through the embedded 9router by role (ADR-028).
 //!
-//! Each run gets a role (orchestrator → planner, review → reviewer,
+//! Each run gets a role (orchestrator or Plan → planner, review → reviewer,
 //! everything else → coder). When routing is on, Claude Code is pointed at
 //! 9router through its process environment and, unless the user picked a
 //! model, runs on the role's combo (`--model <combo>`; Claude warns about an
@@ -28,6 +28,35 @@ pub struct RoleCombos {
     pub reviewer: Option<String>,
     #[serde(default)]
     pub fast: Option<String>,
+}
+
+pub fn launch_role(planning: bool, review: bool, captain: bool) -> ComboRole {
+    if planning {
+        ComboRole::Planner
+    } else if review {
+        ComboRole::Reviewer
+    } else if captain {
+        ComboRole::Planner
+    } else {
+        ComboRole::Coder
+    }
+}
+
+/// PLAN presets may still name the role directly after enabling Auto.
+/// Only migrate that inherited alias. Per-run selections always win.
+pub fn inherit_planner(
+    settings: &NineRouterSettings,
+    run: Option<&str>,
+    preset: Option<&str>,
+) -> bool {
+    let role = ComboRole::Planner;
+    run.is_none_or(|id| {
+        id.trim().is_empty() || id == executors::executors::claude::DEFAULT_MODEL_ID
+    }) && settings
+        .roles
+        .get(role)
+        .is_some_and(|id| id.starts_with("auto/"))
+        && preset.is_some_and(|id| id == role.combo_name())
 }
 
 impl RoleCombos {
@@ -201,6 +230,42 @@ pub fn openai_compat_route(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn crew_switches_roles_at_launch_and_keeps_helper_policy() {
+        let mut cfg = settings(true);
+        cfg.roles.planner = Some("auto/high".into());
+        cfg.roles.coder = Some("auto/middle".into());
+        let plan = launch_role(true, false, false);
+        let coding = launch_role(false, false, false);
+        for route in [claude_route, codex_route] {
+            assert_eq!(
+                route(&cfg, plan, false).unwrap().model.as_deref(),
+                Some("auto/high")
+            );
+            assert_eq!(
+                route(&cfg, coding, false).unwrap().model.as_deref(),
+                Some("auto/middle")
+            );
+            assert!(route(&cfg, plan, true).unwrap().model.is_none());
+        }
+        assert_eq!(launch_role(false, true, false), ComboRole::Reviewer);
+        assert_eq!(launch_role(false, false, true), ComboRole::Planner);
+    }
+
+    #[test]
+    fn plan_preserves_custom_models_and_run_overrides() {
+        let mut settings = NineRouterSettings::default();
+        settings.roles.planner = Some("auto/custom".into());
+        settings.auto_fallbacks.planner = Some("old-plan".into());
+        let alias = ComboRole::Planner.combo_name();
+        assert!(inherit_planner(&settings, None, Some(alias)));
+        assert!(!inherit_planner(&settings, Some(alias), Some(alias)));
+        assert!(!inherit_planner(&settings, None, Some("old-plan")));
+        assert!(!inherit_planner(&settings, None, Some("vendor/custom")));
+        settings.roles.planner = None;
+        assert!(!inherit_planner(&settings, None, Some("planner")));
+    }
+
     use super::*;
 
     fn settings(route: bool) -> NineRouterSettings {

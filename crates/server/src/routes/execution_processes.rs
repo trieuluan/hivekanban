@@ -179,7 +179,7 @@ pub(super) async fn observed_models(
     id: Uuid,
 ) -> sqlx::Result<Vec<String>> {
     sqlx::query_scalar("SELECT DISTINCT trim(model) FROM usage_events
-        WHERE execution=?1 AND trim(model) NOT LIKE 'auto/%' AND trim(model) NOT IN ('','unknown','multiple','default','DEFAULT','auto','<synthetic>')
+        WHERE execution=?1 AND auxiliary=0 AND trim(model) NOT LIKE 'auto/%' AND trim(model) NOT IN ('','unknown','multiple','default','DEFAULT','auto','<synthetic>')
         AND (source='proxy' OR (source='cli' AND model NOT IN ('planner','coder','fast','reviewer')
             AND NOT EXISTS (SELECT 1 FROM usage_events WHERE execution=?1 AND source='proxy')))
         ORDER BY 1").bind(id).fetch_all(pool).await
@@ -189,24 +189,29 @@ pub(super) async fn observed_models(
 async fn observed_models_prefers_proxy_and_retains_fallbacks() {
     let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
     let id = Uuid::new_v4();
-    sqlx::query("CREATE TABLE usage_events(execution BLOB, source TEXT, model TEXT)")
+    sqlx::query("CREATE TABLE usage_events(execution BLOB, source TEXT, model TEXT, auxiliary INTEGER DEFAULT 0)")
         .execute(&pool)
         .await
         .unwrap();
     assert!(observed_models(&pool, id).await.unwrap().is_empty());
-    sqlx::query("INSERT INTO usage_events VALUES (?1,'cli','reviewer'),(?1,'cli','native')")
+    sqlx::query("INSERT INTO usage_events(execution,source,model) VALUES (?1,'cli','reviewer'),(?1,'cli','native')")
         .bind(id)
         .execute(&pool)
         .await
         .unwrap();
     assert_eq!(observed_models(&pool, id).await.unwrap(), ["native"]);
     sqlx::query(
-        "INSERT INTO usage_events VALUES (?1,'proxy','b'),(?1,'proxy','a'),(?1,'proxy','a')",
+        "INSERT INTO usage_events(execution,source,model) VALUES (?1,'proxy','b'),(?1,'proxy','a'),(?1,'proxy','a')",
     )
     .bind(id)
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query("INSERT INTO usage_events VALUES (?1,'proxy','helper',1)")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(observed_models(&pool, id).await.unwrap(), ["a", "b"]);
 }
 

@@ -449,6 +449,65 @@ mod tests {
                 let info = d.llm_inspector().get_session_telemetry(id).unwrap();
                 assert_eq!(info.fallback_reason.as_deref(), Some(expected.as_str()));
             }
+            if let Ok(helper) = std::env::var("HIVEDECK_TEST_HELPER_ROUTE") {
+                let inspector = d.llm_inspector();
+                let primary = inspector.get_session_telemetry(id).unwrap();
+                assert_eq!(primary.requested_model.as_deref(), Some(model.as_str()));
+                assert!(primary.model.is_some());
+                inspector.set_helper_route(id, "anthropic", &model, &helper);
+                let mut headers = HeaderMap::new();
+                headers.insert("content-type", "application/json".parse().unwrap());
+                let payload = json!({"model":helper,"messages":[{"role":"user","content":"Reply only OK"}],"stream":true,"max_tokens":max_tokens});
+                let response = forward_request(
+                    d.clone(),
+                    id,
+                    "anthropic".into(),
+                    "v1/messages".into(),
+                    None,
+                    Method::POST,
+                    headers,
+                    Bytes::from(payload.to_string()),
+                )
+                .await;
+                assert_eq!(response.status(), 200);
+                let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                assert!(String::from_utf8_lossy(&bytes).contains("event: message_stop"));
+                let mut state = inspector.get_session_telemetry(id).unwrap();
+                let aux = state.auxiliary.take().unwrap();
+                eprintln!(
+                    "primary {:?}, helper {:?}, helper requests {}",
+                    state.model, aux.model, aux.requests
+                );
+                assert!(aux.model.is_some());
+                assert_eq!(
+                    aux.missing_usage,
+                    u32::from(aux.input_tokens == 0 && aux.output_tokens == 0)
+                );
+                if aux.missing_usage > 0 {
+                    let basis: String = sqlx::query_scalar(
+                        "SELECT basis FROM usage_events WHERE execution=? AND auxiliary=1",
+                    )
+                    .bind(id)
+                    .fetch_one(&d.db().pool)
+                    .await
+                    .unwrap();
+                    assert!(matches!(basis.as_str(), "partial" | "reported"));
+                }
+                assert_eq!(aux.requests, 1);
+                assert_eq!(state, primary);
+                assert_eq!(
+                    sqlx::query_scalar::<_, i64>(
+                        "SELECT count(*) FROM usage_events WHERE execution=? AND auxiliary=1"
+                    )
+                    .bind(id)
+                    .fetch_one(&d.db().pool)
+                    .await
+                    .unwrap(),
+                    1
+                );
+            }
             assert_eq!(
                 sqlx::query_scalar::<_, i64>(
                     "SELECT COUNT(*) FROM hive_receipts WHERE execution=? AND port=?"

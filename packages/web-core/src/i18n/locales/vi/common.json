@@ -402,6 +402,10 @@
     "noMatches": "Không có kết quả"
   },
   "contextUsage": {
+    "unknownTokens": "Thiếu số liệu token",
+    "primary": "Model chính",
+    "helpers": "Tác vụ phụ · model gần nhất",
+    "mainSession": "Phiên chính",
     "unresolved": "Chưa xác định model",
     "fallbackReasons": {
       "pinned_model_unavailable": "Model trước không còn phù hợp. Đã chuyển model và giữ kết quả công cụ.",

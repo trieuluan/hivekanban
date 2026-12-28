@@ -227,7 +227,7 @@ pub async fn recalculate(pool: &SqlitePool, refresh: bool) -> sqlx::Result<usize
                 .bind(model).bind(cost).bind(savings).bind(basis).bind(billing).bind(id).bind(&source).bind(&e.request).bind(&e.basis).bind(e.estimate).execute(&mut *tx).await?;
         }
         // Keep the original source and token budget for ordinary price repairs.
-        sqlx::query("UPDATE remediation_usage SET (cost,model)=(SELECT CASE WHEN count(estimate)=count(*) THEN sum(estimate) END,CASE WHEN count(DISTINCT model)>1 THEN 'multiple' ELSE max(model) END FROM usage_events WHERE execution=? AND source=?) WHERE execution=? AND source=?")
+        sqlx::query("UPDATE remediation_usage SET (cost,model)=(SELECT CASE WHEN count(estimate)=count(*) THEN sum(estimate) END,CASE WHEN count(DISTINCT model) FILTER (WHERE auxiliary=0)>1 THEN 'multiple' ELSE max(model) FILTER (WHERE auxiliary=0) END FROM usage_events WHERE execution=? AND source=?) WHERE execution=? AND source=?")
             .bind(id).bind(&source).bind(id).bind(&source).execute(&mut *tx).await?;
         tx.commit().await?;
         changed += 1;

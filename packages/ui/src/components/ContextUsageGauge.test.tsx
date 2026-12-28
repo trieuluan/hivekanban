@@ -166,3 +166,73 @@ it('shows a temporary budget fallback without a backup combo', async () => {
     )
   ).toBeTruthy();
 });
+
+it('keeps the main context and cache separate from helper and CLI totals', async () => {
+  const data = {
+    upstream: '9router',
+    model: 'edge/primary',
+    requested_model: 'auto/large',
+    categories: [],
+    payload_tokens: 100,
+    model_context_window: 1000,
+    input_tokens: 75,
+    cache_read_tokens: 25,
+    auxiliary: {
+      requested_model: 'auto/small~spare',
+      model: 'edge/helper',
+      requests: 4,
+      input_tokens: 321,
+      output_tokens: 21,
+    },
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ success: true, data }),
+    }))
+  );
+  render(
+    <ContextUsageGauge
+      sessionId="routed"
+      tokenUsageInfo={{ ...context, input_tokens: 500, cache_read_tokens: 500 }}
+    />
+  );
+  fireEvent.click(screen.getByRole('button'));
+  expect(await screen.findByText('primary')).toBeTruthy();
+  expect(screen.getByText('edge/helper')).toBeTruthy();
+  expect(screen.getByText('auto/small · 321 in · 21 out')).toBeTruthy();
+  expect(screen.getByText('25%')).toBeTruthy();
+  expect(screen.getByRole('button', { expanded: true }).textContent).toBe(
+    '10%'
+  );
+});
+
+it('does not present missing helper metering as a free call', async () => {
+  const data = {
+    upstream: '9router',
+    model: 'edge/primary',
+    payload_tokens: 80,
+    model_context_window: 1000,
+    categories: [],
+    auxiliary: {
+      requested_model: 'helper',
+      model: 'vendor/helper',
+      requests: 1,
+      missing_usage: 1,
+      input_tokens: 0,
+      output_tokens: 0,
+    },
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ success: true, data }),
+    }))
+  );
+  render(<ContextUsageGauge sessionId="partial" tokenUsageInfo={context} />);
+  fireEvent.click(screen.getByRole('button'));
+  expect(await screen.findByText(/contextUsage.unknownTokens/)).toBeTruthy();
+  expect(screen.queryByText(/0 in · 0 out/)).toBeNull();
+});

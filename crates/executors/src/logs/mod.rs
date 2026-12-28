@@ -128,7 +128,21 @@ pub struct ContextCategoryMetric {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
 #[ts(export)]
+pub struct AuxiliaryUsage {
+    pub requested_model: String,
+    pub model: Option<String>,
+    pub requests: u32,
+    #[serde(default)]
+    pub missing_usage: u32,
+    pub input_tokens: u32,
+    pub output_tokens: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
 pub struct ContextBreakdown {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auxiliary: Option<AuxiliaryUsage>,
     /// Distinguishes overlapping proxy responses. Never expose request IDs.
     #[serde(skip)]
     #[ts(skip)]

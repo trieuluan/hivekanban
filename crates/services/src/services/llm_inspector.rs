@@ -11,6 +11,7 @@ pub struct LlmProxyRoute {
     pub session_id: Uuid,
     pub upstream_base_url: String,
     pub upstream_label: String,
+    pub helper_route: Option<String>,
 }
 
 /// Usage metrics extracted from an upstream LLM response (JSON or SSE).
@@ -41,6 +42,10 @@ impl ResponseUsageSnapshot {
         } else {
             self.input_tokens
         }
+    }
+
+    pub fn missing_usage(&self) -> bool {
+        !self.has_usage || (self.prompt_tokens() == 0 && self.output_tokens == 0)
     }
 
     fn prompt_tokens(&self) -> u32 {
@@ -361,8 +366,22 @@ impl LlmInspector {
                 session_id,
                 upstream_base_url: upstream_base_url.into(),
                 upstream_label: upstream_label.into(),
+                helper_route: None,
             },
         );
+    }
+
+    /// Snapshot Claude's actual helper alias before spawning the process.
+    /// A shared policy is ambiguous and must remain eligible as primary.
+    pub fn set_helper_route(&self, execution: Uuid, slot: &str, primary: &str, helper: &str) {
+        if let Some(mut route) = self.routes.get_mut(&(execution, slot.to_owned())) {
+            let policy = |s: &str| s.split('~').next().unwrap_or_default().to_owned();
+            route.helper_route = (route.upstream_label == "9router"
+                && !primary.is_empty()
+                && !helper.is_empty()
+                && policy(primary) != policy(helper))
+            .then(|| helper.to_owned());
+        }
     }
 
     pub fn unregister_execution(&self, execution_id: Uuid) {
@@ -396,6 +415,7 @@ impl LlmInspector {
             return;
         }
         let cli = ContextBreakdown {
+            auxiliary: None,
             proxy_request: None,
             requested_model: None,
             fallback_combo: None,
@@ -482,6 +502,7 @@ impl LlmInspector {
             // A response owns the whole tuple. Never carry limits across models.
             if model != current.model {
                 current.previous_model = current.model.take();
+                current.payload_tokens = 0;
             }
             current.model = model;
             current.model_context_window = context_window.filter(|&w| w > 0);
@@ -498,10 +519,22 @@ impl LlmInspector {
         body: &[u8],
         upstream_label: &str,
         request: &str,
-    ) {
+        helper_route: Option<&str>,
+    ) -> bool {
         let Ok(json) = serde_json::from_slice::<Value>(body) else {
-            return;
+            return false;
         };
+        if upstream_label == "9router"
+            && let Some(helper) = helper_route
+            && json.get("model").and_then(Value::as_str).is_some_and(|id| {
+                id == helper
+                    || helper
+                        .split_once('~')
+                        .is_some_and(|(policy, _)| id == policy)
+            })
+        {
+            return true;
+        }
         let mut breakdown = analyze_payload(path, &json);
         // Never use rough character-based estimates for context %; wait for real upstream usage.
         breakdown.payload_tokens = 0;
@@ -516,11 +549,14 @@ impl LlmInspector {
         self.telemetry
             .entry(session_id)
             .and_modify(|existing| {
+                breakdown.auxiliary = existing.auxiliary.take();
                 breakdown.input_tokens = existing.input_tokens;
                 breakdown.output_tokens = existing.output_tokens;
                 breakdown.cache_read_tokens = existing.cache_read_tokens;
                 breakdown.cache_creation_tokens = existing.cache_creation_tokens;
-                breakdown.payload_tokens = existing.payload_tokens;
+                if !routed || existing.requested_model == breakdown.requested_model {
+                    breakdown.payload_tokens = existing.payload_tokens;
+                }
                 // Keep the last confirmed selection while the same route is pending.
                 if routed
                     && existing.requested_model.is_some()
@@ -541,6 +577,40 @@ impl LlmInspector {
                 *existing = breakdown.clone();
             })
             .or_insert(breakdown);
+        false
+    }
+
+    /// Aggregate completed helpers separately, even if a stream spans multiple primary turns.
+    pub fn record_auxiliary(
+        &self,
+        id: Uuid,
+        requested: &str,
+        model: Option<String>,
+        usage: &ResponseUsageSnapshot,
+    ) {
+        let mut current = self.telemetry.entry(id).or_insert_with(|| {
+            let mut empty = analyze_payload("", &Value::Null);
+            empty.upstream = Some("9router".into());
+            empty
+        });
+        let aux = current
+            .auxiliary
+            .get_or_insert_with(|| executors::logs::AuxiliaryUsage {
+                requested_model: String::new(),
+                model: None,
+                requests: 0,
+                missing_usage: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+            });
+        aux.requested_model = requested.to_owned();
+        aux.model = model;
+        aux.requests = aux.requests.saturating_add(1);
+        if usage.missing_usage() {
+            aux.missing_usage = aux.missing_usage.saturating_add(1);
+        }
+        aux.input_tokens = aux.input_tokens.saturating_add(usage.prompt_tokens());
+        aux.output_tokens = aux.output_tokens.saturating_add(usage.output_tokens);
     }
 
     /// Accumulate response usage metrics (tokens & model) for the session.
@@ -594,6 +664,7 @@ impl LlmInspector {
                 }
             })
             .or_insert_with(|| ContextBreakdown {
+                auxiliary: None,
                 proxy_request: None,
                 requested_model: None,
                 fallback_combo: None,
@@ -834,6 +905,7 @@ pub fn analyze_payload(path: &str, json: &Value) -> ContextBreakdown {
     let _ = path;
 
     ContextBreakdown {
+        auxiliary: None,
         proxy_request: None,
         requested_model: None,
         fallback_combo: None,
@@ -1189,6 +1261,81 @@ mod tests {
     }
 
     #[test]
+    fn helper_does_not_replace_main_context_or_counters() {
+        let inspector = LlmInspector::new();
+        let id = Uuid::new_v4();
+        inspector.register_route(id, "slot", id, "url", "9router");
+        inspector.set_helper_route(id, "slot", "auto/x~first", "auto/x~second");
+        assert!(
+            inspector
+                .get_route(id, "slot")
+                .unwrap()
+                .helper_route
+                .is_none()
+        );
+        inspector.set_helper_route(id, "slot", "auto/x", "auto/y~backup");
+        let route = inspector.get_route(id, "slot").unwrap();
+        let start = |key: &str, body: &[u8]| {
+            inspector.inspect_request_payload(
+                id,
+                "messages",
+                body,
+                "9router",
+                key,
+                route.helper_route.as_deref(),
+            )
+        };
+        let usage = ResponseUsageSnapshot {
+            input_tokens: 91,
+            output_tokens: 12,
+            has_usage: true,
+            ..Default::default()
+        };
+        assert!(start("early", br#"{"model":"auto/y~backup"}"#));
+        inspector.record_auxiliary(id, "auto/y~backup", None, &usage);
+        assert!(!start("main", br#"{"model":"auto/x"}"#));
+        assert!(start("late", br#"{"model":"auto/y"}"#));
+        inspector.record_upstream_model_headers(
+            id,
+            "main",
+            Some("provider/main".into()),
+            Some(1000),
+            None,
+            None,
+        );
+        inspector.record_response_usage(id, "main", usage.clone());
+        inspector.record_auxiliary(id, "auto/y", Some("provider/helper".into()), &usage);
+        let state = inspector.get_session_telemetry(id).unwrap();
+        assert_eq!(state.model.as_deref(), Some("provider/main"));
+        assert_eq!(state.model_context_window, Some(1000));
+        assert_eq!(state.input_tokens, Some(91));
+        assert_eq!(state.payload_tokens, 91);
+        inspector.record_auxiliary(
+            id,
+            "auto/y",
+            None,
+            &ResponseUsageSnapshot {
+                has_usage: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            inspector
+                .get_session_telemetry(id)
+                .unwrap()
+                .auxiliary
+                .unwrap()
+                .missing_usage,
+            1
+        );
+        let aux = state.auxiliary.unwrap();
+        assert_eq!(
+            (aux.requests, aux.input_tokens, aux.output_tokens),
+            (2, 182, 24)
+        );
+    }
+
+    #[test]
     fn router_tracks_selection_per_request_even_with_late_streams() {
         let inspector = LlmInspector::new();
         let id = Uuid::new_v4();
@@ -1200,6 +1347,7 @@ mod tests {
                 br#"{"model":"auto/best~night-shift"}"#,
                 "9router",
                 key,
+                None,
             )
         };
         let read = || inspector.get_session_telemetry(id).unwrap();
@@ -1279,6 +1427,7 @@ mod tests {
             br#"{"model":"my-custom-pool"}"#,
             "9router",
             "d",
+            None,
         );
         assert_eq!(read().model, None);
         assert_eq!(read().requested_model.as_deref(), Some("my-custom-pool"));
@@ -1333,6 +1482,7 @@ mod tests {
     #[test]
     fn take_auto_compact_reason_triggers_on_85_percent_and_400_with_cooldown() {
         let make_breakdown = |payload_tokens: u32, window: u32, upstream: &str| ContextBreakdown {
+            auxiliary: None,
             proxy_request: None,
             requested_model: None,
             fallback_combo: None,

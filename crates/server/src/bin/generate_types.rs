@@ -351,6 +351,7 @@ fn generate_types_content() -> String {
         executors::logs::NormalizedEntry::decl(),
         executors::logs::NormalizedEntryType::decl(),
         executors::logs::ContextCategoryMetric::decl(),
+        executors::logs::AuxiliaryUsage::decl(),
         executors::logs::ContextBreakdown::decl(),
         executors::logs::TokenUsageInfo::decl(),
         executors::logs::FileChange::decl(),

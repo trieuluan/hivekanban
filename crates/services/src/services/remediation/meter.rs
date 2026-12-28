@@ -18,6 +18,7 @@ pub use history::recalculate;
 
 #[derive(Default)]
 pub struct Reading {
+    pub auxiliary: bool,
     pub usage: Meter,
     pub provider: Option<String>,
     pub route: &'static str,
@@ -182,11 +183,11 @@ async fn save_batch(
             .map_or((None, "unknown"), |(v, b)| (Some(v), b));
         let basis = if r.partial { "partial" } else { basis };
         let billing = r.billing();
-        let added=sqlx::query("INSERT INTO usage_events(execution,request,source,route,provider,model,input,output,cache_read,cache_write,estimate,billed,basis,savings,native_session,cumulative,cumulative_output,billing)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(execution,request) DO NOTHING")
+        let added=sqlx::query("INSERT INTO usage_events(execution,request,source,route,provider,model,input,output,cache_read,cache_write,estimate,billed,basis,savings,native_session,cumulative,cumulative_output,billing,auxiliary)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(execution,request) DO NOTHING")
         .bind(id).bind(request).bind(source).bind(r.route).bind(r.provider).bind(&u.model)
         .bind(u.input).bind(u.output).bind(u.cache_read).bind(u.cache_write).bind(cost).bind(r.billed)
-        .bind(basis).bind(quote.map(|(_,s,_)|s)).bind(r.native).bind(r.cumulative).bind(r.cumulative_output).bind(billing)
+        .bind(basis).bind(quote.map(|(_,s,_)|s)).bind(r.native).bind(r.cumulative).bind(r.cumulative_output).bind(billing).bind(r.auxiliary)
         .execute(&mut *tx).await?.rows_affected();
         changed |= added > 0;
     }
@@ -202,7 +203,7 @@ async fn project(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, id: Uuid) -> sqlx
     sqlx::query("WITH totals AS (
             SELECT execution,source,sum(input) i,sum(output) o,
                    sum(cache_read) r,sum(cache_write) w,
-                   CASE WHEN count(DISTINCT model)>1 THEN 'multiple' ELSE max(model) END m,
+                   CASE WHEN count(DISTINCT model) FILTER (WHERE auxiliary=0)>1 THEN 'multiple' ELSE max(model) FILTER (WHERE auxiliary=0) END m,
                    CASE WHEN count(estimate)=count(*) THEN sum(estimate) END amount,
                    count(billed) billed, max(basis='partial') partial
             FROM usage_events WHERE execution=? GROUP BY source
@@ -799,6 +800,12 @@ mod tests {
             DETACH DATABASE sample;").execute(&pool).await.unwrap();
         sqlx::raw_sql(include_str!(
             "../../../../db/migrations/20261217000001_usage_ledger.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../../../db/migrations/20261228000005_auxiliary_usage.sql"
         ))
         .execute(&pool)
         .await

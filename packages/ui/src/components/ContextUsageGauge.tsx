@@ -22,6 +22,14 @@ export interface ContextCategoryMetric {
 }
 
 export interface ContextBreakdown {
+  auxiliary?: {
+    requested_model: string;
+    model: string | null;
+    requests: number;
+    missing_usage?: number;
+    input_tokens: number;
+    output_tokens: number;
+  } | null;
   source: string;
   categories: ContextCategoryMetric[];
   payload_tokens: number;
@@ -174,10 +182,11 @@ export function ContextUsageGauge({
 
     // Use one source for the whole ratio. Mixing a live numerator with
     // persisted input (or vice versa) combines different turns.
-    const counters =
-      tokenUsageInfo?.input_tokens != null ||
-      tokenUsageInfo?.cache_read_tokens != null ||
-      tokenUsageInfo?.output_tokens != null
+    const counters = routed
+      ? breakdown
+      : tokenUsageInfo?.input_tokens != null ||
+          tokenUsageInfo?.cache_read_tokens != null ||
+          tokenUsageInfo?.output_tokens != null
         ? tokenUsageInfo
         : breakdown;
     const rIn = counters?.input_tokens ?? 0;
@@ -185,8 +194,9 @@ export function ContextUsageGauge({
     const cCreate = counters?.cache_creation_tokens ?? 0;
     const sOut = counters?.output_tokens ?? 0;
 
-    const usedTokens =
-      tokenUsageInfo && tokenUsageInfo.total_tokens > 0
+    const usedTokens = routed
+      ? (breakdown.payload_tokens ?? 0)
+      : tokenUsageInfo && tokenUsageInfo.total_tokens > 0
         ? tokenUsageInfo.total_tokens
         : breakdown && breakdown.payload_tokens > 0
           ? breakdown.payload_tokens
@@ -435,6 +445,7 @@ export function ContextUsageGauge({
                 </div>
                 {routed ? (
                   <div className="mt-1 space-y-0.5 break-all text-2xs text-low">
+                    <div>{t('contextUsage.primary')}</div>
                     <div className="font-medium text-normal">
                       {model || t('contextUsage.unresolved')}
                     </div>
@@ -464,6 +475,33 @@ export function ContextUsageGauge({
                       <div>
                         {t('contextUsage.switchedFrom')} ·{' '}
                         {breakdown.previous_model}
+                      </div>
+                    )}
+                    {breakdown.auxiliary && (
+                      <div className="mt-2 border-t pt-1.5">
+                        <div>
+                          {t('contextUsage.helpers')} ·{' '}
+                          {breakdown.auxiliary.requests}
+                        </div>
+                        <div className="text-normal">
+                          {breakdown.auxiliary.model ||
+                            t('contextUsage.unresolved')}
+                        </div>
+                        <div>
+                          {breakdown.auxiliary.requested_model.split('~')[0]} ·{' '}
+                          {breakdown.auxiliary.missing_usage ===
+                          breakdown.auxiliary.requests
+                            ? t('contextUsage.unknownTokens')
+                            : `${formatTokens(breakdown.auxiliary.input_tokens)} in · ${formatTokens(breakdown.auxiliary.output_tokens)} out`}
+                          {!!breakdown.auxiliary.missing_usage &&
+                            breakdown.auxiliary.missing_usage <
+                              breakdown.auxiliary.requests && (
+                              <div>
+                                {t('contextUsage.unknownTokens')} ·{' '}
+                                {breakdown.auxiliary.missing_usage}
+                              </div>
+                            )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -521,7 +559,9 @@ export function ContextUsageGauge({
                   </div>
                 </div>
                 <div>
-                  <div className="text-2xs text-low">Phiên hiện tại</div>
+                  <div className="text-2xs text-low">
+                    {routed ? t('contextUsage.mainSession') : 'Phiên hiện tại'}
+                  </div>
                   <div className="mt-0.5 truncate text-xs font-semibold tabular-nums text-high">
                     {sessionIn > 0 || sessionOut > 0
                       ? `${formatTokens(sessionIn)} in · ${formatTokens(sessionOut)} out`

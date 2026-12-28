@@ -451,7 +451,7 @@ impl LocalContainerService {
         env: &mut ExecutionEnv,
     ) -> Result<Option<ExecutorAction>, ContainerError> {
         use executors::executors::{claude, codex};
-        use services::services::nine_router::{self, ComboRole, routing};
+        use services::services::nine_router::{self, routing};
 
         let (Some(base), Some(config)) = (
             executor_action.base_executor(),
@@ -461,10 +461,11 @@ impl LocalContainerService {
         };
         let mut router = self.config.read().await.nine_router.clone();
         let routed = router.routes_crew(base);
+        let planning = (routed && env.planning_crew) || captain_plan(executor_action);
         let selected = config
             .crew_phase
             .as_deref()
-            .filter(|_| !captain_plan(executor_action) && config.model_id.is_none())
+            .filter(|_| !planning && config.model_id.is_none())
             .and_then(|phase| {
                 services::services::captain_policy::Policy::current()
                     .phase_model(phase, base, routed)
@@ -485,18 +486,31 @@ impl LocalContainerService {
             launch.configured_model = selected.clone().or_else(configured);
             return Ok(selected.and_then(with_model));
         }
-        let role = if executor_action.is_review() {
-            ComboRole::Reviewer
-        } else if workspace.kind == Some(WorkspaceKind::Orchestrator) {
-            ComboRole::Planner
-        } else {
-            ComboRole::Coder
-        };
+        let role = routing::launch_role(
+            planning,
+            executor_action.is_review(),
+            workspace.kind == Some(WorkspaceKind::Orchestrator),
+        );
         let probe = nine_router::reachable_catalog(router.port).await;
         let catalog = probe.as_ref().map(|p| &p.combos);
-        let requested = selected.clone().or_else(configured);
+        let inherit_plan = planning
+            && config
+                .variant
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case("plan"))
+            && routing::inherit_planner(
+                &router,
+                config.model_id.as_deref(),
+                profile_model().as_deref(),
+            );
+        let requested = if inherit_plan {
+            None
+        } else {
+            selected.clone().or_else(configured)
+        };
         let requires_auto = requested
             .as_deref()
+            .filter(|id| !id.trim().is_empty() && *id != claude::DEFAULT_MODEL_ID)
             .or_else(|| router.roles.get(role))
             .is_some_and(|id| {
                 id.starts_with("auto/")
@@ -537,11 +551,17 @@ impl LocalContainerService {
             );
         }
         let Some(route) = (match base {
-            BaseCodingAgent::Codex => {
-                routing::codex_route(&router, role, codex::has_explicit_model(config))
-            }
+            BaseCodingAgent::Codex => routing::codex_route(
+                &router,
+                role,
+                !inherit_plan && codex::has_explicit_model(config),
+            ),
             BaseCodingAgent::ClaudeCode | BaseCodingAgent::ClaudeCodeHeaded => {
-                routing::claude_route(&router, role, claude::has_explicit_model(config))
+                routing::claude_route(
+                    &router,
+                    role,
+                    !inherit_plan && claude::has_explicit_model(config),
+                )
             }
             _ => {
                 let explicit = config
@@ -550,7 +570,7 @@ impl LocalContainerService {
                     .is_some_and(|m| !m.trim().is_empty());
                 let pinned = config.crew_phase.is_some()
                     && profile_model().is_some_and(|id| !id.trim().is_empty());
-                routing::openai_compat_route(&router, role, explicit || pinned)
+                routing::openai_compat_route(&router, role, !inherit_plan && (explicit || pinned))
             }
         }) else {
             return Ok(None);
@@ -4824,6 +4844,17 @@ impl ContainerService for LocalContainerService {
             &mut env,
         )
         .await;
+
+        if launch.hive_router
+            && let Some(primary) = launch
+                .combo
+                .as_deref()
+                .or(launch.configured_model.as_deref())
+            && let Some(helper) = env.get("ANTHROPIC_SMALL_FAST_MODEL")
+        {
+            self.llm_inspector
+                .set_helper_route(execution_process.id, "anthropic", primary, helper);
+        }
 
         // ADR-031: a headless Codex captain gets the captain's manual as
         // developer instructions and this backend's MCP endpoint. (The headed

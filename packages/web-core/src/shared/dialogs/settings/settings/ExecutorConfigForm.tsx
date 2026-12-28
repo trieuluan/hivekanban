@@ -451,7 +451,8 @@ export function ExecutorConfigForm({
         ? {
             'ui:widget': 'ModelComboboxWidget',
             'ui:placeholder': 'Mặc định theo vai trò',
-            'ui:help': 'Nhập tên combo hoặc model ID để ghi đè.',
+            'ui:help':
+              'Để trống để dùng cấu hình theo vai trò khi bắt đầu mỗi lượt. Crew dùng Planner khi lập kế hoạch và Coder khi viết mã. Model chọn riêng cho lượt hoặc giai đoạn được ưu tiên.',
           }
         : {
             'ui:widget': 'ModelComboboxWidget',
@@ -592,12 +593,12 @@ export function ExecutorConfigForm({
               {hiveRouter.defaultCoderCombo ??
                 (hiveRouter.available ? 'mặc định của CLI' : 'chưa xác minh')}
             </code>{' '}
-            (workspace/task) hoặc{' '}
+            (Crew viết mã) hoặc{' '}
             <code className="rounded bg-secondary px-1 py-0.5 text-high">
               {hiveRouter.defaultPlannerCombo ??
                 (hiveRouter.available ? 'mặc định của CLI' : 'chưa xác minh')}
             </code>{' '}
-            (Thuyền trưởng).
+            (Crew lập kế hoạch hoặc Thuyền trưởng).
           </p>
           {hasModelField && hiveRouter.combos.length > 0 && (
             <div className="mt-2 flex flex-wrap items-center gap-1.5">

@@ -405,6 +405,10 @@
     "noMatches": "No matches"
   },
   "contextUsage": {
+    "unknownTokens": "Token usage unavailable",
+    "primary": "Primary model",
+    "helpers": "Helper calls · latest model",
+    "mainSession": "Main session",
     "unresolved": "Model not reported",
     "fallbackReasons": {
       "pinned_model_unavailable": "Switched models and retained completed tool results because the previous model was no longer eligible.",

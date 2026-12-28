@@ -136,15 +136,15 @@ async fn forward_request(
 
     let request_id = Uuid::new_v4().to_string();
     let inference = method == Method::POST && !body.is_empty() && !rest.ends_with("/count_tokens");
-    if inference {
-        deployment.llm_inspector().inspect_request_payload(
+    let auxiliary = inference
+        && deployment.llm_inspector().inspect_request_payload(
             route.session_id,
             &rest,
             &body,
             &route.upstream_label,
             &request_id,
+            route.helper_route.as_deref(),
         );
-    }
 
     let upstream_url = build_upstream_url(&route.upstream_base_url, &rest, query.as_deref());
     let reqwest_method = match reqwest::Method::from_bytes(method.as_str().as_bytes()) {
@@ -207,10 +207,13 @@ async fn forward_request(
         }
     }
     if let Some((_, key, captain)) = &feedback {
-        upstream_req = upstream_req.bearer_auth(key).header(
-            "x-hiverouter-role",
-            if *captain { "captain" } else { "crew" },
-        );
+        upstream_req = upstream_req.bearer_auth(key);
+        if !auxiliary {
+            upstream_req = upstream_req.header(
+                "x-hiverouter-role",
+                if *captain { "captain" } else { "crew" },
+            );
+        }
     }
     if route.upstream_label == "9router" {
         upstream_req = upstream_req.header("x-hiverouter-request", &request_id);
@@ -287,6 +290,7 @@ async fn forward_request(
     };
     if let Some((port, _, _)) = feedback
         && inference
+        && !auxiliary
         && upstream_resp.status().is_success()
     {
         let receipt = upstream_resp
@@ -318,7 +322,7 @@ async fn forward_request(
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u32>().ok())
         .filter(|&w| w > 0);
-    if upstream_resp.status().is_success() && route.upstream_label == "9router" {
+    if !auxiliary && upstream_resp.status().is_success() && route.upstream_label == "9router" {
         let fallback = upstream_resp
             .headers()
             .get("x-hiverouter-fallback")
@@ -377,7 +381,7 @@ async fn forward_request(
     let session_id = route.session_id;
 
     let is_9router_bad_request =
-        status == StatusCode::BAD_REQUEST && route.upstream_label == "9router";
+        !auxiliary && status == StatusCode::BAD_REQUEST && route.upstream_label == "9router";
     let mut err_peek = Vec::new();
 
     tokio::spawn(async move {
@@ -421,7 +425,7 @@ async fn forward_request(
         extractor.finish();
         use services::services::remediation::meter;
         let u = &extractor.snapshot;
-        if status.is_success() && u.has_usage {
+        if status.is_success() && (u.has_usage || auxiliary) {
             let mut usage = meter::response(u);
             let mut provider_name = provider;
             if let Some((p, m)) = resolved.as_deref().and_then(|v| v.split_once('/')) {
@@ -439,8 +443,12 @@ async fn forward_request(
                 usage,
                 provider: Some(provider_name),
                 route: route_name,
+                auxiliary,
                 prices,
-                partial: interrupted || !u.input_seen || !u.output_seen,
+                partial: interrupted
+                    || !u.input_seen
+                    || !u.output_seen
+                    || (u.missing_usage() && u.cost_usd.is_none()),
                 billed: u.billed_usd,
                 reasoning: u.reasoning.into(),
                 one_hour: u.one_hour.into(),
@@ -450,7 +458,22 @@ async fn forward_request(
                 tracing::warn!(%err,"Request usage unavailable");
             }
         }
-        inspector.record_response_usage(session_id, &proxy_request, extractor.snapshot);
+        if !inference {
+            return;
+        }
+        if auxiliary {
+            if !status.is_success() {
+                return;
+            }
+            inspector.record_auxiliary(
+                session_id,
+                route.helper_route.as_deref().unwrap_or_default(),
+                resolved,
+                &extractor.snapshot,
+            );
+        } else {
+            inspector.record_response_usage(session_id, &proxy_request, extractor.snapshot);
+        }
         if let Some(telemetry) = inspector.get_session_telemetry(session_id)
             && let Ok(payload) = serde_json::to_string(&telemetry)
             && let Err(err) =
