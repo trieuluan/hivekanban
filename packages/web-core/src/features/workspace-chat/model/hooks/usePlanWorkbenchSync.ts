@@ -115,9 +115,11 @@ export function usePlanWorkbenchSync({
     const executionProcessId = pendingApproval?.executionProcessId;
     const resolvedPlanStatus =
       latestMilestone.semanticKind === 'exit_approval'
-        ? isInlineApprovedLocally && !approvalId
-          ? 'approved'
-          : 'pending_approval'
+        ? approvalId
+          ? 'pending_approval'
+          : isInlineApprovedLocally
+            ? 'approved'
+            : undefined
         : 'handed_off';
 
     const store = useWorkbenchInspectorStore.getState();

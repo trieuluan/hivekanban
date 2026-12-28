@@ -1,3 +1,4 @@
+import { usePlanPopup } from '@/shared/lib/usePlanPopup';
 import { LiveAgentStatus } from '@/shared/components/LiveAgentStatus';
 import {
   runningSummary,
@@ -741,6 +742,19 @@ export function KanbanContainer({
     title: string;
     workspaceId?: string;
   } | null>(null);
+
+  usePlanPopup(
+    boardIssues.filter((card) => !doneStatusIds.has(card.status_id)),
+    projectLoading || !!planReviewModalIssue,
+    (card) => {
+      setPlanReviewModalIssue({
+        id: card.id,
+        simpleId: card.simple_id,
+        title: card.title,
+        workspaceId: getPlanWorkflowMeta(card.extension_metadata)?.workspace,
+      });
+    }
+  );
 
   // Sync items from filtered issues when they change
   const localWorkspacesById = useMemo(() => {

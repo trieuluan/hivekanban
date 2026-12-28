@@ -92,7 +92,7 @@
       "mockupHint": "When enabled, Captain waits for your design approval before coding, even when planning is skipped.",
       "cliDefault": "CLI default",
       "modelHint": "Choose an agent to set a native model or HiveRouter combo for this phase. A selected model overrides the profile model. Select Auto to use the defaults.",
-      "autoHint": "Select Auto to follow the planning mode. An explicit profile takes priority.",
+      "autoHint": "DEFAULT follows the planning mode. A Plan profile requests planning. Your explicit planning choice takes priority.",
       "economy": "Economy · FAST",
       "max_files": "File limit",
       "economyHint": "For non-UI implementation with automated checks and no browser, long session or complex MCP. Docs are exempt from the file limit.",

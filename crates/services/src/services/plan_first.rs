@@ -287,6 +287,7 @@ pub async fn publish(
                 AND json_extract(i.extension_metadata,'$.plan_workflow.enabled')=1
                 AND (
                     (json_extract(i.extension_metadata,'$.plan_workflow.status')='planning'
+                      AND coalesce(replace(lower(json_extract(i.extension_metadata,'$.plan_workflow.planner_execution')),'-',''),lower(hex(e.id)))=lower(hex(e.id))
                       AND json_extract(e.executor_action,'$.discuss_plan') IS NULL)
                     OR (
                         json_extract(i.extension_metadata,'$.plan_workflow.status')='awaiting_approval'
@@ -1882,18 +1883,14 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn auto_commit_after_approval_on_same_workspace() -> Result<()> {
-        use super::super::{
-            container::{auto_commit_allowed, commit_workspace},
-            verification::git,
-        };
-        use executors::{
-            executors::BaseCodingAgent, model_selector::PermissionPolicy, profile::ExecutorConfig,
-        };
-        use strum::IntoEnumIterator;
-        let (pool, id) = super::super::remediation::tests::fixture().await;
+    async fn checkout_fixture() -> Result<(SqlitePool, Uuid, tempfile::TempDir, String)> {
+        use super::super::verification::git;
         let tmp = tempfile::tempdir()?;
+        let db = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(tmp.path().join("restart.sqlite"))
+            .create_if_missing(true);
+        let pool = SqlitePool::connect_with(db).await?;
+        let (pool, id) = super::super::remediation::tests::seed_fixture(pool).await;
         let root = tmp.path();
         let source = root.join("source");
         let dir = root.join("demo");
@@ -1915,6 +1912,120 @@ mod tests {
             .execute(&pool)
             .await?;
         sqlx::query("INSERT INTO workspace_repos(id,workspace_id,repo_id,target_branch) VALUES(?1,?1,?1,'main')").bind(id).execute(&pool).await?;
+        Ok((pool, id, tmp, base))
+    }
+
+    #[tokio::test]
+    async fn plan_follow_up_survives_restart_and_only_one_decision_wins() -> Result<()> {
+        use db::models::{
+            execution_process::{
+                CreateExecutionProcess, ExecutionProcess, ExecutionProcessRunReason,
+            },
+            execution_process_repo_state::CreateExecutionProcessRepoState,
+        };
+        use executors::executors::BaseCodingAgent;
+        let (pool, id, tmp, base) = checkout_fixture().await?;
+        let root = Some(tmp.path());
+        sqlx::query("UPDATE issues SET extension_metadata=json_object('keep',1)")
+            .execute(&pool)
+            .await?;
+        let request = CreateExecutionProcess {
+            session_id: id,
+            run_reason: ExecutionProcessRunReason::CodingAgent,
+            executor_action: serde_json::from_value(
+                json!({"typ":{"type":"CodingAgentFollowUpRequest","session_id":"original","prompt":"Plan","executor_config":{"executor":"CLAUDE_CODE","variant":"PLAN","permission_policy":"PLAN"}},"next_action":null}),
+            )?,
+        };
+        ExecutionProcess::create(
+            &pool,
+            &request,
+            id,
+            &[CreateExecutionProcessRepoState {
+                repo_id: id,
+                before_head_commit: Some(base),
+                after_head_commit: None,
+                merge_commit: None,
+            }],
+        )
+        .await?;
+        assert!(remediation::boundary(&pool, id).await?.planning);
+        let other = Uuid::new_v4();
+        sqlx::query("INSERT INTO sessions(id,workspace_id) VALUES(?,?)")
+            .bind(other)
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        let parallel = CreateExecutionProcess {
+            session_id: other,
+            run_reason: request.run_reason.clone(),
+            executor_action: request.executor_action.clone(),
+        };
+        assert!(
+            ExecutionProcess::create(&pool, &parallel, Uuid::new_v4(), &[])
+                .await
+                .is_err()
+        );
+        publish(&pool, id, id, "# Plan v1", root).await?;
+        publish(&pool, id, id, "# Plan v1", root).await?;
+        sqlx::query("UPDATE execution_processes SET status='killed'")
+            .execute(&pool)
+            .await?;
+        let path = tmp.path().join("restart.sqlite");
+        pool.close().await;
+        let pool =
+            SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(path))
+                .await?;
+        let review = review_with_root(&pool, id, root).await?;
+        assert_eq!(review.status, "awaiting_approval");
+        assert_eq!(review.snapshot.version, Some(1));
+        assert_eq!(review.markdown.trim(), "# Plan v1");
+        assert!(
+            ExecutionProcess::create(&pool, &request, Uuid::new_v4(), &[])
+                .await
+                .is_err()
+        );
+        let approve = || {
+            decide_with_root(
+                &pool,
+                id,
+                &review.snapshot,
+                Some(BaseCodingAgent::ClaudeCode),
+                root,
+            )
+        };
+        let (a, b) = tokio::join!(approve(), approve());
+        assert_ne!(a.is_ok(), b.is_ok(), "{:?} {:?}", a.err(), b.err());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT json_extract(extension_metadata,'$.keep') FROM issues"
+            )
+            .fetch_one(&pool)
+            .await?,
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM execution_processes")
+                .fetch_one(&pool)
+                .await?,
+            1
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn auto_commit_after_approval_on_same_workspace() -> Result<()> {
+        use super::super::{
+            container::{auto_commit_allowed, commit_workspace},
+            verification::git,
+        };
+        use executors::{
+            executors::BaseCodingAgent, model_selector::PermissionPolicy, profile::ExecutorConfig,
+        };
+        use strum::IntoEnumIterator;
+        let (pool, id, tmp, base) = checkout_fixture().await?;
+        let root = tmp.path();
+        let dir = root.join("demo");
+        let source = root.join("source");
         sqlx::query("UPDATE issues SET extension_metadata=?")
             .bind(json!({"plan_workflow":{"enabled":true,"status":"planning"}}).to_string())
             .execute(&pool)

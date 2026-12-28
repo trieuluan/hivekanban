@@ -204,13 +204,13 @@ impl Policy {
                 PlanningMode::Manual => false,
             };
         // Existing reviews are authoritative. A fresh owner choice takes
-        // precedence over presets, which in turn precede automatic selection.
+        // precedence over presets, which may also request planning independently of Auto.
         let profiles = ExecutorConfigs::get_cached();
         let planning = |agent: Agent, preset: Option<&str>| {
             d.pending_plan
                 || (!d.approved
                     && d.plan_first.unwrap_or_else(|| {
-                        preset.map_or(automatic, |v| profiles.is_plan_preset(agent, v))
+                        automatic || preset.is_some_and(|v| profiles.is_plan_preset(agent, v))
                     }))
         };
         let route = |agent: Agent, variant: Option<String>, reason| -> Result<Route> {
@@ -463,21 +463,39 @@ mod tests {
         assert_eq!(native.variant.as_deref(), Some("PLAN"));
         assert!(!native.mockup_approval);
         p.planning_mode = PlanningMode::Always;
-        for d in [
-            Dispatch {
-                approved: true,
-                ..input()
-            },
-            Dispatch {
-                variant: Some("DEFAULT".into()),
-                ..input()
-            },
-            Dispatch {
-                description: "Execution agent: AGY DEFAULT".into(),
-                ..input()
-            },
-        ] {
-            assert!(!choose(&p, d).plan_first);
+        assert!(
+            !choose(
+                &p,
+                Dispatch {
+                    approved: true,
+                    ..input()
+                }
+            )
+            .plan_first
+        );
+        assert!(
+            choose(
+                &p,
+                Dispatch {
+                    variant: Some("DEFAULT".into()),
+                    ..input()
+                }
+            )
+            .plan_first
+        );
+        p.planning_mode = PlanningMode::Auto;
+        for explicit in [None, Some(false), Some(true)] {
+            let route = choose(
+                &p,
+                Dispatch {
+                    complex_task: true,
+                    description: "Execution agent: CLAUDE_CODE DEFAULT".into(),
+                    plan_first: explicit,
+                    ..input()
+                },
+            );
+            assert_eq!(route.plan_first, explicit.unwrap_or(true));
+            assert_eq!(route.executor, Agent::ClaudeCode);
         }
         p.planning_mode = PlanningMode::Manual;
         assert!(
@@ -633,12 +651,9 @@ mod tests {
             complex_design: true,
             ..input()
         };
-        assert!(
-            p.dispatch(design, Agent::Codex, &available())
-                .unwrap()
-                .variant
-                .is_none()
-        );
+        let routed = p.dispatch(design, Agent::Codex, &available()).unwrap();
+        assert!(routed.plan_first);
+        assert_eq!(routed.variant.as_deref(), Some("PLAN"));
         p.enabled = false;
         assert_eq!(
             p.dispatch(d(), Agent::Codex, &available()).unwrap().reason,

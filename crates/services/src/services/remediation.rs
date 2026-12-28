@@ -181,6 +181,10 @@ pub(super) mod tests {
             .connect("sqlite::memory:")
             .await
             .unwrap();
+        seed_fixture(pool).await
+    }
+
+    pub(crate) async fn seed_fixture(pool: SqlitePool) -> (SqlitePool, Uuid) {
         sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
         let id = Uuid::new_v4();
         for q in [

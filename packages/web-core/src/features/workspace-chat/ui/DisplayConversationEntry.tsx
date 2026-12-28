@@ -1127,14 +1127,17 @@ function PlanEntry({
   const isApproved =
     currentMilestone.semanticKind === 'exit_approval' &&
     (status.status === 'success' || (!pendingApproval && isApprovedLocally));
-  const resolvedPlanStatus: 'pending_approval' | 'approved' | 'handed_off' =
-    pendingApproval
-      ? 'pending_approval'
-      : isAutoHandedOff
-        ? 'handed_off'
-        : isApproved
-          ? 'approved'
-          : 'pending_approval';
+  const resolvedPlanStatus:
+    | 'pending_approval'
+    | 'approved'
+    | 'handed_off'
+    | undefined = pendingApproval
+    ? 'pending_approval'
+    : isAutoHandedOff
+      ? 'handed_off'
+      : isApproved
+        ? 'approved'
+        : undefined;
 
   const title = currentMilestone.title || t('conversation.plan');
   const sectionCount = useMemo(
@@ -1419,7 +1422,9 @@ function PlanEntry({
                   ? 'Đã bàn giao thực thi'
                   : isApproved
                     ? 'Đã duyệt'
-                    : 'Chờ duyệt'}
+                    : pendingApproval
+                      ? 'Chờ duyệt'
+                      : 'Bản kế hoạch'}
               </span>
             </div>
             <div className="mt-1 font-ibm-plex-mono text-[11px] text-low">

@@ -28,7 +28,7 @@ pub struct CreateExecutionProcessRepoState {
 
 impl ExecutionProcessRepoState {
     pub async fn create_many(
-        pool: &SqlitePool,
+        conn: &mut sqlx::SqliteConnection,
         execution_process_id: Uuid,
         entries: &[CreateExecutionProcessRepoState],
     ) -> Result<(), sqlx::Error> {
@@ -60,7 +60,7 @@ impl ExecutionProcessRepoState {
                 now,
                 now
             )
-            .execute(pool)
+            .execute(&mut *conn)
             .await?;
         }
 

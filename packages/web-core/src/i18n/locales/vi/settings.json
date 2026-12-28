@@ -92,7 +92,7 @@
       "mockupHint": "Khi bật, Captain gửi thiết kế để bạn duyệt trước khi viết code, kể cả khi bỏ qua Plan.",
       "cliDefault": "Mặc định CLI",
       "modelHint": "Chọn Agent để đặt model trực tiếp hoặc combo HiveRouter cho giai đoạn này. Model đã chọn được ưu tiên hơn model của Profile. Chọn Tự động để dùng cấu hình mặc định.",
-      "autoHint": "Chọn Tự động để áp dụng chế độ lập kế hoạch. Profile cụ thể sẽ được ưu tiên.",
+      "autoHint": "DEFAULT vẫn theo chế độ lập kế hoạch. Profile có bật Plan sẽ yêu cầu lập kế hoạch. Chỉ định lập hoặc bỏ qua kế hoạch của bạn được ưu tiên.",
       "economy": "Tiết kiệm · FAST",
       "max_files": "Tối đa số tệp",
       "economyHint": "Chỉ áp dụng khi triển khai ngoài UI có kiểm thử tự động, không cần trình duyệt, phiên dài hay MCP phức tạp. Tài liệu được miễn giới hạn tệp.",

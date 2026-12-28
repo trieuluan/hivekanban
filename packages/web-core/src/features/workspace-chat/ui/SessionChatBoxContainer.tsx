@@ -1,3 +1,4 @@
+import { usePlanPopup } from '@/shared/lib/usePlanPopup';
 import { ComputerConsent } from './ComputerConsent';
 import {
   RadioApprovalSlot,
@@ -1045,6 +1046,15 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       linkedIssueId &&
       !isWrongPlanWorkspace &&
       linkedPlanWorkflow?.status === 'awaiting_approval'
+  );
+  usePlanPopup(
+    linkedIssue &&
+      isAwaitingApprovalHere &&
+      workspaceId === boundPlanWorkspaceId
+      ? [linkedIssue]
+      : [],
+    !!reviewIssue,
+    (card) => setReviewIssue(card.id)
   );
   const isPlanningReadOnlyHere = Boolean(
     !isCaptain && linkedIssueId && linkedPlanWorkflow?.status === 'planning'

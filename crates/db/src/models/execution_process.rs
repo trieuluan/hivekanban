@@ -589,6 +589,7 @@ impl ExecutionProcess {
     ) -> Result<Self, ExecutionProcessError> {
         let now = Utc::now();
         let executor_action_json = sqlx::types::Json(&data.executor_action);
+        let mut tx = pool.begin().await?;
 
         let insert_result = sqlx::query!(
             r#"INSERT INTO execution_processes (
@@ -606,7 +607,7 @@ impl ExecutionProcess {
             now,
             now
         )
-        .execute(pool)
+        .execute(&mut *tx)
         .await;
 
         // The unique partial index
@@ -625,7 +626,25 @@ impl ExecutionProcess {
 
         insert_result?;
 
-        ExecutionProcessRepoState::create_many(pool, process_id, repo_states).await?;
+        if data.run_reason == ExecutionProcessRunReason::CodingAgent
+            && data.executor_action.discuss_plan.is_none()
+            && matches!(
+                data.executor_action.typ(),
+                ExecutorActionType::CodingAgentInitialRequest(_)
+                    | ExecutorActionType::CodingAgentFollowUpRequest(_)
+            )
+            && let Some(config) = data.executor_action.executor_config()
+        {
+            bind_plan_launch(
+                &mut tx,
+                data.session_id,
+                process_id,
+                config.permission_policy == Some(executors::model_selector::PermissionPolicy::Plan),
+            )
+            .await?;
+        }
+        ExecutionProcessRepoState::create_many(&mut tx, process_id, repo_states).await?;
+        tx.commit().await?;
 
         Self::find_by_id(pool, process_id)
             .await?
@@ -904,6 +923,71 @@ impl ExecutionProcess {
 
         Ok(rows.into_iter().collect())
     }
+}
+
+// Bind a linked Crew's resolved mode before its process is visible. The insert
+// already holds the SQLite writer lock, including across concurrent sessions.
+async fn bind_plan_launch(
+    conn: &mut sqlx::SqliteConnection,
+    session: Uuid,
+    process: Uuid,
+    planning: bool,
+) -> Result<(), ExecutionProcessError> {
+    let links: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+        "SELECT i.id,json_extract(i.extension_metadata,'$.plan_workflow.status')
+         FROM sessions s JOIN workspaces w ON w.id=s.workspace_id
+         JOIN issue_workspaces l ON l.workspace_id=w.id JOIN issues i ON i.id=l.issue_id
+         WHERE s.id=? AND w.kind IS NULL AND i.completed_at IS NULL",
+    )
+    .bind(session)
+    .fetch_all(&mut *conn)
+    .await?;
+    if planning && links.len() > 1 {
+        return Err(ExecutionProcessError::ValidationError(
+            "Ambiguous Plan owner".into(),
+        ));
+    }
+    for (issue, status) in links {
+        match status.as_deref() {
+            Some("captain_review" | "awaiting_approval") => {
+                return Err(ExecutionProcessError::ValidationError(
+                    "Plan review in progress".into(),
+                ));
+            }
+            Some("planning") if !planning => {
+                return Err(ExecutionProcessError::ValidationError(
+                    "Plan required".into(),
+                ));
+            }
+            Some("approved") if planning => {
+                return Err(ExecutionProcessError::ValidationError(
+                    "Reopen the approved plan before planning again".into(),
+                ));
+            }
+            _ if !planning => continue,
+            _ => {}
+        }
+        let busy: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM issue_workspaces l JOIN sessions s ON s.workspace_id=l.workspace_id
+             JOIN execution_processes e ON e.session_id=s.id WHERE l.issue_id=? AND e.id<>?
+             AND e.run_reason='codingagent' AND e.status='running' AND e.dropped=0)"
+        ).bind(issue).bind(process).fetch_one(&mut *conn).await?;
+        if busy {
+            return Err(ExecutionProcessError::AlreadyRunningCodingAgent {
+                session_id: session,
+            });
+        }
+        sqlx::query(
+            "UPDATE issues SET extension_metadata=json_set(coalesce(extension_metadata,'{}'),
+             '$.plan_workflow.enabled',json('true'),'$.plan_workflow.status','planning',
+             '$.plan_workflow.planner_execution',?),updated_at=datetime('now','subsec') WHERE id=?",
+        )
+        .bind(process.to_string())
+        .bind(issue)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
