@@ -406,6 +406,13 @@
   },
   "contextUsage": {
     "unresolved": "Model not reported",
+    "fallbackReasons": {
+      "credits_exhausted": "Switched models because credits ran out",
+      "payment_required": "Switched models due to a budget limit",
+      "rate_limit": "Switched models due to rate limiting",
+      "unavailable": "Switched models due to a service interruption",
+      "no_eligible_model": "No eligible Auto model"
+    },
     "usingBackup": "Using backup combo",
     "backup": "Backup combo",
     "switchedFrom": "Switched from",
@@ -978,6 +985,10 @@
     "routerUnreachable": {
       "title": "Can't reach HiveRouter",
       "hint": "Start HiveRouter on the Router page, then send the message again."
+    },
+    "creditsExhausted": {
+      "title": "Model credits or quota exhausted",
+      "hint": "Check the balance and available models in Router. Review previous tool results before retrying."
     },
     "rateLimited": {
       "title": "Rate limited or out of quota",

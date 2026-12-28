@@ -403,6 +403,13 @@
   },
   "contextUsage": {
     "unresolved": "Chưa xác định model",
+    "fallbackReasons": {
+      "credits_exhausted": "Đã chuyển model vì hết credit",
+      "payment_required": "Đã chuyển model vì vượt ngân sách",
+      "rate_limit": "Đã chuyển model vì giới hạn tốc độ",
+      "unavailable": "Đã chuyển model vì dịch vụ gián đoạn",
+      "no_eligible_model": "Không còn model Auto phù hợp"
+    },
     "usingBackup": "Đang dùng combo dự phòng",
     "backup": "Combo dự phòng",
     "switchedFrom": "Đã chuyển từ",
@@ -973,6 +980,10 @@
     "routerUnreachable": {
       "title": "Không kết nối được HiveRouter",
       "hint": "Khởi động HiveRouter ở trang Router rồi gửi lại tin nhắn."
+    },
+    "creditsExhausted": {
+      "title": "Model đã hết credit hoặc quota",
+      "hint": "Kiểm tra số dư và các model còn khả dụng trong Router. Trước khi chạy lại, kiểm tra kết quả công cụ ở lượt trước."
     },
     "rateLimited": {
       "title": "Bị giới hạn tốc độ hoặc hết quota",

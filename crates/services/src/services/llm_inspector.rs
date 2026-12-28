@@ -399,6 +399,7 @@ impl LlmInspector {
             proxy_request: None,
             requested_model: None,
             fallback_combo: None,
+            fallback_reason: None,
             previous_model: None,
             source: "cli".into(),
             categories: vec![],
@@ -472,6 +473,7 @@ impl LlmInspector {
         model: Option<String>,
         context_window: Option<u32>,
         fallback: Option<String>,
+        fallback_reason: Option<String>,
     ) {
         if let Some(mut current) = self.telemetry.get_mut(&session_id)
             && current.proxy_request.as_deref() == Some(request)
@@ -484,6 +486,7 @@ impl LlmInspector {
             current.model = model;
             current.model_context_window = context_window.filter(|&w| w > 0);
             current.fallback_combo = fallback;
+            current.fallback_reason = fallback_reason;
         }
     }
 
@@ -530,6 +533,9 @@ impl LlmInspector {
                     breakdown
                         .fallback_combo
                         .clone_from(&existing.fallback_combo);
+                    breakdown
+                        .fallback_reason
+                        .clone_from(&existing.fallback_reason);
                     breakdown.model_context_window = existing.model_context_window;
                 }
                 *existing = breakdown.clone();
@@ -591,6 +597,7 @@ impl LlmInspector {
                 proxy_request: None,
                 requested_model: None,
                 fallback_combo: None,
+                fallback_reason: None,
                 previous_model: None,
                 source: "proxy".to_string(),
                 categories: Vec::new(),
@@ -830,6 +837,7 @@ pub fn analyze_payload(path: &str, json: &Value) -> ContextBreakdown {
         proxy_request: None,
         requested_model: None,
         fallback_combo: None,
+        fallback_reason: None,
         previous_model: None,
         source: "proxy".to_string(),
         categories,
@@ -1203,6 +1211,7 @@ mod tests {
             Some("edge/vendor/one".into()),
             Some(411111),
             None,
+            None,
         );
         start("b");
         assert_eq!(read().model.as_deref(), Some("edge/vendor/one"));
@@ -1212,12 +1221,14 @@ mod tests {
             Some("other/two".into()),
             Some(322222),
             Some("night-shift".into()),
+            Some("credits_exhausted".into()),
         );
         inspector.record_upstream_model_headers(
             id,
             "a",
             Some("late/one".into()),
             Some(555555),
+            None,
             None,
         );
         for (request, input) in [("b", 50), ("a", 100)] {
@@ -1243,6 +1254,7 @@ mod tests {
         assert_eq!(data.requested_model.as_deref(), Some(route));
         assert_eq!(data.model.as_deref(), Some("other/two"));
         assert_eq!(data.previous_model.as_deref(), Some("edge/vendor/one"));
+        assert_eq!(data.fallback_reason.as_deref(), Some("credits_exhausted"));
         assert_eq!(data.fallback_combo.as_deref(), Some("night-shift"));
         assert_eq!(data.model_context_window, Some(322222));
         assert_eq!(data.payload_tokens, 50);
@@ -1250,8 +1262,16 @@ mod tests {
         let encoded = serde_json::to_value(&data).unwrap();
         assert!(encoded.get("proxy_request").is_none());
         start("c");
-        inspector.record_upstream_model_headers(id, "c", Some("other/three".into()), None, None);
+        inspector.record_upstream_model_headers(
+            id,
+            "c",
+            Some("other/three".into()),
+            None,
+            None,
+            None,
+        );
         assert_eq!(read().model_context_window, None);
+        assert_eq!(read().fallback_reason, None);
         assert_eq!(read().fallback_combo, None);
         inspector.inspect_request_payload(
             id,
@@ -1316,6 +1336,7 @@ mod tests {
             proxy_request: None,
             requested_model: None,
             fallback_combo: None,
+            fallback_reason: None,
             previous_model: None,
             source: "proxy".to_string(),
             categories: Vec::new(),

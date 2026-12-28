@@ -7,6 +7,7 @@
 export type AgentErrorKind =
   | 'modelUnavailable'
   | 'routerUnreachable'
+  | 'creditsExhausted'
   | 'rateLimited'
   | 'authExpired'
   | 'generic';
@@ -74,6 +75,14 @@ export function describeAgentError(content: string): AgentErrorDescription {
     )
   ) {
     return { kind: 'routerUnreachable', message, action: 'router' };
+  }
+
+  if (
+    /\b(credits_required|out_of_credits|insufficient_credits|credits_exhausted|insufficient_quota|quota_exhausted|billing_hard_limit_reached)\b/.test(
+      text
+    )
+  ) {
+    return { kind: 'creditsExhausted', message, action: 'router' };
   }
 
   if (/\b429\b|rate.?limit|usage limit|quota|too many requests/.test(text)) {

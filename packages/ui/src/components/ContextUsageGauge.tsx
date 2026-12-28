@@ -28,6 +28,7 @@ export interface ContextBreakdown {
   model?: string | null;
   upstream?: string | null;
   requested_model?: string | null;
+  fallback_reason?: string | null;
   fallback_combo?: string | null;
   previous_model?: string | null;
   input_tokens?: number | null;
@@ -442,6 +443,13 @@ export function ContextUsageGauge({
                         .filter(Boolean)
                         .join(' · ')}
                     </div>
+                    {breakdown.fallback_reason && (
+                      <div className="text-brand">
+                        {t(
+                          `contextUsage.fallbackReasons.${breakdown.fallback_reason}`
+                        )}
+                      </div>
+                    )}
                     {breakdown.fallback_combo ? (
                       <div className="text-brand">
                         {t('contextUsage.usingBackup')} ·{' '}

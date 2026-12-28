@@ -139,6 +139,8 @@ pub struct ContextBreakdown {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_combo: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_model: Option<String>,
     pub source: String,
     pub categories: Vec<ContextCategoryMetric>,

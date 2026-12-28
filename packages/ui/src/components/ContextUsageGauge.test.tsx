@@ -97,6 +97,7 @@ it('keeps provider and nested model separate and distinguishes a configured back
   Object.assign(data, {
     model: 'other/model-two',
     fallback_combo: 'night-shift',
+    fallback_reason: 'credits_exhausted',
     previous_model: data.model,
     model_context_window: null,
   });
@@ -107,6 +108,9 @@ it('keeps provider and nested model separate and distinguishes a configured back
     />
   );
   expect(await screen.findByText('model-two')).toBeTruthy();
+  expect(
+    screen.getByText('contextUsage.fallbackReasons.credits_exhausted')
+  ).toBeTruthy();
   expect(
     screen.getByText('contextUsage.usingBackup · night-shift')
   ).toBeTruthy();

@@ -327,6 +327,21 @@ async fn forward_request(
             upstream_model_header,
             upstream_window_header,
             fallback,
+            upstream_resp
+                .headers()
+                .get("x-hiverouter-fallback-reason")
+                .and_then(|h| h.to_str().ok())
+                .filter(|s| {
+                    matches!(
+                        *s,
+                        "credits_exhausted"
+                            | "payment_required"
+                            | "rate_limit"
+                            | "unavailable"
+                            | "no_eligible_model"
+                    )
+                })
+                .map(str::to_owned),
         );
     }
 

@@ -345,6 +345,7 @@ mod tests {
             let tools=(0..51).map(|i|json!({"name":format!("sample{i}"),"description":"Read sample","input_schema":{"type":"object","properties":{}}})).collect::<Vec<_>>();
             let mut headers = HeaderMap::new();
             headers.insert("content-type", "application/json".parse().unwrap());
+            let model = std::env::var("HIVEDECK_TEST_CONTINUATION_ROUTE").unwrap_or(model);
             let payload = json!({"model":model,"messages":messages,"tools":tools,"stream":true,"max_tokens":max_tokens});
             let response = forward_request(
                 d.clone(),
@@ -362,7 +363,12 @@ mod tests {
                 .await
                 .unwrap();
             let text = String::from_utf8_lossy(&bytes);
-            assert!(text.contains("message_stop") && !text.contains("tool_use"));
+            assert_eq!(text.matches("event: message_stop").count(), 1);
+            assert!(!text.contains("tool_use"));
+            if let Ok(expected) = std::env::var("HIVEDECK_TEST_FALLBACK_REASON") {
+                let info = d.llm_inspector().get_session_telemetry(id).unwrap();
+                assert_eq!(info.fallback_reason.as_deref(), Some(expected.as_str()));
+            }
             assert_eq!(
                 sqlx::query_scalar::<_, i64>(
                     "SELECT COUNT(*) FROM hive_receipts WHERE execution=?"

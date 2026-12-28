@@ -50,3 +50,11 @@ describe('extractProviderMessage', () => {
     expect(extractProviderMessage('no json')).toBeUndefined();
   });
 });
+
+it('distinguishes exhausted credits from temporary rate limiting', () => {
+  expect(
+    describeAgentError(
+      'API Error: 429 {"error":{"type":"rate_limit_error","details":{"error_code":"credits_required"}}}'
+    ).kind
+  ).toBe('creditsExhausted');
+});
