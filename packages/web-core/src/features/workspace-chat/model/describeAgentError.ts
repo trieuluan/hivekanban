@@ -7,6 +7,9 @@
 export type AgentErrorKind =
   | 'modelUnavailable'
   | 'routerUnreachable'
+  | 'streamConflict'
+  | 'emptyStream'
+  | 'streamInterrupted'
   | 'budgetReserved'
   | 'creditsExhausted'
   | 'rateLimited'
@@ -55,6 +58,12 @@ export function extractProviderMessage(content: string): string | undefined {
 export function describeAgentError(content: string): AgentErrorDescription {
   const text = content.toLowerCase();
   const message = extractProviderMessage(content);
+  if (/\brouter_translation_error\b/.test(text))
+    return { kind: 'streamConflict', action: 'router' };
+  if (/\bstream_interrupted\b/.test(text))
+    return { kind: 'streamInterrupted', action: 'router' };
+  if (/\bempty_stream\b/.test(text))
+    return { kind: 'emptyStream', action: 'router' };
 
   if (/\bin_flight_budget_exhausted\b/.test(text)) {
     const delay = /retry-after["']?\s*:\s*["']?(\d+)/i.exec(content);

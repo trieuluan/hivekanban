@@ -71,3 +71,12 @@ it('distinguishes temporary budget reservations from network and quota errors', 
   ).toMatchObject({ kind: 'budgetReserved', retryAfter: 21 });
   expect(describeAgentError('Error: Reconnecting... 1/5').kind).toBe('generic');
 });
+it('separates stream failures from network and quota errors', () => {
+  expect(describeAgentError('502 router_translation_error').kind).toBe(
+    'streamConflict'
+  );
+  expect(describeAgentError('502 empty_stream').kind).toBe('emptyStream');
+  expect(describeAgentError('502 stream_interrupted').kind).toBe(
+    'streamInterrupted'
+  );
+});

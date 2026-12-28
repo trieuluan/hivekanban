@@ -404,6 +404,7 @@
   "contextUsage": {
     "unresolved": "Chưa xác định model",
     "fallbackReasons": {
+      "empty_stream": "Đã chuyển model vì không nhận được nội dung trả lời hoặc lệnh gọi công cụ",
       "in_flight_budget_exhausted": "Đã chuyển nhà cung cấp vì ngân sách đang tạm giữ",
       "credits_exhausted": "Đã chuyển model vì hết credit",
       "payment_required": "Đã chuyển model vì vượt ngân sách",
@@ -981,6 +982,18 @@
     "routerUnreachable": {
       "title": "Không kết nối được HiveRouter",
       "hint": "Khởi động HiveRouter ở trang Router rồi gửi lại tin nhắn."
+    },
+    "streamConflict": {
+      "title": "Dữ liệu phản hồi không nhất quán",
+      "hint": "HiveRouter đã dừng để tránh chạy trùng công cụ. Kiểm tra lịch sử trước khi thử lại."
+    },
+    "streamInterrupted": {
+      "title": "Luồng phản hồi bị gián đoạn",
+      "hint": "Kiểm tra trạng thái công cụ trước khi gửi lại."
+    },
+    "emptyStream": {
+      "title": "Không nhận được câu trả lời",
+      "hint": "Luồng đã kết thúc mà không có văn bản hoặc lệnh gọi công cụ dùng được."
     },
     "budgetReserved": {
       "title": "Các yêu cầu đang chạy đã giữ ngân sách",

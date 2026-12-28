@@ -407,6 +407,7 @@
   "contextUsage": {
     "unresolved": "Model not reported",
     "fallbackReasons": {
+      "empty_stream": "Switched models because the response had no usable output",
       "in_flight_budget_exhausted": "Switched providers while the budget was reserved",
       "credits_exhausted": "Switched models because credits ran out",
       "payment_required": "Switched models due to a budget limit",
@@ -986,6 +987,18 @@
     "routerUnreachable": {
       "title": "Can't reach HiveRouter",
       "hint": "Start HiveRouter on the Router page, then send the message again."
+    },
+    "streamConflict": {
+      "title": "Conflicting response data",
+      "hint": "HiveRouter stopped to avoid repeating a tool call. Check the history before retrying."
+    },
+    "streamInterrupted": {
+      "title": "Response stream interrupted",
+      "hint": "Check tool status before resending."
+    },
+    "emptyStream": {
+      "title": "No usable response",
+      "hint": "The stream ended without usable text or tool calls."
     },
     "budgetReserved": {
       "title": "Active requests have reserved the available budget",

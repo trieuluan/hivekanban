@@ -341,6 +341,7 @@ async fn forward_request(
                         *s,
                         "credits_exhausted"
                             | "in_flight_budget_exhausted"
+                            | "empty_stream"
                             | "payment_required"
                             | "rate_limit"
                             | "unavailable"
