@@ -4396,6 +4396,13 @@ impl ContainerService for LocalContainerService {
                 &mut env,
             )
             .await?;
+        launch.set_crew_task(
+            env.planning_crew || captain_plan(executor_action),
+            executor_action.is_review(),
+            executor_action
+                .executor_config()
+                .and_then(|c| c.crew_phase.as_deref()),
+        );
         let mut artifact_action = routed_action.as_ref().unwrap_or(executor_action).clone();
         // Resolve before injecting tags, memories or MCP instructions. Persisted chat stays Markdown.
         if artifact_action.interactive_config().is_none()

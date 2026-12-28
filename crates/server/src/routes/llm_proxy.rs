@@ -202,7 +202,10 @@ async fn forward_request(
         if is_hop_by_hop_request_header(name.as_str())
             || matches!(
                 name.as_str(),
-                "x-hiverouter-request" | "x-hiverouter-role" | "x-hiverouter-strategy"
+                "x-hiverouter-request"
+                    | "x-hiverouter-task"
+                    | "x-hiverouter-role"
+                    | "x-hiverouter-strategy"
             )
         {
             continue;
@@ -217,14 +220,13 @@ async fn forward_request(
     if local_inference {
         upstream_req = upstream_req.header("x-hiverouter-strategy", "operational");
     }
-    if let Some((key, captain)) = &client_identity {
-        upstream_req = upstream_req.bearer_auth(key);
-        if !auxiliary {
-            upstream_req = upstream_req.header(
-                "x-hiverouter-role",
-                if *captain { "captain" } else { "crew" },
-            );
-        }
+    if let Some((key, captain)) = client_identity {
+        let task = deployment
+            .llm_inspector()
+            .live_launches
+            .get(&execution_id)
+            .and_then(|launch| launch.crew_task);
+        upstream_req = scoped_request(upstream_req.bearer_auth(key), captain, auxiliary, task);
     }
     if route.upstream_label == "9router" {
         upstream_req = upstream_req.header("x-hiverouter-request", &request_id);
@@ -473,4 +475,139 @@ async fn forward_request(
     *response.status_mut() = status;
     *response.headers_mut() = resp_headers;
     response
+}
+
+fn scoped_request(
+    req: reqwest::RequestBuilder,
+    captain: bool,
+    auxiliary: bool,
+    task: Option<&str>,
+) -> reqwest::RequestBuilder {
+    if auxiliary {
+        return req;
+    }
+    if captain {
+        return req.header("x-hiverouter-role", "captain");
+    }
+    let req = req.header("x-hiverouter-role", "crew");
+    match task {
+        Some(task) => req.header("x-hiverouter-task", task),
+        None => req,
+    }
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+
+    #[test]
+    fn task_only_for_primary_crew() {
+        for (captain, auxiliary, task, expected) in [
+            (false, false, Some("coding"), Some("coding")),
+            (false, false, None, None),
+            (true, false, Some("planning"), None),
+            (false, true, Some("planning"), None),
+        ] {
+            let req = scoped_request(
+                proxy_client().post("http://localhost"),
+                captain,
+                auxiliary,
+                task,
+            )
+            .build()
+            .unwrap();
+            assert_eq!(
+                req.headers()
+                    .get("x-hiverouter-task")
+                    .map(|h| h.to_str().unwrap()),
+                expected
+            );
+            assert_eq!(req.headers().contains_key("x-hiverouter-role"), !auxiliary);
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated local HiveRouter with a live provider"]
+    async fn live_crew_phase() {
+        let port = std::env::var("HIVEROUTER_TEST_PORT")
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        assert!(super::super::router_connection::manual().is_some());
+        let dir = std::path::PathBuf::from(std::env::var("HIVEKANBAN_ASSET_DIR").unwrap());
+        assert!(!dir.exists() && dir.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let d = DeploymentImpl::new(tokio_util::sync::CancellationToken::new())
+            .await
+            .unwrap();
+        let id = Uuid::new_v4();
+        for q in [
+            "INSERT INTO projects(id,name,key) VALUES(?,'Test','TST')",
+            "INSERT INTO router_clients(project) VALUES(?)",
+            "INSERT INTO project_statuses(id,project_id,name,color) VALUES(?1,?1,'Working','#888')",
+            "INSERT INTO issues(id,project_id,issue_number,simple_id,status_id,title) VALUES(?1,?1,1,'TST-1',?1,'Test')",
+            "INSERT INTO workspaces(id,branch) VALUES(?1,'crew')",
+            "INSERT INTO issue_workspaces(id,issue_id,workspace_id) VALUES(?1,?1,?1)",
+            "INSERT INTO sessions(id,workspace_id,created_at,updated_at) VALUES(?1,?1,datetime('now'),datetime('now'))",
+            "INSERT INTO execution_processes(id,session_id,run_reason,executor_action,status,started_at,created_at,updated_at) VALUES(?1,?1,'codingagent','{}','running',datetime('now'),datetime('now'),datetime('now'))",
+        ] {
+            sqlx::query(q).bind(id).execute(&d.db().pool).await.unwrap();
+        }
+        d.config().write().await.nine_router.port = port;
+        let mut launch = services::services::llm_inspector::LaunchRoute::default();
+        launch.set_crew_task(false, false, Some("implementation"));
+        d.llm_inspector().live_launches.insert(id, launch);
+        let base = format!("http://127.0.0.1:{port}");
+        let payload = Bytes::from(serde_json::json!({
+            "model":"auto/balanced","messages":[{"role":"user","content":"Reply with just OK."}],"stream":false,"max_tokens":128
+        }).to_string());
+        d.llm_inspector()
+            .register_route(id, "openai", id, format!("{base}/v1"), "9router");
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", "application/json".parse().unwrap());
+        headers.insert("x-hiverouter-task", "review".parse().unwrap());
+        let response = forward_request(
+            d,
+            id,
+            "openai".into(),
+            "v1/chat/completions".into(),
+            None,
+            Method::POST,
+            headers,
+            payload,
+        )
+        .await;
+        assert!(response.status().is_success(), "{}", response.status());
+        let model = response.headers()["x-9router-model"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            !body["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap()
+                .trim()
+                .is_empty()
+        );
+        let dashboard: serde_json::Value = proxy_client()
+            .get(format!(
+                "{base}/api/routing?model=auto/balanced&task=latest&role=crew"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(dashboard["decision"]["task"], "coding");
+        assert_eq!(dashboard["used"], model);
+        println!("Crew coding via {model}");
+    }
 }

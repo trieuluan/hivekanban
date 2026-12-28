@@ -278,12 +278,23 @@ impl SseUsageExtractor {
 /// Routing decision for a live execution, independent of later settings edits.
 #[derive(Debug, Clone, Default)]
 pub struct LaunchRoute {
+    /// Resolved once at launch, independent of the selected model or combo.
+    pub crew_task: Option<&'static str>,
     pub hive_router: bool,
     pub combo: Option<String>,
     pub configured_model: Option<String>,
 }
 
 impl LaunchRoute {
+    pub fn set_crew_task(&mut self, planning: bool, review: bool, phase: Option<&str>) {
+        self.crew_task = match (planning, review, phase) {
+            (true, _, _) => Some("planning"),
+            (_, true, _) | (_, _, Some("qa")) => Some("review"),
+            (_, _, Some("implementation")) => Some("coding"),
+            _ => None,
+        };
+    }
+
     pub fn routed(model: Option<String>, catalog: Option<&[String]>) -> Self {
         let mut route = Self {
             hive_router: true,
@@ -297,6 +308,21 @@ impl LaunchRoute {
             }
         }
         route
+    }
+}
+
+#[test]
+fn live_route_prefers_execution_mode_over_phase() {
+    let mut route = LaunchRoute::default();
+    for (planning, review, phase, expected) in [
+        (true, false, Some("implementation"), Some("planning")),
+        (false, true, None, Some("review")),
+        (false, false, Some("qa"), Some("review")),
+        (false, false, Some("implementation"), Some("coding")),
+        (false, false, None, None),
+    ] {
+        route.set_crew_task(planning, review, phase);
+        assert_eq!(route.crew_task, expected);
     }
 }
 
