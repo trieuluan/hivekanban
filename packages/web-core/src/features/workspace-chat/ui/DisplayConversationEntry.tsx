@@ -2675,7 +2675,12 @@ function ErrorMessageEntry({
   const hint =
     described.kind === 'generic'
       ? undefined
-      : t(`chatErrors.${described.kind}.hint`);
+      : described.kind === 'budgetReserved' &&
+          described.retryAfter !== undefined
+        ? t('chatErrors.budgetReserved.delay', {
+            seconds: described.retryAfter,
+          })
+        : t(`chatErrors.${described.kind}.hint`);
 
   return (
     <ChatErrorMessage

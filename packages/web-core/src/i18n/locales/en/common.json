@@ -407,6 +407,7 @@
   "contextUsage": {
     "unresolved": "Model not reported",
     "fallbackReasons": {
+      "in_flight_budget_exhausted": "Switched providers while the budget was reserved",
       "credits_exhausted": "Switched models because credits ran out",
       "payment_required": "Switched models due to a budget limit",
       "rate_limit": "Switched models due to rate limiting",
@@ -985,6 +986,11 @@
     "routerUnreachable": {
       "title": "Can't reach HiveRouter",
       "hint": "Start HiveRouter on the Router page, then send the message again."
+    },
+    "budgetReserved": {
+      "title": "Active requests have reserved the available budget",
+      "hint": "The provider requested a pause. Check progress before retrying.",
+      "delay": "The provider requested a {{seconds}} second pause. Avoid resubmitting while the agent retries."
     },
     "creditsExhausted": {
       "title": "Model credits or quota exhausted",

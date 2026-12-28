@@ -142,3 +142,27 @@ it('does not present a legacy Auto alias as a resolved model or reuse its window
   expect(screen.getByText('auto/best')).toBeTruthy();
   expect(screen.queryByTitle('200000')).toBeNull();
 });
+it('shows a temporary budget fallback without a backup combo', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: {
+          upstream: '9router',
+          model: 'vendor/model-two',
+          fallback_reason: 'in_flight_budget_exhausted',
+          categories: [],
+        },
+      }),
+    }))
+  );
+  render(<ContextUsageGauge sessionId="budget" tokenUsageInfo={context} />);
+  fireEvent.click(screen.getByRole('button'));
+  expect(
+    await screen.findByText(
+      'contextUsage.fallbackReasons.in_flight_budget_exhausted'
+    )
+  ).toBeTruthy();
+});

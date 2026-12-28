@@ -7,6 +7,7 @@
 export type AgentErrorKind =
   | 'modelUnavailable'
   | 'routerUnreachable'
+  | 'budgetReserved'
   | 'creditsExhausted'
   | 'rateLimited'
   | 'authExpired'
@@ -18,6 +19,7 @@ export interface AgentErrorDescription {
   kind: AgentErrorKind;
   /** Model name for `modelUnavailable`. */
   model?: string;
+  retryAfter?: number;
   /** Provider message extracted from a JSON payload, if any. */
   message?: string;
   action?: AgentErrorAction;
@@ -53,6 +55,16 @@ export function extractProviderMessage(content: string): string | undefined {
 export function describeAgentError(content: string): AgentErrorDescription {
   const text = content.toLowerCase();
   const message = extractProviderMessage(content);
+
+  if (/\bin_flight_budget_exhausted\b/.test(text)) {
+    const delay = /retry-after["']?\s*:\s*["']?(\d+)/i.exec(content);
+    const seconds = Number(delay?.[1]);
+    return {
+      kind: 'budgetReserved',
+      action: 'router',
+      ...(Number.isSafeInteger(seconds) ? { retryAfter: seconds } : {}),
+    };
+  }
 
   const modelMatch =
     /the '([^']+)' model is not supported/i.exec(content) ??

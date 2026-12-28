@@ -58,3 +58,16 @@ it('distinguishes exhausted credits from temporary rate limiting', () => {
     ).kind
   ).toBe('creditsExhausted');
 });
+it('distinguishes temporary budget reservations from network and quota errors', () => {
+  expect(
+    describeAgentError(
+      'Error: Reconnecting... 1/5 · in_flight_budget_exhausted Retry-After: 83'
+    )
+  ).toMatchObject({ kind: 'budgetReserved', retryAfter: 83 });
+  expect(
+    describeAgentError(
+      'API Error: 402 {"metadata":{"reason":"in_flight_budget_exhausted","headers":{"retry-after":"21"}}}'
+    )
+  ).toMatchObject({ kind: 'budgetReserved', retryAfter: 21 });
+  expect(describeAgentError('Error: Reconnecting... 1/5').kind).toBe('generic');
+});

@@ -340,6 +340,7 @@ async fn forward_request(
                     matches!(
                         *s,
                         "credits_exhausted"
+                            | "in_flight_budget_exhausted"
                             | "payment_required"
                             | "rate_limit"
                             | "unavailable"

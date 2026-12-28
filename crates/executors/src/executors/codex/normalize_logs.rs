@@ -1360,6 +1360,36 @@ fn handle_direct_request(
     }
 }
 
+// Keep the reason and delay without exposing provider payloads, identifiers or URLs.
+fn budget_notice(details: &str) -> Option<String> {
+    let start = details.find('{')?;
+    let value = serde_json::Deserializer::from_str(&details[start..])
+        .into_iter::<serde_json::Value>()
+        .next()?
+        .ok()?;
+    let meta = value.pointer("/error/metadata")?;
+    if meta["reason"] != "in_flight_budget_exhausted" {
+        return None;
+    }
+    let delay = meta["headers"]
+        .as_object()
+        .and_then(|h| {
+            h.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+        })
+        .and_then(|(_, v)| v.as_u64().or_else(|| v.as_str()?.parse::<u64>().ok()));
+    Some(match delay {
+        Some(seconds) => format!("in_flight_budget_exhausted Retry-After: {seconds}"),
+        None => "in_flight_budget_exhausted".into(),
+    })
+}
+
+#[test]
+fn budget_notice_omits_provider_data() {
+    assert_eq!(budget_notice(r#"unexpected status 402: {"error":{"metadata":{"reason":"in_flight_budget_exhausted","headers":{"Retry-After":"83"}}},"user_id":"private"} url"#).as_deref(),Some("in_flight_budget_exhausted Retry-After: 83"));
+    assert!(budget_notice("unexpected status 402").is_none());
+}
+
 fn handle_direct_notification(
     notification: ServerNotification,
     state: &mut LogState,
@@ -1487,7 +1517,15 @@ fn handle_direct_notification(
                     entry_type: NormalizedEntryType::ErrorMessage {
                         error_type: NormalizedEntryError::Other,
                     },
-                    content: format!("Error: {}", notification.error.message),
+                    content: notification
+                        .error
+                        .additional_details
+                        .as_deref()
+                        .and_then(budget_notice)
+                        .map_or_else(
+                            || format!("Error: {}", notification.error.message),
+                            |reason| format!("Error: {} · {reason}", notification.error.message),
+                        ),
                     metadata: None,
                 },
             );

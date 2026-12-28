@@ -404,6 +404,7 @@
   "contextUsage": {
     "unresolved": "Chưa xác định model",
     "fallbackReasons": {
+      "in_flight_budget_exhausted": "Đã chuyển nhà cung cấp vì ngân sách đang tạm giữ",
       "credits_exhausted": "Đã chuyển model vì hết credit",
       "payment_required": "Đã chuyển model vì vượt ngân sách",
       "rate_limit": "Đã chuyển model vì giới hạn tốc độ",
@@ -980,6 +981,11 @@
     "routerUnreachable": {
       "title": "Không kết nối được HiveRouter",
       "hint": "Khởi động HiveRouter ở trang Router rồi gửi lại tin nhắn."
+    },
+    "budgetReserved": {
+      "title": "Các yêu cầu đang chạy đã giữ ngân sách",
+      "hint": "Nhà cung cấp yêu cầu chờ. Kiểm tra trạng thái trước khi chạy lại.",
+      "delay": "Nhà cung cấp đề nghị chờ {{seconds}} giây. Không cần gửi lại khi agent đang tự thử."
     },
     "creditsExhausted": {
       "title": "Model đã hết credit hoặc quota",
