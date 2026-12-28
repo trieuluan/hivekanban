@@ -249,6 +249,7 @@ mod tests {
     #[tokio::test]
     async fn terminal_routing_decisions_are_not_retried() {
         for reply in [
+            "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n",
             "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n",
             "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: 0\r\n\r\n",
         ] {

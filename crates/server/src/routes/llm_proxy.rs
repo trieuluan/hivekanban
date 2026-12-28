@@ -559,8 +559,18 @@ mod routing_tests {
         launch.set_crew_task(false, false, Some("implementation"));
         d.llm_inspector().live_launches.insert(id, launch);
         let base = format!("http://127.0.0.1:{port}");
+        let marker = Uuid::new_v4().simple().to_string();
         let payload = Bytes::from(serde_json::json!({
-            "model":"auto/balanced","messages":[{"role":"user","content":"Reply with just OK."}],"stream":false,"max_tokens":128
+            "model":"auto/balanced",
+            "messages":[
+                {"role":"user","content":"Return only the value from the last tool result, verbatim. Do not call the tool again."},
+                {"role":"assistant","content":null,"tool_calls":[
+                    {"id":"call_value","type":"function","function":{"name":"read_value","arguments":"{}"}}
+                ]},
+                {"role":"tool","tool_call_id":"call_value","content":marker}
+            ],
+            "tools":[{"type":"function","function":{"name":"read_value","parameters":{"type":"object","properties":{}}}}],
+            "stream":false,"max_tokens":256
         }).to_string());
         d.llm_inspector()
             .register_route(id, "openai", id, format!("{base}/v1"), "9router");
@@ -589,13 +599,9 @@ mod routing_tests {
                 .unwrap(),
         )
         .unwrap();
-        assert!(
-            !body["choices"][0]["message"]["content"]
-                .as_str()
-                .unwrap()
-                .trim()
-                .is_empty()
-        );
+        let message = &body["choices"][0]["message"];
+        assert!(message["content"].as_str().unwrap().contains(&marker));
+        assert!(message["tool_calls"].as_array().is_none_or(Vec::is_empty));
         let dashboard: serde_json::Value = proxy_client()
             .get(format!(
                 "{base}/api/routing?model=auto/balanced&task=latest&role=crew"
@@ -608,6 +614,14 @@ mod routing_tests {
             .unwrap();
         assert_eq!(dashboard["decision"]["task"], "coding");
         assert_eq!(dashboard["used"], model);
+        if std::env::var_os("HIVEROUTER_EXPECT_RATE_FALLBACK").is_some() {
+            let attempts = dashboard["decision"]["attempts"].as_array().unwrap();
+            assert_eq!(attempts.len(), 2);
+            assert_eq!(attempts[0]["status"], 429);
+            assert_eq!(attempts[0]["guard"], "completed_tool");
+            assert_ne!(attempts[0]["model"], attempts[1]["model"]);
+            assert_eq!(attempts[1]["status"], 200);
+        }
         println!("Crew coding via {model}");
     }
 }
