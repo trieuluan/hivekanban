@@ -411,6 +411,7 @@
     "mainSession": "Main session",
     "unresolved": "Model not reported",
     "fallbackReasons": {
+      "unsupported_model": "Switched models because the previous model did not support this request.",
       "pinned_model_unavailable": "Switched models and retained completed tool results because the previous model was no longer eligible.",
       "empty_stream": "Switched models because the response had no usable output",
       "in_flight_budget_exhausted": "Switched providers while the budget was reserved",

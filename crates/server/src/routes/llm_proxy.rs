@@ -337,6 +337,7 @@ async fn forward_request(
                             | "unavailable"
                             | "no_eligible_model"
                             | "pinned_model_unavailable"
+                            | "unsupported_model"
                     )
                 })
                 .map(str::to_owned),

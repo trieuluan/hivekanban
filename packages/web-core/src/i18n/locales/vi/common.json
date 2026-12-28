@@ -408,6 +408,7 @@
     "mainSession": "Phiên chính",
     "unresolved": "Chưa xác định model",
     "fallbackReasons": {
+      "unsupported_model": "Đã chuyển model vì model trước không hỗ trợ yêu cầu này.",
       "pinned_model_unavailable": "Model trước không còn phù hợp. Đã chuyển model và giữ kết quả công cụ.",
       "empty_stream": "Đã chuyển model vì không nhận được nội dung trả lời hoặc lệnh gọi công cụ",
       "in_flight_budget_exhausted": "Đã chuyển nhà cung cấp vì ngân sách đang tạm giữ",
