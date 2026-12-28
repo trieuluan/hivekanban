@@ -18,6 +18,7 @@
 mod advisor;
 mod aliases;
 pub mod api;
+pub mod idle;
 pub mod rotation;
 pub mod routing;
 mod versions;
@@ -727,7 +728,7 @@ async fn run_update(
         let _lock = LIFECYCLE.lock().await;
         log_line(&format!("updating 9router {current} -> {target}")).await;
         npm_install(npm, target).await?;
-        if let Err(e) = smoke_test(node, &versions::version_package_dir(target)).await {
+        if let Err(e) = smoke_test(node, &versions::version_package_dir(target), false).await {
             versions::remove(target);
             return Err(format!(
                 "v{target} failed to start in a test run ({e}); staying on v{current}"
@@ -766,7 +767,11 @@ async fn restart_if_managed(settings: &NineRouterSettings) -> Result<(), NineRou
 
 /// Boot a version once on a free port with a scratch HOME (so it never
 /// touches `~/.9router`), wait for `/v1/models`, then kill it.
-async fn smoke_test(node: &Path, package_dir: &Path) -> Result<(), NineRouterError> {
+async fn smoke_test(
+    node: &Path,
+    package_dir: &Path,
+    require_background: bool,
+) -> Result<(), NineRouterError> {
     let port = free_port()?;
     let home = runtime_dir().join("smoke-home");
     tokio::fs::create_dir_all(&home).await?;
@@ -778,7 +783,12 @@ async fn smoke_test(node: &Path, package_dir: &Path) -> Result<(), NineRouterErr
     ];
     let mut child = spawn_router(node, package_dir, port, &env).await?;
     let pid = child.id();
-    let ready = wait_ready(&mut child, port).await;
+    let mut ready = wait_ready(&mut child, port).await;
+    if ready.is_ok() && require_background && !idle::valid(port).await {
+        ready = Err(NineRouterError::UpdateFailed(
+            "Incompatible HiveRouter capabilities".into(),
+        ));
+    }
     if let Some(pid) = pid {
         let _ = utils::process::terminate_process_group_by_pid(pid).await;
     }

@@ -1,6 +1,8 @@
 //! Opt-in verification of the committed Crew diff, independent of CLI adapters.
 pub mod browser;
+pub mod discovery;
 pub mod hooks;
+pub mod scope;
 use super::project_config::{is_cancelled_status_name, is_finished_status};
 use anyhow::{Context, Result, ensure};
 use command_group::AsyncCommandGroup;
@@ -419,7 +421,35 @@ async fn run(
     seconds: u64,
 ) -> Result<(bool, String)> {
     let (bin, args) = check.command();
-    let mut child = Command::new(bin)
+    run_command(pool, id, dir, bin, args, seconds, false).await
+}
+
+async fn run_command(
+    pool: &SqlitePool,
+    id: Uuid,
+    dir: &Path,
+    bin: &str,
+    args: &str,
+    seconds: u64,
+    observation: bool,
+) -> Result<(bool, String)> {
+    let mut command = Command::new(bin);
+    let home = if observation {
+        Some(tempfile::tempdir()?)
+    } else {
+        None
+    };
+    if let Some(home) = &home {
+        command
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", home.path())
+            .env("COREPACK_ENABLE_NETWORK", "0")
+            .env("npm_config_offline", "true")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ALLOW_PROTOCOL", "");
+    }
+    let mut child = command
         .args(args.split_whitespace())
         .current_dir(dir)
         .env("CI", "1")

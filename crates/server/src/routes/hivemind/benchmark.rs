@@ -96,6 +96,7 @@ async fn sample(
     requested: &str,
     guidance: &str,
     task: &str,
+    automatic: bool,
 ) -> Result<(String, String, u64), ApiError> {
     let direct = std::env::var("HIVEDECK_BENCHMARK_OLLAMA_PORT").ok();
     let port = match direct.as_deref() {
@@ -107,6 +108,9 @@ async fn sample(
         && let Some(key) = feedback_key(port)
     {
         req = req.bearer_auth(key);
+        if automatic {
+            req = req.header("x-hiverouter-background", "benchmark");
+        }
     }
     let start = Instant::now();
     let mut resp=req.json(&json!({"model":requested,"temperature":0,"max_tokens":128,"stream":false,
@@ -176,6 +180,28 @@ pub(in crate::routes) fn start(d: crate::DeploymentImpl) {
                 continue;
             };
             let port = d.config().read().await.nine_router.port;
+            let pending: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM hive_benchmark_jobs WHERE state='queued' AND route=?)",
+            )
+            .bind(route(port))
+            .fetch_one(pool)
+            .await
+            .unwrap_or(false);
+            let selected = model();
+            if !pending
+                || !super::connection::ready(
+                    pool,
+                    port,
+                    if std::env::var_os("HIVEDECK_BENCHMARK_OLLAMA_PORT").is_none() {
+                        selected.as_deref()
+                    } else {
+                        None
+                    },
+                )
+                .await
+            {
+                continue;
+            }
             let Ok(Some(id))=sqlx::query_scalar::<_,Uuid>("UPDATE hive_benchmark_jobs SET state='running'
                 WHERE change_id=(SELECT change_id FROM hive_benchmark_jobs WHERE state='queued' AND route=? ORDER BY rowid LIMIT 1)
                 RETURNING change_id").bind(route(port)).fetch_optional(pool).await else {continue};
@@ -248,12 +274,25 @@ async fn run(pool: &SqlitePool, id: Uuid, port: u16, automatic: bool) -> Result<
             if !pending {
                 return Err(stale());
             }
+            if automatic
+                && !super::connection::ready(
+                    pool,
+                    port,
+                    std::env::var_os("HIVEDECK_BENCHMARK_OLLAMA_PORT")
+                        .is_none()
+                        .then_some(requested.as_str()),
+                )
+                .await
+            {
+                return Err(stale());
+            }
             let (model, answer, ms) = sample(
                 &client,
                 port,
                 &requested,
                 if arm == 0 { &a } else { &b },
                 task,
+                automatic,
             )
             .await?;
             if resolved.get_or_insert(model.clone()) != &model {

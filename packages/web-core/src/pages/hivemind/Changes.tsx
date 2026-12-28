@@ -13,15 +13,17 @@ const muted = 'text-low text-base';
 type Send = (body: object) => void;
 export function Evidence({
   run,
+  checks,
   send,
   enabled,
 }: {
   run: Run;
+  checks: string[];
   send: Send;
   enabled: boolean;
 }) {
   const tr = useMind();
-  const [check, setCheck] = useState(run.check || 'cargo test');
+  const [check, setCheck] = useState(run.check || '');
   return (
     <div className={box}>
       <div className="flex items-center gap-2 flex-wrap">
@@ -37,48 +39,66 @@ export function Evidence({
               (run.evidence === 'test' ? tr('Crew verification') : tr('Owner'))}
         </span>
       </div>
-      {enabled && (
-        <div className="flex flex-wrap items-center gap-2">
-          {tr('Report verified test')}
-          <select
-            aria-label={tr('Test command')}
-            className={input}
-            value={check}
-            onChange={(e) => setCheck(e.target.value)}
-          >
-            {[
-              'cargo test',
-              'pnpm run check',
-              'npm test',
-              'pytest',
-              'cargo check',
-              'pnpm check',
-              'python3 -m pytest -q',
-              'Crew verification',
-            ].map((x) => (
-              <option key={x} value={x}>
-                {x === 'Crew verification' ? tr(x) : x}
-              </option>
-            ))}
-          </select>
-          {['pass', 'fail', 'unknown'].map((verdict) => (
-            <button
-              key={verdict}
-              className={button}
-              onClick={() =>
-                send({
-                  action: 'verify',
-                  id: run.id,
-                  revision: run.revision,
-                  check,
-                  verdict,
-                })
-              }
-            >
-              {verdict === 'unknown' ? tr('Clear') : tr.status(verdict)}
-            </button>
+      {run.observation && (
+        <div className="hm-stack">
+          <small>{tr('Observation only')}</small>
+          {run.observation.checks.map((c) => (
+            <div key={c.directory + c.command} className="hm-row">
+              <code>
+                {c.directory} · {c.command}
+              </code>
+              <b>{tr.status(c.state)}</b>
+            </div>
           ))}
+          {run.observation.reason && <p>{tr(run.observation.reason)}</p>}
+          <details>
+            <summary>{tr('Revision')}</summary>
+            {run.observation.revision.map((v) => (
+              <code key={v}>{v}</code>
+            ))}
+          </details>
         </div>
+      )}
+      {enabled && (
+        <details>
+          <summary>{tr('Manual correction')}</summary>
+          <div className="flex flex-wrap items-center gap-2">
+            {tr('Report verified test')}
+            <select
+              aria-label={tr('Test command')}
+              className={input}
+              value={check}
+              onChange={(e) => setCheck(e.target.value)}
+            >
+              <option value="" disabled>
+                {tr('Test command')}
+              </option>
+              {checks.map((x) => (
+                <option key={x} value={x}>
+                  {x === 'Crew verification' ? tr(x) : x}
+                </option>
+              ))}
+            </select>
+            {['pass', 'fail', 'unknown'].map((verdict) => (
+              <button
+                disabled={!check}
+                key={verdict}
+                className={button}
+                onClick={() =>
+                  send({
+                    action: 'verify',
+                    id: run.id,
+                    revision: run.revision,
+                    check,
+                    verdict,
+                  })
+                }
+              >
+                {verdict === 'unknown' ? tr('Clear') : tr.status(verdict)}
+              </button>
+            ))}
+          </div>
+        </details>
       )}
     </div>
   );

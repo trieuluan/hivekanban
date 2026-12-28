@@ -13,6 +13,8 @@ const label: Record<string, string> = {
   interrupted: 'Interrupted',
   completed: 'Completed',
   failed: 'Failed',
+  passed: 'Passed',
+  blocked: 'Blocked',
   unknown: 'Unverified',
   pass: 'Passed',
   fail: 'Failed',

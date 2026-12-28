@@ -1,3 +1,5 @@
+import { Activity, TestSummary, Scope } from './Carbon';
+import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
 import { useRef, useState, useEffect, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -109,6 +111,7 @@ function Scores({
   );
 }
 export function HiveMind() {
+  const navigation = useAppNavigation();
   const tr = useMind();
   const client = useQueryClient();
   const query = useQuery({
@@ -135,7 +138,13 @@ export function HiveMind() {
   const canvas = useRef<HTMLDivElement>(null);
   const area = areaFor(page);
   function go(target: Page, id = '') {
-    setPage(target in areas ? (areas[target as Area][0] ?? target) : target);
+    setPage(
+      target === 'Tests'
+        ? 'Experiences'
+        : target in areas
+          ? (areas[target as Area][0] ?? target)
+          : target
+    );
     select(id);
     setFilter('');
     setTest('');
@@ -321,141 +330,193 @@ export function HiveMind() {
     </button>
   );
   const first = !project || !project.enabled;
+  const accepted = runs.filter(
+    (r) => r.verdict === 'pass' || r.verdict === 'fail'
+  );
+  const latest = runs[0];
+  const actionable = pending.filter((c) => !evaluating.has(c.id));
+  const metrics = [
+    [tr('Crew runs'), runs.length],
+    [tr('Verified'), accepted.length],
+    [tr('Active facts'), notes.filter((n) => n.content).length],
+    [tr('Inbox'), actionable.length],
+  ];
+  const repoList = data.repos.filter((r) => r.project === scope);
+  const trusted = !!repoList.length && project?.trusted === repoList.length;
+  const gitNote = (
+    <div className="hm-row">
+      <b>
+        <ShieldCheckIcon /> {tr('Git permissions')}
+      </b>
+      <small>{tr('Unchanged')}</small>
+    </div>
+  );
+  const resources = (
+    <section className="hm-card hm-stack">
+      <h2>{tr('Background resources')}</h2>
+      {page === 'Automation' && <div className="carbon-net" aria-hidden />}
+      <div className="hm-row">
+        <span>HiveRouter</span>
+        <button
+          className="hm-link"
+          onClick={() => {
+            sessionStorage.setItem('hivemind:resources', '1');
+            navigation.goToRouter();
+          }}
+        >
+          {tr(data.routerReady ? 'Open Router' : 'Offline')} →
+        </button>
+      </div>
+      {auto && (
+        <>
+          <small>{tr('Pairs started in the last 24 hours')}</small>
+          <strong>
+            {auto.used}
+            {auto.limit ? ' / ' + auto.limit : ''}
+          </strong>
+          {auto.limit && <progress value={auto.used} max={auto.limit} />}
+        </>
+      )}
+      <p>
+        {project?.waiting && auto
+          ? tr(project.waiting)
+          : tr('Captain and Crew take priority.')}
+      </p>
+      {gitNote}
+    </section>
+  );
+
   const overview = (
     <>
-      <section className="hm-card hm-row hm-hero">
+      <section className="hm-card hm-hero">
         <div>
-          <small>{tr('Project summary')}</small>
+          <small>● HiveMind　/　{mode}</small>
           <h2>
-            {first && !pending.length
-              ? tr('Learn from completed work')
-              : pending.length
-                ? tr(
-                    evaluating.size ? 'Pending proposals' : 'Waiting for review'
-                  ) +
-                  ' · ' +
-                  pending.length
-                : tr('All caught up')}
+            {actionable.length
+              ? tr('Waiting for review') + ' · ' + actionable.length
+              : latest
+                ? latest.card + ' · ' + tr.status(latest.verdict)
+                : tr(first ? 'Learn from completed work' : 'All caught up')}
           </h2>
           <p>
-            {!project
-              ? tr('Choose a project to configure local learning.')
-              : first
-                ? tr(
-                    'Record new runs on this device. You decide which changes to apply.'
-                  )
-                : runs.length +
-                  ' ' +
-                  tr('runs ·') +
-                  ' ' +
-                  notes.filter((n) => n.content).length +
-                  ' ' +
-                  tr('active facts')}
+            {latest
+              ? [
+                  latest.executor === 'unknown' ? 'Crew' : latest.executor,
+                  latest.check,
+                  tr.time(latest.time),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : tr('No captured runs yet.')}
           </p>
-        </div>
-        <button
-          className="hm-primary"
-          onClick={() =>
-            pending.length ? go('Inbox') : first ? setup() : go('Experiences')
-          }
-        >
-          {pending.length
-            ? tr(evaluating.size ? 'View proposals' : 'Review proposals')
-            : first
-              ? tr('Get started')
-              : tr('Verify results')}
-          <ArrowRightIcon />
-        </button>
-      </section>
-      <div className="hm-grid">
-        <section className="hm-card hm-stack">
-          <div className="hm-row">
-            <h2>
-              <TrayIcon />
+          <div className="hm-tags">
+            <button
+              className="hm-primary"
+              onClick={() =>
+                go(
+                  actionable.length
+                    ? 'Inbox'
+                    : latest
+                      ? 'Experiences'
+                      : 'Automation'
+                )
+              }
+            >
               {tr(
-                evaluating.size ? 'Pending proposals' : 'Needs your decision'
-              )}
-            </h2>
-            <span className="hm-tag">{pending.length}</span>
-          </div>
-          {pending.slice(0, 3).map(entry)}
-          {!pending.length && (
-            <>
-              <p>
-                {tr(
-                  'New suggestions will appear here. Review the evidence and compare both versions before approval.'
-                )}
-              </p>
-              <button className="hm-link" onClick={() => go('Library')}>
-                {tr('Explore library')} →
+                actionable.length
+                  ? 'Review proposals'
+                  : latest
+                    ? 'View evidence'
+                    : 'Automation'
+              )}{' '}
+              <ArrowRightIcon />
+            </button>
+            {latest && (
+              <button className="hm-link" onClick={() => go('Automation')}>
+                {tr('Automation')} →
               </button>
-            </>
-          )}
-          {pending.length > 3 && (
-            <button onClick={() => go('Inbox')}>{tr('View all')}</button>
-          )}
-        </section>
+            )}
+          </div>
+        </div>
+      </section>
+      <div className="hm-card carbon-metrics">
+        {metrics.map(([label, value], i) => (
+          <button
+            key={label}
+            onClick={() =>
+              go(
+                (['Experiences', 'Experiences', 'Memories', 'Inbox'] as const)[
+                  i
+                ]
+              )
+            }
+          >
+            <small>{label}</small>
+            <strong>{value}</strong>
+          </button>
+        ))}
+      </div>
+      <div className="carbon-columns">
         <section className="hm-card hm-stack">
           <div className="hm-row">
-            <h2>
-              <ShieldCheckIcon />
-              {tr('Automation and limits')}
-            </h2>
-            <button className="hm-link" onClick={() => go('Automation')}>
-              {tr('Configure')}
+            <h2>{tr('Recent activity')}</h2>
+            <button className="hm-link" onClick={() => go('Experiences')}>
+              {tr('View all')} →
             </button>
           </div>
-          <div className="hm-row">
-            <span>{tr('Current mode')}</span>
-            <span className="hm-tag">
-              {project ? mode : tr('Project settings')}
-            </span>
-          </div>
-          <p>
-            {tr(
-              !project
-                ? 'Each project has separate automation settings.'
-                : auto
-                  ? 'Only eligible review skills and overlays can be applied automatically.'
-                  : 'You approve each proposal before it takes effect.'
-            )}
-          </p>
-          {auto && (
-            <div>
-              <div className="hm-row">
-                <b>{tr('Pairs started in the last 24 hours')}</b>
-                <strong>{auto.used}/5</strong>
-              </div>
-              <div className="hm-budget">
-                {Array.from({ length: 5 }, (_, i) => (
-                  <i
-                    key={i}
-                    className={i < auto.used ? 'bg-brand' : 'bg-secondary'}
-                  />
-                ))}
-              </div>
-              <p>
-                {auto.used >= 5 && auto.nextSlot
-                  ? tr('Next slot') +
-                    ' ' +
-                    new Date(auto.nextSlot * 1000).toLocaleString(tr.locale)
-                  : tr(
-                      'One pair tests the same task with current and proposed guidance.'
-                    )}
-              </p>
-            </div>
-          )}
-          <details>
-            <summary>{tr('How does learning work?')}</summary>
-            <p>
-              {tr(
-                'Two independent passing cards can create a project memory. A conflicting result withdraws it. Installed skills stay unchanged.'
-              )}
-            </p>
-          </details>
+          {runs.slice(0, 4).map((r) => (
+            <button
+              className="hm-activity"
+              key={r.id}
+              onClick={() => {
+                go('Experiences');
+                setFilter(r.card);
+              }}
+            >
+              <strong>{r.card}</strong>
+              <span
+                className={r.verdict === 'pass' ? 'text-success' : 'text-low'}
+              >
+                {r.check || r.executor} · {tr.status(r.verdict)}
+              </span>
+              <time>{tr.time(r.time)}</time>
+            </button>
+          ))}
+          {!runs.length && <p>{tr('No captured runs yet.')}</p>}
         </section>
+        {resources}
       </div>
-      {recent(5)}
+      {pending.length > 0 && (
+        <div>
+          <section className="hm-card hm-stack">
+            <div className="hm-row">
+              <h2>
+                <TrayIcon />
+                {tr(
+                  evaluating.size ? 'Pending proposals' : 'Needs your decision'
+                )}
+              </h2>
+              <span className="hm-tag">{pending.length}</span>
+            </div>
+            {pending.slice(0, 3).map(entry)}
+            {!pending.length && (
+              <>
+                <p>
+                  {tr(
+                    'New suggestions will appear here. Review the evidence and compare both versions before approval.'
+                  )}
+                </p>
+                <button className="hm-link" onClick={() => go('Library')}>
+                  {tr('Explore library')} →
+                </button>
+              </>
+            )}
+            {pending.length > 3 && (
+              <button onClick={() => go('Inbox')}>{tr('View all')}</button>
+            )}
+          </section>
+        </div>
+      )}
     </>
   );
   const error = mutation.error || query.error;
@@ -478,7 +539,6 @@ export function HiveMind() {
                   className={project.enabled ? 'text-success' : ''}
                 >
                   {mode}
-                  {auto ? ' · ' + auto.used + '/5' : ''}
                 </button>
               )}
               <button
@@ -556,207 +616,378 @@ export function HiveMind() {
               {area === 'Library' && create}
             </div>
           )}
+          {area === 'Library' && (
+            <div className="carbon-metrics hm-card carbon-shelf">
+              {(
+                [
+                  [tr('Skills'), skills.length, 'Skills'],
+                  [
+                    tr('Active facts'),
+                    notes.filter((n) => n.content).length,
+                    'Memories',
+                  ],
+                  [tr('Pending proposals'), pending.length, 'Inbox'],
+                ] as const
+              ).map(([name, n, target]) => (
+                <button key={name} onClick={() => go(target)}>
+                  <small>{name}</small>
+                  <strong>{n}</strong>
+                </button>
+              ))}
+            </div>
+          )}
+          {area === 'History' && <Activity runs={runs} />}
+          {area === 'Tests' && <TestSummary runs={filteredRuns} />}
+          {page === 'Inbox' && (
+            <section className="hm-card carbon-inbox">
+              <h2>
+                {tr('Inbox')} · {actionable.length}
+              </h2>
+              <p>
+                {tr(
+                  actionable.length
+                    ? 'Review proposals'
+                    : 'No pending proposals.'
+                )}
+              </p>
+            </section>
+          )}
           {page === 'Overview' && overview}
           {page === 'Automation' && (
             <>
-              <section className="hm-card hm-stack">
-                <div className="hm-row">
-                  <h2>{tr('Local learning')}</h2>
-                  {scopePicker}
-                </div>
-                {project ? (
-                  <>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={project.enabled}
-                        onChange={(e) => {
-                          if (
-                            !e.target.checked &&
-                            !window.confirm(
-                              tr(
-                                'Stop recording new runs? Sharing will also be turned off.'
+              <div className="carbon-columns">
+                <section className="hm-card hm-stack">
+                  <h2>{tr('Automation')}</h2>
+                  {project ? (
+                    <>
+                      <div className="hm-row">
+                        <strong>{tr('Crew verification')}</strong>
+                        {project.configured ? (
+                          <span className="hm-tag">
+                            {tr('Project settings')}
+                          </span>
+                        ) : (
+                          <select
+                            aria-label={tr('Crew verification')}
+                            value={
+                              project.observation == null
+                                ? 'inherit'
+                                : String(project.observation)
+                            }
+                            onChange={(event) => {
+                              const value = event.target.value;
+                              if (
+                                value === 'true' &&
+                                !trusted &&
+                                !window.confirm(
+                                  tr(
+                                    'Allow local test scripts in isolated worktrees for these repositories, including future projects using them?'
+                                  ) +
+                                    '\n' +
+                                    repoList.map((r) => r.name).join('\n')
+                                )
+                              )
+                                return;
+                              send({
+                                action: 'observation',
+                                revoke: false,
+                                repos: repoList.map((r) => r.id),
+                                project: scope,
+                                enabled:
+                                  value === 'inherit' ? null : value === 'true',
+                                grant: value === 'true' && !trusted,
+                              });
+                            }}
+                          >
+                            <option value="inherit">{tr('Inherit')}</option>
+                            <option value="true">{tr('Enabled')}</option>
+                            <option value="false">{tr('Disabled')}</option>
+                          </select>
+                        )}
+                      </div>
+                      {Boolean(project.trusted) && (
+                        <button
+                          className="hm-link"
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                tr(
+                                  'Revoke local observation for all projects sharing these repositories?'
+                                )
                               )
                             )
-                          )
-                            return;
-                          send({
-                            action: 'learning',
-                            project: scope,
-                            enabled: e.target.checked,
-                          });
-                        }}
-                      />
-                      {tr('Record new card runs for')} {project.name}
-                    </label>
-                    <div className="hm-row">
-                      <strong>
-                        HiveRouter ·{' '}
-                        {tr(
-                          !data.routerReady
-                            ? 'Offline'
-                            : data.keyReady
-                              ? 'Key connected'
-                              : data.managedRouter
-                                ? 'Ready to connect'
-                                : 'Manual setup required'
-                        )}
-                      </strong>
-                      {data.managedRouter && !data.keyReady && (
-                        <button
-                          className="hm-entry"
-                          onClick={() => send({ action: 'connect_router' })}
+                              send({
+                                action: 'observation',
+                                project: scope,
+                                repos: repoList.map((r) => r.id),
+                                grant: false,
+                                enabled: false,
+                                revoke: true,
+                              });
+                          }}
                         >
-                          {tr('Connect managed key')}
+                          {tr('Revoke repository trust')}
                         </button>
                       )}
-                    </div>
-                    <p>
-                      {tr(
-                        data.managedRouter
-                          ? 'HiveDeck manages a dedicated key on this computer.'
-                          : data.keyReady
-                            ? 'Uses the configured HiveRouter API key'
-                            : 'Allow management of the embedded router or set HIVEDECK_ROUTER_API_KEY.'
+                      {!project.configured && (
+                        <p>
+                          {tr(
+                            !trusted
+                              ? 'Requires repository trust'
+                              : project.observation === false
+                                ? 'Disabled'
+                                : 'Observation only'
+                          )}
+                        </p>
                       )}
-                    </p>
-                    {project.enabled && (
+                      <div className="hm-row">
+                        <strong>{tr('Local learning')}</strong>
+                        <span>
+                          {tr(project.enabled ? 'Enabled' : 'Disabled')}
+                        </span>
+                      </div>
+                      <div className="hm-row">
+                        <strong>HiveRouter</strong>
+                        <span>
+                          {tr('Verified feedback')} ·{' '}
+                          {project.feedbackSent ?? 0}
+                        </span>
+                      </div>
+                    </>
+                  ) : (
+                    scopePicker
+                  )}
+                </section>
+                {resources}
+              </div>
+              <Scope data={data} send={send} />
+              <section className="hm-card">
+                <h2>{tr('Project settings')}</h2>
+                {data.projects.map((p) => (
+                  <button
+                    key={p.id}
+                    className="hm-activity"
+                    onClick={() => choose(p.id)}
+                  >
+                    <strong>{p.name}</strong>
+                    <span>
+                      {tr(
+                        p.configured
+                          ? 'Project settings'
+                          : p.observation == null
+                            ? 'Inherit'
+                            : p.observation
+                              ? 'Enabled'
+                              : 'Disabled'
+                      )}
+                    </span>
+                    <span>{p.waiting ? tr(p.waiting) : '→'}</span>
+                  </button>
+                ))}
+              </section>
+              <details className="hm-card">
+                <summary>{tr('Advanced settings')}</summary>
+                <section className="hm-card hm-stack">
+                  <div className="hm-row">
+                    <h2>{tr('Local learning')}</h2>
+                    {scopePicker}
+                  </div>
+                  {project ? (
+                    <>
                       <label>
                         <input
                           type="checkbox"
-                          disabled={!data.canShare && !project.sharing}
-                          checked={project.sharing}
+                          checked={project.enabled}
                           onChange={(e) => {
                             if (
-                              e.target.checked &&
-                              !data.feedbackReady &&
-                              data.managedRouter &&
+                              !e.target.checked &&
                               !window.confirm(
                                 tr(
-                                  'Enable local recording and verified feedback in HiveRouter for API keys?'
+                                  'Stop recording new runs? Sharing will also be turned off.'
                                 )
                               )
                             )
                               return;
                             send({
-                              action: 'sharing',
+                              action: 'learning',
                               project: scope,
                               enabled: e.target.checked,
                             });
                           }}
                         />
-                        {tr(
-                          'Share verified results from single-model Auto runs without additional model calls'
-                        )}
+                        {tr('Record new card runs for')} {project.name}
                       </label>
-                    )}
-                    <p>
-                      {tr(
-                        data.feedbackReady
-                          ? 'Router accepts verified feedback'
-                          : 'Router feedback is off or unavailable'
-                      )}{' '}
-                      · {tr('Runs sent')} {project.feedbackSent ?? 0} ·{' '}
-                      {tr('Pending verified outcomes')}{' '}
-                      {project.feedbackPending ?? 0}
-                    </p>
-                    <div className="hm-row">
-                      {data.canShare && (
-                        <button
-                          className="hm-entry"
-                          onClick={() => {
-                            if (
-                              window.confirm(
-                                tr(
-                                  'Enable recording and sharing for all current projects and allow verified feedback in HiveRouter? This does not start paid replays.'
-                                ) +
-                                  ' ' +
-                                  data.projects.length
-                              )
-                            )
-                              send({
-                                action: 'sharing',
-                                project: scope,
-                                enabled: true,
-                                projects: data.projects
-                                  .filter((p) => p.id !== scope)
-                                  .map((p) => p.id),
-                              });
-                          }}
-                        >
-                          {tr('Enable recording and sharing for all projects')}{' '}
-                          ({data.projects.length})
-                        </button>
-                      )}
-                      {data.projects.some((p) => p.sharing) && (
-                        <button
-                          className="hm-entry"
-                          onClick={() => {
-                            if (
-                              window.confirm(
-                                tr(
-                                  'Stop sharing for all projects and discard pending feedback?'
+                      <div className="hm-row">
+                        <strong>
+                          HiveRouter ·{' '}
+                          {tr(
+                            !data.routerReady
+                              ? 'Offline'
+                              : data.keyReady
+                                ? 'Key connected'
+                                : data.managedRouter
+                                  ? 'Ready to connect'
+                                  : 'Manual setup required'
+                          )}
+                        </strong>
+                        {data.managedRouter && !data.keyReady && (
+                          <button
+                            className="hm-entry"
+                            onClick={() => send({ action: 'connect_router' })}
+                          >
+                            {tr('Connect managed key')}
+                          </button>
+                        )}
+                      </div>
+                      <p>
+                        {tr(
+                          data.managedRouter
+                            ? 'HiveDeck manages a dedicated key on this computer.'
+                            : data.keyReady
+                              ? 'Uses the configured HiveRouter API key'
+                              : 'Allow management of the embedded router or set HIVEDECK_ROUTER_API_KEY.'
+                        )}
+                      </p>
+                      {project.enabled && (
+                        <label>
+                          <input
+                            type="checkbox"
+                            disabled={!data.canShare && !project.sharing}
+                            checked={project.sharing}
+                            onChange={(e) => {
+                              if (
+                                e.target.checked &&
+                                !data.feedbackReady &&
+                                data.managedRouter &&
+                                !window.confirm(
+                                  tr(
+                                    'Enable local recording and verified feedback in HiveRouter for API keys?'
+                                  )
                                 )
                               )
-                            )
+                                return;
                               send({
                                 action: 'sharing',
                                 project: scope,
-                                enabled: false,
-                                projects: data.projects
-                                  .filter((p) => p.id !== scope)
-                                  .map((p) => p.id),
+                                enabled: e.target.checked,
                               });
-                          }}
-                        >
-                          {tr('Stop sharing for all projects')}
-                        </button>
+                            }}
+                          />
+                          {tr(
+                            'Share verified results from single-model Auto runs without additional model calls'
+                          )}
+                        </label>
                       )}
-                    </div>
-                  </>
-                ) : (
-                  <p>{tr('Choose a project to configure local learning.')}</p>
-                )}
-              </section>
-              {project && (project.enabled || auto) && (
-                <>
-                  {!auto && (
-                    <div className="hm-grid">
-                      <button
-                        className="hm-entry"
-                        aria-pressed={!automatic}
-                        onClick={() => setAutomatic(false)}
-                      >
-                        <strong>{tr('Semi-automatic')}</strong>
-                        <span>
-                          {tr(
-                            'You approve each proposal before it takes effect.'
-                          )}
-                        </span>
-                      </button>
-                      <button
-                        className="hm-entry"
-                        aria-pressed={automatic}
-                        onClick={() => setAutomatic(true)}
-                      >
-                        <strong>{tr('Controlled Full-auto')}</strong>
-                        <span>
-                          {tr(
-                            'Replay a task with and without the proposed guidance. Both runs use tokens.'
-                          )}
-                        </span>
-                      </button>
-                    </div>
+                      <p>
+                        {tr(
+                          data.feedbackReady
+                            ? 'Router accepts verified feedback'
+                            : 'Router feedback is off or unavailable'
+                        )}{' '}
+                        · {tr('Runs sent')} {project.feedbackSent ?? 0} ·{' '}
+                        {tr('Pending verified outcomes')}{' '}
+                        {project.feedbackPending ?? 0}
+                      </p>
+                      <div className="hm-row">
+                        {data.canShare && (
+                          <button
+                            className="hm-entry"
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  tr(
+                                    'Enable recording and sharing for all current projects and allow verified feedback in HiveRouter? This does not start paid replays.'
+                                  ) +
+                                    ' ' +
+                                    data.projects.length
+                                )
+                              )
+                                send({
+                                  action: 'sharing',
+                                  project: scope,
+                                  enabled: true,
+                                  projects: data.projects
+                                    .filter((p) => p.id !== scope)
+                                    .map((p) => p.id),
+                                });
+                            }}
+                          >
+                            {tr(
+                              'Enable recording and sharing for all projects'
+                            )}{' '}
+                            ({data.projects.length})
+                          </button>
+                        )}
+                        {data.projects.some((p) => p.sharing) && (
+                          <button
+                            className="hm-entry"
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  tr(
+                                    'Stop sharing for all projects and discard pending feedback?'
+                                  )
+                                )
+                              )
+                                send({
+                                  action: 'sharing',
+                                  project: scope,
+                                  enabled: false,
+                                  projects: data.projects
+                                    .filter((p) => p.id !== scope)
+                                    .map((p) => p.id),
+                                });
+                            }}
+                          >
+                            {tr('Stop sharing for all projects')}
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <p>{tr('Choose a project to configure local learning.')}</p>
                   )}
-                  <FullAuto
-                    key={scope + String(automatic) + String(!!auto)}
-                    data={data}
-                    project={scope}
-                    send={send}
-                    configure={automatic || !!auto}
-                  />
-                </>
-              )}
+                </section>
+                {project && (project.enabled || auto) && (
+                  <>
+                    {!auto && (
+                      <div className="hm-grid">
+                        <button
+                          className="hm-entry"
+                          aria-pressed={!automatic}
+                          onClick={() => setAutomatic(false)}
+                        >
+                          <strong>{tr('Semi-automatic')}</strong>
+                          <span>
+                            {tr(
+                              'You approve each proposal before it takes effect.'
+                            )}
+                          </span>
+                        </button>
+                        <button
+                          className="hm-entry"
+                          aria-pressed={automatic}
+                          onClick={() => setAutomatic(true)}
+                        >
+                          <strong>{tr('Controlled Full-auto')}</strong>
+                          <span>
+                            {tr(
+                              'Replay a task with and without the proposed guidance. Both runs use tokens.'
+                            )}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                    <FullAuto
+                      key={scope + String(automatic) + String(!!auto)}
+                      data={data}
+                      project={scope}
+                      send={send}
+                      configure={automatic || !!auto}
+                    />
+                  </>
+                )}
+              </details>
             </>
           )}
           {page === 'Experiences' && (
@@ -773,6 +1004,7 @@ export function HiveMind() {
               {filteredRuns.map((r) => (
                 <Evidence
                   key={r.id}
+                  checks={data.checks ?? []}
                   run={r}
                   send={send}
                   enabled={

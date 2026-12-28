@@ -3,7 +3,8 @@ use super::*;
 pub(super) fn transient(detail: &str) -> bool {
     matches!(
         detail,
-        "Codex session interrupted. Check the CLI image, scope and Responses support."
+        "Background capacity unavailable."
+            | "Codex session interrupted. Check the CLI image, scope and Responses support."
             | "HiveRouter Responses unavailable."
             | "Interrupted Responses stream."
             | "Replay model unreachable or timed out."

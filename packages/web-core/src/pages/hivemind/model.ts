@@ -1,6 +1,11 @@
 import { makeLocalApiRequest } from '@/shared/lib/localApiTransport';
 
 export type Run = {
+  observation?: {
+    revision: string[];
+    reason: string;
+    checks: { directory: string; command: string; state: string }[];
+  } | null;
   id: string;
   project: string;
   card: string;
@@ -25,6 +30,7 @@ export type Proposal = {
   time: string;
 };
 export type Repo = {
+  path?: string;
   project: string;
   id: string;
   name: string;
@@ -34,6 +40,8 @@ export type Repo = {
   dev: string | null;
 };
 export type Snapshot = {
+  policies?: string[] | null;
+  checks?: string[];
   automation: {
     reviews?: {
       project: string;
@@ -69,6 +77,7 @@ export type Snapshot = {
       project: string;
       route: string;
       model: string;
+      limit?: number;
       used: number;
       modelReview?: boolean;
       reviewSlot?: number | null;
@@ -92,6 +101,10 @@ export type Snapshot = {
   feedbackReady?: boolean;
   keyReady?: boolean;
   projects: {
+    observation?: boolean | null;
+    trusted?: number;
+    configured?: boolean;
+    waiting?: string | null;
     benchmarkRoute: string | null;
     sharing: boolean;
     feedbackPending?: number;

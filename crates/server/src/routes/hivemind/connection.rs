@@ -118,3 +118,52 @@ pub(super) async fn connect(
     }
     Ok(())
 }
+
+// Background calls require a positive, authenticated signal. No inference probes.
+pub(super) async fn ready(pool: &SqlitePool, port: u16, model: Option<&str>) -> bool {
+    let busy:Result<bool,_>=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM execution_processes WHERE status='running' AND run_reason='codingagent')").fetch_one(pool).await;
+    if !matches!(busy, Ok(false)) {
+        return false;
+    }
+    let Some(model) = model else { return true };
+    let Some(token) = key(port) else { return false };
+    let Some(caps) = capabilities(port).await else {
+        return false;
+    };
+    if caps["backgroundQuota"]["version"] != 1 {
+        return false;
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+    else {
+        return false;
+    };
+    let mut request = client
+        .get(format!(
+            "http://127.0.0.1:{port}/api/routing/capabilities?quota=1"
+        ))
+        .bearer_auth(token);
+    if let Some(policy) = model.strip_prefix("auto/") {
+        request = request.query(&[("policy", policy)])
+    }
+    let Ok(response) = request.send().await.and_then(|r| r.error_for_status()) else {
+        return false;
+    };
+    let Ok(report) = response.json::<Value>().await else {
+        return false;
+    };
+    report["version"] == 1
+        && report["available"] == true
+        && if let Some(policy) = model.strip_prefix("auto/") {
+            caps["policies"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|p| p == policy))
+        } else {
+            report["models"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|m| m == model))
+        }
+}

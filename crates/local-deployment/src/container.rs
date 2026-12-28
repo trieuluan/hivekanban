@@ -1341,59 +1341,65 @@ impl LocalContainerService {
             && !self.queued_message_service.has_queued(ctx.session.id)
             && let Ok(action) = ctx.execution_process.executor_action()
             && !captain_plan(action)
-            && let Ok(Some(config)) = verification::active(&db.pool, &ctx).await
+            && let Ok(config) = verification::active(&db.pool, &ctx).await
         {
-            // A CLI without a resumable session falls back to an initial request.
-            let is_retry = match action.typ() {
-                ExecutorActionType::CodingAgentFollowUpRequest(r) => {
-                    r.prompt.starts_with(verification::FIX_PREFIX)
+            if config.is_none() {
+                if let Err(error) = verification::discovery::observe(&db.pool, &ctx).await {
+                    tracing::debug!(%error,"Observation unavailable");
                 }
-                ExecutorActionType::CodingAgentInitialRequest(r) => {
-                    r.prompt.starts_with(verification::FIX_PREFIX)
-                }
-                _ => false,
-            };
-            verified_commit = Some(false);
-            ran_verification = true;
-            let (passed, fix) = verification::verify(&db.pool, &ctx, &config, is_retry, async {
-                if self
-                    .queued_message_service
-                    .is_interrupt_steering(ctx.session.id)
-                {
-                    return false;
-                }
-                let committed = self.try_commit_changes(&ctx).await.unwrap_or_else(|err| {
-                    tracing::error!(%err,"Failed to commit verified changes");
-                    false
-                });
-                verified_commit = Some(committed);
-                committed
-            })
-            .await
-            .unwrap_or_else(|err| {
-                tracing::error!(%err,"Crew verification failed");
-                (false, None)
-            });
-            if !passed && !self.queued_message_service.has_queued(ctx.session.id) {
-                status = ExecutionProcessStatus::Failed;
-                exit_code = Some(1);
-                if let Some(message) = fix
-                    && !action.is_review()
-                    && let Some(mut executor_config) = action.executor_config().cloned()
-                    && verification::active(&db.pool, &ctx).await.ok().flatten() == Some(config)
-                {
-                    if executor_config.crew_phase.is_some() {
-                        executor_config.crew_phase = Some("implementation".into());
+            } else if let Some(config) = config {
+                // A CLI without a resumable session falls back to an initial request.
+                let is_retry = match action.typ() {
+                    ExecutorActionType::CodingAgentFollowUpRequest(r) => {
+                        r.prompt.starts_with(verification::FIX_PREFIX)
                     }
-                    repair = Some(DraftFollowUpData {
-                        discuss_plan: None,
-                        message,
-                        executor_config,
+                    ExecutorActionType::CodingAgentInitialRequest(r) => {
+                        r.prompt.starts_with(verification::FIX_PREFIX)
+                    }
+                    _ => false,
+                };
+                verified_commit = Some(false);
+                ran_verification = true;
+                let (passed, fix) =
+                    verification::verify(&db.pool, &ctx, &config, is_retry, async {
+                        if self
+                            .queued_message_service
+                            .is_interrupt_steering(ctx.session.id)
+                        {
+                            return false;
+                        }
+                        let committed = self.try_commit_changes(&ctx).await.unwrap_or_else(|err| {
+                            tracing::error!(%err,"Failed to commit verified changes");
+                            false
+                        });
+                        verified_commit = Some(committed);
+                        committed
+                    })
+                    .await
+                    .unwrap_or_else(|err| {
+                        tracing::error!(%err,"Crew verification failed");
+                        (false, None)
                     });
+                if !passed && !self.queued_message_service.has_queued(ctx.session.id) {
+                    status = ExecutionProcessStatus::Failed;
+                    exit_code = Some(1);
+                    if let Some(message) = fix
+                        && !action.is_review()
+                        && let Some(mut executor_config) = action.executor_config().cloned()
+                        && verification::active(&db.pool, &ctx).await.ok().flatten() == Some(config)
+                    {
+                        if executor_config.crew_phase.is_some() {
+                            executor_config.crew_phase = Some("implementation".into());
+                        }
+                        repair = Some(DraftFollowUpData {
+                            discuss_plan: None,
+                            message,
+                            executor_config,
+                        });
+                    }
                 }
             }
         }
-
         if !ExecutionProcess::was_stopped(&db.pool, exec_id).await
             && let Err(e) =
                 ExecutionProcess::update_completion(&db.pool, exec_id, status, exit_code).await

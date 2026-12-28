@@ -54,24 +54,29 @@ fn catalog() -> Result<Vec<Value>, ApiError> {
 async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
     let pool = &d.db().pool;
     let projects= sqlx::query("SELECT p.id,p.name,COALESCE(l.enabled,0) enabled, p.orchestrator_prompt,COALESCE(l.sharing,0),l.benchmark_route,
-(SELECT COUNT(*) FROM hive_pending_feedback WHERE project=p.id), (SELECT COUNT(*) FROM hive_runs WHERE project=p.id AND feedback_revision IS NOT NULL)+(SELECT COUNT(*) FROM hive_captain_feedback WHERE project=p.id AND feedback_revision IS NOT NULL) FROM projects p LEFT JOIN hive_learning l ON l.project=p.id ORDER BY p.name")
+(SELECT COUNT(*) FROM hive_pending_feedback WHERE project=p.id), (SELECT COUNT(*) FROM hive_runs WHERE project=p.id AND feedback_revision IS NOT NULL)+(SELECT COUNT(*) FROM hive_captain_feedback WHERE project=p.id AND feedback_revision IS NOT NULL),(SELECT observe FROM hive_overrides WHERE project=p.id),
+ EXISTS(SELECT 1 FROM verification_settings WHERE project_id=p.id),
+ (SELECT reason FROM hive_scheduler WHERE project=p.id),
+ (SELECT count(*) FROM project_repos pr JOIN hive_trust t ON t.repo=pr.repo_id AND t.granted=1 WHERE pr.project_id=p.id)
+ FROM projects p LEFT JOIN hive_learning l ON l.project=p.id ORDER BY p.name")
 .fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
  Ok(json!({"id":r.try_get::<Uuid,_>(0)?,
 "name":r.try_get::<String,_>(1)?,
 "enabled":r.try_get::<bool,_>(2)?,
 "prompt":r.try_get::<String,_>(3)?,
+"observation":r.try_get::<Option<bool>,_>(8)?,"configured":r.try_get::<bool,_>(9)?,"waiting":r.try_get::<Option<String>,_>(10)?,"trusted":r.try_get::<i64,_>(11)?,
 "feedbackSent":r.try_get::<i64,_>(7)?,"feedbackPending":r.try_get::<i64,_>(6)?, "benchmarkRoute":r.try_get::<Option<String>,_>(5)?, "sharing":r.try_get::<bool,_>(4)?}))
  }).collect::<Result<Vec<_>,_>>()?;
-    let repos= sqlx::query("SELECT pr.project_id,r.id,r.display_name,r.setup_script,r.cleanup_script,r.dev_server_script,r.archive_script FROM project_repos pr JOIN repos r ON r.id=pr.repo_id")
+    let repos= sqlx::query("SELECT pr.project_id,r.id,r.display_name,r.setup_script,r.cleanup_script,r.dev_server_script,r.archive_script,r.path FROM project_repos pr JOIN repos r ON r.id=pr.repo_id")
 .fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
  Ok(json!({"project":r.try_get::<Uuid,_>(0)?,
 "id":r.try_get::<Uuid,_>(1)?,
 "name":r.try_get::<String,_>(2)?,
 "setup":r.try_get::<Option<String>,_>(3)?,
 "cleanup":r.try_get::<Option<String>,_>(4)?,
-"archive":r.try_get::<Option<String>,_>(6)?,"dev":r.try_get::<Option<String>,_>(5)?}))
+"path":r.try_get::<String,_>(7)?,"archive":r.try_get::<Option<String>,_>(6)?,"dev":r.try_get::<Option<String>,_>(5)?}))
  }).collect::<Result<Vec<_>,_>>()?;
-    let runs= sqlx::query("SELECT h.execution,h.project,i.simple_id,h.executor,h.status,h.verdict,h.check_kind,h.revision,h.recorded,h.evidence FROM hive_runs h JOIN issues i ON i.id=h.issue AND i.project_id=h.project ORDER BY h.recorded DESC LIMIT 500")
+    let runs= sqlx::query("SELECT h.execution,h.project,i.simple_id,h.executor,h.status,h.verdict,h.check_kind,h.revision,h.recorded,h.evidence,(SELECT report FROM hive_observations WHERE execution=h.execution) FROM hive_runs h JOIN issues i ON i.id=h.issue AND i.project_id=h.project ORDER BY h.recorded DESC LIMIT 500")
 .fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
  Ok(json!({"id":r.try_get::<Uuid,_>(0)?,
 "project":r.try_get::<Uuid,_>(1)?,
@@ -82,7 +87,7 @@ async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
 "check":r.try_get::<String,_>(6)?,
 "revision":r.try_get::<i64,_>(7)?,
 "time":r.try_get::<String,_>(8)?,
-"evidence":r.try_get::<String,_>(9)?}))
+"observation":r.try_get::<Option<String>,_>(10)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"evidence":r.try_get::<String,_>(9)?}))
  }).collect::<Result<Vec<_>,_>>()?;
     let changes= sqlx::query("SELECT id,project,kind,target,base,content,state,updated,basis,(SELECT state FROM hive_benchmark_jobs WHERE change_id=hive_changes.id) FROM hive_changes ORDER BY updated DESC")
 .fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
@@ -126,7 +131,7 @@ async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
     let automation = auto::status(pool).await?;
     let benchmarks = benchmark::history(pool).await?;
     Ok(Json(ApiResponse::success(
-        json!({"automation":automation,"replay":replay,"benchmarks":benchmarks,"benchmarkModel":benchmark::route(port),"managedRouter":managed,"routerReady":managed||caps.is_some(),"feedbackReady":caps.as_ref().is_some_and(|v|v["feedback"]==true),"keyReady":feedback_key(port).is_some(),"canShare":managed || connection::manual().is_some(),"projects":projects,"repos":repos,"runs":runs,"notes":notes,"changes":changes,"history":history,"skills":catalog()?}),
+        json!({"policies":caps.as_ref().map(|v|v["policies"].clone()),"checks":db::models::hivemind::CHECKS,"automation":automation,"replay":replay,"benchmarks":benchmarks,"benchmarkModel":benchmark::route(port),"managedRouter":managed,"routerReady":managed||caps.is_some(),"feedbackReady":caps.as_ref().is_some_and(|v|v["feedback"]==true),"keyReady":feedback_key(port).is_some(),"canShare":managed || connection::manual().is_some(),"projects":projects,"repos":repos,"runs":runs,"notes":notes,"changes":changes,"history":history,"skills":catalog()?}),
     )))
 }
 
@@ -134,6 +139,18 @@ async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     ConnectRouter,
+    Trust {
+        repos: Vec<(Uuid, String)>,
+        sharing: bool,
+        model: Option<String>,
+    },
+    Observation {
+        project: Uuid,
+        enabled: Option<bool>,
+        grant: bool,
+        revoke: bool,
+        repos: Vec<Uuid>,
+    },
     FullAuto {
         #[serde(default)]
         projects: Vec<Uuid>,
@@ -188,6 +205,51 @@ enum Action {
 async fn change(State(d): State<DeploymentImpl>, Json(input): Json<Action>) -> Response {
     let pool = &d.db().pool;
     match input {
+        Action::Observation {
+            project,
+            enabled,
+            grant,
+            revoke,
+            repos,
+        } => {
+            services::services::verification::discovery::configure(
+                pool, project, enabled, grant, revoke, repos,
+            )
+            .await
+            .map_err(|_| {
+                ApiError::BadRequest("Check the repository path and trust settings.".into())
+            })?;
+            if revoke {
+                services::services::verification::scope::reconcile(pool)
+                    .await
+                    .map_err(|_| invalid())?;
+            }
+        }
+        Action::Trust {
+            repos,
+            sharing,
+            model,
+        } => {
+            let settings = d.config().read().await.nine_router.clone();
+            if sharing || model.is_some() {
+                connection::connect(&settings, false, sharing).await?;
+                if let Some(name) = &model
+                    && (!name.starts_with("auto/")
+                        || !replay::models(settings.port).await?.contains(name))
+                {
+                    return Err(invalid());
+                }
+            }
+            services::services::verification::scope::authorize(
+                pool,
+                repos,
+                sharing,
+                model,
+                settings.port,
+            )
+            .await
+            .map_err(|_| invalid())?;
+        }
         Action::ConnectRouter => {
             let settings = d.config().read().await.nine_router.clone();
             connection::connect(&settings, true, false).await?;
@@ -491,6 +553,21 @@ async fn decide(
 // A receipt is useful only on the original loopback port, for one unambiguous
 // request, and only while the project still permits sharing.
 pub(super) fn start_feedback(d: DeploymentImpl) {
+    let app = d.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+            let config = app.config().read().await.nine_router.clone();
+            if connection::manual().is_none() {
+                services::services::nine_router::idle::refresh(
+                    &app.db().pool,
+                    &config,
+                    app.config(),
+                )
+                .await;
+            }
+        }
+    });
     tokio::spawn(async move {
         let Ok(client) = reqwest::Client::builder()
             .no_proxy()
@@ -502,6 +579,9 @@ pub(super) fn start_feedback(d: DeploymentImpl) {
         };
         let pool = &d.db().pool;
         loop {
+            if let Err(error) = services::services::verification::scope::reconcile(pool).await {
+                tracing::warn!(%error,"HiveMind trust reconciliation deferred");
+            }
             let settings = d.config().read().await.nine_router.clone();
             let port = settings.port;
             if connection::manual().is_none() && (feedback_key(port).is_some() || sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM hive_learning WHERE sharing=1) OR EXISTS(SELECT 1 FROM hive_auto WHERE route!='ollama')").fetch_one(pool).await.unwrap_or(false)){
@@ -514,9 +594,9 @@ pub(super) fn start_feedback(d: DeploymentImpl) {
             let _ = sqlx::query("DELETE FROM hive_receipts WHERE execution IN (SELECT execution FROM hive_receipts WHERE created<unixepoch()-604800)")
                 .execute(pool)
                 .await;
-            let Ok(Some((id, request, revision, verdict, evidence, role))) =
-                sqlx::query_as::<_, (Uuid, String, i64, String, String, String)>(
-                    "SELECT o.execution,o.request,o.revision,o.verdict,o.evidence,o.role
+            let Ok(Some((id, request, revision, verdict, evidence, role, project))) =
+                sqlx::query_as::<_, (Uuid, String, i64, String, String, String, Uuid)>(
+                    "SELECT o.execution,o.request,o.revision,o.verdict,o.evidence,o.role,o.project
                  FROM hive_pending_feedback o JOIN hive_feedback_target r USING(request,execution)
                  JOIN hive_learning l ON l.project=o.project
                  WHERE l.sharing=1 AND l.enabled=1 AND r.port=? AND o.due<=unixepoch()
@@ -534,6 +614,10 @@ pub(super) fn start_feedback(d: DeploymentImpl) {
                 .await
                 .is_some_and(|caps| caps["roleFeedback"] == true && caps["feedback"] == true)
             {
+                continue;
+            }
+            if !services::services::verification::scope::can_share(pool, project, port).await {
+                let _=sqlx::query("UPDATE hive_pending_feedback SET due=unixepoch()+60 WHERE execution=? AND revision=?").bind(id).bind(revision).execute(pool).await;
                 continue;
             }
             let captain = role == "captain";

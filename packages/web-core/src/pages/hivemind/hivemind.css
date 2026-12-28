@@ -420,3 +420,226 @@
     display: none;
   }
 }
+
+.hm .hm-body {
+  padding: 24px 28px;
+}
+.hm .hm-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 18px;
+  padding: 30px;
+  display: flex;
+  align-items: center;
+  min-height: 240px;
+  background:
+    linear-gradient(112deg, var(--panel) 25%, var(--soft)), var(--panel);
+}
+.hm .hm-hero::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 51%;
+  background: url('./carbon.svg') no-repeat center / contain;
+  z-index: -1;
+}
+.hm .hm-hero > div {
+  max-width: 54%;
+}
+.hm .hm-hero small {
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+}
+.hm .hm-hero h2 {
+  font-size: clamp(23px, 3cqw, 38px);
+  line-height: 1.16;
+  letter-spacing: -0.04em;
+  margin: 14px 0 8px;
+}
+.hm .hm-hero .hm-tags {
+  margin-top: 18px;
+}
+.hm .hm-card {
+  border-radius: 15px;
+}
+.hm .carbon-metrics {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 0;
+  padding: 16px 0;
+}
+.hm .carbon-metrics > button {
+  margin: 0;
+  display: grid;
+  text-align: left;
+  gap: 6px;
+  justify-content: start;
+  padding: 4px 22px;
+  border: 0;
+  border-radius: 0;
+}
+.hm .carbon-metrics > button + button {
+  border-left: 1px solid var(--line);
+}
+.hm .carbon-metrics small::before {
+  content: '◆';
+  font-size: 10px;
+  margin-right: 9px;
+  color: var(--accent);
+}
+.hm .carbon-metrics button:nth-child(2) small::before {
+  color: hsl(var(--success));
+}
+.hm .carbon-metrics button:nth-child(3) small::before {
+  color: #a491ec;
+}
+.hm .carbon-metrics strong {
+  font-size: 26px;
+  letter-spacing: -0.03em;
+}
+.carbon-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(265px, 1fr);
+  gap: 16px;
+}
+.hm .carbon-columns progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--accent);
+}
+.hm .carbon-columns b {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.carbon-history {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.carbon-history i {
+  flex: 1;
+  max-width: 24px;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+.carbon-history [data-state='active'] {
+  background: hsl(var(--success));
+}
+.hm summary {
+  cursor: pointer;
+}
+.hm .hm-activity {
+  min-height: 54px;
+}
+.dark .hm {
+  --panel: #1b1c22;
+  --line: #303138;
+  --accent: #ff9351;
+  --dim: #adb0bc;
+  background: #101115;
+}
+.dark .hm header {
+  background: #15161c;
+}
+.dark .hm .hm-hero {
+  background:
+    radial-gradient(ellipse at 80% 50%, #3b241a, transparent 65%),
+    linear-gradient(110deg, #191a20, #241d1b);
+}
+@container (max-width:780px) {
+  .carbon-columns {
+    grid-template-columns: 1fr;
+  }
+  .hm .carbon-metrics {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .hm .carbon-metrics > button + button {
+    border: 0;
+  }
+  .hm .hm-body {
+    padding: 16px;
+  }
+}
+@container (max-width:560px) {
+  .hm .hm-hero::after {
+    opacity: 0.16;
+    inset: 0;
+  }
+  .hm .hm-hero > div {
+    max-width: 100%;
+  }
+  .hm .hm-hero {
+    padding: 20px;
+  }
+  .hm .carbon-metrics > button {
+    padding: 6px 12px;
+  }
+}
+.hm {
+  height: 100%;
+}
+.hm .carbon-shelf button::before,
+.carbon-net {
+  content: '';
+  display: block;
+  height: 95px;
+  background:
+    center/contain no-repeat url('./cover-0.svg'),
+    radial-gradient(ellipse at center, #50d9c01c, transparent 72%);
+}
+.hm .carbon-shelf button {
+  grid-template-columns: 1fr;
+}
+.hm .carbon-shelf button:nth-child(2)::before {
+  background-image:
+    url('./cover-1.svg'),
+    radial-gradient(ellipse at center, #b196ff24, transparent 72%);
+}
+.hm .carbon-shelf button:nth-child(3)::before {
+  background-image:
+    url('./cover-2.svg'),
+    radial-gradient(ellipse at center, #78aefa24, transparent 72%);
+}
+.hm .carbon-net {
+  background-image:
+    url('./cover-4.svg'),
+    radial-gradient(ellipse at center, #ff935122, transparent 72%);
+}
+.hm .carbon-inbox {
+  background:
+    right center/auto 100% no-repeat url('./cover-3.svg'),
+    var(--panel);
+  padding: 28px;
+}
+.hm .carbon-inbox p {
+  max-width: 62%;
+}
+.carbon-history {
+  align-items: end;
+}
+.carbon-tests .carbon-history i {
+  background: var(--dim);
+}
+.carbon-tests .carbon-history i[data-state='pass'] {
+  background: #279878;
+}
+.carbon-tests .carbon-history i[data-state='fail'] {
+  background: #db5949;
+}
+.carbon-tests .hm-row {
+  justify-content: start;
+  gap: 24px;
+}
+@container (max-width:560px) {
+  .hm .carbon-inbox {
+    background-image: none;
+  }
+  .hm .carbon-inbox p {
+    max-width: none;
+  }
+}

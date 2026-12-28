@@ -89,7 +89,7 @@ pub(in crate::routes::hivemind) async fn status(pool: &SqlitePool) -> Result<Val
         (SELECT count(*) FROM hive_auto_trials t WHERE t.project=a.project AND t.budgeted=1 AND t.started>unixepoch()-86400),
         (SELECT min(started)+86400 FROM hive_auto_trials t WHERE t.project=a.project AND t.budgeted=1 AND t.started>unixepoch()-86400),a.model_review,
         (SELECT max(started)+86400 FROM hive_model_reviews m WHERE m.project=a.project AND m.started>unixepoch()-86400) FROM hive_auto a")
-        .fetch_all(pool).await?.into_iter().map(|(project,route,model,used,available,enabled,review_slot)|json!({ "project":project,"route":route,"model":model,"used":used,"nextSlot":available,"modelReview":enabled,"reviewSlot":review_slot})).collect::<Vec<_>>();
+        .fetch_all(pool).await?.into_iter().map(|(project,route,model,used,available,enabled,review_slot)|json!({ "project":project,"route":route,"model":model,"used":used,"limit":5,"nextSlot":available,"modelReview":enabled,"reviewSlot":review_slot})).collect::<Vec<_>>();
     let results=sqlx::query_as::<_,(Uuid,Option<String>,i64,i64,Option<String>)>("SELECT c.id,d.reason,
         coalesce(d.samples,sum(CASE WHEN t.outcome IN ('win','tie','loss') THEN 1 ELSE 0 END)),
         coalesce(d.wins,sum(CASE WHEN t.outcome='win' THEN 1 ELSE 0 END)),
@@ -513,6 +513,9 @@ async fn tick(pool: &SqlitePool, port: u16) -> Result<(), ApiError> {
     let Ok(_slot) = benchmark::SLOT.try_acquire() else {
         return Ok(());
     };
+    if !super::super::connection::ready(pool, port, None).await {
+        return Ok(());
+    }
     if let Err(err) = refine::queue(pool, port).await {
         tracing::warn!(?err, "HiveMind refinement deferred");
     }
@@ -544,6 +547,20 @@ async fn tick(pool: &SqlitePool, port: u16) -> Result<(), ApiError> {
     if finish(pool, &job).await? {
         return Ok(());
     }
+    if !super::super::connection::ready(
+        pool,
+        port,
+        (job.route != "ollama").then_some(job.model.as_str()),
+    )
+    .await
+    {
+        sqlx::query("INSERT INTO hive_scheduler(project,reason) VALUES(?,'Waiting for fresh quota') ON CONFLICT(project) DO UPDATE SET reason=excluded.reason,checked=unixepoch()").bind(job.project).execute(pool).await?;
+        return Ok(());
+    }
+    sqlx::query("DELETE FROM hive_scheduler WHERE project=?")
+        .bind(job.project)
+        .execute(pool)
+        .await?;
     if let Some((id, card, test)) = recovery::claim(pool, &job).await? {
         let cli = job.route == "codex";
         let (card, choices) = blocking(move || {

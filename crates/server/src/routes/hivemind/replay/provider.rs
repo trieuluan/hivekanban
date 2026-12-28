@@ -75,6 +75,7 @@ pub struct Provider {
     router: bool,
     requested: String,
     pub resolved: Option<String>,
+    pub(super) background: bool,
     pub calls: usize,
     pub(super) usage: super::metrics::Usage,
 }
@@ -105,6 +106,7 @@ impl Provider {
             router,
             requested,
             resolved: None,
+            background: false,
             calls: 0,
             usage: Default::default(),
         })
@@ -166,7 +168,12 @@ impl Provider {
             if let Some(schema) = schema {
                 payload["response_format"] = json!({"type":"json_schema","json_schema":{"name":"hive_replay","schema":schema}});
             }
-            auth(self.port, req).header("x-session-id", &self.session)
+            let req = auth(self.port, req).header("x-session-id", &self.session);
+            if self.background {
+                req.header("x-hiverouter-background", "benchmark")
+            } else {
+                req
+            }
         } else {
             payload["options"] = json!({"temperature":0,"seed":42,"num_predict":limit});
             if let Some(schema) = schema {
@@ -243,6 +250,14 @@ impl Provider {
             client()?.post(format!("http://127.0.0.1:{}/v1/responses", self.port)),
         )
         .header("x-session-id", &self.session)
+        .header(
+            "x-hiverouter-background",
+            if self.background {
+                "benchmark"
+            } else {
+                "manual"
+            },
+        )
         .timeout(Duration::from_secs(180))
         .json(&data)
         .send()

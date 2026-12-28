@@ -190,6 +190,22 @@ fn restore(
 impl Workflow<'_> {
     async fn reserve(&self, calls: usize, arm: &str) -> Result<(), ApiError> {
         if let Some(id) = self.input.trial {
+            let (port,route,model):(i64,String,String)=sqlx::query_as("SELECT a.port,a.route,a.model FROM hive_auto_trials t JOIN hive_auto a ON a.grant_id=t.grant_id WHERE t.id=?").bind(id).fetch_one(self.pool).await?;
+            if !crate::routes::hivemind::connection::ready(
+                self.pool,
+                port as u16,
+                (route != "ollama").then_some(model.as_str()),
+            )
+            .await
+            {
+                return Err(error("Background capacity unavailable."));
+            }
+            let grant = self.input.grant.ok_or_else(stale)?;
+            if !services::services::verification::scope::valid(self.pool, self.input.project, grant)
+                .await
+            {
+                return Err(stale());
+            }
             super::auto::reserve(self.pool, id, calls, arm).await?;
         }
         Ok(())
@@ -248,6 +264,7 @@ impl Workflow<'_> {
         }
         let mut provider =
             Provider::new(port, &options.route, &options.model, options.consent).await?;
+        provider.background = self.input.grant.is_some();
         let (path, before, after, test) = (
             self.repo.path.clone(),
             self.task.baseline.clone(),

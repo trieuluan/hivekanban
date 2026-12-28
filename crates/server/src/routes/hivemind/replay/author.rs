@@ -188,7 +188,18 @@ pub(super) async fn generate(
         true,
     )
     .await?;
-    if !reserve_review(pool, job).await? {
+    if !services::services::verification::scope::valid(pool, job.project, job.grant_id).await {
+        return Err(stale());
+    }
+    provider.background = true;
+    if !crate::routes::hivemind::connection::ready(
+        pool,
+        port,
+        (!local).then_some(job.model.as_str()),
+    )
+    .await
+        || !reserve_review(pool, job).await?
+    {
         return Ok(());
     }
     let start = Instant::now();
