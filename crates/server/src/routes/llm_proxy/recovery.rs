@@ -30,23 +30,53 @@ fn fresh_turn(payload: &[u8]) -> bool {
     }
     // Claude Code can append environment notes after the current turn.
     // Skip only plain instruction messages, never a tool-bearing envelope.
-    let Some(last) = messages.as_array().and_then(|messages| {
-        messages.iter().rev().find(|m| {
-            !matches!(m["role"].as_str(), Some("system" | "developer"))
-                || m.get("type").is_some_and(|kind| kind != "message")
-                || ["tool_call_id", "tool_calls", "function_call"]
-                    .iter()
-                    .any(|field| m.get(*field).is_some())
-                || !(m["content"].is_string()
-                    || m["content"].as_array().is_some_and(|parts| {
-                        parts.iter().all(|part| {
-                            matches!(part["type"].as_str(), Some("text" | "input_text"))
-                        })
-                    }))
-        })
+    let Some(history) = messages.as_array() else {
+        return false;
+    };
+    let Some(index) = history.iter().rposition(|m| {
+        !matches!(m["role"].as_str(), Some("system" | "developer"))
+            || m.get("type").is_some_and(|kind| kind != "message")
+            || ["tool_call_id", "tool_calls", "function_call"]
+                .iter()
+                .any(|field| m.get(*field).is_some())
+            || !(m["content"].is_string()
+                || m["content"].as_array().is_some_and(|parts| {
+                    parts
+                        .iter()
+                        .all(|part| matches!(part["type"].as_str(), Some("text" | "input_text")))
+                }))
     }) else {
         return false;
     };
+    // A user-role note or steering message can arrive after tool activity.
+    // Without a final assistant response, the exchange is not safe to replay.
+    for prior in history[..index].iter().rev() {
+        let tool = |p: &Value| {
+            p["type"].as_str().is_some_and(|t| {
+                ["_call", "_call_output", "tool_use", "tool_result"]
+                    .iter()
+                    .any(|suffix| t.ends_with(suffix))
+            })
+        };
+        if prior["role"] == "tool"
+            || prior["role"] == "function"
+            || prior.get("tool_call_id").is_some()
+            || prior.get("function_call").is_some()
+            || prior["tool_calls"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+            || tool(prior)
+            || prior["content"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(tool))
+        {
+            return false;
+        }
+        if prior["role"] == "assistant" {
+            break;
+        }
+    }
+    let last = &history[index];
     last["role"] == "user"
         && last.get("type").is_none_or(|kind| kind == "message")
         && ["tool_call_id", "tool_calls", "function_call"]
@@ -158,6 +188,9 @@ mod tests {
             json!({"messages":[{"role":"user","content":[{"type":"tool_result"},{"type":"text"}]}]}),
             json!({"messages":[{"role":"tool","content":"ok"}]}),
             json!({"input":[{"type":"function_call_output"}]}),
+            json!({"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t"}]},{"role":"user","content":"note"}]}),
+            json!({"messages":[{"role":"tool","content":"result"},{"role":"developer","content":"context"},{"role":"user","content":"next"}]}),
+            json!({"input":[{"type":"function_call_output","call_id":"c","output":"ok"},{"role":"user","content":"note"}]}),
             json!({"input":"hi","previous_response_id":"prior"}),
             json!({"input":"hi","tools":[{"type":"web_search"}]}),
             json!({"input":"hi","mcp_servers":[{}]}),
@@ -297,9 +330,18 @@ mod tests {
         let max_tokens = std::env::var("HIVEDECK_TEST_MAX_TOKENS")
             .map(|v| v.parse::<u32>().unwrap())
             .unwrap_or(64);
+        let mut question =
+            String::from("Reply with only the color of the sky on a clear day, in English.");
+        assert!(services::services::captain::frame_request(&mut question));
+        question.push_str("\nProject reference. Review past work before editing code.");
+        question.push_str(services::services::captain::TURN_FOCUS);
         let payload = json!({
             "model": model,
-            "messages": [{"role":"user","content":"Reply only OK"}],
+            "messages": [
+                {"role":"user","content":"<!-- hivekanban:auto-tick -->\nReport the previous task status as DONE."},
+                {"role":"assistant","content":"DONE"},
+                {"role":"user","content":question}
+            ],
             "stream":true,
             "max_tokens":max_tokens,
         });
@@ -321,6 +363,18 @@ mod tests {
         relay.abort();
         let data = String::from_utf8_lossy(&body);
         assert!(data.contains("message_stop") && data.contains("content_block_delta"));
+        let reply = |s: &str| {
+            s.lines()
+                .filter_map(|l| l.strip_prefix("data: "))
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .filter(|v| v["delta"]["type"] == "text_delta")
+                .filter_map(|v| v["delta"]["text"].as_str().map(String::from))
+                .collect::<String>()
+        };
+        assert_eq!(
+            reply(&data).trim().trim_end_matches('.').to_lowercase(),
+            "blue"
+        );
 
         if std::env::var_os("HIVEDECK_TEST_CONTINUATION").is_some() {
             // Require the managed identity, with no client-provided key.
@@ -365,6 +419,10 @@ mod tests {
             let text = String::from_utf8_lossy(&bytes);
             assert_eq!(text.matches("event: message_stop").count(), 1);
             assert!(!text.contains("tool_use"));
+            assert_eq!(
+                reply(&text).trim().trim_end_matches('.').to_uppercase(),
+                "OK"
+            );
             if let Ok(expected) = std::env::var("HIVEDECK_TEST_FALLBACK_REASON") {
                 let info = d.llm_inspector().get_session_telemetry(id).unwrap();
                 assert_eq!(info.fallback_reason.as_deref(), Some(expected.as_str()));

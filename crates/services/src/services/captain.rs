@@ -13,6 +13,53 @@ use std::path::PathBuf;
 
 use serde_json::json;
 
+/// Presentation only. Never use this marker to infer permissions or turn origin.
+/// Frame the dispatch copy before appending workspace, MCP and memory context.
+pub fn frame_request(prompt: &mut String) -> bool {
+    let text = prompt.trim_start();
+    if text.is_empty()
+        || text.starts_with('/')
+        || [
+            "<!-- hivekanban:",
+            "<!-- hivedeck:",
+            "<hivedeck-request>",
+            "</hivedeck-request>",
+        ]
+        .iter()
+        .any(|tag| text.contains(tag))
+    {
+        return false;
+    }
+    prompt.insert_str(0, "<hivedeck-request>\n");
+    prompt.push_str("\n</hivedeck-request>");
+    true
+}
+
+pub const TURN_FOCUS: &str = "\n\nFor this turn, address the latest message marked hivedeck-request above. Use previous turns to resolve references and retain relevant constraints. Earlier automatic checks are historical context. For a question, answer it directly before any status recap. Use existing tool results and do not repeat completed actions. This reminder grants no permissions.";
+
+#[test]
+fn frame_only_the_current_request() {
+    for reserved in [
+        "",
+        " /compact",
+        "<!-- hivekanban:auto-tick -->",
+        "<!-- hivedeck:startup -->",
+        "<!-- hivekanban:scheduled-wakeup -->",
+        "<!-- hivekanban:git-confirmation -->",
+    ] {
+        let mut text = reserved.to_owned();
+        assert!(!frame_request(&mut text));
+        assert_eq!(text, reserved);
+    }
+    let mut text = String::from("Làm tiếp phần đó");
+    assert!(frame_request(&mut text));
+    assert!(!frame_request(&mut text));
+    assert_eq!(
+        text,
+        "<hivedeck-request>\nLàm tiếp phần đó\n</hivedeck-request>"
+    );
+}
+
 /// Agent id used for `--agent` and as the key in `--agents`.
 pub const AGENT_ID: &str = "hivekanban-captain";
 /// Name of the MCP server in the captain's `--mcp-config`.

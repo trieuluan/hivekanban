@@ -4503,6 +4503,20 @@ impl ContainerService for LocalContainerService {
                 }
             }
         }
+        // Only the executor copy changes. Leave chat history, Git authorization
+        // and automatic Captain prompts on their existing paths.
+        let focused = captain
+            && !env.captain_plan
+            && !env.planning_crew
+            && match &mut artifact_action.typ {
+                ExecutorActionType::CodingAgentInitialRequest(r) => {
+                    services::services::captain::frame_request(&mut r.prompt)
+                }
+                ExecutorActionType::CodingAgentFollowUpRequest(r) => {
+                    services::services::captain::frame_request(&mut r.prompt)
+                }
+                _ => false,
+            };
         // Provide exact host-absolute paths for `.vibe-attachments/...` files so agents
         // (especially Captain sessions whose bash shell `cd`s into linked project repos)
         // never fail reading uploaded screenshots or files due to a shifted cwd.
@@ -4771,6 +4785,18 @@ impl ContainerService for LocalContainerService {
                 && !request.prompt.trim_start().starts_with('/')
             {
                 request.prompt.push_str(&delta);
+            }
+            if focused {
+                use services::services::captain::TURN_FOCUS;
+                match &mut artifact_action.typ {
+                    ExecutorActionType::CodingAgentInitialRequest(r) => {
+                        r.prompt.push_str(TURN_FOCUS)
+                    }
+                    ExecutorActionType::CodingAgentFollowUpRequest(r) => {
+                        r.prompt.push_str(TURN_FOCUS)
+                    }
+                    _ => {}
+                }
             }
         }
         if env.planning_crew
