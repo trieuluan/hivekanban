@@ -7,6 +7,8 @@
 export type AgentErrorKind =
   | 'modelUnavailable'
   | 'routerUnreachable'
+  | 'unsafeTransfer'
+  | 'noCompatibleModel'
   | 'streamConflict'
   | 'emptyStream'
   | 'streamInterrupted'
@@ -58,6 +60,10 @@ export function extractProviderMessage(content: string): string | undefined {
 export function describeAgentError(content: string): AgentErrorDescription {
   const text = content.toLowerCase();
   const message = extractProviderMessage(content);
+  if (/\bpinned_model_unavailable\b/.test(text))
+    return { kind: 'unsafeTransfer', action: 'router' };
+  if (/\bno[ _]eligible[ _](?:auto )?model\b/.test(text))
+    return { kind: 'noCompatibleModel', action: 'router' };
   if (/\brouter_translation_error\b/.test(text))
     return { kind: 'streamConflict', action: 'router' };
   if (/\bstream_interrupted\b/.test(text))

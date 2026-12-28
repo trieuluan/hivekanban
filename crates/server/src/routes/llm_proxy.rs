@@ -346,6 +346,7 @@ async fn forward_request(
                             | "rate_limit"
                             | "unavailable"
                             | "no_eligible_model"
+                            | "pinned_model_unavailable"
                     )
                 })
                 .map(str::to_owned),

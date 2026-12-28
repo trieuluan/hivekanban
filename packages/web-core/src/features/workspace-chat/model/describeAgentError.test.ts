@@ -80,3 +80,11 @@ it('separates stream failures from network and quota errors', () => {
     'streamInterrupted'
   );
 });
+
+it('distinguishes unsafe continuation from an empty model pool', () => {
+  expect(describeAgentError('409 pinned_model_unavailable').kind).toBe(
+    'unsafeTransfer'
+  );
+  for (const text of ['422 no_eligible_model', '503 No eligible Auto model'])
+    expect(describeAgentError(text).kind).toBe('noCompatibleModel');
+});

@@ -404,6 +404,7 @@
   "contextUsage": {
     "unresolved": "Chưa xác định model",
     "fallbackReasons": {
+      "pinned_model_unavailable": "Model trước không còn phù hợp. Đã chuyển model và giữ kết quả công cụ.",
       "empty_stream": "Đã chuyển model vì không nhận được nội dung trả lời hoặc lệnh gọi công cụ",
       "in_flight_budget_exhausted": "Đã chuyển nhà cung cấp vì ngân sách đang tạm giữ",
       "credits_exhausted": "Đã chuyển model vì hết credit",
@@ -990,6 +991,14 @@
     "streamInterrupted": {
       "title": "Luồng phản hồi bị gián đoạn",
       "hint": "Kiểm tra trạng thái công cụ trước khi gửi lại."
+    },
+    "unsafeTransfer": {
+      "title": "Chưa thể chuyển model an toàn",
+      "hint": "Model trước không còn khả dụng. Kiểm tra trạng thái công cụ trước khi tiếp tục để tránh chạy lặp."
+    },
+    "noCompatibleModel": {
+      "title": "Không có model phù hợp",
+      "hint": "Kiểm tra giới hạn ngữ cảnh, khả năng đọc ảnh và trạng thái provider trong Router."
     },
     "emptyStream": {
       "title": "Không nhận được câu trả lời",

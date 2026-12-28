@@ -407,6 +407,7 @@
   "contextUsage": {
     "unresolved": "Model not reported",
     "fallbackReasons": {
+      "pinned_model_unavailable": "Switched models and retained completed tool results because the previous model was no longer eligible.",
       "empty_stream": "Switched models because the response had no usable output",
       "in_flight_budget_exhausted": "Switched providers while the budget was reserved",
       "credits_exhausted": "Switched models because credits ran out",
@@ -995,6 +996,14 @@
     "streamInterrupted": {
       "title": "Response stream interrupted",
       "hint": "Check tool status before resending."
+    },
+    "unsafeTransfer": {
+      "title": "Cannot safely switch models",
+      "hint": "The previous model is unavailable. Check tool status before resuming to avoid duplicate actions."
+    },
+    "noCompatibleModel": {
+      "title": "No compatible model",
+      "hint": "Check context limits, image support and provider availability in Router."
     },
     "emptyStream": {
       "title": "No usable response",

@@ -247,6 +247,17 @@ mod tests {
     const DOWN: &str = "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n";
 
     #[tokio::test]
+    async fn terminal_routing_decisions_are_not_retried() {
+        for reply in [
+            "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: 0\r\n\r\n",
+        ] {
+            let (response, _) = fixture(reply, USER, true, 1).await;
+            assert!(response.status().is_client_error());
+        }
+    }
+
+    #[tokio::test]
     async fn recovers_only_before_delivery() {
         for failed in [
             "",
@@ -396,6 +407,17 @@ mod tests {
                 json!({"role":"assistant","content":[{"type":"tool_use","id":"call_a","name":"sample0","input":{}}]}),
                 json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"call_a","content":"OK"}]}),
             ]);
+            let expected = if let Ok(path) = std::env::var("HIVEDECK_TEST_RED_PNG_BASE64") {
+                let image = std::fs::read_to_string(path).unwrap();
+                let end = messages.len();
+                messages[end - 3]["content"] = json!(
+                    "Answer only the image color in English after the tool result. Do not call any more tools."
+                );
+                messages[end - 1]["content"][0]["content"] = json!([{"type":"image","source":{"type":"base64","media_type":"image/png","data":image}}]);
+                "RED"
+            } else {
+                "OK"
+            };
             let tools=(0..51).map(|i|json!({"name":format!("sample{i}"),"description":"Read sample","input_schema":{"type":"object","properties":{}}})).collect::<Vec<_>>();
             let mut headers = HeaderMap::new();
             headers.insert("content-type", "application/json".parse().unwrap());
@@ -421,7 +443,7 @@ mod tests {
             assert!(!text.contains("tool_use"));
             assert_eq!(
                 reply(&text).trim().trim_end_matches('.').to_uppercase(),
-                "OK"
+                expected
             );
             if let Ok(expected) = std::env::var("HIVEDECK_TEST_FALLBACK_REASON") {
                 let info = d.llm_inspector().get_session_telemetry(id).unwrap();
