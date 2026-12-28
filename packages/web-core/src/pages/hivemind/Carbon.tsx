@@ -1,3 +1,4 @@
+import { selectable, repositoryStatus } from './verification';
 import { useMind } from './useMind';
 import { useState } from 'react';
 import type { Run, Snapshot } from './model';
@@ -89,11 +90,14 @@ export function Scope({
     ...new Map(data.repos.filter((r) => r.path).map((r) => [r.id, r])).values(),
   ];
   if (!repos.length) return null;
-  const chosen = repos.filter((r) => selection.includes(r.id));
+  const eligible = repos.filter(selectable);
+  const chosen = eligible.filter((r) => selection.includes(r.id));
   return (
     <details className="hm-card">
       <summary>
-        {tr('Trust scope')} · {repos.length}
+        {tr('Trust scope')} ·{' '}
+        {repos.filter((r) => r.trustState === 'trusted').length}/{repos.length}{' '}
+        {tr('authorized')}
       </summary>
       <div className="hm-stack">
         <p>
@@ -104,18 +108,20 @@ export function Scope({
         <label>
           <input
             type="checkbox"
-            checked={chosen.length === repos.length}
+            disabled={!eligible.length}
+            checked={!!eligible.length && chosen.length === eligible.length}
             onChange={(e) =>
-              select(e.target.checked ? repos.map((r) => r.id) : [])
+              select(e.target.checked ? eligible.map((r) => r.id) : [])
             }
           />{' '}
-          {tr('All repositories')}
+          {tr('All eligible repositories')}
         </label>
         {repos.map((r) => (
           <label key={r.id}>
             <input
               type="checkbox"
-              checked={selection.includes(r.id)}
+              disabled={!selectable(r)}
+              checked={selectable(r) && selection.includes(r.id)}
               onChange={(e) =>
                 select(
                   e.target.checked
@@ -124,7 +130,7 @@ export function Scope({
                 )
               }
             />{' '}
-            {r.path}
+            {r.path} · <strong>{tr(repositoryStatus(r))}</strong>
           </label>
         ))}
         {data.keyReady && (

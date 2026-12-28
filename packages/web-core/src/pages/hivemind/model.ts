@@ -30,6 +30,7 @@ export type Proposal = {
   time: string;
 };
 export type Repo = {
+  trustState?: 'trusted' | 'no_git' | 'unavailable' | 'changed' | 'pending';
   path?: string;
   project: string;
   id: string;
@@ -100,7 +101,9 @@ export type Snapshot = {
   routerReady?: boolean;
   feedbackReady?: boolean;
   keyReady?: boolean;
+  observationDefault?: boolean;
   projects: {
+    learningConfigured?: boolean;
     observation?: boolean | null;
     trusted?: number;
     configured?: boolean;

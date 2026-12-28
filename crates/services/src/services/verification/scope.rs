@@ -25,7 +25,7 @@ pub async fn authorize(
     for (repo, key, path) in checked {
         let updated=sqlx::query("INSERT INTO hive_trust(repo,identity,granted) SELECT id,?,1 FROM repos WHERE id=? AND path=? ON CONFLICT(repo) DO UPDATE SET identity=excluded.identity,granted=1,changed=unixepoch()").bind(key).bind(repo).bind(path).execute(&mut *tx).await?;
         ensure!(updated.rows_affected() == 1, "Repository changed");
-        sqlx::query("INSERT INTO hive_scope(repo,sharing,model,port) VALUES(?,?,?,?) ON CONFLICT(repo) DO UPDATE SET sharing=max(sharing,excluded.sharing),model=coalesce(excluded.model,model),port=excluded.port").bind(repo).bind(sharing).bind(&model).bind(i64::from(port)).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO hive_scope(repo,sharing,model,port) VALUES(?,?,?,?) ON CONFLICT(repo) DO UPDATE SET sharing=max(sharing,excluded.sharing),model=coalesce(excluded.model,model),port=CASE WHEN excluded.model IS NULL AND excluded.sharing=0 THEN hive_scope.port ELSE excluded.port END").bind(repo).bind(sharing).bind(&model).bind(i64::from(port)).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO hive_policy_history(version,snapshot) SELECT version,json_object('repo',hex(?),'sharing',?,'model',?) FROM hive_policy").bind(repo).bind(sharing).bind(&model).execute(&mut *tx).await?;
     }
     tx.commit().await?;

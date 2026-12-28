@@ -512,5 +512,22 @@
   "No paid replay": "Chưa bật chạy lại có phí",
   "Pairs in 24h": "Cặp trong 24 giờ",
   "Sent": "đã gửi",
-  "Pending feedback": "Chờ gửi"
+  "Pending feedback": "Chờ gửi",
+  "Authorized": "Đã cấp quyền",
+  "authorized": "đã cấp quyền",
+  "Reauthorize repository": "Cần cấp quyền lại",
+  "No Git repository": "Chưa có Git",
+  "Cannot verify repository": "Không xác minh được kho mã",
+  "Awaiting permission": "Chờ cấp quyền",
+  "Unknown status": "Chưa rõ trạng thái",
+  "Verification off": "Đang tắt",
+  "Verification on": "Đang bật",
+  "No linked repository": "Chưa liên kết kho mã",
+  "Local learning disabled": "Học cục bộ đang tắt",
+  "Partially enabled": "Bật cho một số kho",
+  "All eligible repositories": "Tất cả kho đủ điều kiện",
+  "Project override": "Thiết lập riêng",
+  "Shared HiveMind policy": "Chính sách chung của HiveMind",
+  "This folder has no Git metadata. Automatic tests are skipped.": "Thư mục này chưa có Git nên HiveMind bỏ qua kiểm thử tự động.",
+  "Check repository permissions in Trust scope below.": "Kiểm tra quyền của từng kho trong Phạm vi tin cậy bên dưới."
 }

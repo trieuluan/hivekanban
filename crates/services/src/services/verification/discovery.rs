@@ -31,6 +31,29 @@ pub(super) async fn identity(dir: &Path) -> Result<String> {
     ))
 }
 
+/// Mirror the execution-time identity check without exposing Git remotes to the UI.
+/// A missing checkout is different from an existing folder without Git metadata.
+pub async fn trust_state(dir: &Path, granted: Option<&str>) -> &'static str {
+    if !dir.is_dir() {
+        return "unavailable";
+    }
+    if let Err(error) = dir.join(".git").symlink_metadata() {
+        return if error.kind() == std::io::ErrorKind::NotFound {
+            "no_git"
+        } else {
+            "unavailable"
+        };
+    }
+    match identity(dir).await {
+        Err(_) => "unavailable",
+        Ok(key) => match granted {
+            None => "pending",
+            Some(saved) if key == saved => "trusted",
+            Some(_) => "changed",
+        },
+    }
+}
+
 pub async fn configure(
     pool: &SqlitePool,
     project: Uuid,
@@ -38,6 +61,7 @@ pub async fn configure(
     grant: bool,
     revoke: bool,
     mut expected: Vec<Uuid>,
+    port: u16,
 ) -> Result<()> {
     let repos:Vec<(Uuid,String)>=sqlx::query_as("SELECT r.id,r.path FROM repos r JOIN project_repos p ON r.id=p.repo_id WHERE p.project_id=? ORDER BY r.id").bind(project).fetch_all(pool).await?;
     ensure!(!repos.is_empty(), "Missing repository");
@@ -66,6 +90,12 @@ pub async fn configure(
     }
     for (id, key) in scopes {
         sqlx::query("INSERT INTO hive_trust(repo,identity,granted) VALUES(?,?,1) ON CONFLICT(repo) DO UPDATE SET identity=excluded.identity,granted=1,changed=unixepoch()").bind(id).bind(key).execute(&mut *tx).await?;
+        // A local grant covers future projects on this exact checkout only.
+        sqlx::query("INSERT OR IGNORE INTO hive_scope(repo,sharing,model,port) VALUES(?,0,NULL,?)")
+            .bind(id)
+            .bind(i64::from(port))
+            .execute(&mut *tx)
+            .await?;
     }
     sqlx::query("INSERT INTO hive_overrides(project,observe) VALUES(?,?) ON CONFLICT(project) DO UPDATE SET observe=excluded.observe,revision=revision+1").bind(project).bind(enabled).execute(&mut *tx).await?;
     if grant {
@@ -299,6 +329,117 @@ pub async fn observe(pool: &SqlitePool, ctx: &ExecutionContext) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[ignore = "requires local npm and Git"]
+    async fn inherited_check_runs_in_copy_without_git_access() -> Result<()> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
+        let id = Uuid::new_v4();
+        for q in [
+            "INSERT INTO projects(id,name,key) VALUES(?,'Verification','VER')",
+            "INSERT INTO project_statuses(id,project_id,name,color) VALUES(?1,?1,'In Review','#888888')",
+            "INSERT INTO issues(id,project_id,issue_number,simple_id,status_id,title) VALUES(?1,?1,1,'VER-1',?1,'Test')",
+            "INSERT INTO workspaces(id,branch) VALUES(?,'demo')",
+            "INSERT INTO issue_workspaces(id,issue_id,workspace_id) VALUES(?1,?1,?1)",
+            "INSERT INTO sessions(id,workspace_id,created_at,updated_at) VALUES(?1,?1,datetime('now'),datetime('now'))",
+            "INSERT INTO execution_processes(id,session_id,run_reason,executor_action,status,started_at,created_at,updated_at)
+             VALUES(?1,?1,'codingagent','{}','running',datetime('now'),datetime('now'),datetime('now'))",
+        ] {
+            sqlx::query(q).bind(id).execute(&pool).await.unwrap();
+        }
+
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let repo = root.join("primary");
+        let checkout = root.join("demo");
+        std::fs::create_dir(&repo)?;
+        git(&repo, &["init", "-b", "main"]).await?;
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "commit",
+                "--no-gpg-sign",
+                "--allow-empty",
+                "-m",
+                "base",
+            ],
+        )
+        .await?;
+        git(&repo, &["worktree", "add", "-b", "demo", "../demo"]).await?;
+        std::fs::write(
+            checkout.join("package.json"),
+            r#"{"scripts":{"test":"node check.js"}}"#,
+        )?;
+        std::fs::write(
+            checkout.join("check.js"),
+            "const fs=require('fs'); if(fs.existsSync('.git'))process.exit(1);fs.writeFileSync('generated','ok')",
+        )?;
+        sqlx::query("UPDATE workspaces SET container_ref=?")
+            .bind(root.to_str())
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO repos(id,path,name,display_name) VALUES(?,?,'demo','demo')")
+            .bind(id)
+            .bind(repo.to_str())
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO workspace_repos(id,workspace_id,repo_id,target_branch) VALUES(?1,?1,?1,'main')").bind(id).execute(&pool).await?;
+        super::super::scope::authorize(
+            &pool,
+            vec![(id, repo.to_string_lossy().into_owned())],
+            false,
+            None,
+            1234,
+        )
+        .await?;
+        sqlx::query("INSERT INTO project_repos(id,project_id,repo_id) VALUES(?1,?1,?1)")
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        super::super::scope::reconcile(&pool).await?;
+        let ctx = ExecutionProcess::load_context(&pool, id).await?;
+        observe(&pool, &ctx).await?;
+        let report: String =
+            sqlx::query_scalar("SELECT report FROM hive_observations WHERE execution=?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await?;
+        let report: Value = serde_json::from_str(&report)?;
+        assert_eq!(report["checks"][0]["command"], "npm test");
+        assert_eq!(report["checks"][0]["state"], "passed");
+        assert!(!checkout.join("generated").exists());
+        assert!(
+            git(&checkout, &["diff", "--cached", "--name-only"])
+                .await?
+                .is_empty()
+        );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn trust_tracks_git_identity() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        assert_eq!(
+            trust_state(&root.join("missing"), None).await,
+            "unavailable"
+        );
+        assert_eq!(trust_state(&root, None).await, "no_git");
+        git(&root, &["init", "-q"]).await?;
+        assert_eq!(trust_state(&root, None).await, "pending");
+        let saved = identity(&root).await?;
+        assert_eq!(trust_state(&root, Some(&saved)).await, "trusted");
+        git(&root, &["remote", "add", "origin", "file:///new"]).await?;
+        assert_eq!(trust_state(&root, Some(&saved)).await, "changed");
+        Ok(())
+    }
     #[tokio::test]
     async fn isolated_pending_tree() -> Result<()> {
         let tmp = tempfile::tempdir()?;

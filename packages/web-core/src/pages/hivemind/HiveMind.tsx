@@ -1,3 +1,8 @@
+import {
+  verificationStatus,
+  verificationHint,
+  selectable,
+} from './verification';
 import { Activity, TestSummary, Scope } from './Carbon';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
 import { useRef, useState, useEffect, type ReactNode } from 'react';
@@ -342,7 +347,35 @@ export function HiveMind() {
     [tr('Inbox'), actionable.length],
   ];
   const repoList = data.repos.filter((r) => r.project === scope);
-  const trusted = !!repoList.length && project?.trusted === repoList.length;
+  const trusted =
+    !!repoList.length && repoList.every((r) => r.trustState === 'trusted');
+  const available = !!repoList.length && repoList.every(selectable);
+  const verification = (p: Snapshot['projects'][number]) =>
+    verificationStatus(
+      p,
+      data.repos.filter((r) => r.project === p.id),
+      data.observationDefault
+    );
+  const hint = project ? verificationHint(verification(project)) : null;
+  const statusBadge = (p: Snapshot['projects'][number]) => {
+    const state = verification(p);
+    const tone =
+      state === 'Verification on'
+        ? 'text-success'
+        : state === 'Verification off' || p.configured
+          ? 'text-low'
+          : 'text-warning';
+    return (
+      <span className={`hm-verification ${tone}`} role="status">
+        {!p.configured && (
+          <span className="text-low">
+            {tr(p.observation == null ? 'Inherit' : 'Project override')} ·{' '}
+          </span>
+        )}
+        {tr(state)}
+      </span>
+    );
+  };
   const gitNote = (
     <div className="hm-row">
       <b>
@@ -700,11 +733,34 @@ export function HiveMind() {
                             }}
                           >
                             <option value="inherit">{tr('Inherit')}</option>
-                            <option value="true">{tr('Enabled')}</option>
+                            <option value="true" disabled={!available}>
+                              {tr('Enabled')}
+                            </option>
                             <option value="false">{tr('Disabled')}</option>
                           </select>
                         )}
                       </div>
+                      {!project.configured && (
+                        <div className="hm-verification-summary">
+                          {statusBadge(project)}
+                          <p>
+                            {project.observation == null && (
+                              <>
+                                {tr('Shared HiveMind policy')} ·{' '}
+                                {tr(
+                                  data.observationDefault == null
+                                    ? 'Unknown status'
+                                    : data.observationDefault
+                                      ? 'Enabled'
+                                      : 'Disabled'
+                                )}
+                                .{' '}
+                              </>
+                            )}{' '}
+                            {hint && tr(hint)}
+                          </p>
+                        </div>
+                      )}
                       {Boolean(project.trusted) && (
                         <button
                           className="hm-link"
@@ -728,17 +784,6 @@ export function HiveMind() {
                         >
                           {tr('Revoke repository trust')}
                         </button>
-                      )}
-                      {!project.configured && (
-                        <p>
-                          {tr(
-                            !trusted
-                              ? 'Requires repository trust'
-                              : project.observation === false
-                                ? 'Disabled'
-                                : 'Observation only'
-                          )}
-                        </p>
                       )}
                       <div className="hm-row">
                         <strong>{tr('Local learning')}</strong>
@@ -770,17 +815,7 @@ export function HiveMind() {
                     onClick={() => choose(p.id)}
                   >
                     <strong>{p.name}</strong>
-                    <span>
-                      {tr(
-                        p.configured
-                          ? 'Project settings'
-                          : p.observation == null
-                            ? 'Inherit'
-                            : p.observation
-                              ? 'Enabled'
-                              : 'Disabled'
-                      )}
-                    </span>
+                    {statusBadge(p)}
                     <span>{p.waiting ? tr(p.waiting) : '→'}</span>
                   </button>
                 ))}

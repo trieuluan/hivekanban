@@ -643,3 +643,16 @@
     max-width: none;
   }
 }
+
+.hm .hm-verification {
+  font-size: 13px;
+  font-weight: 600;
+}
+.hm .hm-verification-summary {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: hsl(var(--text-normal) / 0.045);
+}
+.hm .hm-verification-summary p {
+  margin: 4px 0 0;
+}

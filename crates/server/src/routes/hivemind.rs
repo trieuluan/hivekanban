@@ -53,20 +53,44 @@ fn catalog() -> Result<Vec<Value>, ApiError> {
 
 async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
     let pool = &d.db().pool;
+    use futures_util::{StreamExt, stream};
+    let default_observation: bool =
+        sqlx::query_scalar("SELECT observe FROM hive_policy WHERE id=1")
+            .fetch_one(pool)
+            .await?;
     let projects= sqlx::query("SELECT p.id,p.name,COALESCE(l.enabled,0) enabled, p.orchestrator_prompt,COALESCE(l.sharing,0),l.benchmark_route,
 (SELECT COUNT(*) FROM hive_pending_feedback WHERE project=p.id), (SELECT COUNT(*) FROM hive_runs WHERE project=p.id AND feedback_revision IS NOT NULL)+(SELECT COUNT(*) FROM hive_captain_feedback WHERE project=p.id AND feedback_revision IS NOT NULL),(SELECT observe FROM hive_overrides WHERE project=p.id),
  EXISTS(SELECT 1 FROM verification_settings WHERE project_id=p.id),
  (SELECT reason FROM hive_scheduler WHERE project=p.id),
- (SELECT count(*) FROM project_repos pr JOIN hive_trust t ON t.repo=pr.repo_id AND t.granted=1 WHERE pr.project_id=p.id)
+ (SELECT count(*) FROM project_repos pr JOIN hive_trust t ON t.repo=pr.repo_id AND t.granted=1 WHERE pr.project_id=p.id), l.enabled IS NOT NULL
  FROM projects p LEFT JOIN hive_learning l ON l.project=p.id ORDER BY p.name")
 .fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
  Ok(json!({"id":r.try_get::<Uuid,_>(0)?,
 "name":r.try_get::<String,_>(1)?,
 "enabled":r.try_get::<bool,_>(2)?,
 "prompt":r.try_get::<String,_>(3)?,
-"observation":r.try_get::<Option<bool>,_>(8)?,"configured":r.try_get::<bool,_>(9)?,"waiting":r.try_get::<Option<String>,_>(10)?,"trusted":r.try_get::<i64,_>(11)?,
+"learningConfigured":r.try_get::<bool,_>(12)?,"observation":r.try_get::<Option<bool>,_>(8)?,"configured":r.try_get::<bool,_>(9)?,"waiting":r.try_get::<Option<String>,_>(10)?,"trusted":r.try_get::<i64,_>(11)?,
 "feedbackSent":r.try_get::<i64,_>(7)?,"feedbackPending":r.try_get::<i64,_>(6)?, "benchmarkRoute":r.try_get::<Option<String>,_>(5)?, "sharing":r.try_get::<bool,_>(4)?}))
  }).collect::<Result<Vec<_>,_>>()?;
+    // Inspect a shared repository only once per refresh, with bounded concurrency.
+    let identities=sqlx::query_as::<_,(Uuid,String,Option<String>)>(
+        "SELECT r.id,r.path,t.identity FROM repos r LEFT JOIN hive_trust t ON t.repo=r.id AND t.granted=1
+         WHERE EXISTS(SELECT 1 FROM project_repos pr WHERE pr.repo_id=r.id)"
+    ).fetch_all(pool).await?;
+    let states = stream::iter(identities)
+        .map(|(id, path, saved)| async move {
+            (
+                id,
+                services::services::verification::discovery::trust_state(
+                    std::path::Path::new(&path),
+                    saved.as_deref(),
+                )
+                .await,
+            )
+        })
+        .buffer_unordered(4)
+        .collect::<std::collections::HashMap<_, _>>()
+        .await;
     let repos= sqlx::query("SELECT pr.project_id,r.id,r.display_name,r.setup_script,r.cleanup_script,r.dev_server_script,r.archive_script,r.path FROM project_repos pr JOIN repos r ON r.id=pr.repo_id")
 .fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
  Ok(json!({"project":r.try_get::<Uuid,_>(0)?,
@@ -74,7 +98,7 @@ async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
 "name":r.try_get::<String,_>(2)?,
 "setup":r.try_get::<Option<String>,_>(3)?,
 "cleanup":r.try_get::<Option<String>,_>(4)?,
-"path":r.try_get::<String,_>(7)?,"archive":r.try_get::<Option<String>,_>(6)?,"dev":r.try_get::<Option<String>,_>(5)?}))
+"trustState":states.get(&r.try_get::<Uuid,_>(1)?),"path":r.try_get::<String,_>(7)?,"archive":r.try_get::<Option<String>,_>(6)?,"dev":r.try_get::<Option<String>,_>(5)?}))
  }).collect::<Result<Vec<_>,_>>()?;
     let runs= sqlx::query("SELECT h.execution,h.project,i.simple_id,h.executor,h.status,h.verdict,h.check_kind,h.revision,h.recorded,h.evidence,(SELECT report FROM hive_observations WHERE execution=h.execution) FROM hive_runs h JOIN issues i ON i.id=h.issue AND i.project_id=h.project ORDER BY h.recorded DESC LIMIT 500")
 .fetch_all(pool).await?.into_iter().map(|r| -> Result<Value,sqlx::Error>{
@@ -131,7 +155,7 @@ async fn snapshot(State(d): State<DeploymentImpl>) -> Response {
     let automation = auto::status(pool).await?;
     let benchmarks = benchmark::history(pool).await?;
     Ok(Json(ApiResponse::success(
-        json!({"policies":caps.as_ref().map(|v|v["policies"].clone()),"checks":db::models::hivemind::CHECKS,"automation":automation,"replay":replay,"benchmarks":benchmarks,"benchmarkModel":benchmark::route(port),"managedRouter":managed,"routerReady":managed||caps.is_some(),"feedbackReady":caps.as_ref().is_some_and(|v|v["feedback"]==true),"keyReady":feedback_key(port).is_some(),"canShare":managed || connection::manual().is_some(),"projects":projects,"repos":repos,"runs":runs,"notes":notes,"changes":changes,"history":history,"skills":catalog()?}),
+        json!({"observationDefault":default_observation,"policies":caps.as_ref().map(|v|v["policies"].clone()),"checks":db::models::hivemind::CHECKS,"automation":automation,"replay":replay,"benchmarks":benchmarks,"benchmarkModel":benchmark::route(port),"managedRouter":managed,"routerReady":managed||caps.is_some(),"feedbackReady":caps.as_ref().is_some_and(|v|v["feedback"]==true),"keyReady":feedback_key(port).is_some(),"canShare":managed || connection::manual().is_some(),"projects":projects,"repos":repos,"runs":runs,"notes":notes,"changes":changes,"history":history,"skills":catalog()?}),
     )))
 }
 
@@ -212,14 +236,15 @@ async fn change(State(d): State<DeploymentImpl>, Json(input): Json<Action>) -> R
             revoke,
             repos,
         } => {
+            let port = d.config().read().await.nine_router.port;
             services::services::verification::discovery::configure(
-                pool, project, enabled, grant, revoke, repos,
+                pool, project, enabled, grant, revoke, repos, port,
             )
             .await
             .map_err(|_| {
                 ApiError::BadRequest("Check the repository path and trust settings.".into())
             })?;
-            if revoke {
+            if grant || revoke {
                 services::services::verification::scope::reconcile(pool)
                     .await
                     .map_err(|_| invalid())?;
