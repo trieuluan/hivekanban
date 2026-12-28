@@ -288,7 +288,7 @@ impl ExecutorConfigs {
     }
 
     // Keep generated presets virtual so future changes to DEFAULT flow through.
-    // Never replace a saved profile, including legacy unchecked PLAN entries.
+    // Reuse a saved PLAN and its options. Only fresh presets start without a pin.
     fn add_plan_defaults(&mut self) {
         for (executor, profile) in &mut self.executors {
             if crate::permissions::require_plan_support(*executor).is_err()
@@ -300,7 +300,8 @@ impl ExecutorConfigs {
             {
                 continue;
             }
-            let Some(base) = profile.configurations.get("DEFAULT") else {
+            let existing = profile.configurations.get("PLAN");
+            let Some(base) = existing.or_else(|| profile.configurations.get("DEFAULT")) else {
                 continue;
             };
             let Ok(mut value) = serde_json::to_value(base) else {
@@ -313,16 +314,14 @@ impl ExecutorConfigs {
             else {
                 continue;
             };
-            fields.remove("model");
+            if existing.is_none() {
+                fields.remove("model");
+            }
             fields.insert("plan".into(), true.into());
             let Ok(plan) = serde_json::from_value::<CodingAgent>(value) else {
                 continue;
             };
-            let mut key = "PLAN".to_owned();
-            while profile.configurations.contains_key(&key) {
-                key.push_str("_AUTO");
-            }
-            profile.configurations.insert(key, plan);
+            profile.configurations.insert("PLAN".into(), plan);
         }
     }
 
@@ -1016,14 +1015,30 @@ mod plan_defaults_tests {
         map.insert("PLAN".into(), map["DEFAULT"].clone());
         let mut live = saved.clone();
         live.add_plan_defaults();
-        assert_eq!(live.plan_variant(e).as_deref(), Some("PLAN_AUTO"));
-        assert!(
-            live.executors[&e].configurations["PLAN_AUTO"]
+        assert_eq!(live.plan_variant(e).as_deref(), Some("PLAN"));
+        assert_eq!(live.executors[&e].configurations.len(), 2);
+        assert_eq!(
+            live.executors[&e].configurations["PLAN"]
                 .get_preset_options()
                 .model_id
-                .is_none()
+                .as_deref(),
+            Some("custom")
         );
+        let once = live.clone();
+        live.add_plan_defaults();
+        assert_eq!(live, once);
         live.omit_generated(saved.clone());
+        let CodingAgent::Codex(plan) = saved
+            .executors
+            .get_mut(&e)
+            .unwrap()
+            .configurations
+            .get_mut("PLAN")
+            .unwrap()
+        else {
+            panic!()
+        };
+        plan.plan = true;
         assert_eq!(live, saved);
     }
 }

@@ -1255,7 +1255,7 @@
           "title": "Routing preview",
           "agent": "Choose agent",
           "hint": "Saved defaults for new runs. Card and session overrides can change these routes.",
-          "plan": "Crew planning",
+          "plan": "Planning",
           "implementation": "Implementation",
           "review": "Code review",
           "captain": "Captain",
@@ -1268,7 +1268,7 @@
           "refresh": "Refresh",
           "error": "Unable to load routing preview."
         },
-        "enableHint": "Crew uses planner in Plan mode and coder for implementation. Turn and profile models take priority.",
+        "enableHint": "Turn and profile models take priority. Changes apply to new runs.",
         "notRunning": "HiveRouter isn't running, so agents currently run without it. Start it on this page.",
         "roles": "Routing by role",
         "agentDefault": "Agent default",

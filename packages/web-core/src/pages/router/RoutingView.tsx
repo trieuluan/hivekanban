@@ -10,7 +10,13 @@ import {
   type RouteDraft,
 } from './roleRoutes';
 import { useTranslation } from 'react-i18next';
-import { WarningIcon } from '@phosphor-icons/react';
+import {
+  ArrowsClockwiseIcon,
+  ArrowRightIcon,
+  ClipboardTextIcon,
+  CodeIcon,
+  WarningIcon,
+} from '@phosphor-icons/react';
 import {
   BaseCodingAgent,
   type ComboRole,
@@ -216,12 +222,17 @@ export function RoutingView({
           aria-labelledby="routing-roles"
           className={cn('space-y-2', !settings.route_agents && 'opacity-60')}
         >
-          <h3 id="routing-roles" className="text-sm font-semibold text-high">
-            {t('settings.router.routing.roles')}
-          </h3>
-          <p className="text-xs text-low">
-            {t('settings.router.routing.autoHint')}
-          </p>
+          <div className="grid grid-cols-1 items-center gap-base md:grid-cols-[minmax(0,1fr)_13rem_13rem] px-base text-xs text-low">
+            <h3 id="routing-roles" className="text-sm font-semibold text-high">
+              {t('settings.router.routing.roles')}
+            </h3>
+            <span className="hidden md:block">
+              {t('settings.router.routing.primary')}
+            </span>
+            <span className="hidden md:block">
+              {t('settings.router.routing.backup')}
+            </span>
+          </div>
           <ul className="divide-y divide-border/60 rounded-sm border border-border">
             {ROLES.map((role) => {
               const value = roles[role];
@@ -236,7 +247,7 @@ export function RoutingView({
               return (
                 <li
                   key={role}
-                  className="grid grid-cols-1 items-start gap-base px-base py-3 md:grid-cols-[minmax(0,1fr)_13rem_13rem]"
+                  className="grid grid-cols-1 items-center gap-base px-base py-2 md:grid-cols-[minmax(0,1fr)_13rem_13rem]"
                 >
                   <div className="min-w-0">
                     <div className="font-mono text-sm font-semibold text-high">
@@ -263,7 +274,7 @@ export function RoutingView({
                     )}
                   </div>
                   <div className="min-w-0 space-y-1">
-                    <div className="text-xs text-low">
+                    <div className="md:hidden text-xs text-low">
                       {t('settings.router.routing.primary')}
                     </div>
                     <SettingsSelect
@@ -285,7 +296,7 @@ export function RoutingView({
                   </div>
                   {auto && (
                     <div className="min-w-0 space-y-1">
-                      <div className="text-xs text-low">
+                      <div className="md:hidden text-xs text-low">
                         {t('settings.router.routing.backup')}
                       </div>
                       <SettingsSelect
@@ -452,11 +463,6 @@ export function RoutingView({
             using their native authentication instead.
           </p>
         </section>
-
-        <section className="space-y-1 text-xs text-low">
-          <p>{t('settings.router.routing.scope')}</p>
-          <p>{t('settings.router.routing.precedence')}</p>
-        </section>
       </div>
     </div>
   );
@@ -488,9 +494,60 @@ function RoutePreview({
     data?.some((row) => row.agent === id && row.routed && row.phase === 'plan')
   );
   const agent = agents.includes(choice) ? choice : (firstPlanner ?? agents[0]);
+  const rows = data?.filter((row) => row.agent === agent) ?? [];
+  const primary = rows.filter(
+    (row) => row.phase === 'plan' || row.phase === 'implementation'
+  );
+  const secondary = rows.filter((row) => !primary.includes(row));
+  function renderRow(row: (typeof rows)[number]) {
+    const [model, backup] = row.model?.split('~') ?? [];
+    const label = t(`settings.router.routing.preview.${row.phase}`);
+    const Icon = row.phase === 'plan' ? ClipboardTextIcon : CodeIcon;
+    const pinned = row.source === 'profile' || row.source === 'phase';
+    return (
+      <div
+        key={row.phase}
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm"
+      >
+        <span className="flex w-32 items-center gap-2 font-medium text-high">
+          {primary.includes(row) && (
+            <Icon className="size-4 shrink-0 text-brand" aria-hidden />
+          )}
+          {label}
+        </span>
+        {row.profile !== '—' && (
+          <span className="min-w-16 rounded bg-primary px-2 py-0.5 text-center font-mono text-xs text-normal break-all">
+            {row.profile}
+          </span>
+        )}
+        <ArrowRightIcon className="size-3.5 text-low" aria-hidden />
+        <span className="break-all font-mono text-high">
+          {model || t('settings.router.routing.agentDefault')}
+        </span>
+        {pinned && (
+          <span className="text-xs text-low">
+            {t(`settings.router.routing.preview.${row.source}`)}
+          </span>
+        )}
+        {row.unavailable && (
+          <span className="text-xs text-warning">
+            {t('settings.router.routing.preview.unavailable')}
+          </span>
+        )}
+        {backup && (
+          <span className="ml-auto break-all text-xs text-low">
+            {t('settings.router.routing.backup')} · {backup}
+          </span>
+        )}
+      </div>
+    );
+  }
   return (
-    <section className="rounded-lg border border-border bg-secondary p-base space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <section
+      aria-busy={isFetching}
+      className="rounded-lg border border-border bg-secondary px-base py-2"
+    >
+      <div className="flex flex-wrap gap-2 items-center pb-2 border-b border-border">
         <h3 className="text-sm font-semibold text-high">
           {t('settings.router.routing.preview.title')}
         </h3>
@@ -509,82 +566,54 @@ function RoutePreview({
             />
           </div>
         )}
-      </div>
-      <p className="text-xs text-low">
-        {t('settings.router.routing.preview.hint')}
-      </p>
-      {error ? (
-        <p role="alert" className="text-warning">
-          {t('settings.router.routing.preview.error')}
-        </p>
-      ) : (
-        <div className="divide-y divide-border" aria-busy={isFetching}>
-          {data
-            ?.filter((row) => row.agent === agent)
-            .map((row) => {
-              const [model, backup] = row.model?.split('~') ?? [];
-              return (
-                <div
-                  key={row.phase}
-                  className="grid grid-cols-2 gap-2 py-2 text-sm md:grid-cols-4 items-center"
-                >
-                  <span className="font-medium text-high">
-                    {t(`settings.router.routing.preview.${row.phase}`)}
-                  </span>
-                  <span className="font-mono text-xs break-all">
-                    {row.profile}
-                  </span>
-                  <span className="text-low">
-                    {row.routed
-                      ? row.role
-                      : t('settings.router.routing.preview.direct')}
-                  </span>
-                  <div className="break-words">
-                    <span className="font-mono text-sm text-high">
-                      {model || t('settings.router.routing.agentDefault')}
-                    </span>
-                    {backup && (
-                      <div className="text-xs text-low">
-                        {t('settings.router.routing.backup')} · {backup}
-                      </div>
-                    )}
-                    {(row.source === 'profile' || row.source === 'phase') && (
-                      <div className="text-xs text-low">
-                        {t(`settings.router.routing.preview.${row.source}`)}
-                      </div>
-                    )}
-                    {row.unavailable && (
-                      <div className="text-xs text-warning">
-                        {t('settings.router.routing.preview.unavailable')}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-        </div>
-      )}
-      <div className="flex gap-4 text-xs text-normal">
+
+        {rows.length > 0 && !rows[0].routed && (
+          <span className="text-xs text-low">
+            {t('settings.router.routing.preview.direct')}
+          </span>
+        )}
         <button
           type="button"
-          className="hover:underline"
+          className="ml-auto text-xs text-normal hover:underline"
           onClick={() =>
-            void SettingsDialog.show({ initialSection: 'agents' }).then(
-              () => refetch(),
-              () => refetch()
-            )
+            void SettingsDialog.show({ initialSection: 'agents' })
+              .finally(() => void refetch())
+              .catch(() => undefined)
           }
         >
           {t('settings.router.routing.preview.manage')} ↗
         </button>
         <button
           type="button"
+          className="p-1 text-low hover:text-high"
+          aria-label={t('settings.router.routing.preview.refresh')}
           disabled={isFetching}
           onClick={() => void refetch()}
         >
-          {t('settings.router.routing.preview.refresh')}
+          <ArrowsClockwiseIcon className="size-4" />
         </button>
       </div>
+      {error ? (
+        <p role="alert" className="py-2 text-warning">
+          {t('settings.router.routing.preview.error')}
+        </p>
+      ) : (
+        <>
+          <div className="divide-y divide-border/60">
+            {primary.map(renderRow)}
+          </div>
+          {secondary.length > 0 && (
+            <details key={agent} className="border-t border-border/60">
+              <summary className="cursor-pointer pt-2 text-xs text-low hover:text-high">
+                {secondary
+                  .map((r) => t(`settings.router.routing.preview.${r.phase}`))
+                  .join(' · ')}
+              </summary>
+              {secondary.map(renderRow)}
+            </details>
+          )}
+        </>
+      )}
     </section>
   );
 }

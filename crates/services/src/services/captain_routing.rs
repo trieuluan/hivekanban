@@ -249,7 +249,9 @@ impl Policy {
                 .to_ascii_lowercase()
                 .as_str()
             {
-                "fast" => return route(Agent::ClaudeCode, Some("FAST".into()), "tier"),
+                "fast" if configured(Agent::ClaudeCode, "FAST") => {
+                    return route(Agent::ClaudeCode, Some("FAST".into()), "tier");
+                }
                 "design" => return route(Agent::Antigravity, None, "tier"),
                 "plan" => return route(d.executor, Some("PLAN".into()), "tier"),
                 "design-plan" => return route(Agent::Antigravity, Some("PLAN".into()), "tier"),
@@ -592,6 +594,23 @@ mod tests {
             "phase"
         );
     }
+    #[test]
+    fn missing_optional_fast_uses_phase() {
+        let policy = Policy::default();
+        let route = policy
+            .dispatch(
+                Dispatch {
+                    description: "Tier: fast".into(),
+                    ..input()
+                },
+                Agent::Codex,
+                &BTreeMap::new(),
+            )
+            .unwrap();
+        assert_eq!(route.reason, "phase");
+        assert!(route.variant.is_none());
+    }
+
     #[test]
     fn directives_precede_tiers_and_phases() {
         let mut p = Policy::default();
