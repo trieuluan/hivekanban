@@ -1377,7 +1377,6 @@ export const ConversationList = forwardRef<
             </div>
           )}
 
-          <CrewReports workspace={attempt.id} />
           {/* Footer placeholder */}
           <div className="pb-2">
             {showCleanupPlaceholder && (
@@ -1394,6 +1393,7 @@ export const ConversationList = forwardRef<
             )}
           </div>
         </div>
+        <CrewReports key={attempt.id} workspace={attempt.id} />
         <CrewLiveBar workspace={attempt.id} />
       </div>
     </ApprovalFormProvider>

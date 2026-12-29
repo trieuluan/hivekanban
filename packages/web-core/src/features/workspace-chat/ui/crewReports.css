@@ -1,0 +1,29 @@
+.crew-reports {
+  container-type: inline-size;
+  max-height: min(22rem, 55%);
+}
+@container (max-width: 410px) {
+  .crew-reports .crew-report-label {
+    display: none;
+  }
+  .crew-reports button {
+    padding-inline: 0.5rem;
+    gap: 0.3rem;
+  }
+  .crew-reports .crew-source {
+    max-width: 20%;
+  }
+}
+@container (max-width: 286px) {
+  .crew-reports .crew-new {
+    display: none;
+  }
+}
+@container (max-width: 290px) {
+  .crew-reports .crew-peak {
+    display: none;
+  }
+  .crew-reports .tabular-nums {
+    gap: 0.3rem;
+  }
+}

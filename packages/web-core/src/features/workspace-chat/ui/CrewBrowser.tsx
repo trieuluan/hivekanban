@@ -1,5 +1,6 @@
 import {
   createContext,
+  useMemo,
   useContext,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
@@ -32,6 +33,11 @@ import {
   ArrowUpRightIcon,
   ArrowLeftIcon,
   WarningCircleIcon,
+  TerminalIcon,
+  CaretRightIcon,
+  CopyIcon,
+  PaperclipIcon,
+  ClockIcon,
 } from '@phosphor-icons/react';
 import {
   getDesktopBridge,
@@ -44,24 +50,23 @@ import {
 import { useDesktopFullscreen } from '@/shared/hooks/useDesktopFullscreen';
 import { useExecutionProcessesContext } from '@/shared/hooks/useExecutionProcessesContext';
 
+import { useInspectModeStore } from '../model/store/useInspectModeStore';
+import { count, reportBlock, reportHistory } from './crewReportModel';
+import './crewReports.css';
+
 type Filter = 'all' | 'console' | 'network';
 const filters = { all: 'Tất cả', console: 'Console', network: 'Mạng' };
-function count(rows: BrowserIssue[], kind: Filter) {
-  return rows.reduce(
-    (n, r) => n + (kind === 'all' || kind === r.kind ? r.count : 0),
-    0
-  );
-}
-
 function Inspector({
   rows,
   initial = 'all',
+  actions,
   activity,
   collapsed,
   toggle,
 }: {
   rows: BrowserIssue[];
   initial?: Filter;
+  actions?: (rows: BrowserIssue[]) => ReactNode;
   activity?: CrewLive['activity'];
   collapsed?: boolean;
   toggle?: () => void;
@@ -72,7 +77,7 @@ function Inspector({
   const visible = rows.filter((r) => filter === 'all' || filter === r.kind);
   return (
     <div className="flex min-h-0 flex-col text-xs">
-      <div className="flex gap-1 border-b p-2">
+      <div className="flex flex-wrap gap-1 border-b p-2">
         {(['all', 'console', 'network'] as const).map((k) => (
           <button
             key={k}
@@ -112,7 +117,7 @@ function Inspector({
           </>
         )}
       </div>
-      <div className="min-h-0 overflow-y-auto" hidden={collapsed}>
+      <div key={filter} className="min-h-0 overflow-y-auto" hidden={collapsed}>
         {filter === 'activity' ? (
           activity?.map((a, i) => (
             <div key={i} className="border-b px-3 py-2 flex gap-4">
@@ -154,6 +159,7 @@ function Inspector({
           </>
         )}
       </div>
+      {actions?.(visible)}
     </div>
   );
 }
@@ -848,40 +854,264 @@ export function CrewReports({ workspace }: { workspace: string }) {
       done = true;
     };
   }, [workspace, runs]);
+  const summary = useMemo(
+    () => reportHistory(history, workspace, runs),
+    [history, workspace, runs]
+  );
+  const sink = useInspectModeStore((s) => s.byWorkspace[workspace]);
+  const [open, setOpen] = useState(false);
+  const [id, setId] = useState<string>();
+  const bar = useRef<HTMLButtonElement>(null);
+  const selected = summary.rows.find((r) => r.execution === id);
+  const backButton = useRef<HTMLButtonElement>(null);
+  const [returnTo, setReturnTo] = useState<string>();
+  const previousButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (open && id) backButton.current?.focus();
+    if (open && !id) previousButton.current?.focus();
+  }, [id, open]);
+  const canAttach =
+    !!selected &&
+    !!sink &&
+    sink.session === runs[selected.execution]?.session_id;
+  const first = summary.rows[0];
+  if (!first) return null;
+  const sameSource = summary.rows.every((r) => r.source === first.source);
+  function collapse() {
+    setReturnTo(undefined);
+    setOpen(false);
+    setId(undefined);
+    bar.current?.focus({ preventScroll: true });
+  }
+  function back() {
+    setReturnTo(id);
+    setId(undefined);
+  }
   return (
-    <>
-      {history
-        .filter(
-          (r) =>
-            r.workspace === workspace &&
-            runs[r.execution] &&
-            runs[r.execution].status !== 'running'
-        )
-        .map((r) => (
-          <details
-            key={r.execution}
-            className="mx-3 my-2 rounded-lg border bg-secondary text-xs text-normal"
-          >
-            <summary className="cursor-pointer p-3">
-              <WarningCircleIcon className="mr-1 inline text-warning" /> Báo cáo
-              lỗi Chromium · {new Date(r.at).toLocaleString('vi-VN')}
-              <div className="mt-1 flex gap-2">
-                <span className="min-w-0 flex-1 truncate text-low">
-                  {r.url}
+    <div
+      className="crew-reports mx-3 my-1 flex min-h-0 shrink-0 flex-col rounded-lg border bg-secondary text-xs text-normal"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && open) {
+          e.stopPropagation();
+          if (selected) back();
+          else collapse();
+        }
+      }}
+    >
+      <button
+        ref={bar}
+        type="button"
+        aria-expanded={open}
+        onClick={() => (open ? collapse() : setOpen(true))}
+        className="flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 hover:bg-panel"
+      >
+        <WarningCircleIcon className="size-4 text-warning" />
+        <span className="font-medium text-high">
+          <span className="crew-report-label">Báo cáo </span>Chromium
+        </span>
+        <span className="rounded bg-panel px-1.5 py-0.5">
+          {summary.rows.length}
+        </span>
+        <Counts data={summary} labels />
+        {open ? <CaretDownIcon /> : <CaretUpIcon />}
+      </button>
+      {open && (
+        <div className="min-h-0 overflow-y-auto overscroll-contain border-t">
+          {selected ? (
+            <>
+              <div className="flex items-center gap-2 px-2 py-1">
+                <button
+                  type="button"
+                  ref={backButton}
+                  aria-label="Quay lại danh sách"
+                  className="flex items-center gap-2 rounded p-1 text-high hover:bg-panel"
+                  onClick={back}
+                >
+                  <ArrowLeftIcon /> {selected.time}
+                </button>
+                <span
+                  className="ml-auto truncate text-low"
+                  title={selected.source}
+                >
+                  {selected.source}
                 </span>
-                <span className="text-error">
-                  Console {count(r.issues, 'console')}
-                </span>
-                <span className="text-warning">
-                  Mạng {count(r.issues, 'network')}
-                </span>
+                <span className="shrink-0 text-low">{selected.date}</span>
               </div>
-            </summary>
-            <div className="flex max-h-72 flex-col border-t">
-              <Inspector rows={r.issues} />
-            </div>
-          </details>
-        ))}
-    </>
+              <div className="flex max-h-64 flex-col">
+                <Inspector
+                  key={selected.execution}
+                  rows={selected.issues}
+                  actions={(visible) => (
+                    <ReportActions
+                      key={visible[0]?.kind + String(visible.length)}
+                      visible={visible}
+                      total={selected.total}
+                      attach={
+                        canAttach
+                          ? async () => {
+                              const added = await sink.submit(
+                                reportBlock(selected),
+                                [],
+                                false
+                              );
+                              if (added) collapse();
+                              return added;
+                            }
+                          : undefined
+                      }
+                    />
+                  )}
+                />
+              </div>
+            </>
+          ) : (
+            summary.rows.map((r, i) => (
+              <div key={r.execution}>
+                {r.date !== summary.rows[i - 1]?.date && (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 text-low">
+                    <span
+                      className="truncate"
+                      title={sameSource ? first.source : undefined}
+                    >
+                      {sameSource ? first.source : 'Nguồn'}
+                    </span>
+                    <span>{r.date}</span>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  ref={returnTo === r.execution ? previousButton : undefined}
+                  onClick={() => setId(r.execution)}
+                  className={
+                    'flex w-full items-center gap-2 border-t px-3 py-2.5 hover:bg-panel ' +
+                    (r.total === summary.peak ? 'bg-brand/10' : '')
+                  }
+                >
+                  <ClockIcon className="crew-report-label size-4 shrink-0 text-low" />
+                  <time className="font-ibm-plex-mono text-high">{r.time}</time>
+                  {!sameSource && (
+                    <span
+                      className="crew-source max-w-[30%] truncate text-low"
+                      title={r.source}
+                    >
+                      {r.source}
+                    </span>
+                  )}
+                  {i === 0 && (
+                    <span className="crew-new whitespace-nowrap rounded bg-success/10 px-1 text-success">
+                      Mới nhất
+                    </span>
+                  )}
+                  {r.total === summary.peak && (
+                    <span className="crew-peak whitespace-nowrap rounded bg-brand/10 px-1 text-brand">
+                      {r.total} lỗi
+                    </span>
+                  )}
+                  <Counts data={r} />
+                  <CaretRightIcon className="shrink-0 text-low" />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Counts({
+  data,
+  labels = false,
+}: {
+  data: { consoleCount: number; network: number };
+  labels?: boolean;
+}) {
+  return (
+    <span className="ml-auto flex shrink-0 items-center gap-3 tabular-nums">
+      {(
+        [
+          ['Console', data.consoleCount, TerminalIcon, 'text-error'],
+          ['Mạng', data.network, GlobeIcon, 'text-warning'],
+        ] as const
+      ).map(([label, n, Icon, color]) => (
+        <span
+          key={label}
+          title={label}
+          className={'flex items-center gap-1 ' + (n ? color : 'text-low')}
+        >
+          <Icon className="size-4" />
+          <span className={labels ? 'crew-report-label' : 'sr-only'}>
+            {label}
+          </span>
+          <span aria-label={label + ' ' + n}>{n}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function ReportActions({
+  visible,
+  total,
+  attach,
+}: {
+  visible: BrowserIssue[];
+  total: number;
+  attach?: () => Promise<boolean>;
+}) {
+  const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function run(copy: boolean) {
+    setBusy(true);
+    try {
+      if (copy) {
+        await navigator.clipboard.writeText(
+          visible
+            .map((r) =>
+              [filters[r.kind] + ' ×' + r.count + ' · ' + r.title, r.detail]
+                .filter(Boolean)
+                .join('\n')
+            )
+            .join('\n\n')
+        );
+        setStatus('Đã sao chép');
+      } else if (!(await attach?.())) setStatus('Chưa thể đính kèm');
+    } catch {
+      setStatus(copy ? 'Không thể sao chép' : 'Chưa thể đính kèm');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="shrink-0 border-t">
+      <div className="flex flex-wrap items-center justify-between gap-1 p-1.5">
+        <button
+          type="button"
+          disabled={!visible.length || busy}
+          onClick={() => void run(true)}
+          className="flex items-center gap-1 rounded p-1.5 hover:bg-panel disabled:opacity-50"
+        >
+          <CopyIcon /> Sao chép
+        </button>
+        <button
+          type="button"
+          disabled={!attach || busy}
+          title={
+            attach
+              ? 'Thêm toàn bộ báo cáo vào bản nháp'
+              : 'Mở phiên chat tương ứng để đính kèm'
+          }
+          onClick={() => void run(false)}
+          className="flex items-center gap-1 rounded p-1.5 text-brand hover:bg-brand/10 disabled:opacity-50"
+        >
+          <PaperclipIcon /> Đính kèm {total} lỗi
+        </button>
+      </div>
+      {status && (
+        <div role="status" className="pb-1 text-center">
+          {status}
+        </div>
+      )}
+    </div>
   );
 }
