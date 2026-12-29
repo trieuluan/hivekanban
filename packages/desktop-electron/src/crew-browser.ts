@@ -159,7 +159,8 @@ export class CrewBrowser {
     resolve: (
       target: Target
     ) => { wc: WebContents; url: string; show?: () => boolean } | undefined,
-    release = false
+    release = false,
+    viewerWidth?: number
   ) {
     const w = this.watches.get(workspace);
     if (!w || w.execution !== execution || (key && w.key !== key)) return null;
@@ -185,14 +186,35 @@ export class CrewBrowser {
     if (!url || url === 'about:blank') return null;
     w.url = scrub(url);
     let jpeg: string | undefined;
-    const native = !!key && !!tab.show?.();
+    // Cocoa temporarily grows the native render widget beyond its parent
+    // during CDP screenshots (including resize priming). Never mount it in
+    // the main window, even for a single frame or a viewer mode transition.
+    const mirror = process.platform === 'darwin' && !!w.target.surface;
+    const native = !!key && !mirror && !!tab.show?.();
     if (key && !native) {
       w.target.surface?.park();
-      const { data } = await wc.debugger.sendCommand('Page.captureScreenshot', {
-        format: 'jpeg',
-        quality: 72,
-        fromSurface: true,
-      });
+      let data: string;
+      if (mirror) {
+        // Copy the parked compositor without issuing a second CDP screenshot
+        // while the agent is capturing evidence or priming a resized viewport.
+        const image = await wc.capturePage(undefined, {
+          stayHidden: true,
+          stayAwake: true,
+        });
+        if (image.isEmpty()) throw Error('Crew frame unavailable');
+        const width = viewerWidth ? viewerWidth * 2 : image.getSize().width;
+        const frame =
+          image.getSize().width > width
+            ? image.resize({ width, quality: 'good' })
+            : image;
+        data = frame.toJPEG(75).toString('base64');
+      } else {
+        ({ data } = await wc.debugger.sendCommand('Page.captureScreenshot', {
+          format: 'jpeg',
+          quality: 72,
+          fromSurface: true,
+        }));
+      }
       if (
         this.watches.get(workspace) !== w ||
         !this.safe(w, wc) ||

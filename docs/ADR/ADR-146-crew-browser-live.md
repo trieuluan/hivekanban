@@ -56,3 +56,17 @@ while the document is hidden. An explicitly opened viewer can stay open during i
 The host keeps up to 40 recent action names and normalized cursor positions
 in memory for the execution. It excludes typed strings and command arguments.
 Console and network reports retain their separate lifecycle.
+
+## Isolated Crew viewer on macOS (2026-12-29)
+
+On macOS, Chromium temporarily enlarges its native render widget to the
+emulated viewport during CDP screenshot capture. This also happens when
+a resize primes the compositor. The widget can cover adjacent chat panels
+even while the Electron view reports the correct bounds.
+
+Keep the Crew surface in its hidden window for PiP, Workbench and fullscreen
+on macOS. Read the compositor with Electron capturePage and display the
+result through the existing JPEG viewer. Limit preview resolution to twice
+the requested width. Agent screenshots, touch input and layout retain the
+original viewport. This trades native frame rate for the viewer's polling
+cadence. Other platforms retain the native surface path.

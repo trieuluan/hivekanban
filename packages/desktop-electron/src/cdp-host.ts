@@ -267,7 +267,10 @@ export class CdpDebuggerHost {
           },
         };
       },
-      bounds === null
+      bounds === null,
+      bounds?.width && bounds.width > 0 && Number.isFinite(bounds.width)
+        ? Math.ceil(bounds.width)
+        : undefined
     );
   }
   private tabs = new Map<string, TabSession>();

@@ -481,7 +481,7 @@ if (!process.versions.electron) {
         } finally {
           Date.now = now;
         }
-        // The viewer moves the same page. Its display scale must not leak
+        // The viewer mirrors or moves the same page. Its scale must not leak
         // into responsive layout, evidence, or the agent's input coordinates.
         const viewer = new BrowserWindow({
           show: false,
@@ -555,8 +555,17 @@ if (!process.versions.electron) {
             pip,
           ]) {
             const live = await show(rect);
-            assert.equal(live.native, true);
-            assert.equal(live.jpeg, undefined);
+            if (process.platform === 'darwin') {
+              assert.equal(live.native, false);
+              assert.equal(surface.mounted, false);
+              assert.equal(surface.scale, 1);
+              const frame = require('electron').nativeImage
+                .createFromBuffer(Buffer.from(live.jpeg, 'base64')).getSize();
+              assert.ok(frame.width && Math.abs(frame.width / frame.height - width / height) < 0.01, JSON.stringify(frame));
+            } else {
+              assert.equal(live.native, true);
+              assert.equal(live.jpeg, undefined);
+            }
             await surface.ready();
             assert.deepEqual(
               await evaluate(
@@ -605,6 +614,43 @@ if (!process.versions.electron) {
             height,
           ]);
         }
+        if (process.platform === 'darwin') {
+          // A screenshot may grow the renderer for only part of the RPC.
+          // The native page must stay out of the viewer throughout.
+          const mount = surface.mount;
+          let mounts = 0;
+          surface.mount = function (...args) {
+            mounts++;
+            return mount.apply(this, args);
+          };
+          const decode = (data) => require('electron').nativeImage
+            .createFromBuffer(Buffer.from(data, 'base64'));
+          for (const [width, height] of [[1080, 700], [1920, 1080]]) {
+            await show(pip);
+            await rpc('resize', { width, height, mobile: false });
+            await surface.ready();
+            await evaluate("document.body.style.background='lime';true");
+            await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+            const [shot, preview] = await Promise.all([
+              rpc('screenshot'),
+              show(pip),
+            ]);
+            assert.deepEqual(decode(shot.png_base64).getSize(), {
+              width: width * 2, height: height * 2,
+            });
+            const image = decode(preview.jpeg);
+            assert.ok(image.getSize().width <= pip.width * 2);
+            // Compare with the captured PNG because macOS color profiles
+            // can change the RGB representation of CSS lime.
+            const pixel = image.toBitmap().subarray(0, 3);
+            const reference = decode(shot.png_base64).toBitmap();
+            assert.ok(pixel[1] > pixel[0] && pixel[1] > pixel[2]);
+            assert.ok(pixel.every((v, i) => Math.abs(v - reference[i]) < 12));
+            assert.equal(mounts, 0);
+            assert.equal(surface.mounted, false);
+          }
+          surface.mount = mount;
+        }
         await rpc('resize', { reset: true });
         await surface.ready();
         const original = await evaluate(
@@ -623,18 +669,23 @@ if (!process.versions.electron) {
         // Stale cleanup from a prior viewer must not park this execution.
         await host.crewBrowser('smoke', 'turn2', bg.key, null);
         await host.crewBrowser('smoke', 'turn1', 'bad-key', null);
-        assert.equal(surface.mounted, true);
-        const events = [];
-        const emit = host.emitUiEvent;
-        host.emitUiEvent = (event) => events.push(event);
-        await surface.shield.webContents.executeJavaScript(
-          'window.onclick();true'
-        );
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        assert.ok(
-          events.some((e) => e.type === 'crew_expand' && e.key === bg.key)
-        );
-        host.emitUiEvent = emit;
+        if (process.platform === 'darwin') {
+          assert.ok((await show(pip)).jpeg);
+          assert.equal(surface.mounted, false);
+        } else {
+          assert.equal(surface.mounted, true);
+          const events = [];
+          const emit = host.emitUiEvent;
+          host.emitUiEvent = (event) => events.push(event);
+          await surface.shield.webContents.executeJavaScript(
+            'window.onclick();true'
+          );
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          assert.ok(
+            events.some((e) => e.type === 'crew_expand' && e.key === bg.key)
+          );
+          host.emitUiEvent = emit;
+        }
         await show(null);
         await surface.ready();
         assert.equal(
