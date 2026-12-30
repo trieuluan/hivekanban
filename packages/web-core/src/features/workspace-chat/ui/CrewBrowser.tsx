@@ -369,7 +369,7 @@ function useFrame(
         return;
       }
       try {
-        const next = await read(workspace, execution, key, rect);
+        const next = await read(workspace, execution, key, rect, true);
         if (done || version !== revision) return;
         if (!next || next.closed || (!next.native && !next.jpeg)) {
           setFrame((prev) => ({
@@ -382,6 +382,11 @@ function useFrame(
         }
         setFrame(next);
         setError(false);
+        // The main process waits for a new frame. Keep just one read in flight.
+        if (next.streaming) {
+          void capture();
+          return;
+        }
       } catch {
         if (!done && version === revision) setError(true);
       }

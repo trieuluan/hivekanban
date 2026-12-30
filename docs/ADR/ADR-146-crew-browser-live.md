@@ -30,8 +30,8 @@ moves a user's existing Workbench webview. Use JPEG frames for those tabs,
 custom viewer zoom and when a native surface would obscure a menu or dialog.
 
 The viewer reads metadata every 250 ms. After 6.5 seconds without Crew
-activity, PiP checks every 2 seconds. Only the fallback includes a JPEG
-in these reads. Docked and fullscreen viewers retain the faster cadence.
+activity, PiP checks every 2 seconds. These intervals also control fallback
+polling. Docked and fullscreen viewers retain the faster cadence.
 Reads do not refresh the activity timestamp. A running execution
 and a connected chat are required to show the bar. The separate QA monitor
 continues to own isolated QA tabs.
@@ -65,8 +65,10 @@ a resize primes the compositor. The widget can cover adjacent chat panels
 even while the Electron view reports the correct bounds.
 
 Keep the Crew surface in its hidden window for PiP, Workbench and fullscreen
-on macOS. Read the compositor with Electron capturePage and display the
-result through the existing JPEG viewer. Limit preview resolution to twice
+on macOS. Subscribe to compositor frames at a target of 30 FPS. The React
+viewer requests the next JPEG after the previous IPC returns. Keep only the
+latest unencoded frame and release subscriptions on dismissal, takeover or
+renderer inactivity. Use capturePage when subscription fails or no frame
+arrives within 250 ms. Limit preview resolution to twice
 the requested width. Agent screenshots, touch input and layout retain the
-original viewport. This trades native frame rate for the viewer's polling
-cadence. Other platforms retain the native surface path.
+original viewport. Other platforms retain the native surface path.

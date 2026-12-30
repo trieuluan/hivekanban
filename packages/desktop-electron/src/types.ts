@@ -141,13 +141,15 @@ export interface CrewLive {
   closed: boolean;
   issues: BrowserIssue[];
   jpeg?: string;
+  streaming?: boolean;
 }
 export interface DesktopBridge {
   crewBrowser?: (
     workspace: string,
     execution: string,
     key?: string,
-    bounds?: CrewBounds | null
+    bounds?: CrewBounds | null,
+    stream?: boolean
   ) => Promise<CrewLive | null>;
   crewReports?: (workspace: string) => Promise<CrewReport[]>;
   onClassicRoute?: (cb: (url: string) => void) => () => void;

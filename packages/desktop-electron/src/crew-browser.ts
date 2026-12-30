@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { FeedbackLog, scrub } from './browser-feedback';
 import type { CrewReport, CrewActivity } from './types';
+import { CrewFrames } from './crew-frames';
 
 type Target = {
   surface?: { park(): void };
@@ -14,6 +15,7 @@ type Target = {
   awaitingSignIn: boolean;
 };
 type Watch = {
+  frames: CrewFrames;
   target: Target;
   execution: string;
   key: string;
@@ -77,8 +79,10 @@ export class CrewBrowser {
       return;
     }
     this.notify(workspace);
+    old?.frames.stop();
     old?.target.surface?.park();
     this.watches.set(workspace, {
+      frames: new CrewFrames(),
       target,
       execution,
       key: randomUUID(),
@@ -107,7 +111,9 @@ export class CrewBrowser {
     w.last = at;
   }
   stop(workspace: string) {
-    this.watches.get(workspace)?.target.surface?.park();
+    const watch = this.watches.get(workspace);
+    watch?.frames.stop();
+    watch?.target.surface?.park();
     if (this.watches.delete(workspace)) this.notify(workspace);
   }
   private safe(w: Watch, wc: WebContents) {
@@ -160,11 +166,13 @@ export class CrewBrowser {
       target: Target
     ) => { wc: WebContents; url: string; show?: () => boolean } | undefined,
     release = false,
-    viewerWidth?: number
+    viewerWidth?: number,
+    stream = false
   ) {
     const w = this.watches.get(workspace);
     if (!w || w.execution !== execution || (key && w.key !== key)) return null;
     if (release && key) {
+      w.frames.stop();
       w.target.surface?.park();
       return null;
     }
@@ -172,6 +180,7 @@ export class CrewBrowser {
     const tab = resolve(w.target);
     if (!tab && !key && !w.url) return null;
     if (!tab || !this.safe(w, tab.wc)) {
+      w.frames.stop();
       w.target.surface?.park();
       return {
         key: w.key,
@@ -186,6 +195,7 @@ export class CrewBrowser {
     if (!url || url === 'about:blank') return null;
     w.url = scrub(url);
     let jpeg: string | undefined;
+    let streaming = false;
     // Cocoa temporarily grows the native render widget beyond its parent
     // during CDP screenshots (including resize priming). Never mount it in
     // the main window, even for a single frame or a viewer mode transition.
@@ -197,10 +207,21 @@ export class CrewBrowser {
       if (mirror) {
         // Copy the parked compositor without issuing a second CDP screenshot
         // while the agent is capturing evidence or priming a resized viewport.
-        const image = await wc.capturePage(undefined, {
-          stayHidden: true,
-          stayAwake: true,
-        });
+        if (!stream) w.frames.stop();
+        const subscribed = stream ? await w.frames.next(wc) : undefined;
+        if (
+          subscribed === null ||
+          this.watches.get(workspace) !== w ||
+          !this.safe(w, wc)
+        )
+          return null;
+        streaming = !!subscribed;
+        const image =
+          subscribed ??
+          (await wc.capturePage(undefined, {
+            stayHidden: true,
+            stayAwake: true,
+          }));
         if (image.isEmpty()) throw Error('Crew frame unavailable');
         const width = viewerWidth ? viewerWidth * 2 : image.getSize().width;
         const frame =
@@ -232,6 +253,7 @@ export class CrewBrowser {
       activity: w.activity,
       issues: w.log.list(),
       jpeg,
+      streaming,
       native,
     };
   }

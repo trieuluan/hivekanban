@@ -211,7 +211,8 @@ export class CdpDebuggerHost {
     workspace: string,
     execution: string,
     key?: string,
-    bounds?: CrewBounds | null
+    bounds?: CrewBounds | null,
+    stream = false
   ) {
     return this.crew.read(
       workspace,
@@ -270,7 +271,8 @@ export class CdpDebuggerHost {
       bounds === null,
       bounds?.width && bounds.width > 0 && Number.isFinite(bounds.width)
         ? Math.ceil(bounds.width)
-        : undefined
+        : undefined,
+      stream
     );
   }
   private tabs = new Map<string, TabSession>();

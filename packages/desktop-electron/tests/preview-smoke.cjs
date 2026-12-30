@@ -649,6 +649,39 @@ if (!process.versions.electron) {
             assert.equal(mounts, 0);
             assert.equal(surface.mounted, false);
           }
+          const wc = surface.page.webContents;
+          const stream = () => host.crewBrowser('smoke', 'turn1', bg.key, pip, true);
+          const begin = wc.beginFrameSubscription;
+          const end = wc.endFrameSubscription;
+          let stops = 0;
+          wc.endFrameSubscription = function () {
+            stops++;
+            return end.call(this);
+          };
+          await evaluate("window.animation = document.body.animate([{opacity:1},{opacity:0.5}],{duration:500,iterations:Infinity});true");
+          assert.ok((await stream()).streaming);
+          const [evidence, live] = await Promise.all([rpc('screenshot'), stream()]);
+          assert.ok(evidence.png_base64);
+          assert.ok(decode(live.jpeg).getSize().width <= pip.width * 2);
+          assert.equal(mounts, 0);
+          await show(null);
+          assert.equal(stops, 1);
+          // A silent source must not strand the viewer or a release request.
+          wc.beginFrameSubscription = () => {};
+          wc.endFrameSubscription = () => {};
+          const silent = await stream();
+          assert.ok(silent.jpeg && !silent.streaming);
+          const pending = stream();
+          await show(null);
+          assert.equal(await pending, null);
+          wc.beginFrameSubscription = () => {
+            throw Error('subscription unavailable');
+          };
+          const fallback = await stream();
+          assert.ok(fallback.jpeg && !fallback.streaming);
+          wc.beginFrameSubscription = begin;
+          wc.endFrameSubscription = end;
+          await evaluate('window.animation.cancel();true');
           surface.mount = mount;
         }
         await rpc('resize', { reset: true });
