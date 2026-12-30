@@ -1,3 +1,4 @@
+import { CardRepoChips } from '@/shared/components/CardRepoChips';
 import { usePlanPopup } from '@/shared/lib/usePlanPopup';
 import { LiveAgentStatus } from '@/shared/components/LiveAgentStatus';
 import {
@@ -2686,13 +2687,21 @@ export function KanbanContainer({
                                 relationships={resolvedCardRelationships}
                                 onRelationshipClick={focusAndOpenIssue}
                                 originLinks={
-                                  links ? (
-                                    <TaskOriginLinks
-                                      links={links}
-                                      getPreviewForIssue={getTaskOriginPreview}
-                                      onOpen={focusAndOpenIssue}
+                                  <>
+                                    <CardRepoChips
+                                      projectId={issue.project_id}
+                                      metadata={issue.extension_metadata}
                                     />
-                                  ) : null
+                                    {links ? (
+                                      <TaskOriginLinks
+                                        links={links}
+                                        getPreviewForIssue={
+                                          getTaskOriginPreview
+                                        }
+                                        onOpen={focusAndOpenIssue}
+                                      />
+                                    ) : null}
+                                  </>
                                 }
                                 isSubIssue={!!issue.parent_issue_id}
                                 parentIssue={

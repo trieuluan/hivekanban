@@ -240,12 +240,6 @@ fn validate_captain_start(
     {
         return Err("Reuse the linked workspace instead of creating a duplicate.");
     }
-    if !args["repositories"]
-        .as_array()
-        .is_some_and(|r| !r.is_empty())
-    {
-        return Err("Supply at least one repository from this project.");
-    }
     let Some((executor, inline_variant)) = args["executor"]
         .as_str()
         .and_then(executors::profile::parse_executor_and_variant)
@@ -370,11 +364,9 @@ mod tests {
         req["skills"] = json!(["review"]);
         req["mcp_servers"] = json!(["docs"]);
         assert!(validate_captain_start(&req, &meta).is_ok());
-        for (key, value) in [("repositories", json!([])), ("executor", json!("unknown"))] {
-            let mut invalid = req.clone();
-            invalid[key] = value;
-            assert!(validate_captain_start(&invalid, &meta).is_err(), "{key}");
-        }
+        let mut invalid = req.clone();
+        invalid["executor"] = json!("unknown");
+        assert!(validate_captain_start(&invalid, &meta).is_err());
     }
 
     #[test]

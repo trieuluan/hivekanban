@@ -28,10 +28,20 @@ struct ProjectSummary {
     created_at: String,
     #[schemars(description = "When the project was last updated")]
     updated_at: String,
-    #[schemars(
-        description = "IDs of the repositories linked to this project, in link order. Use the first one when starting a workspace for one of its cards."
-    )]
+    #[schemars(description = "IDs of the repositories linked to this project, primary first.")]
     repo_ids: Vec<String>,
+    #[schemars(
+        description = "Linked repositories. A card with no choice of its own runs on the primary one only."
+    )]
+    repos: Vec<ProjectRepoSummary>,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(super) struct ProjectRepoSummary {
+    pub repo_id: String,
+    pub name: String,
+    pub primary: bool,
+    pub default_branch: Option<String>,
 }
 
 impl ProjectSummary {
@@ -42,6 +52,7 @@ impl ProjectSummary {
             created_at: project.created_at.to_rfc3339(),
             updated_at: project.updated_at.to_rfc3339(),
             repo_ids: Vec::new(),
+            repos: Vec::new(),
         }
     }
 }
@@ -84,9 +95,9 @@ struct McpListProjectStatusesResponse {
 }
 
 impl McpServer {
-    /// Repo IDs linked to a project (`GET /v1/projects/{id}/repos`, a plain
-    /// `{ "repos": [...] }` body). Best effort: an error yields an empty list.
-    async fn project_repo_ids(&self, project_id: &str) -> Vec<String> {
+    /// Repos linked to a project, primary first
+    /// (`GET /v1/projects/{id}/repos`). Best effort: an error yields none.
+    pub(super) async fn project_repos(&self, project_id: &str) -> Vec<ProjectRepoSummary> {
         let url = self.url(&format!("/v1/projects/{project_id}/repos"));
         let Ok(resp) = self.client.get(&url).send().await else {
             return Vec::new();
@@ -94,15 +105,23 @@ impl McpServer {
         let Ok(body) = resp.json::<serde_json::Value>().await else {
             return Vec::new();
         };
-        body.get("repos")
-            .and_then(|r| r.as_array())
-            .map(|repos| {
-                repos
-                    .iter()
-                    .filter_map(|r| r.get("id").and_then(|id| id.as_str()).map(str::to_string))
-                    .collect()
+        body["repos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| Some((r["id"].as_str()?, r)))
+            .enumerate()
+            .map(|(index, (id, r))| ProjectRepoSummary {
+                repo_id: id.to_string(),
+                name: r["display_name"]
+                    .as_str()
+                    .or(r["name"].as_str())
+                    .unwrap_or(id)
+                    .to_string(),
+                primary: index == 0,
+                default_branch: body["branches"][id].as_str().map(str::to_string),
             })
-            .unwrap_or_default()
+            .collect()
     }
 }
 
@@ -128,7 +147,8 @@ impl McpServer {
             .map(ProjectSummary::from_project)
             .collect();
         for summary in &mut project_summaries {
-            summary.repo_ids = self.project_repo_ids(&summary.id).await;
+            summary.repos = self.project_repos(&summary.id).await;
+            summary.repo_ids = summary.repos.iter().map(|r| r.repo_id.clone()).collect();
         }
 
         McpServer::success(&McpListProjectsResponse {

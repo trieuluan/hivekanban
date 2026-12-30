@@ -18,7 +18,10 @@ export interface CreateRepoDialogProps {
   onCreateRepo: (params: {
     parentPath: string;
     folderName: string;
+    initGit: boolean;
   }) => Promise<void>;
+  /** Offer creating a plain folder without `git init`. */
+  allowPlainFolder?: boolean;
 }
 
 export type CreateRepoDialogResult = {
@@ -26,11 +29,12 @@ export type CreateRepoDialogResult = {
 };
 
 const CreateRepoDialogImpl = NiceModal.create<CreateRepoDialogProps>(
-  ({ onBrowseForPath, onCreateRepo }) => {
+  ({ onBrowseForPath, onCreateRepo, allowPlainFolder }) => {
     const { t } = useTranslation(['tasks', 'common']);
     const modal = useModal();
 
     const [name, setName] = useState('');
+    const [initGit, setInitGit] = useState(true);
     const [parentPath, setParentPath] = useState('');
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -57,6 +61,7 @@ const CreateRepoDialogImpl = NiceModal.create<CreateRepoDialogProps>(
         await onCreateRepo({
           parentPath: parentPath.trim() || '.',
           folderName: trimmedName,
+          initGit,
         });
         modal.resolve({ action: 'created' } as CreateRepoDialogResult);
         modal.hide();
@@ -69,7 +74,7 @@ const CreateRepoDialogImpl = NiceModal.create<CreateRepoDialogProps>(
       } finally {
         setIsSubmitting(false);
       }
-    }, [name, onCreateRepo, parentPath, modal, t]);
+    }, [name, initGit, onCreateRepo, parentPath, modal, t]);
 
     const handleCancel = useCallback(() => {
       modal.resolve({ action: 'canceled' } as CreateRepoDialogResult);
@@ -129,6 +134,19 @@ const CreateRepoDialogImpl = NiceModal.create<CreateRepoDialogProps>(
                 </Button>
               </div>
             </div>
+
+            {allowPlainFolder && (
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={initGit}
+                  onChange={(e) => setInitGit(e.target.checked)}
+                  disabled={isSubmitting}
+                  className="accent-brand"
+                />
+                {t('git.createRepo.form.initGitLabel')}
+              </label>
+            )}
 
             {/* Error */}
             {error && <p className="text-sm text-destructive">{error}</p>}

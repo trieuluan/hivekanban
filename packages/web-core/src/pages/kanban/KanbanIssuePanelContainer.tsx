@@ -53,6 +53,8 @@ import { useWorkspacesContext } from '@/shared/hooks/useWorkspacesContext';
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
 import { useProjectWorkspaceLineage } from '@/shared/hooks/useWorkspaceLineage';
 import { CommandBarDialog } from '@/shared/dialogs/command-bar/CommandBarDialog';
+import { CardRepoPicker } from '@/shared/components/CardRepoPicker';
+import type { CardRepo } from '@/shared/lib/cardRepos';
 import { getWorkspaceDefaults } from '@/shared/lib/workspaceDefaults';
 import {
   buildLinkedIssueCreateState,
@@ -500,6 +502,10 @@ export function KanbanIssuePanelContainer({
   // Per-card Pipeline selection, stashed until the card is created. Null when
   // nothing is selected. Reset alongside intake when the composer changes.
   const pipelineRef = useRef<PipelineSelection | null>(null);
+  // `null` until the composer's repo choice is touched (= primary repo).
+  const [createCardRepos, setCreateCardRepos] = useState<CardRepo[] | null>(
+    null
+  );
   // The current `## Pipeline` block for the edited card, kept in sync with the
   // PipelineSection. Used to re-append the block to the stored description on
   // description-only edits (the editor shows prose without the block).
@@ -516,6 +522,7 @@ export function KanbanIssuePanelContainer({
   useEffect(() => {
     intakeMetadataRef.current = null;
     pipelineRef.current = null;
+    setCreateCardRepos(null);
   }, [issueComposerKey]);
 
   // Seed data for the edit-mode Pipeline control, derived from the card's
@@ -1050,6 +1057,7 @@ export function KanbanIssuePanelContainer({
                 },
               }
             : {}),
+          ...(createCardRepos ? { repos: createCardRepos } : {}),
           ...(displayData.planFirst
             ? {
                 plan_workflow: {
@@ -1164,6 +1172,7 @@ export function KanbanIssuePanelContainer({
     }
   }, [
     mode,
+    createCardRepos,
     displayData,
     projectId,
     issues,
@@ -1510,32 +1519,38 @@ export function KanbanIssuePanelContainer({
                 />
               )
         }
-        renderPipeline={
-          !showAdvanced && !playbook
-            ? undefined
-            : () => (
-                <PipelineSection
-                  playbookProject={mode === 'edit' ? undefined : projectId}
-                  // PipelineSection seeds its internal state from `initialSelection`
-                  // only on mount (lazy useState initializers). The panel itself
-                  // isn't remounted when the operator switches between cards, so key
-                  // it on the edited issue (or the create-composer draft) to force a
-                  // fresh instance instead of leaking the previous card's selection.
-                  key={
-                    mode === 'edit'
-                      ? `edit:${selectedKanbanIssueId}`
-                      : `create:${issueComposerKey}`
-                  }
-                  profiles={profiles}
-                  disabled={isSubmitting}
-                  expanded
-                  initialSelection={
-                    mode === 'edit' ? editPipelineInitial : null
-                  }
-                  onChange={handlePipelineChange}
-                />
-              )
-        }
+        renderPipeline={() => (
+          <>
+            {mode === 'create' && projectId && (
+              <CardRepoPicker
+                projectId={projectId}
+                value={createCardRepos}
+                onChange={setCreateCardRepos}
+                disabled={isSubmitting}
+              />
+            )}
+            {(showAdvanced || playbook) && (
+              <PipelineSection
+                playbookProject={mode === 'edit' ? undefined : projectId}
+                // PipelineSection seeds its internal state from `initialSelection`
+                // only on mount (lazy useState initializers). The panel itself
+                // isn't remounted when the operator switches between cards, so key
+                // it on the edited issue (or the create-composer draft) to force a
+                // fresh instance instead of leaking the previous card's selection.
+                key={
+                  mode === 'edit'
+                    ? `edit:${selectedKanbanIssueId}`
+                    : `create:${issueComposerKey}`
+                }
+                profiles={profiles}
+                disabled={isSubmitting}
+                expanded
+                initialSelection={mode === 'edit' ? editPipelineInitial : null}
+                onChange={handlePipelineChange}
+              />
+            )}
+          </>
+        )}
         renderPipelineProgress={
           pipelineStages.length > 0
             ? () => (

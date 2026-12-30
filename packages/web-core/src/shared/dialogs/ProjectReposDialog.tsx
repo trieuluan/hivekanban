@@ -1,13 +1,20 @@
 import { VerificationSettings } from './Verification';
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { create, useModal } from '@ebay/nice-modal-react';
 import { useTranslation } from 'react-i18next';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  FolderOpenIcon,
-  FolderPlusIcon,
-  GitBranchIcon,
-} from '@phosphor-icons/react';
+  PROJECT_ISSUES_SHAPE,
+  PROJECT_WORKSPACES_SHAPE,
+} from 'shared/remote-types';
+import { useShape } from '@/shared/integrations/electric/hooks';
+import {
+  repoError,
+  useProjectRepoDetails,
+} from '@/shared/hooks/useProjectRepoDetails';
+import { readCardRepos } from '@/shared/lib/cardRepos';
+import { RepoRow, repoBadge } from '@/shared/components/RepoRow';
+import { FolderOpenIcon, FolderPlusIcon } from '@phosphor-icons/react';
 import type { Repo } from 'shared/types';
 import { Button } from '@vibe/ui/components/Button';
 import {
@@ -25,15 +32,8 @@ import { defineModal } from '@/shared/lib/modals';
 import { projectsApi, repoApi } from '@/shared/lib/api';
 import { SettingsDialog } from '@/shared/dialogs/settings/SettingsDialog';
 import { FolderPickerDialog } from '@/shared/dialogs/shared/FolderPickerDialog';
-import {
-  getProjectRepoDefaults,
-  saveProjectRepoDefaults,
-} from '@/shared/hooks/useProjectRepoDefaults';
-import {
-  DIRECT_FOLDER_BRANCH,
-  isDirectFolderBranch,
-  isDirectRepo,
-} from '@/shared/lib/directFolder';
+import { saveProjectRepoDefaults } from '@/shared/hooks/useProjectRepoDefaults';
+import { DIRECT_FOLDER_BRANCH, isDirectRepo } from '@/shared/lib/directFolder';
 
 export interface ProjectReposDialogProps {
   projectId: string;
@@ -50,116 +50,132 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
     const modal = useModal();
     const { t } = useTranslation('projects');
     const queryClient = useQueryClient();
-    const [repos, setRepos] = useState<Repo[] | null>(null);
-    const [linked, setLinked] = useState<string[]>([]);
-    const [busyId, setBusyId] = useState<string | null>(null);
+    const [busy, setBusy] = useState(false);
     const [isAddingFolder, setIsAddingFolder] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const disabled = busy || isAddingFolder;
 
-    const load = useCallback(async () => {
-      try {
-        const [all, mine] = await Promise.all([
-          repoApi.list(),
-          projectsApi.listRepos(projectId),
-        ]);
-        setRepos(all);
-        setLinked(mine.map((r) => r.id));
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
-        setRepos([]);
-      }
-    }, [projectId]);
-
-    useEffect(() => {
-      void load();
-    }, [load]);
-
-    const syncDefaultsForLinkedRepos = useCallback(
-      async (nextLinkedIds: string[], catalog: Repo[]) => {
-        try {
-          const existing = await getProjectRepoDefaults(projectId);
-          const repoMap = new Map(catalog.map((r) => [r.id, r]));
-          const branchByRepoId = new Map(
-            (existing ?? []).map((d) => [d.repo_id, d.target_branch])
-          );
-          const nextDefaults = nextLinkedIds
-            .map((id) => {
-              const repo = repoMap.get(id);
-              if (!repo) return null;
-              const prevBranch = branchByRepoId.get(id);
-              const targetBranch =
-                !isDirectRepo(repo) &&
-                prevBranch &&
-                isDirectFolderBranch(prevBranch)
-                  ? repo.default_target_branch || 'main'
-                  : (prevBranch ?? repo.default_target_branch ?? 'main');
-              return {
-                repo_id: id,
-                target_branch: targetBranch,
-              };
-            })
-            .filter(
-              (item): item is { repo_id: string; target_branch: string } =>
-                Boolean(item)
-            );
-          await saveProjectRepoDefaults(projectId, nextDefaults);
-        } catch (err) {
-          console.warn(
-            '[ProjectReposDialog] Failed to sync project repo defaults:',
-            err
-          );
-        }
+    const { data: repos = null, error: listError } = useQuery({
+      queryKey: ['repos', 'list'],
+      queryFn: () => repoApi.list(),
+      enabled: modal.visible,
+    });
+    // Registered repos whose folder vanished from disk.
+    const { data: gone = [] } = useQuery({
+      queryKey: ['repos', 'missing', repos?.map((r) => r.path)],
+      enabled: modal.visible && !!repos?.length,
+      queryFn: async () => {
+        const checked = await Promise.all(
+          (repos ?? []).map(async (r) =>
+            (await repoApi.inspect(r.path)).exists ? null : r.id
+          )
+        );
+        return checked.filter((id) => id !== null);
       },
-      [projectId]
-    );
+    });
+    // Primary repo first.
+    const { data: linked, error: linkedError } =
+      useProjectRepoDetails(projectId);
+    const linkedIds = (linked ?? []).map((d) => d.repo.id);
+    const { data: issues } = useShape(PROJECT_ISSUES_SHAPE, {
+      project_id: projectId,
+    });
+    const { data: workspaces } = useShape(PROJECT_WORKSPACES_SHAPE, {
+      project_id: projectId,
+    });
 
-    const toggle = async (repoId: string, link: boolean) => {
-      setBusyId(repoId);
+    const refresh = () =>
+      Promise.all(
+        [
+          ['repos'],
+          ['projects', projectId, 'repos'],
+          ['workspaceCreateDefaults'],
+        ].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
+      );
+
+    /** Keep `PROJECT_REPO_DEFAULTS` equal to the linked repos. */
+    const syncDefaults = async (overrides: Record<string, string> = {}) => {
+      const current = await projectsApi.listReposWithBranches(projectId);
+      await saveProjectRepoDefaults(
+        projectId,
+        current.repos.map((r) => ({
+          repo_id: r.id,
+          target_branch:
+            overrides[r.id] ??
+            current.branches[r.id] ??
+            r.default_target_branch ??
+            'main',
+        }))
+      );
+    };
+
+    const run = async (change: () => Promise<unknown>) => {
+      // Disabling controls while saving drops keyboard focus; give it back.
+      const from = document.activeElement as HTMLElement | null;
+      const row = from?.closest('li');
+      const next = row?.nextElementSibling ?? row?.previousElementSibling;
+      const dialog = from?.closest('[role="dialog"]');
+      setBusy(true);
       setError(null);
       try {
-        if (link) await projectsApi.linkRepo(projectId, repoId);
-        else await projectsApi.unlinkRepo(projectId, repoId);
-        const nextLinked = link
-          ? linked.includes(repoId)
-            ? linked
-            : [...linked, repoId]
-          : linked.filter((id) => id !== repoId);
-        setLinked(nextLinked);
-        if (repos) {
-          await syncDefaultsForLinkedRepos(nextLinked, repos);
-        }
-        void queryClient.invalidateQueries({
-          queryKey: ['projects', projectId, 'repos'],
-        });
+        await change();
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
-        setBusyId(null);
+        await refresh();
+        setBusy(false);
+        setTimeout(() => {
+          const near = [row, next, dialog].find((el) => el?.isConnected);
+          const target = from?.isConnected
+            ? from
+            : (near?.querySelector('select') ??
+              near?.querySelector<HTMLElement>('input, button'));
+          target?.focus();
+        });
       }
     };
 
-    const linkNewlyAddedRepo = useCallback(
-      async (newRepo: Repo) => {
-        await projectsApi.linkRepo(projectId, newRepo.id);
-        const nextCatalog = [
-          ...(repos ?? []).filter((r) => r.id !== newRepo.id),
-          newRepo,
-        ];
-        const nextLinked = linked.includes(newRepo.id)
-          ? linked
-          : [...linked, newRepo.id];
-        setRepos(nextCatalog);
-        setLinked(nextLinked);
-        await syncDefaultsForLinkedRepos(nextLinked, nextCatalog);
-        void queryClient.invalidateQueries({ queryKey: ['repos'] });
-        void queryClient.invalidateQueries({
-          queryKey: ['projects', projectId, 'repos'],
-        });
-      },
-      [linked, projectId, queryClient, repos, syncDefaultsForLinkedRepos]
-    );
+    const link = (repoId: string) =>
+      run(async () => {
+        await projectsApi.linkRepo(projectId, repoId);
+        await syncDefaults();
+      });
 
-    const handleBrowseFolder = useCallback(async () => {
+    const unlink = async (repo: Repo) => {
+      const started = new Set(workspaces.map((w) => w.issue_id));
+      const cards = issues.filter(
+        (i) =>
+          !started.has(i.id) &&
+          readCardRepos(i.extension_metadata)?.some(
+            (r) => r.repo_id === repo.id
+          )
+      );
+      if (cards.length > 0) {
+        const answer = await ConfirmDialog.show({
+          title: t('projectRepos.unlinkTitle', {
+            repo: repo.display_name || repo.name,
+          }),
+          message: t('projectRepos.unlinkMessage', {
+            cards: cards.map((c) => c.simple_id).join(', '),
+          }),
+          confirmText: t('projectRepos.unlinkConfirm'),
+          cancelText: t('createProjectDialog.cancel'),
+        });
+        if (answer !== 'confirmed') return;
+      }
+      await run(async () => {
+        await projectsApi.unlinkRepo(projectId, repo.id);
+        await syncDefaults();
+      });
+    };
+
+    const linkNewlyAddedRepo = async (newRepo: Repo) => {
+      await projectsApi.linkRepo(projectId, newRepo.id);
+      await syncDefaults();
+      await refresh();
+    };
+
+    const handleBrowseFolder = async () => {
       setError(null);
       const selectedPath = await FolderPickerDialog.show({
         title: 'Chọn thư mục cho Project',
@@ -184,9 +200,9 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
       } finally {
         setIsAddingFolder(false);
       }
-    }, [linkNewlyAddedRepo]);
+    };
 
-    const handleCreateFolder = useCallback(async () => {
+    const handleCreateFolder = async () => {
       setError(null);
       await CreateRepoDialog.show({
         onBrowseForPath: async (currentPath) =>
@@ -204,57 +220,49 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
           await linkNewlyAddedRepo(created);
         },
       });
-    }, [linkNewlyAddedRepo]);
+    };
 
-    const handleConvertDirectToGit = useCallback(
-      async (repo: Repo) => {
-        const displayName = repo.display_name || repo.name;
-        const confirmed = await ConfirmDialog.show({
-          title: `Khởi tạo Git cho "${displayName}"?`,
-          message: `HiveKanban sẽ chạy git init ngay tại thư mục "${repo.path}", tạo commit khởi tạo giữ nguyên toàn bộ tệp hiện có và chuyển Project sang chế độ Git Worktree (nhánh đích main) cho các thẻ tiếp theo.`,
-          confirmText: 'Khởi tạo Git',
-          cancelText: 'Huỷ',
+    const handleConvertDirectToGit = async (repo: Repo) => {
+      const displayName = repo.display_name || repo.name;
+      const confirmed = await ConfirmDialog.show({
+        title: t('projectRepos.initGitTitle', { repo: displayName }),
+        message: t('projectRepos.initGitMessage', { path: repo.path }),
+        confirmText: t('common:cardRepos.initGit'),
+        cancelText: t('createProjectDialog.cancel'),
+      });
+      if (confirmed !== 'confirmed') return;
+
+      await run(async () => {
+        await repoApi.register({
+          path: repo.path,
+          display_name: repo.display_name,
+          mode: 'init_git',
+          default_target_branch: 'main',
         });
-        if (confirmed !== 'confirmed') return;
+        await syncDefaults({ [repo.id]: 'main' });
+      });
+    };
 
-        setBusyId(repo.id);
-        setError(null);
-        try {
-          const updated = await repoApi.register({
-            path: repo.path,
-            display_name: repo.display_name,
-            mode: 'init_git',
-            default_target_branch: 'main',
-          });
-          const nextCatalog = (repos ?? []).map((r) =>
-            r.id === updated.id ? updated : r
-          );
-          setRepos(nextCatalog);
-          await syncDefaultsForLinkedRepos(linked, nextCatalog);
-          void queryClient.invalidateQueries({ queryKey: ['repos'] });
-          void queryClient.invalidateQueries({
-            queryKey: ['projects', projectId, 'repos'],
-          });
-          void queryClient.invalidateQueries({
-            queryKey: ['workspaceCreateDefaults'],
-          });
-        } catch (e) {
-          setError(e instanceof Error ? e.message : String(e));
-        } finally {
-          setBusyId(null);
-        }
-      },
-      [linked, projectId, queryClient, repos, syncDefaultsForLinkedRepos]
-    );
+    // Opened from a dropdown: the focused menu item is gone by close time, so
+    // remember the menu's trigger instead.
+    const [opener] = useState(() => {
+      const active = document.activeElement as HTMLElement | null;
+      const menu = active?.closest('[role="menu"]');
+      return menu
+        ? document.getElementById(menu.getAttribute('aria-labelledby') ?? '')
+        : active;
+    });
 
     const close = () => {
       modal.resolve();
       modal.hide();
+      // After the dialog's own (failing) focus restore.
+      setTimeout(() => opener?.focus(), 50);
     };
 
     return (
       <Dialog open={modal.visible} onOpenChange={(open) => !open && close()}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>
               {t('projectRepos.title', 'Repositories for {{name}}', {
@@ -262,10 +270,7 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
               })}
             </DialogTitle>
             <DialogDescription>
-              {t(
-                'projectRepos.description',
-                "The captain and card-launched workspaces start work in the project's first linked repository or direct folder."
-              )}
+              {t('projectRepos.description')}
             </DialogDescription>
           </DialogHeader>
           <VerificationSettings projectId={projectId} />
@@ -274,40 +279,79 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
             <Button
               size="sm"
               variant="outline"
-              disabled={isAddingFolder}
+              disabled={disabled}
               onClick={() => void handleBrowseFolder()}
               className="gap-1.5"
             >
               <FolderOpenIcon className="size-3.5" weight="bold" />
-              <span>Chọn thư mục / Repo</span>
+              <span>{t('createProjectDialog.browse')}</span>
             </Button>
             <Button
               size="sm"
               variant="outline"
-              disabled={isAddingFolder}
+              disabled={disabled}
               onClick={() => void handleCreateFolder()}
               className="gap-1.5"
             >
               <FolderPlusIcon className="size-3.5" weight="bold" />
-              <span>Tạo thư mục mới</span>
+              <span>{t('createProjectDialog.createNew')}</span>
             </Button>
           </div>
 
-          {error && (
+          {(error || listError || linkedError) && (
             <Alert variant="destructive">
-              <AlertDescription>{error}</AlertDescription>
+              <AlertDescription>
+                {error || (listError ?? linkedError)?.message}
+              </AlertDescription>
             </Alert>
           )}
 
-          {repos === null ? (
-            <p className="text-sm text-low">
-              {t('projectRepos.loading', 'Loading…')}
-            </p>
-          ) : repos.length === 0 ? (
-            <div className="space-y-2 text-sm text-low">
-              <p>
-                {t('projectRepos.none', 'No repositories are registered yet.')}
+          {!linked ? (
+            !linkedError && (
+              <p className="text-sm text-low">{t('projectRepos.loading')}</p>
+            )
+          ) : (
+            <>
+              <p className="text-xs text-low" aria-live="polite">
+                {t('projectRepos.linkedCount', { count: linked.length })}
               </p>
+              {linked.length === 0 && (
+                <p className="rounded-xl border border-dashed border-border px-4 py-4 text-center text-xs text-low">
+                  {t('projectRepos.noneLinked')}
+                </p>
+              )}
+              {linked.length > 0 && (
+                <ul className="shrink-0 divide-y divide-border/60 overflow-hidden rounded-xl border border-border">
+                  {linked.map((d, index) => (
+                    <RepoRow
+                      key={d.repo.id}
+                      row={{ ...d, path: d.repo.path }}
+                      primary={linked.length > 1 ? index === 0 : undefined}
+                      disabled={disabled}
+                      onBranch={(branch) =>
+                        void run(() => syncDefaults({ [d.repo.id]: branch }))
+                      }
+                      onPrimary={() =>
+                        void run(async () => {
+                          await projectsApi.setPrimaryRepo(
+                            projectId,
+                            d.repo.id
+                          );
+                          await syncDefaults();
+                        })
+                      }
+                      onRemove={() => void unlink(d.repo)}
+                      onInitGit={() => void handleConvertDirectToGit(d.repo)}
+                    />
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+
+          {repos?.length === 0 ? (
+            <div className="space-y-2 text-sm text-low">
+              <p>{t('projectRepos.none')}</p>
               <Button
                 size="sm"
                 variant="outline"
@@ -316,81 +360,78 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
                   SettingsDialog.show({ initialSection: 'repos' });
                 }}
               >
-                {t('projectRepos.openSettings', 'Add one in Settings')}
+                {t('projectRepos.openSettings')}
               </Button>
             </div>
           ) : (
-            <ul className="max-h-80 divide-y divide-border/60 overflow-auto rounded-sm border border-border">
-              {repos.map((repo) => {
-                const isLinked = linked.includes(repo.id);
-                const order = linked.indexOf(repo.id);
-                const direct = isDirectRepo(repo);
-                return (
-                  <li key={repo.id}>
-                    <label className="flex cursor-pointer items-start gap-3 px-3 py-2 hover:bg-secondary/40">
-                      <input
-                        type="checkbox"
-                        className="mt-1 h-4 w-4"
-                        checked={isLinked}
-                        disabled={busyId !== null || isAddingFolder}
-                        onChange={(e) => void toggle(repo.id, e.target.checked)}
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-medium text-high">
-                            {repo.display_name || repo.name}
+            repos && (
+              <fieldset className="min-w-0 space-y-2">
+                <legend className="text-sm font-semibold text-high">
+                  {t('projectRepos.catalog')}
+                </legend>
+                <p className="text-xs text-low">
+                  {t('projectRepos.catalogHint')}
+                </p>
+                <ul className="max-h-60 divide-y divide-border/60 overflow-auto rounded-xl border border-border">
+                  {repos.map((repo) => {
+                    const isLinked = linkedIds.includes(repo.id);
+                    const direct = isDirectRepo(repo);
+                    return (
+                      <li key={repo.id}>
+                        <label className="flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-secondary/40">
+                          <input
+                            type="checkbox"
+                            className="h-4 w-4 accent-brand"
+                            checked={isLinked}
+                            disabled={disabled || !linked}
+                            onChange={() =>
+                              void (isLinked ? unlink(repo) : link(repo.id))
+                            }
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-medium text-high">
+                                {repo.display_name || repo.name}
+                              </span>
+                              <span
+                                className={
+                                  direct ? repoBadge.direct : repoBadge.git
+                                }
+                              >
+                                {direct
+                                  ? t('common:cardRepos.direct')
+                                  : repo.default_target_branch || 'Git'}
+                              </span>
+                              {gone.includes(repo.id) && (
+                                <span className={repoBadge.error}>
+                                  {t('projectRepos.missingFolder')}
+                                </span>
+                              )}
+                            </span>
+                            <span className="block break-all font-mono text-[11px] text-low">
+                              {repo.path}
+                            </span>
                           </span>
-                          {direct ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-                              <FolderOpenIcon
-                                className="size-2.5"
-                                weight="bold"
-                              />
-                              <span>Trực tiếp</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                              <GitBranchIcon
-                                className="size-2.5"
-                                weight="bold"
-                              />
-                              <span>{repo.default_target_branch || 'Git'}</span>
-                            </span>
-                          )}
-                          {order === 0 && (
-                            <span className="text-xs text-brand">
-                              {t('projectRepos.primary', 'primary')}
-                            </span>
-                          )}
-                        </span>
-                        <span className="block truncate font-mono text-xs text-low">
-                          {repo.path}
-                        </span>
-                      </span>
-                      {direct && (
-                        <button
-                          type="button"
-                          disabled={busyId !== null || isAddingFolder}
-                          onClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            void handleConvertDirectToGit(repo);
-                          }}
-                          title="Chạy git init giữ nguyên toàn bộ file và chuyển sang chế độ Git Worktree"
-                          className="inline-flex shrink-0 items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-300 transition-colors hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          <GitBranchIcon className="size-3" weight="bold" />
-                          <span>Khởi tạo Git</span>
-                        </button>
-                      )}
-                    </label>
-                  </li>
-                );
-              })}
-            </ul>
+                          <span className="shrink-0 text-xs text-low">
+                            {isLinked
+                              ? t('projectRepos.linked')
+                              : t('projectRepos.notLinked')}
+                          </span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </fieldset>
+            )
           )}
 
-          <DialogFooter>
+          <DialogFooter className="items-center gap-2">
+            <p className="mr-auto text-xs text-low">
+              {linked?.some((d) => repoError(d, d.branch))
+                ? t('projectRepos.fixFirst')
+                : t('projectRepos.appliesNext')}
+            </p>
             <Button onClick={close}>{t('projectRepos.done', 'Done')}</Button>
           </DialogFooter>
         </DialogContent>

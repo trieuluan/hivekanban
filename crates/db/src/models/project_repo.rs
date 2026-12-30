@@ -25,16 +25,35 @@ impl ProjectRepo {
         Ok(())
     }
 
+    /// Linked repo ids, primary first, then link order.
     pub async fn list_repo_ids(
         pool: &SqlitePool,
         project_id: Uuid,
     ) -> Result<Vec<Uuid>, sqlx::Error> {
-        sqlx::query_scalar!(
-            r#"SELECT repo_id as "repo_id!: Uuid" FROM project_repos WHERE project_id = $1"#,
-            project_id
+        sqlx::query_scalar(
+            "SELECT repo_id FROM project_repos WHERE project_id = $1
+             ORDER BY is_primary DESC, rowid",
         )
+        .bind(project_id)
         .fetch_all(pool)
         .await
+    }
+
+    /// Make a linked repo the primary one. No-op if it is not linked.
+    pub async fn set_primary(
+        pool: &SqlitePool,
+        project_id: Uuid,
+        repo_id: Uuid,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE project_repos SET is_primary = (repo_id = $2) WHERE project_id = $1
+             AND EXISTS(SELECT 1 FROM project_repos WHERE project_id = $1 AND repo_id = $2)",
+        )
+        .bind(project_id)
+        .bind(repo_id)
+        .execute(pool)
+        .await?;
+        Ok(())
     }
 
     /// Repo filesystem paths linked to a project, ordered for stable output.

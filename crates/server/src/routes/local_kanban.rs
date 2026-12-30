@@ -7,6 +7,7 @@
 //! `{ data, txid }`). ElectricSQL is not involved; a monotonic local `txid`
 //! satisfies the optimistic-update handshake.
 
+use db::models::scratch::{Scratch, ScratchPayload, ScratchType};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -118,7 +119,27 @@ async fn project_repos(
     let pool = &deployment.db().pool;
     let repo_ids = ProjectRepo::list_repo_ids(pool, project_id).await?;
     let repos = DbRepo::find_by_ids(pool, &repo_ids).await?;
-    Ok(ResponseJson(json!({ "repos": repos })))
+    // Project default branch per repo: project override, else the repo's own.
+    let mut branches: std::collections::HashMap<Uuid, String> = repos
+        .iter()
+        .filter_map(|r| Some((r.id, r.default_target_branch.clone()?)))
+        .collect();
+    if let Ok(Some(Scratch {
+        payload: ScratchPayload::ProjectRepoDefaults(defaults),
+        ..
+    })) = Scratch::find_by_id(pool, project_id, &ScratchType::ProjectRepoDefaults).await
+    {
+        branches.extend(
+            defaults
+                .repos
+                .into_iter()
+                .filter(|d| !d.target_branch.trim().is_empty())
+                .map(|d| (d.repo_id, d.target_branch)),
+        );
+    }
+    Ok(ResponseJson(
+        json!({ "repos": repos, "branches": branches }),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -135,6 +156,17 @@ async fn link_project_repo(
     ProjectRepo::link(&deployment.db().pool, project_id, req.repo_id).await?;
     Ok(mutation(
         json!({ "project_id": project_id, "repo_id": req.repo_id }),
+    ))
+}
+
+/// `PUT /v1/projects/{id}/repos/{repo_id}/primary` — the repo new cards use.
+async fn set_primary_project_repo(
+    State(deployment): State<DeploymentImpl>,
+    Path((project_id, repo_id)): Path<(Uuid, Uuid)>,
+) -> Result<ResponseJson<MutationResponse<Value>>, ApiError> {
+    ProjectRepo::set_primary(&deployment.db().pool, project_id, repo_id).await?;
+    Ok(mutation(
+        json!({ "project_id": project_id, "repo_id": repo_id }),
     ))
 }
 
@@ -1153,6 +1185,37 @@ async fn maybe_demote_parent_on_open_child(
     Ok(())
 }
 
+/// A newly chosen card repo must be linked to the card's project. Repos already
+/// on the card stay editable after removal, so the trace is never lost.
+async fn validate_card_repos(
+    pool: &SqlitePool,
+    project_id: Uuid,
+    incoming: &Value,
+    existing: Option<&Value>,
+) -> Result<(), ApiError> {
+    let Some(repos) = incoming.get("repos").filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let repos: Vec<db::models::requests::WorkspaceRepoInput> =
+        serde_json::from_value(repos.clone())
+            .map_err(|_| ApiError::BadRequest("Card repository selection is invalid.".into()))?;
+    let kept = existing.and_then(|m| m["repos"].as_array());
+    let linked = ProjectRepo::list_repo_ids(pool, project_id).await?;
+    for repo in repos {
+        let already = kept.is_some_and(|k| {
+            k.iter()
+                .any(|r| r["repo_id"].as_str() == Some(&repo.repo_id.to_string()))
+        });
+        if !already && !linked.contains(&repo.repo_id) {
+            return Err(ApiError::BadRequest(format!(
+                "Repository {} is not part of this project",
+                repo.repo_id
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Shared create path for both kanban routers (`/v1/issues` and
 /// `/v1/fallback`-paired mutations). Validates the project and the parent
 /// hierarchy before writing.
@@ -1172,6 +1235,7 @@ pub(crate) async fn create_issue_record_from(
         return Err(ApiError::BadRequest("project not found".into()));
     }
     validate_status_belongs_to_project(pool, req.project_id, req.status_id).await?;
+    validate_card_repos(pool, req.project_id, &req.extension_metadata, None).await?;
     let id = req.id.unwrap_or_else(Uuid::new_v4);
     if let Some(parent_id) = req.parent_issue_id {
         validate_issue_parent(pool, id, req.project_id, parent_id).await?;
@@ -1423,6 +1487,15 @@ pub(crate) async fn merge_and_update_issue_from(
     // from the orchestrator carrying an empty or partial metadata object) must
     // never drop sibling keys like `pipeline` provenance or intake metadata.
     // Semantics: null value removes that key; object/array/scalar replaces it.
+    if let Some(incoming) = &req.extension_metadata {
+        validate_card_repos(
+            pool,
+            existing.project_id,
+            incoming,
+            Some(&existing.extension_metadata),
+        )
+        .await?;
+    }
     let mut metadata = existing.extension_metadata.clone();
     if let Some(incoming) = req.extension_metadata {
         if let (Some(base), Some(fields)) = (metadata.as_object_mut(), incoming.as_object()) {
@@ -1860,6 +1933,10 @@ pub fn router() -> Router<DeploymentImpl> {
             "/v1/projects/{id}/repos/{repo_id}",
             axum::routing::delete(unlink_project_repo),
         )
+        .route(
+            "/v1/projects/{id}/repos/{repo_id}/primary",
+            axum::routing::put(set_primary_project_repo),
+        )
         .route("/v1/fallback/project_statuses", get(fb_statuses))
         .route("/v1/plan-runs", get(plan_runs))
         .route("/v1/fallback/issues", get(fb_issues))
@@ -1947,6 +2024,64 @@ mod tests {
             .unwrap();
         sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
         pool
+    }
+
+    #[tokio::test]
+    async fn primary_repo_order_and_card_repo_membership() {
+        use db::models::{project_repo::ProjectRepo, repo::Repo};
+        use serde_json::json;
+
+        let pool = pool().await;
+        let project = Uuid::new_v4();
+        DbProject::create(
+            &pool,
+            NewProject {
+                id: project,
+                name: "Repos",
+                key: Some("REPO"),
+                color: "#6366f1",
+                sort_order: 0,
+                default_agent_working_dir: None,
+                parent_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let mut ids = Vec::new();
+        for name in ["web", "api", "other"] {
+            let path = std::path::Path::new("/tmp").join(name);
+            ids.push(Repo::find_or_create(&pool, &path, name).await.unwrap().id);
+        }
+        let [web, api, other] = ids[..] else {
+            unreachable!()
+        };
+        ProjectRepo::link(&pool, project, web).await.unwrap();
+        ProjectRepo::link(&pool, project, api).await.unwrap();
+        let order = || ProjectRepo::list_repo_ids(&pool, project);
+        assert_eq!(order().await.unwrap(), [web, api]);
+        ProjectRepo::set_primary(&pool, project, api).await.unwrap();
+        assert_eq!(order().await.unwrap(), [api, web]);
+        // an unlinked repo cannot take the flag away
+        ProjectRepo::set_primary(&pool, project, other)
+            .await
+            .unwrap();
+        assert_eq!(order().await.unwrap(), [api, web]);
+
+        let pick = |id: Uuid| json!({"repos": [{"repo_id": id, "target_branch": ""}]});
+        let check = |incoming, existing: Option<serde_json::Value>| {
+            let pool = pool.clone();
+            async move {
+                super::validate_card_repos(&pool, project, &incoming, existing.as_ref())
+                    .await
+                    .is_ok()
+            }
+        };
+        assert!(check(json!({}), None).await);
+        assert!(check(json!({"repos": []}), None).await);
+        assert!(check(pick(web), None).await);
+        assert!(!check(pick(other), None).await);
+        // a repo removed from the project stays on the card that already had it
+        assert!(check(pick(other), Some(pick(other))).await);
     }
 
     #[tokio::test]

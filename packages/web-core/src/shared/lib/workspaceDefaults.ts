@@ -1,7 +1,7 @@
 import { readTaskOrigin } from './taskOrigin';
-import { workspacesApi, repoApi } from '@/shared/lib/api';
+import { projectsApi, workspacesApi } from '@/shared/lib/api';
+import { cardSelection, readCardRepos } from './cardRepos';
 import type { Workspace } from 'shared/remote-types';
-import { getValidProjectRepoDefaults } from '@/shared/hooks/useProjectRepoDefaults';
 import { isDirectFolderBranch } from '@/shared/lib/directFolder';
 
 export interface WorkspaceDefaults {
@@ -62,20 +62,15 @@ export async function getWorkspaceDefaults(
     }
   }
 
-  // Priority 1: Scratch project-repo defaults
+  // Priority 1: the card's repos, else the project's primary repo only.
   if (projectId) {
     try {
-      const allRepos = await repoApi.list();
-      const availableRepoIds = new Set(allRepos.map((r) => r.id));
-      const scratchDefaults = await getValidProjectRepoDefaults(
-        projectId,
-        availableRepoIds
-      );
+      const { repos, branches } =
+        await projectsApi.listReposWithBranches(projectId);
       if (origin) {
         const base =
-          scratchDefaults.find((r) => r.repo_id === origin.repoId)
-            ?.target_branch ??
-          allRepos.find((r) => r.id === origin.repoId)?.default_target_branch ??
+          branches[origin.repoId] ??
+          repos.find((r) => r.id === origin.repoId)?.default_target_branch ??
           null;
         return {
           preferredRepos: [
@@ -89,21 +84,30 @@ export async function getWorkspaceDefaults(
           ],
         };
       }
-      if (scratchDefaults.length > 0) {
+      const card = readCardRepos(metadata);
+      if (repos.length > 0 || card) {
+        const linked = repos.map((r) => r.id);
         const parentBranchByRepo = new Map(
           (parentPreferredRepos ?? []).map((r) => [r.repo_id, r.target_branch])
         );
         return {
-          preferredRepos: scratchDefaults.map((r) => ({
-            repo_id: r.repo_id,
-            target_branch: isDirectFolderBranch(r.target_branch)
-              ? r.target_branch
-              : (parentBranchByRepo.get(r.repo_id) ?? r.target_branch),
-          })),
+          preferredRepos: cardSelection(card, linked)
+            .filter((r) => linked.includes(r.repo_id))
+            .map((r) => {
+              const project = branches[r.repo_id] ?? null;
+              return {
+                repo_id: r.repo_id,
+                target_branch: isDirectFolderBranch(project)
+                  ? project
+                  : r.target_branch ||
+                    parentBranchByRepo.get(r.repo_id) ||
+                    project,
+              };
+            }),
         };
       }
     } catch (err) {
-      console.warn('Failed to fetch project scratch defaults:', err);
+      console.warn('Failed to fetch card repo defaults:', err);
     }
 
     if (parentPreferredRepos && parentPreferredRepos.length > 0) {

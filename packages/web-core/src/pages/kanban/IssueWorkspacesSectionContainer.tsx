@@ -1,6 +1,6 @@
 import { TaskOriginLinks } from '@/shared/components/TaskOriginLinks';
 import { indexTaskLinks, workspaceTaskLinks } from '@/shared/lib/taskOrigin';
-import { useMemo, useCallback } from 'react';
+import { useMemo, useCallback, useSyncExternalStore } from 'react';
 import { useParams } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -10,11 +10,24 @@ import { useWorkspacesContext } from '@/shared/hooks/useWorkspacesContext';
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
 import { useProjectWorkspaceCreateDraft } from '@/shared/hooks/useProjectWorkspaceCreateDraft';
-import { workspacesApi } from '@/shared/lib/api';
+import { kanbanApi, projectsApi, workspacesApi } from '@/shared/lib/api';
 import {
   isDirectFolderBranch,
   isDirectWorkspaceRepos,
 } from '@/shared/lib/directFolder';
+import { CardRepoPicker } from '@/shared/components/CardRepoPicker';
+import {
+  cardRepoProblem,
+  readCardRepos,
+  type CardRepo,
+} from '@/shared/lib/cardRepos';
+import {
+  flushCardRepos,
+  pendingCardRepos,
+  saveCardRepos,
+  subscribeCardRepoSaves,
+} from '@/shared/lib/cardRepoSaves';
+import { readTaskOrigin } from '@/shared/lib/taskOrigin';
 import { getWorkspaceDefaults } from '@/shared/lib/workspaceDefaults';
 import {
   buildLinkedIssueCreateState,
@@ -25,7 +38,10 @@ import {
 } from '@/shared/lib/workspaceCreateState';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import { DeleteWorkspaceDialog } from '@vibe/ui/components/DeleteWorkspaceDialog';
-import { PROJECT_WORKSPACES_SHAPE } from 'shared/remote-types';
+import {
+  PROJECT_ISSUES_SHAPE,
+  PROJECT_WORKSPACES_SHAPE,
+} from 'shared/remote-types';
 import { refreshShapeSource } from '@/shared/lib/electric/collections';
 import type { WorkspaceWithStats } from '@vibe/ui/components/IssueWorkspaceCard';
 import { IssueWorkspacesSection } from '@vibe/ui/components/IssueWorkspacesSection';
@@ -35,6 +51,8 @@ interface IssueWorkspacesSectionContainerProps {
   issueId: string;
   /** Overrides the route projectId (for contexts without route params, e.g. the Create Issue modal). */
   projectId?: string;
+  /** The host already renders the card's repo picker. */
+  hideRepoPicker?: boolean;
 }
 
 /**
@@ -44,6 +62,7 @@ interface IssueWorkspacesSectionContainerProps {
 export function IssueWorkspacesSectionContainer({
   issueId,
   projectId: projectIdProp,
+  hideRepoPicker,
 }: IssueWorkspacesSectionContainerProps) {
   const { t } = useTranslation('common');
   const { projectId: routeProjectId } = useParams({ strict: false });
@@ -142,7 +161,38 @@ export function IssueWorkspacesSectionContainer({
       return;
     }
 
+    // Run with what the picker shows: wait for its writes first.
+    let saved: CardRepo[] | undefined;
+    try {
+      saved = await flushCardRepos(issueId);
+    } catch {
+      return; // saveRepos already reported it.
+    }
     const issue = getIssue(issueId);
+    const metadata = saved
+      ? { ...(issue?.extension_metadata as object), repos: saved }
+      : issue?.extension_metadata;
+    const card = readCardRepos(metadata);
+    if (card) {
+      const linked = await projectsApi.listRepos(projectId);
+      const problem = cardRepoProblem(
+        card,
+        linked.map((r) => r.id)
+      );
+      if (problem) {
+        await ConfirmDialog.show({
+          title: t('common:error'),
+          message: t(
+            problem === 'empty'
+              ? 'common:cardRepos.none'
+              : 'common:cardRepos.blocked'
+          ),
+          confirmText: t('common:ok'),
+          showCancelButton: false,
+        });
+        return;
+      }
+    }
     const initialPrompt = buildWorkspaceCreatePrompt(
       issue?.title ?? null,
       issue?.description ?? null
@@ -157,7 +207,7 @@ export function IssueWorkspacesSectionContainer({
       localWorkspaceIds,
       projectId,
       issue?.parent_issue_id,
-      issue?.extension_metadata,
+      metadata,
       issue?.id
     );
     const createState = buildWorkspaceCreateInitialState({
@@ -367,28 +417,76 @@ export function IssueWorkspacesSectionContainer({
     [handleAddWorkspace, handleLinkWorkspace]
   );
 
+  const cardIssue = getIssue(issueId);
+
+  // Only `repos` is sent: the server merges by top-level key, so a stale copy
+  // of the other keys would overwrite them.
+  const draft = useSyncExternalStore(subscribeCardRepoSaves, () =>
+    pendingCardRepos(issueId)
+  );
+  const saveRepos = async (repos: CardRepo[]) => {
+    try {
+      await saveCardRepos(
+        issueId,
+        repos,
+        () => kanbanApi.updateIssue(issueId, { extension_metadata: { repos } }),
+        async () => {
+          if (!projectId) return;
+          const params = { project_id: projectId };
+          await refreshShapeSource(PROJECT_ISSUES_SHAPE, params);
+          await refreshShapeSource(PROJECT_ISSUES_SHAPE, params);
+        }
+      );
+    } catch (error) {
+      await ConfirmDialog.show({
+        title: t('common:error'),
+        message: error instanceof Error ? error.message : String(error),
+        confirmText: t('common:ok'),
+        showCancelButton: false,
+      });
+    }
+  };
+
   return (
-    <IssueWorkspacesSection
-      workspaces={workspacesWithStats}
-      renderOrigin={
-        projectId && links
-          ? (ws) => (
-              <TaskOriginLinks
-                surface="workspace"
-                links={workspaceTaskLinks(links, ws.localWorkspaceId ?? ws.id)}
-                onOpen={(id) => appNavigation.goToProjectIssue(projectId, id)}
-              />
-            )
-          : undefined
-      }
-      isLoading={isLoading}
-      actions={actions}
-      onWorkspaceClick={handleWorkspaceClick}
-      onRunIssue={handleRunIssue}
-      onCreateWorkspace={handleAddWorkspace}
-      onUnlinkWorkspace={handleUnlinkWorkspace}
-      onDeleteWorkspace={handleDeleteWorkspace}
-      shouldAnimateCreateButton={shouldAnimateCreateButton}
-    />
+    <>
+      {!hideRepoPicker &&
+        projectId &&
+        cardIssue &&
+        !readTaskOrigin(cardIssue.extension_metadata) && (
+          <div className="px-3 py-2">
+            <CardRepoPicker
+              projectId={projectId}
+              value={draft ?? readCardRepos(cardIssue.extension_metadata)}
+              onChange={(repos) => void saveRepos(repos)}
+              onRun={() => void handleAddWorkspace()}
+            />
+          </div>
+        )}
+      <IssueWorkspacesSection
+        workspaces={workspacesWithStats}
+        renderOrigin={
+          projectId && links
+            ? (ws) => (
+                <TaskOriginLinks
+                  surface="workspace"
+                  links={workspaceTaskLinks(
+                    links,
+                    ws.localWorkspaceId ?? ws.id
+                  )}
+                  onOpen={(id) => appNavigation.goToProjectIssue(projectId, id)}
+                />
+              )
+            : undefined
+        }
+        isLoading={isLoading}
+        actions={actions}
+        onWorkspaceClick={handleWorkspaceClick}
+        onRunIssue={handleRunIssue}
+        onCreateWorkspace={handleAddWorkspace}
+        onUnlinkWorkspace={handleUnlinkWorkspace}
+        onDeleteWorkspace={handleDeleteWorkspace}
+        shouldAnimateCreateButton={shouldAnimateCreateButton}
+      />
+    </>
   );
 }

@@ -36,6 +36,8 @@ import {
   type PipelineSelection,
 } from '@/pages/kanban/PipelineSection';
 import { appendPipelineToDescription } from '@/shared/lib/pipeline/cardPipeline';
+import { CardRepoPicker } from '@/shared/components/CardRepoPicker';
+import type { CardRepo } from '@/shared/lib/cardRepos';
 import { CreateIssueLinkedSections } from './CreateIssueLinkedSections';
 import { useShowAdvanced } from '@/shared/stores/useUiPreferencesStore';
 
@@ -105,6 +107,7 @@ const CreateIssueDialogImpl = NiceModal.create<CreateIssueDialogProps>(
     const [statusId, setStatusId] = useState<string>(defaultStatusId);
     const [priority, setPriority] = useState<string>(NONE_PRIORITY_VALUE);
     const [planFirst, setPlanFirst] = useState(false);
+    const [cardRepos, setCardRepos] = useState<CardRepo[] | null>(null);
     const [savedIssueId, setSavedIssueId] = useState<string | null>(null);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -132,8 +135,11 @@ const CreateIssueDialogImpl = NiceModal.create<CreateIssueDialogProps>(
           status: 'planning',
         };
       }
+      if (cardRepos) {
+        meta.repos = cardRepos.map((r) => ({ ...r }));
+      }
       return meta;
-    }, [planFirst]);
+    }, [planFirst, cardRepos]);
 
     const buildUpdatePatch = useCallback(() => {
       return {
@@ -201,6 +207,7 @@ const CreateIssueDialogImpl = NiceModal.create<CreateIssueDialogProps>(
       setStatusId(defaultStatusId);
       setPriority(NONE_PRIORITY_VALUE);
       setPlanFirst(false);
+      setCardRepos(null);
       setSavedIssueId(null);
       pipelineSelectionRef.current = null;
       dirtyRef.current = false;
@@ -449,6 +456,16 @@ const CreateIssueDialogImpl = NiceModal.create<CreateIssueDialogProps>(
                 onChange={handlePipelineChange}
               />
             )}
+
+            <CardRepoPicker
+              projectId={projectId}
+              value={cardRepos}
+              disabled={isSubmitting}
+              onChange={(repos) => {
+                setCardRepos(repos);
+                markDirty();
+              }}
+            />
 
             <CreateIssueLinkedSections
               projectId={projectId}

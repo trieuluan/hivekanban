@@ -39,6 +39,7 @@ export function CreateIssueLinkedSections({
         <IssueWorkspacesSectionContainer
           projectId={projectId}
           issueId={issueId}
+          hideRepoPicker
         />
         <IssueRelationshipsSectionContainer
           projectId={projectId}

@@ -21,10 +21,10 @@ import { useScratch } from '@/shared/hooks/useScratch';
 import { useDebouncedCallback } from '@/shared/hooks/useDebouncedCallback';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
 import { useShape } from '@/shared/integrations/electric/hooks';
-import { repoApi } from '@/shared/lib/api';
+import { repoApi, kanbanApi } from '@/shared/lib/api';
 import { resolveCreateModeBootstrap } from '@/features/create-mode/model/createModeBootstrap';
 import { useWorkspaceCreateDefaults } from '@/shared/hooks/useWorkspaceCreateDefaults';
-import { getValidProjectRepoDefaults } from '@/shared/hooks/useProjectRepoDefaults';
+import { getWorkspaceDefaults } from '@/shared/lib/workspaceDefaults';
 import type {
   CreateModeInitialState,
   LinkedIssue,
@@ -450,23 +450,24 @@ export function useCreateModeState({
 
     (async () => {
       try {
-        const allRepos = await repoApi.list();
+        // The card's repos (primary when never chosen), never the whole project.
+        const issueId = state.linkedIssue!.issueId;
+        const issue = await kanbanApi.getIssue(issueId);
+        const [allRepos, defaults] = await Promise.all([
+          repoApi.list(),
+          getWorkspaceDefaults(
+            [],
+            new Set(),
+            remoteProjectId,
+            null,
+            issue.extension_metadata,
+            issueId
+          ),
+        ]);
         if (cancelled) return;
-
-        const availableRepoIds = new Set(allRepos.map((r) => r.id));
-        const scratchDefaults = await getValidProjectRepoDefaults(
-          remoteProjectId,
-          availableRepoIds
-        );
-        if (cancelled) return;
-
-        if (scratchDefaults.length === 0) {
-          setProjectDefaultsStatus('empty');
-          return;
-        }
 
         const reposById = new Map(allRepos.map((r) => [r.id, r]));
-        const selectedRepos = scratchDefaults.flatMap((d) => {
+        const selectedRepos = (defaults?.preferredRepos ?? []).flatMap((d) => {
           const repo = reposById.get(d.repo_id);
           if (!repo) return [];
           return [{ repo, targetBranch: d.target_branch || null }];

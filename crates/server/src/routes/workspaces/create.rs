@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use axum::{
     Json,
@@ -16,7 +16,7 @@ use db::models::{
         CreateWorkspaceApiRequest, OrchestratorStatus, SpawnOrchestratorRequest,
         SpawnOrchestratorResponse, SubIssueBaseMode, WorkspaceRepoInput,
     },
-    scratch::{DraftWorkspaceRepo, Scratch, ScratchPayload, ScratchType},
+    scratch::{Scratch, ScratchPayload, ScratchType},
     session::Session,
     workspace::{CreateWorkspace, Workspace, WorkspaceKind},
 };
@@ -32,7 +32,6 @@ use services::services::container::ContainerService;
 use ts_rs::TS;
 use utils::response::ApiResponse;
 use uuid::Uuid;
-use workspace_manager::WorkspaceError;
 
 use crate::{DeploymentImpl, error::ApiError, routes::sessions::run_follow_up};
 
@@ -74,29 +73,63 @@ pub async fn create_workspace(
     Ok(ResponseJson(ApiResponse::success(workspace)))
 }
 
-/// Project default repos (from the `PROJECT_REPO_DEFAULTS` scratch — the same
-/// source the web UI's create flow reads) that the caller did not already
-/// supply and that still exist, as `WorkspaceRepoInput`s on their configured
-/// target branch. Dedup is by `repo_id` (caller entries always win, and each
-/// `repo_id` is emitted at most once even if the scratch lists it twice), so a
-/// repo is never attached twice; stale repo ids (no longer in
-/// `existing_repo_ids`) are skipped, mirroring the UI's
-/// `getValidProjectRepoDefaults` filter.
-fn sibling_repo_inputs(
-    caller_repos: &[WorkspaceRepoInput],
-    project_defaults: &[DraftWorkspaceRepo],
-    existing_repo_ids: &HashSet<Uuid>,
-) -> Vec<WorkspaceRepoInput> {
-    let mut seen: HashSet<Uuid> = caller_repos.iter().map(|r| r.repo_id).collect();
-    project_defaults
-        .iter()
-        .filter(|d| existing_repo_ids.contains(&d.repo_id))
-        .filter(|d| seen.insert(d.repo_id))
-        .map(|d| WorkspaceRepoInput {
-            repo_id: d.repo_id,
-            target_branch: d.target_branch.clone(),
+/// The card's repo choice (`extension_metadata.repos`). `None` = never chosen;
+/// an empty list = the owner cleared it on purpose.
+fn card_repos(metadata: &serde_json::Value) -> Result<Option<Vec<WorkspaceRepoInput>>, ApiError> {
+    match metadata.get("repos") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(value) => serde_json::from_value(value.clone())
+            .map(Some)
+            .map_err(|_| ApiError::BadRequest("Card repository selection is invalid.".into())),
+    }
+}
+
+/// Repos for a card-linked workspace: explicit caller repos, else the card's
+/// choice, else `fallback` (split source or project primary). Never the whole
+/// project. A cleared choice blocks every start.
+fn resolve_card_repos(
+    caller: Vec<WorkspaceRepoInput>,
+    card: Option<Vec<WorkspaceRepoInput>>,
+    linked: &[Uuid],
+    fallback: Option<Uuid>,
+) -> Result<Vec<WorkspaceRepoInput>, ApiError> {
+    if card.as_ref().is_some_and(Vec::is_empty) {
+        return Err(ApiError::BadRequest(
+            "No repository selected on this card. Select at least one before starting.".into(),
+        ));
+    }
+    if card.iter().flatten().any(|r| !linked.contains(&r.repo_id)) {
+        return Err(ApiError::BadRequest(
+            "A repository selected on this card is no longer part of the project. Update the card's selection.".into(),
+        ));
+    }
+    if !caller.is_empty() {
+        // A blank caller branch means "the card's", then the project default.
+        let mut caller = caller;
+        for repo in caller
+            .iter_mut()
+            .filter(|r| r.target_branch.trim().is_empty())
+        {
+            if let Some(pick) = card.iter().flatten().find(|c| c.repo_id == repo.repo_id) {
+                repo.target_branch.clone_from(&pick.target_branch);
+            }
+        }
+        return Ok(caller);
+    }
+    if let Some(selected) = card {
+        return Ok(selected);
+    }
+    Ok(fallback
+        .into_iter()
+        .map(|repo_id| WorkspaceRepoInput {
+            repo_id,
+            target_branch: String::new(),
         })
-        .collect()
+        .collect())
+}
+
+fn is_source_only(repos: &[WorkspaceRepoInput], source: Uuid) -> bool {
+    matches!(repos, [only] if only.repo_id == source)
 }
 
 fn normalize_prompt(prompt: &str) -> Option<String> {
@@ -142,7 +175,6 @@ fn prepend_parent_branch_context(prompt: &mut String, parent_key: &str, parent_b
 
 fn apply_sub_issue_base_resolution(
     repos: &mut [WorkspaceRepoInput],
-    sibling_repos: &mut [WorkspaceRepoInput],
     base_mode: SubIssueBaseMode,
     parent_key: &str,
     parent_tips: &HashMap<Uuid, super::lineage::ParentRepoTipResolution>,
@@ -150,45 +182,31 @@ fn apply_sub_issue_base_resolution(
     scratch_defaults: &HashMap<Uuid, String>,
 ) -> Result<Option<String>, ApiError> {
     let mut matched_parent_branch: Option<String> = None;
-    let caller_len = repos.len();
 
-    for (idx, repo_input) in repos.iter_mut().chain(sibling_repos.iter_mut()).enumerate() {
-        let is_caller_repo = idx < caller_len;
+    for repo_input in repos.iter_mut() {
         if db::models::repo::is_direct_branch(&repo_input.target_branch) {
             continue;
         }
         let tip = parent_tips.get(&repo_input.repo_id);
         match base_mode {
             SubIssueBaseMode::Root => {}
-            SubIssueBaseMode::Parent => {
-                if !is_caller_repo {
-                    if let Some(super::lineage::ParentRepoTipResolution::Unique {
-                        branch, ..
-                    }) = tip
-                    {
-                        repo_input.target_branch = branch.clone();
-                        matched_parent_branch.get_or_insert_with(|| branch.clone());
-                    }
-                    continue;
+            SubIssueBaseMode::Parent => match tip {
+                Some(super::lineage::ParentRepoTipResolution::Unique { branch, .. }) => {
+                    repo_input.target_branch = branch.clone();
+                    matched_parent_branch.get_or_insert_with(|| branch.clone());
                 }
-                match tip {
-                    Some(super::lineage::ParentRepoTipResolution::Unique { branch, .. }) => {
-                        repo_input.target_branch = branch.clone();
-                        matched_parent_branch.get_or_insert_with(|| branch.clone());
-                    }
-                    Some(super::lineage::ParentRepoTipResolution::Ambiguous(branches)) => {
-                        return Err(ApiError::BadRequest(format!(
-                            "Thẻ cha {parent_key} đang có nhiều nhánh workspace ({}); hãy chỉ định rõ target_branch.",
-                            branches.join(", ")
-                        )));
-                    }
-                    Some(super::lineage::ParentRepoTipResolution::None) | None => {
-                        return Err(ApiError::BadRequest(format!(
-                            "Thẻ cha {parent_key} chưa có workspace branch đang hoạt động để kế thừa."
-                        )));
-                    }
+                Some(super::lineage::ParentRepoTipResolution::Ambiguous(branches)) => {
+                    return Err(ApiError::BadRequest(format!(
+                        "Thẻ cha {parent_key} đang có nhiều nhánh workspace ({}); hãy chỉ định rõ target_branch.",
+                        branches.join(", ")
+                    )));
                 }
-            }
+                Some(super::lineage::ParentRepoTipResolution::None) | None => {
+                    return Err(ApiError::BadRequest(format!(
+                        "Thẻ cha {parent_key} chưa có workspace branch đang hoạt động để kế thừa."
+                    )));
+                }
+            },
             SubIssueBaseMode::Auto => {
                 if let Some(super::lineage::ParentRepoTipResolution::Ambiguous(branches)) = tip
                     && branches.contains(&repo_input.target_branch)
@@ -270,12 +288,6 @@ pub(super) async fn launch(
         )
     })?;
 
-    if repos.is_empty() {
-        return Err(ApiError::BadRequest(
-            "At least one repository is required".to_string(),
-        ));
-    }
-
     let pool = &deployment.db().pool;
 
     // Resolve the linked issue once (read-only). Feeds link, repo union, and sub-issue base resolution.
@@ -336,55 +348,44 @@ pub(super) async fn launch(
         None
     };
 
-    // Fix 2: expand an issue-linked workspace to the project's full default repo
-    // set so sibling path-dependency repos are mounted even when the caller
-    // supplied only one. The source is the `PROJECT_REPO_DEFAULTS` scratch — the
-    // same set the web UI's create flow reads — so MCP/orchestrator starts match
-    // UI starts. Applies to every linked-issue workspace; the union is deduped by
-    // `repo_id` (caller entries win), so it's a no-op when the caller already
-    // sent the full set. Scratch read/parse failures degrade to no expansion.
+    // Branch defaults for repos whose branch the caller/card left empty.
     let mut project_scratch_defaults: HashMap<Uuid, String> = HashMap::new();
-    let mut sibling_repos: Vec<WorkspaceRepoInput> = match &linked_local_issue {
-        Some(issue) => {
-            match Scratch::find_by_id(pool, issue.project_id, &ScratchType::ProjectRepoDefaults)
-                .await
-            {
-                Ok(Some(Scratch {
-                    payload: ScratchPayload::ProjectRepoDefaults(defaults),
-                    ..
-                })) => {
-                    for d in &defaults.repos {
-                        project_scratch_defaults
-                            .entry(d.repo_id)
-                            .or_insert_with(|| d.target_branch.clone());
-                    }
-                    let default_ids: Vec<Uuid> = defaults.repos.iter().map(|r| r.repo_id).collect();
-                    let existing_repo_ids: HashSet<Uuid> = Repo::find_by_ids(pool, &default_ids)
-                        .await?
-                        .into_iter()
-                        .map(|r| r.id)
-                        .collect();
-                    sibling_repo_inputs(&repos, &defaults.repos, &existing_repo_ids)
-                }
-                Ok(_) => Vec::new(),
-                Err(e) => {
-                    tracing::warn!(
-                        "failed to read project repo defaults for project {} (skipping expansion): {}",
-                        issue.project_id,
-                        e
-                    );
-                    Vec::new()
+    if let Some(issue) = &linked_local_issue {
+        match Scratch::find_by_id(pool, issue.project_id, &ScratchType::ProjectRepoDefaults).await {
+            Ok(Some(Scratch {
+                payload: ScratchPayload::ProjectRepoDefaults(defaults),
+                ..
+            })) => {
+                for d in defaults.repos {
+                    project_scratch_defaults
+                        .entry(d.repo_id)
+                        .or_insert(d.target_branch);
                 }
             }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                "failed to read project repo defaults for project {}: {}",
+                issue.project_id,
+                e
+            ),
         }
-        None => Vec::new(),
-    };
+        let linked =
+            db::models::project_repo::ProjectRepo::list_repo_ids(pool, issue.project_id).await?;
+        let origin = super::origin::parse(&issue.extension_metadata)?.map(|o| o.repo_id);
+        repos = resolve_card_repos(
+            repos,
+            card_repos(&issue.extension_metadata)?,
+            &linked,
+            origin.or_else(|| linked.first().copied()),
+        )?;
+    }
+    if repos.is_empty() {
+        return Err(ApiError::BadRequest(
+            "At least one repository is required".to_string(),
+        ));
+    }
 
-    let ids: Vec<_> = repos
-        .iter()
-        .chain(&sibling_repos)
-        .map(|r| r.repo_id)
-        .collect();
+    let ids: Vec<_> = repos.iter().map(|r| r.repo_id).collect();
     let configs: HashMap<_, _> = Repo::find_by_ids(pool, &ids)
         .await?
         .into_iter()
@@ -402,7 +403,7 @@ pub(super) async fn launch(
                     .filter(|s| !s.trim().is_empty())
             })
     };
-    for input in repos.iter_mut().chain(&mut sibling_repos) {
+    for input in repos.iter_mut() {
         if input.target_branch.trim().is_empty() {
             input.target_branch = root(&input.repo_id).unwrap_or_default();
         }
@@ -411,15 +412,13 @@ pub(super) async fn launch(
         && let Some(origin) = super::origin::parse(&issue.extension_metadata)?
     {
         if kind.is_some()
-            || repos.len() != 1
-            || repos[0].repo_id != origin.repo_id
+            || !is_source_only(&repos, origin.repo_id)
             || issue.parent_issue_id.is_some()
         {
             return Err(ApiError::BadRequest(
                 "A split requires only its source repository and a separate Crew workspace".into(),
             ));
         }
-        sibling_repos.clear();
         let config = configs
             .get(&origin.repo_id)
             .ok_or_else(|| ApiError::BadRequest("Source repository missing".into()))?;
@@ -448,7 +447,6 @@ pub(super) async fn launch(
         let parent_tips = super::lineage::resolve_parent_issue_repo_tips(pool, parent_id).await?;
         if let Some(parent_branch) = apply_sub_issue_base_resolution(
             &mut repos,
-            &mut sibling_repos,
             base_mode,
             &parent_issue.simple_id,
             &parent_tips,
@@ -460,6 +458,32 @@ pub(super) async fn launch(
                 &parent_issue.simple_id,
                 &parent_branch,
             );
+        }
+    }
+
+    // Fail before a workspace row exists: a missing folder would otherwise
+    // silently attach as a direct folder.
+    for input in &repos {
+        let Some(repo) = configs.get(&input.repo_id) else {
+            return Err(ApiError::BadRequest("Selected repository not found".into()));
+        };
+        if !repo.path.is_dir() {
+            return Err(ApiError::BadRequest(format!(
+                "Folder for repository '{}' does not exist: {}",
+                repo.name,
+                repo.path.display()
+            )));
+        }
+        let branch = input.target_branch.trim();
+        if !branch.is_empty()
+            && !db::models::repo::is_direct_branch(branch)
+            && repo.path.join(".git").exists()
+            && !deployment.git().check_branch_exists(&repo.path, branch)?
+        {
+            return Err(ApiError::BadRequest(format!(
+                "Branch '{branch}' does not exist in repository '{}'",
+                repo.name
+            )));
         }
     }
 
@@ -475,33 +499,12 @@ pub(super) async fn launch(
             .map_err(ApiError::from)?;
     }
 
-    if stage.is_some() && !sibling_repos.is_empty() {
-        return Err(ApiError::Conflict("Unexpected extra repository".into()));
-    }
-    for repo in &sibling_repos {
-        match managed_workspace
-            .add_repository(repo, deployment.git())
-            .await
-        {
-            Ok(()) => {}
-            Err(WorkspaceError::BranchNotFound { repo_name, branch }) => {
-                tracing::warn!(
-                    "skipping project sibling repo {} (branch '{}' not found): expanding project scope best-effort",
-                    repo_name,
-                    branch
-                );
-            }
-            Err(e) => return Err(ApiError::from(e)),
-        }
-    }
-
     if let Some(ids) = &attachment_ids {
         managed_workspace.associate_attachments(ids).await?;
     }
 
     let resolved_repos: Vec<_> = repos
         .iter()
-        .chain(&sibling_repos)
         .filter_map(|input| {
             managed_workspace
                 .repos
@@ -1066,7 +1069,8 @@ async fn project_scope_line(pool: &sqlx::SqlitePool, project_id: Uuid) -> Result
     };
 
     Ok(format!(
-        "You are the captain of project \"{}\" (project_id {}; repos: {}). \
+        "You are the captain of project \"{}\" (project_id {}; repos: {}). The first repo is the primary one. \
+         Each card picks its own repos: omit `repositories` in `start_workspace` to use the card's selection (primary when never chosen); never add every project repo. \
          Work only on this project's board and repos; ignore other projects. \
          When the owner references a repo-relative `@path` in chat, inspect it read-only (`Read`/`Grep`/`Glob`) against the project repo paths above (never edit files or run git yourself), and always keep repo-relative paths (not host-absolute paths) in Crew card descriptions so Crew agents stay inside their isolated worktrees.{}",
         project.name, project_id, repos_desc, direct_rule
@@ -1540,100 +1544,61 @@ mod scope_prompt_tests {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::HashSet;
-
-    use db::models::{requests::WorkspaceRepoInput, scratch::DraftWorkspaceRepo};
+mod card_repo_tests {
+    use serde_json::json;
     use uuid::Uuid;
 
-    use super::sibling_repo_inputs;
+    use super::{WorkspaceRepoInput, card_repos, resolve_card_repos};
 
-    fn default_repo(id: Uuid, target_branch: &str) -> DraftWorkspaceRepo {
-        DraftWorkspaceRepo {
-            repo_id: id,
-            target_branch: target_branch.to_string(),
+    fn input(repo_id: Uuid, branch: &str) -> WorkspaceRepoInput {
+        WorkspaceRepoInput {
+            repo_id,
+            target_branch: branch.into(),
         }
     }
 
-    #[test]
-    fn sibling_repo_inputs_includes_existing_default_not_supplied_by_caller() {
-        let sibling_id = Uuid::new_v4();
-        let defaults = vec![default_repo(sibling_id, "main")];
-        let existing: HashSet<Uuid> = [sibling_id].into_iter().collect();
-
-        let result = sibling_repo_inputs(&[], &defaults, &existing);
-
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].repo_id, sibling_id);
-        assert_eq!(result[0].target_branch, "main");
+    fn picked(result: Vec<WorkspaceRepoInput>) -> Vec<(Uuid, String)> {
+        result
+            .into_iter()
+            .map(|r| (r.repo_id, r.target_branch))
+            .collect()
     }
 
     #[test]
-    fn sibling_repo_inputs_excludes_repo_already_supplied_by_caller() {
-        let repo_id = Uuid::new_v4();
-        let defaults = vec![default_repo(repo_id, "main")];
-        let existing: HashSet<Uuid> = [repo_id].into_iter().collect();
-        let caller_repos = vec![WorkspaceRepoInput {
-            repo_id,
-            target_branch: "feature".to_string(),
-        }];
+    fn selection_rules() {
+        let [a, b, gone] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        let linked = [a, b];
+        let run = |caller, card| resolve_card_repos(caller, card, &linked, Some(a));
 
-        let result = sibling_repo_inputs(&caller_repos, &defaults, &existing);
+        // explicit caller repos win; never widened to the project
+        let got = run(vec![input(b, "dev")], None).unwrap();
+        assert_eq!(picked(got), vec![(b, "dev".into())]);
+        // card choice with its own branch
+        let got = run(vec![], Some(vec![input(b, "release")])).unwrap();
+        assert_eq!(picked(got), vec![(b, "release".into())]);
+        // blank caller branch takes the card's; an explicit one wins
+        let card = Some(vec![input(b, "release")]);
+        let got = run(vec![input(b, " "), input(a, "")], card.clone()).unwrap();
+        assert_eq!(picked(got), vec![(b, "release".into()), (a, String::new())]);
+        let got = run(vec![input(b, "hotfix")], card).unwrap();
+        assert_eq!(picked(got), vec![(b, "hotfix".into())]);
+        // legacy card: primary only
+        assert_eq!(picked(run(vec![], None).unwrap()), vec![(a, String::new())]);
+        // cleared choice blocks even explicit starts
+        assert!(run(vec![], Some(vec![])).is_err());
+        assert!(run(vec![input(a, "main")], Some(vec![])).is_err());
+        // removed repo blocks
+        assert!(run(vec![], Some(vec![input(gone, "")])).is_err());
+        assert!(run(vec![input(a, "main")], Some(vec![input(gone, "")])).is_err());
 
-        assert!(result.is_empty());
-    }
-
-    #[test]
-    fn sibling_repo_inputs_skips_stale_default_not_in_existing_repos() {
-        let stale_id = Uuid::new_v4();
-        let defaults = vec![default_repo(stale_id, "main")];
-        let existing: HashSet<Uuid> = HashSet::new();
-
-        let result = sibling_repo_inputs(&[], &defaults, &existing);
-
-        assert!(result.is_empty());
-    }
-
-    #[test]
-    fn sibling_repo_inputs_empty_defaults_yields_empty() {
-        let result = sibling_repo_inputs(&[], &[], &HashSet::new());
-
-        assert!(result.is_empty());
-    }
-
-    #[test]
-    fn sibling_repo_inputs_dedups_duplicate_default_entries() {
-        let sibling_id = Uuid::new_v4();
-        let defaults = vec![
-            default_repo(sibling_id, "main"),
-            default_repo(sibling_id, "other"),
-        ];
-        let existing: HashSet<Uuid> = [sibling_id].into_iter().collect();
-
-        let result = sibling_repo_inputs(&[], &defaults, &existing);
-
-        // Emitted exactly once (first occurrence wins), so it is never attached twice.
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].repo_id, sibling_id);
-        assert_eq!(result[0].target_branch, "main");
-    }
-
-    #[test]
-    fn sibling_repo_inputs_caller_only_repo_not_in_defaults_is_unaffected() {
-        let sibling_id = Uuid::new_v4();
-        let defaults = vec![default_repo(sibling_id, "main")];
-        let existing: HashSet<Uuid> = [sibling_id].into_iter().collect();
-        let caller_only_repo = Uuid::new_v4();
-        let caller_repos = vec![WorkspaceRepoInput {
-            repo_id: caller_only_repo,
-            target_branch: "feature".to_string(),
-        }];
-
-        let result = sibling_repo_inputs(&caller_repos, &defaults, &existing);
-
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].repo_id, sibling_id);
-        assert_eq!(result[0].target_branch, "main");
+        assert!(card_repos(&json!({})).unwrap().is_none());
+        assert!(
+            card_repos(&json!({"repos": []}))
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(card_repos(&json!({"repos": "x"})).is_err());
     }
 }
 
@@ -2041,6 +2006,68 @@ mod captain_executor_tests {
     }
 
     #[test]
+    fn card_selection_survives_sub_issue_bases_and_split() {
+        use super::{super::lineage::ParentRepoTipResolution, is_source_only, resolve_card_repos};
+
+        let (web, api) = (Uuid::new_v4(), Uuid::new_v4());
+        let pick = |repo_id, branch: &str| WorkspaceRepoInput {
+            repo_id,
+            target_branch: branch.into(),
+        };
+        // Parent card only ran `web`; the child card also picks `api`.
+        let tips = HashMap::from([(
+            web,
+            ParentRepoTipResolution::Unique {
+                workspace_id: Uuid::new_v4(),
+                branch: "vk/parent".into(),
+            },
+        )]);
+        let defaults = HashMap::from([(web, Some("main".into())), (api, Some("main".into()))]);
+        let run = |mode, branches: [&str; 2]| {
+            let card = vec![pick(web, branches[0]), pick(api, branches[1])];
+            let mut repos = resolve_card_repos(vec![], Some(card), &[web, api], Some(web)).unwrap();
+            apply_sub_issue_base_resolution(
+                &mut repos,
+                mode,
+                "A-1",
+                &tips,
+                &defaults,
+                &HashMap::new(),
+            )
+            .map(|_| {
+                repos
+                    .into_iter()
+                    .map(|r| (r.repo_id, r.target_branch))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let want = |w: &str, a: &str| vec![(web, w.to_string()), (api, a.to_string())];
+
+        assert_eq!(
+            run(SubIssueBaseMode::Auto, ["main", "main"]).unwrap(),
+            want("vk/parent", "main")
+        );
+        assert_eq!(
+            run(SubIssueBaseMode::Auto, ["release", "dev"]).unwrap(),
+            want("release", "dev")
+        );
+        assert_eq!(
+            run(SubIssueBaseMode::Root, ["main", "dev"]).unwrap(),
+            want("main", "dev")
+        );
+        // `parent` demands a parent branch for every repo, as before this card.
+        assert!(run(SubIssueBaseMode::Parent, ["main", "main"]).is_err());
+
+        let split = |card| resolve_card_repos(vec![], card, &[web, api], Some(api)).unwrap();
+        assert!(is_source_only(&split(None), api));
+        assert!(!is_source_only(&split(Some(vec![pick(web, "")])), api));
+        assert!(!is_source_only(
+            &split(Some(vec![pick(api, ""), pick(web, "")])),
+            api
+        ));
+    }
+
+    #[test]
     fn sub_issue_base_resolution_supports_auto_parent_and_root() {
         let repo_id = Uuid::new_v4();
         let mut tips = HashMap::new();
@@ -2060,10 +2087,8 @@ mod captain_executor_tests {
             repo_id,
             target_branch: "main".to_string(),
         }];
-        let mut siblings_auto = Vec::new();
         let matched = apply_sub_issue_base_resolution(
             &mut repos_auto,
-            &mut siblings_auto,
             SubIssueBaseMode::Auto,
             "BOTT-128",
             &tips,
@@ -2079,10 +2104,8 @@ mod captain_executor_tests {
             repo_id,
             target_branch: "main".to_string(),
         }];
-        let mut siblings_root = Vec::new();
         let matched_root = apply_sub_issue_base_resolution(
             &mut repos_root,
-            &mut siblings_root,
             SubIssueBaseMode::Root,
             "BOTT-128",
             &tips,
@@ -2099,11 +2122,9 @@ mod captain_executor_tests {
             repo_id,
             target_branch: "main".to_string(),
         }];
-        let mut siblings_parent = Vec::new();
         assert!(
             apply_sub_issue_base_resolution(
                 &mut repos_parent,
-                &mut siblings_parent,
                 SubIssueBaseMode::Parent,
                 "BOTT-128",
                 &empty_tips,
@@ -2123,7 +2144,6 @@ mod captain_executor_tests {
         assert!(
             apply_sub_issue_base_resolution(
                 &mut repos_root,
-                &mut siblings_root,
                 SubIssueBaseMode::Auto,
                 "A-1",
                 &tips,

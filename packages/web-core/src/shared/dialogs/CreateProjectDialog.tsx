@@ -1,12 +1,9 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   ClockCounterClockwiseIcon,
-  ClockIcon,
   FolderIcon,
   FolderOpenIcon,
   FolderPlusIcon,
-  GitBranchIcon,
-  LightningIcon,
   SpinnerIcon,
 } from '@phosphor-icons/react';
 import { Input } from '@vibe/ui/components/Input';
@@ -15,24 +12,13 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@vibe/ui/components/KeyboardDialog';
 import { Alert, AlertDescription } from '@vibe/ui/components/Alert';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@vibe/ui/components/Select';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  projectsApi,
-  repoApi,
-  type InspectFolderResponse,
-  type RegisterRepoMode,
-} from '@/shared/lib/api';
+import { projectsApi, repoApi } from '@/shared/lib/api';
 import { create, useModal } from '@ebay/nice-modal-react';
 import { useTranslation } from 'react-i18next';
 import { defineModal } from '@/shared/lib/modals';
@@ -48,8 +34,12 @@ import { FolderPickerDialog } from '@/shared/dialogs/shared/FolderPickerDialog';
 import { saveProjectRepoDefaults } from '@/shared/hooks/useProjectRepoDefaults';
 import {
   DIRECT_FOLDER_BRANCH,
+  isDirectFolderBranch,
   isDirectRepo,
 } from '@/shared/lib/directFolder';
+import { RepoRow, type RepoRowData } from '@/shared/components/RepoRow';
+import { repoError } from '@/shared/hooks/useProjectRepoDetails';
+import { CreateRepoDialog } from '@vibe/ui/components/CreateRepoDialog';
 import { cn } from '@/shared/lib/utils';
 
 export type CreateProjectDialogProps = {
@@ -63,17 +53,33 @@ export type CreateProjectResult = {
   project?: Project;
 };
 
-type SourceMode = 'folder' | 'new' | 'later';
-type GitStrategy = 'worktree' | 'direct';
-type PlainStrategy = 'direct' | 'init_git';
-
-function inferParentDirectory(samplePath?: string | null): string {
-  if (!samplePath) return '~/Development';
-  const trimmed = samplePath.replace(/[/\\]+$/, '');
-  const idx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
-  if (idx <= 0) return '~/Development';
-  return trimmed.slice(0, idx);
+interface Entry extends RepoRowData {
+  /** Plain folder the user asked to `git init` on create. */
+  initGit: boolean;
 }
+
+const rowError = (e: Entry) =>
+  repoError({ ...e, repo: undefined as never }, e.branch);
+
+async function inspectEntry(path: string): Promise<Entry> {
+  const info = await repoApi.inspect(path);
+  const branches = info.branches.filter((b) => !b.is_remote).map((b) => b.name);
+  const saved = info.existing_repo?.default_target_branch?.trim();
+  return {
+    path: info.path,
+    name: info.name,
+    isGit: info.is_git_repo,
+    branches,
+    branch: !info.is_git_repo
+      ? DIRECT_FOLDER_BRANCH
+      : saved || info.default_branch || branches[0] || 'main',
+    missing: !info.exists,
+    initGit: false,
+  };
+}
+
+const sourceButton =
+  'flex items-center justify-center gap-1 rounded-lg border border-border/80 bg-secondary/40 px-2 py-2 text-[11px] font-medium text-high hover:bg-secondary/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand disabled:opacity-50';
 
 const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
   ({ parentId }) => {
@@ -87,20 +93,10 @@ const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
     const [error, setError] = useState<string | null>(null);
     const [isCreating, setIsCreating] = useState(false);
 
-    const [sourceMode, setSourceMode] = useState<SourceMode>('later');
+    // Index 0 is the primary repo.
+    const [entries, setEntries] = useState<Entry[]>([]);
     const [showRecent, setShowRecent] = useState(false);
     const [isInspecting, setIsInspecting] = useState(false);
-    const [inspected, setInspected] = useState<InspectFolderResponse | null>(
-      null
-    );
-    const [gitStrategy, setGitStrategy] = useState<GitStrategy>('worktree');
-    const [plainStrategy, setPlainStrategy] =
-      useState<PlainStrategy>('direct');
-    const [selectedBranch, setSelectedBranch] = useState<string>('main');
-
-    const [newParentPath, setNewParentPath] = useState('~/Development');
-    const [newFolderName, setNewFolderName] = useState('');
-    const [newFolderWithGit, setNewFolderWithGit] = useState(true);
 
     const { data: repos = [] } = useQuery({
       queryKey: ['repos', 'list'],
@@ -120,25 +116,12 @@ const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
         setColor(getRandomPresetColor());
         setError(null);
         setIsCreating(false);
-        setSourceMode('later');
+        setEntries([]);
         setShowRecent(false);
         setIsInspecting(false);
-        setInspected(null);
-        setGitStrategy('worktree');
-        setPlainStrategy('direct');
-        setSelectedBranch('main');
-        setNewParentPath(inferParentDirectory(repos[0]?.path));
-        setNewFolderName('');
-        setNewFolderWithGit(true);
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [modal.visible]);
-
-    useEffect(() => {
-      if (repos.length > 0 && newParentPath === '~/Development') {
-        setNewParentPath(inferParentDirectory(repos[0]?.path));
-      }
-    }, [repos, newParentPath]);
 
     useEffect(() => {
       if (syncError) {
@@ -147,170 +130,65 @@ const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
       }
     }, [syncError]);
 
-    const applyFolderInspection = useCallback(
-      (result: InspectFolderResponse) => {
-        setInspected(result);
-        setSourceMode('folder');
-        setShowRecent(false);
-        setError(null);
-
-        if (!nameTouched || !name.trim()) {
-          setName(result.name);
-        }
-
-        if (result.is_git_repo) {
-          const existingBranch =
-            result.existing_repo?.default_target_branch?.trim();
-          if (existingBranch === DIRECT_FOLDER_BRANCH) {
-            setGitStrategy('direct');
-          } else {
-            setGitStrategy('worktree');
-          }
-          const localBranchNames = result.branches
-            .filter((b) => !b.is_remote)
-            .map((b) => b.name);
-          const candidateBranch =
-            existingBranch &&
-            existingBranch !== DIRECT_FOLDER_BRANCH &&
-            localBranchNames.includes(existingBranch)
-              ? existingBranch
-              : result.default_branch || localBranchNames[0] || 'main';
-          setSelectedBranch(candidateBranch);
-        } else {
-          setPlainStrategy('direct');
-        }
-      },
-      [name, nameTouched]
-    );
-
-    const inspectAndSelectPath = useCallback(
-      async (folderPath: string) => {
+    const addPath = useCallback(
+      async (path: string) => {
         setError(null);
         setIsInspecting(true);
         try {
-          const result = await repoApi.inspect(folderPath);
-          if (!result.exists) {
-            setError(
-              t('createProjectDialog.folderNotFound', {
-                defaultValue: 'Thư mục không tồn tại: {{path}}',
-                path: result.path,
-              })
-            );
-            return;
-          }
-          applyFolderInspection(result);
-        } catch (err) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : 'Không thể kiểm tra thư mục đã chọn'
+          const entry = await inspectEntry(path);
+          setEntries((prev) =>
+            prev.some((e) => e.path === entry.path) ? prev : [...prev, entry]
           );
+          if (!nameTouched) setName((current) => current || entry.name);
+          setShowRecent(false);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
         } finally {
           setIsInspecting(false);
         }
       },
-      [applyFolderInspection, t]
+      [nameTouched]
     );
 
     const handleBrowseFolder = useCallback(async () => {
-      const selectedPath = await FolderPickerDialog.show({
-        title: t('createProjectDialog.browseTitle', {
-          defaultValue: 'Chọn thư mục làm việc',
-        }),
-        description: t('createProjectDialog.browseDescription', {
-          defaultValue:
-            'Chọn repo Git có sẵn hoặc bất kỳ thư mục thường nào trên máy để làm việc trực tiếp.',
-        }),
-        value: inspected?.path,
+      const path = await FolderPickerDialog.show({
+        title: t('createProjectDialog.browseTitle'),
+        description: t('createProjectDialog.browseDescription'),
       });
-      if (!selectedPath) return;
-      await inspectAndSelectPath(selectedPath);
-    }, [inspectAndSelectPath, inspected?.path, t]);
+      if (path) await addPath(path);
+    }, [addPath]);
 
-    const handlePickNewParent = useCallback(async () => {
-      const selectedPath = await FolderPickerDialog.show({
-        title: t('createProjectDialog.pickParentTitle', {
-          defaultValue: 'Chọn thư mục cha',
-        }),
-        description: t('createProjectDialog.pickParentDescription', {
-          defaultValue: 'Thư mục dự án mới sẽ được tạo bên trong vị trí này.',
-        }),
-        value: newParentPath,
+    const handleCreateFolder = useCallback(async () => {
+      await CreateRepoDialog.show({
+        onBrowseForPath: async (currentPath) =>
+          FolderPickerDialog.show({
+            title: t('createProjectDialog.pickParentTitle'),
+            description: t('createProjectDialog.pickParentDescription'),
+            value: currentPath,
+          }),
+        allowPlainFolder: true,
+        onCreateRepo: async ({ parentPath, folderName, initGit }) => {
+          const created = await repoApi.init({
+            parent_path: parentPath,
+            folder_name: folderName,
+            init_git: initGit,
+          });
+          void queryClient.invalidateQueries({ queryKey: ['repos'] });
+          await addPath(created.path);
+        },
       });
-      if (selectedPath) {
-        setNewParentPath(selectedPath);
-      }
-    }, [newParentPath, t]);
-
-    const localBranches = useMemo(() => {
-      if (!inspected?.is_git_repo) return [];
-      const locals = inspected.branches.filter((b) => !b.is_remote);
-      const list = locals.length > 0 ? locals : inspected.branches;
-      if (list.length === 0) {
-        return [{ name: 'main', is_current: true, is_remote: false }];
-      }
-      return list;
-    }, [inspected]);
+    }, [addPath, queryClient]);
 
     const validateName = (value: string): string | null => {
       const trimmedValue = value.trim();
-      if (!trimmedValue) return 'Tên project không được để trống';
-      if (trimmedValue.length < 2)
-        return 'Tên project phải có ít nhất 2 ký tự';
+      if (!trimmedValue) return t('createProjectDialog.nameRequired');
+      if (trimmedValue.length < 2) return t('createProjectDialog.nameTooShort');
       if (trimmedValue.length > 100)
-        return 'Tên project tối đa 100 ký tự';
+        return t('createProjectDialog.nameTooLong');
       return null;
     };
 
-    const effectiveTargetBranch = useMemo(() => {
-      if (parentId || sourceMode === 'later') return null;
-      if (sourceMode === 'new') {
-        return newFolderWithGit ? 'main' : DIRECT_FOLDER_BRANCH;
-      }
-      if (!inspected) return null;
-      if (inspected.is_git_repo) {
-        return gitStrategy === 'direct'
-          ? DIRECT_FOLDER_BRANCH
-          : selectedBranch || inspected.default_branch || 'main';
-      }
-      return plainStrategy === 'init_git' ? 'main' : DIRECT_FOLDER_BRANCH;
-    }, [
-      gitStrategy,
-      inspected,
-      newFolderWithGit,
-      parentId,
-      plainStrategy,
-      selectedBranch,
-      sourceMode,
-    ]);
-
-    const submitButtonLabel = useMemo(() => {
-      if (isCreating) return t('createProjectDialog.creating', 'Đang tạo...');
-      if (parentId || sourceMode === 'later' || !effectiveTargetBranch) {
-        return t('createProjectDialog.createButton', 'Tạo project');
-      }
-      if (sourceMode === 'new') {
-        return newFolderWithGit
-          ? 'Tạo thư mục + Git & Project'
-          : 'Tạo Folder thuần & Project';
-      }
-      if (inspected && !inspected.is_git_repo && plainStrategy === 'init_git') {
-        return 'Tạo project & Khởi tạo Git (main)';
-      }
-      if (effectiveTargetBranch === DIRECT_FOLDER_BRANCH) {
-        return 'Tạo project (Folder trực tiếp)';
-      }
-      return `Tạo project & Gắn Repo (${effectiveTargetBranch})`;
-    }, [
-      effectiveTargetBranch,
-      inspected,
-      isCreating,
-      newFolderWithGit,
-      parentId,
-      plainStrategy,
-      sourceMode,
-      t,
-    ]);
+    const hasRepoError = entries.some((e) => rowError(e) !== null);
 
     const handleCreate = async () => {
       const nameError = validateName(name);
@@ -318,71 +196,24 @@ const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
         setError(nameError);
         return;
       }
-
-      if (!parentId && sourceMode === 'folder' && !inspected) {
-        setError('Hãy chọn một thư mục hoặc chuyển sang "Chọn sau".');
-        return;
-      }
-
-      if (!parentId && sourceMode === 'new') {
-        const trimmedFolder = newFolderName.trim();
-        if (!trimmedFolder) {
-          setError('Vui lòng nhập tên thư mục mới.');
-          return;
-        }
-        if (
-          trimmedFolder.includes('/') ||
-          trimmedFolder.includes('\\') ||
-          trimmedFolder === '.' ||
-          trimmedFolder === '..'
-        ) {
-          setError('Tên thư mục không hợp lệ.');
-          return;
-        }
-      }
+      if (hasRepoError) return;
 
       setError(null);
       setIsCreating(true);
 
       try {
-        let linkedRepoId: string | null = null;
-        let defaultBranchToSave: string | null = null;
-
-        if (!parentId && sourceMode === 'folder' && inspected) {
-          let mode: RegisterRepoMode = 'git';
-          let branch = selectedBranch || inspected.default_branch || 'main';
-          if (inspected.is_git_repo) {
-            mode = gitStrategy === 'direct' ? 'direct' : 'git';
-            branch =
-              gitStrategy === 'direct'
-                ? DIRECT_FOLDER_BRANCH
-                : selectedBranch || inspected.default_branch || 'main';
-          } else if (plainStrategy === 'init_git') {
-            mode = 'init_git';
-            branch = 'main';
-          } else {
-            mode = 'direct';
-            branch = DIRECT_FOLDER_BRANCH;
-          }
-
+        const linked: { repo_id: string; target_branch: string }[] = [];
+        for (const entry of entries) {
+          const direct = isDirectFolderBranch(entry.branch) && !entry.initGit;
+          const branch = entry.initGit ? 'main' : entry.branch;
           const registered = await repoApi.register({
-            path: inspected.path,
-            mode,
+            path: entry.path,
+            mode: entry.initGit ? 'init_git' : direct ? 'direct' : 'git',
             default_target_branch: branch,
           });
-          linkedRepoId = registered.id;
-          defaultBranchToSave = branch;
-          void queryClient.invalidateQueries({ queryKey: ['repos'] });
-        } else if (!parentId && sourceMode === 'new') {
-          const createdRepo = await repoApi.init({
-            parent_path: newParentPath.trim() || '.',
-            folder_name: newFolderName.trim(),
-            init_git: newFolderWithGit,
-          });
-          linkedRepoId = createdRepo.id;
-          defaultBranchToSave = newFolderWithGit
-            ? 'main'
-            : DIRECT_FOLDER_BRANCH;
+          linked.push({ repo_id: registered.id, target_branch: branch });
+        }
+        if (linked.length > 0) {
           void queryClient.invalidateQueries({ queryKey: ['repos'] });
         }
 
@@ -394,13 +225,12 @@ const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
 
         const persistedProject = await persisted;
         const createdId = (persistedProject ?? project)?.id;
-        if (!parentId && linkedRepoId && createdId) {
-          await projectsApi.linkRepo(createdId, linkedRepoId);
-          if (defaultBranchToSave) {
-            await saveProjectRepoDefaults(createdId, [
-              { repo_id: linkedRepoId, target_branch: defaultBranchToSave },
-            ]);
+        if (linked.length > 0 && createdId) {
+          // Link order is the stored order: the first one is primary.
+          for (const repo of linked) {
+            await projectsApi.linkRepo(createdId, repo.repo_id);
           }
+          await saveProjectRepoDefaults(createdId, linked);
           void queryClient.invalidateQueries({
             queryKey: ['projects', createdId, 'repos'],
           });
@@ -436,57 +266,25 @@ const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
       }
     };
 
-    const isDirectAccent =
-      effectiveTargetBranch === DIRECT_FOLDER_BRANCH &&
-      sourceMode !== 'later' &&
-      !parentId;
-    const isGitAccent =
-      Boolean(effectiveTargetBranch) &&
-      effectiveTargetBranch !== DIRECT_FOLDER_BRANCH &&
-      sourceMode !== 'later' &&
-      !parentId;
-
     return (
       <Dialog
         open={modal.visible}
         onOpenChange={handleOpenChange}
         hideCloseButton
-        style={{ maxWidth: 496 }}
+        style={{ maxWidth: 640 }}
         className="rounded-2xl p-6"
       >
         <DialogContent className="w-full gap-4 max-h-[86vh] overflow-y-auto">
           <DialogHeader className="w-full items-center space-y-2 text-center sm:text-center">
             <div
-              className="mx-auto flex h-11 w-11 items-center justify-center rounded-full transition-colors"
-              style={
-                isDirectAccent
-                  ? {
-                      backgroundColor: 'rgba(56, 189, 248, 0.14)',
-                      color: '#38bdf8',
-                      boxShadow:
-                        'inset 0 0 0 1px rgba(56, 189, 248, 0.36), 0 0 22px -4px rgba(56, 189, 248, 0.35)',
-                    }
-                  : isGitAccent
-                    ? {
-                        backgroundColor: 'rgba(16, 185, 129, 0.14)',
-                        color: '#10b981',
-                        boxShadow:
-                          'inset 0 0 0 1px rgba(16, 185, 129, 0.36), 0 0 22px -4px rgba(16, 185, 129, 0.35)',
-                      }
-                    : {
-                        backgroundColor: `hsl(${color} / 0.14)`,
-                        color: `hsl(${color})`,
-                        boxShadow: `inset 0 0 0 1px hsl(${color} / 0.35), 0 0 22px -4px hsl(${color} / 0.38)`,
-                      }
-              }
+              className="mx-auto flex h-11 w-11 items-center justify-center rounded-full"
+              style={{
+                backgroundColor: `hsl(${color} / 0.14)`,
+                color: `hsl(${color})`,
+                boxShadow: `inset 0 0 0 1px hsl(${color} / 0.35)`,
+              }}
             >
-              {isDirectAccent ? (
-                <FolderOpenIcon className="size-5" weight="duotone" />
-              ) : isGitAccent ? (
-                <GitBranchIcon className="size-5" weight="bold" />
-              ) : (
-                <FolderIcon className="size-5" weight="duotone" />
-              )}
+              <FolderIcon className="size-5" weight="duotone" />
             </div>
             <DialogTitle className="text-base font-semibold leading-snug text-high">
               {parentId
@@ -572,518 +370,224 @@ const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
 
             {!parentId && (
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <Label className="text-xs font-medium text-normal">
-                    {t(
-                      'createProjectDialog.sourceLabel',
-                      'Thư mục / Repository làm việc'
-                    )}
-                  </Label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-normal">
+                    {t('createProjectDialog.sourceLabel')}
+                  </span>
                   <span className="text-[11px] text-low">
-                    {t(
-                      'createProjectDialog.sourceHelper',
-                      'Card đầu tiên tự kế thừa cấu hình này'
-                    )}
+                    {entries.length === 0
+                      ? t('createProjectDialog.noneLinked')
+                      : t('createProjectDialog.linkedCount', {
+                          count: entries.length,
+                        })}
                   </span>
                 </div>
 
-                {/* 4-button action bar */}
-                <div className="grid grid-cols-4 gap-1.5">
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
                   <button
                     type="button"
                     onClick={() => void handleBrowseFolder()}
                     disabled={isCreating || isInspecting}
                     className={cn(
-                      'flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-[11px] font-medium transition-colors',
-                      sourceMode === 'folder'
-                        ? 'border-brand/50 bg-brand/15 text-high'
-                        : 'border-border/80 bg-secondary/40 text-normal hover:bg-secondary/70 hover:text-high'
+                      sourceButton,
+                      entries.length > 0 && 'border-brand/50 !bg-brand/15'
                     )}
                   >
                     {isInspecting ? (
-                      <SpinnerIcon className="size-3.5 animate-spin shrink-0" />
+                      <SpinnerIcon className="size-3.5 animate-spin" />
                     ) : (
-                      <FolderOpenIcon
-                        className="size-3.5 shrink-0"
-                        weight="bold"
-                      />
+                      <FolderOpenIcon className="size-3.5" weight="bold" />
                     )}
-                    <span className="truncate">Chọn thư mục</span>
+                    {t('createProjectDialog.browse')}
                   </button>
-
                   <button
                     type="button"
-                    onClick={() => {
-                      setSourceMode('new');
-                      setShowRecent(false);
-                      setError(null);
-                    }}
+                    onClick={() => void handleCreateFolder()}
                     disabled={isCreating || isInspecting}
-                    className={cn(
-                      'flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-[11px] font-medium transition-colors',
-                      sourceMode === 'new'
-                        ? 'border-brand/50 bg-brand/15 text-high'
-                        : 'border-border/80 bg-secondary/40 text-normal hover:bg-secondary/70 hover:text-high'
-                    )}
+                    className={sourceButton}
                   >
-                    <FolderPlusIcon
-                      className="size-3.5 shrink-0"
-                      weight="bold"
-                    />
-                    <span className="truncate">Tạo mới</span>
+                    <FolderPlusIcon className="size-3.5" weight="bold" />
+                    {t('createProjectDialog.createNew')}
                   </button>
-
                   <button
                     type="button"
                     onClick={() => setShowRecent((v) => !v)}
-                    disabled={isCreating || isInspecting || repos.length === 0}
-                    className={cn(
-                      'flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-[11px] font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed',
-                      showRecent
-                        ? 'border-brand/50 bg-brand/15 text-high'
-                        : 'border-border/80 bg-secondary/40 text-normal hover:bg-secondary/70 hover:text-high'
-                    )}
+                    disabled={isCreating || repos.length === 0}
+                    aria-expanded={showRecent}
+                    className={sourceButton}
                   >
                     <ClockCounterClockwiseIcon
-                      className="size-3.5 shrink-0"
+                      className="size-3.5"
                       weight="bold"
                     />
-                    <span className="truncate">Gần đây ({repos.length})</span>
+                    {t('createProjectDialog.recent', { count: repos.length })}
                   </button>
-
                   <button
                     type="button"
-                    onClick={() => {
-                      setSourceMode('later');
-                      setShowRecent(false);
-                      setError(null);
-                    }}
-                    disabled={isCreating || isInspecting}
+                    onClick={() => setEntries([])}
+                    disabled={isCreating}
+                    aria-pressed={entries.length === 0}
                     className={cn(
-                      'flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-[11px] font-medium transition-colors',
-                      sourceMode === 'later'
-                        ? 'border-brand/50 bg-brand/15 text-high'
-                        : 'border-border/80 bg-secondary/40 text-normal hover:bg-secondary/70 hover:text-high'
+                      sourceButton,
+                      entries.length === 0 && 'border-brand/50 !bg-brand/15'
                     )}
                   >
-                    <ClockIcon className="size-3.5 shrink-0" weight="bold" />
-                    <span className="truncate">Chọn sau</span>
+                    {t('createProjectDialog.later')}
                   </button>
                 </div>
 
-                {/* Quick Recent Repos Drawer */}
-                {showRecent && repos.length > 0 && (
-                  <div className="max-h-44 overflow-y-auto rounded-xl border border-border/80 bg-secondary/50 divide-y divide-border/50">
-                    {repos.map((repo) => {
-                      const direct = isDirectRepo(repo);
-                      return (
+                {showRecent && (
+                  <div className="max-h-44 divide-y divide-border/50 overflow-y-auto rounded-xl border border-border/80 bg-secondary/50">
+                    {repos
+                      .filter((r) => !entries.some((e) => e.path === r.path))
+                      .map((repo) => (
                         <button
                           key={repo.id}
                           type="button"
-                          onClick={() => void inspectAndSelectPath(repo.path)}
-                          className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-left hover:bg-secondary/90 transition-colors"
+                          onClick={() => void addPath(repo.path)}
+                          className="block w-full px-3 py-2 text-left hover:bg-secondary/90"
                         >
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-high truncate">
-                              {repo.display_name || repo.name}
-                            </div>
-                            <div className="text-[11px] font-mono text-low truncate">
-                              {repo.path}
-                            </div>
-                          </div>
-                          <span
-                            className={cn(
-                              'shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold',
-                              direct
-                                ? 'border-sky-400/35 bg-sky-500/15 text-sky-300'
-                                : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
-                            )}
-                          >
-                            {direct
-                              ? '📁 Trực tiếp'
-                              : `🌿 ${repo.default_target_branch || 'Git'}`}
+                          <span className="block truncate text-xs font-semibold text-high">
+                            {repo.display_name || repo.name}
+                          </span>
+                          <span className="block truncate font-mono text-[11px] text-low">
+                            {repo.path}
                           </span>
                         </button>
+                      ))}
+                  </div>
+                )}
+
+                {entries.length > 0 && (
+                  <ul className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border">
+                    {entries.map((entry, index) => {
+                      const patch = (next: Partial<Entry>) =>
+                        setEntries((prev) =>
+                          prev.map((e) =>
+                            e.path === entry.path ? { ...e, ...next } : e
+                          )
+                        );
+                      return (
+                        <RepoRow
+                          key={entry.path}
+                          row={entry}
+                          primary={entries.length > 1 ? index === 0 : undefined}
+                          disabled={isCreating}
+                          onBranch={(branch) => patch({ branch })}
+                          onPrimary={() =>
+                            setEntries((prev) => [
+                              entry,
+                              ...prev.filter((e) => e.path !== entry.path),
+                            ])
+                          }
+                          onRemove={() =>
+                            setEntries((prev) =>
+                              prev.filter((e) => e.path !== entry.path)
+                            )
+                          }
+                          onInitGit={() =>
+                            patch({
+                              initGit: true,
+                              isGit: true,
+                              branch: 'main',
+                              branches: ['main'],
+                            })
+                          }
+                        />
                       );
                     })}
-                  </div>
+                  </ul>
                 )}
 
-                {/* Selected Folder Card */}
-                {sourceMode === 'folder' && inspected && (
-                  <div className="rounded-xl border border-border/80 bg-secondary/50 p-3 space-y-3">
-                    <div className="flex items-start justify-between gap-2.5">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div
-                          className={cn(
-                            'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border',
-                            inspected.is_git_repo
-                              ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-400'
-                              : 'border-sky-500/35 bg-sky-500/15 text-sky-400'
-                          )}
-                        >
-                          {inspected.is_git_repo ? (
-                            <GitBranchIcon className="size-4" weight="bold" />
-                          ) : (
-                            <FolderOpenIcon className="size-4" weight="bold" />
-                          )}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-xs font-semibold text-high truncate">
-                              {inspected.name}
-                            </span>
-                            <span
-                              className={cn(
-                                'rounded-full border px-2 py-0.5 text-[10px] font-semibold',
-                                inspected.is_git_repo
-                                  ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
-                                  : 'border-sky-500/35 bg-sky-500/15 text-sky-300'
-                              )}
-                            >
-                              {inspected.is_git_repo
-                                ? 'Git Repo'
-                                : 'Folder thường · Chưa có Git'}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 text-[11px] font-mono text-low break-all">
-                            {inspected.path}
-                          </div>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleBrowseFolder()}
-                        disabled={isCreating || isInspecting}
-                        className="shrink-0 rounded-md border border-border px-2 py-1 text-[11px] text-low hover:bg-secondary hover:text-high transition-colors"
-                      >
-                        Đổi
-                      </button>
-                    </div>
-
-                    {inspected.is_git_repo ? (
-                      <div className="space-y-2.5">
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setGitStrategy('worktree')}
-                            disabled={isCreating}
-                            className={cn(
-                              'rounded-lg border p-2.5 text-left transition-colors',
-                              gitStrategy === 'worktree'
-                                ? 'border-emerald-500/45 bg-emerald-500/10'
-                                : 'border-border/70 bg-primary/40 hover:bg-secondary/70'
-                            )}
-                          >
-                            <div className="flex items-center justify-between gap-1 text-[11.5px] font-semibold text-high">
-                              <span>🌿 Git Worktree</span>
-                              <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] text-emerald-300">
-                                Khuyên dùng
-                              </span>
-                            </div>
-                            <p className="mt-1 text-[10.5px] leading-snug text-low">
-                              Mỗi Card chạy nhánh riêng, song song nhiều Agent, đủ Diff &amp; Merge.
-                            </p>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => setGitStrategy('direct')}
-                            disabled={isCreating}
-                            className={cn(
-                              'rounded-lg border p-2.5 text-left transition-colors',
-                              gitStrategy === 'direct'
-                                ? 'border-sky-500/45 bg-sky-500/10'
-                                : 'border-border/70 bg-primary/40 hover:bg-secondary/70'
-                            )}
-                          >
-                            <div className="text-[11.5px] font-semibold text-high">
-                              📁 Trực tiếp trên Folder
-                            </div>
-                            <p className="mt-1 text-[10.5px] leading-snug text-low">
-                              Sửa thẳng vào folder gốc, không tạo worktree và không tự commit.
-                            </p>
-                          </button>
-                        </div>
-
-                        {gitStrategy === 'worktree' ? (
-                          <div className="space-y-1.5 border-t border-border/60 pt-2.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <Label
-                                htmlFor="project-branch"
-                                className="text-[11.5px] font-medium text-normal"
-                              >
-                                Nhánh mặc định (Target Branch)
-                              </Label>
-                              {!inspected.has_commits && (
-                                <span className="text-[10.5px] text-amber-300">
-                                  Chưa có commit · sẽ tự tạo commit đầu trên main
-                                </span>
-                              )}
-                            </div>
-                            <Select
-                              value={selectedBranch}
-                              onValueChange={setSelectedBranch}
-                              disabled={isCreating}
-                            >
-                              <SelectTrigger
-                                id="project-branch"
-                                className="h-9 rounded-lg border-border/80 bg-primary/70 px-3 text-xs font-mono text-high"
-                              >
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {localBranches.map((branch) => (
-                                  <SelectItem
-                                    key={branch.name}
-                                    value={branch.name}
-                                    className="font-mono text-xs"
-                                  >
-                                    {branch.name}
-                                    {branch.is_current ? ' (hiện tại)' : ''}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          </div>
-                        ) : (
-                          <div className="flex items-start gap-2 rounded-lg border border-sky-500/25 bg-sky-500/10 px-2.5 py-2 text-[11px] leading-snug text-sky-200">
-                            <LightningIcon
-                              className="size-3.5 shrink-0 mt-0.5 text-sky-400"
-                              weight="fill"
-                            />
-                            <span>
-                              Agent làm việc trực tiếp ngay tại folder gốc — phù hợp sửa nhanh hoặc chạy tuần tự từng Card.
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="space-y-2.5">
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setPlainStrategy('direct')}
-                            disabled={isCreating}
-                            className={cn(
-                              'rounded-lg border p-2.5 text-left transition-colors',
-                              plainStrategy === 'direct'
-                                ? 'border-sky-500/45 bg-sky-500/10'
-                                : 'border-border/70 bg-primary/40 hover:bg-secondary/70'
-                            )}
-                          >
-                            <div className="flex items-center justify-between gap-1 text-[11.5px] font-semibold text-high">
-                              <span>⚡ Làm trực tiếp</span>
-                              <span className="rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[9.5px] text-sky-300">
-                                Không Git
-                              </span>
-                            </div>
-                            <p className="mt-1 text-[10.5px] leading-snug text-low">
-                              Sửa trực tiếp trên folder gốc. Đủ Plan, Terminal, Preview &amp; Inspector.
-                            </p>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => setPlainStrategy('init_git')}
-                            disabled={isCreating}
-                            className={cn(
-                              'rounded-lg border p-2.5 text-left transition-colors',
-                              plainStrategy === 'init_git'
-                                ? 'border-emerald-500/45 bg-emerald-500/10'
-                                : 'border-border/70 bg-primary/40 hover:bg-secondary/70'
-                            )}
-                          >
-                            <div className="text-[11.5px] font-semibold text-high">
-                              🌿 Khởi tạo Git ngay
-                            </div>
-                            <p className="mt-1 text-[10.5px] leading-snug text-low">
-                              Tự chạy git init + commit các file hiện có trên nhánh main.
-                            </p>
-                          </button>
-                        </div>
-
-                        {plainStrategy === 'direct' ? (
-                          <div className="flex items-start gap-2 rounded-lg border border-sky-500/25 bg-sky-500/10 px-2.5 py-2 text-[11px] leading-snug text-sky-200">
-                            <FolderOpenIcon
-                              className="size-3.5 shrink-0 mt-0.5 text-sky-400"
-                              weight="bold"
-                            />
-                            <span>
-                              Chế độ Direct Folder chạy tuần tự 1 Card/lần để tránh ghi đè file; xóa workspace chỉ gỡ liên kết, an toàn cho thư mục gốc.
-                            </span>
-                          </div>
-                        ) : (
-                          <div className="flex items-start gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-2 text-[11px] leading-snug text-emerald-200">
-                            <GitBranchIcon
-                              className="size-3.5 shrink-0 mt-0.5 text-emerald-400"
-                              weight="bold"
-                            />
-                            <span>
-                              Khi bấm Tạo project, HiveKanban sẽ khởi tạo Git và lưu commit đầu tiên trên nhánh <code>main</code> (giữ nguyên toàn bộ file hiện có).
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                {entries.some(
+                  (e) => e.branch === DIRECT_FOLDER_BRANCH && !e.initGit
+                ) && (
+                  <p className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-2 text-xs text-sky-300">
+                    {t('createProjectDialog.directSerial')}
+                  </p>
                 )}
 
-                {/* Inline New Folder Card */}
-                {sourceMode === 'new' && (
-                  <div className="rounded-xl border border-border/80 bg-secondary/50 p-3 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-high">
-                        Tạo thư mục mới trên máy
-                      </span>
-                      <span
-                        className={cn(
-                          'rounded-full border px-2 py-0.5 text-[10px] font-semibold',
-                          newFolderWithGit
-                            ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
-                            : 'border-sky-500/35 bg-sky-500/15 text-sky-300'
-                        )}
-                      >
-                        {newFolderWithGit ? '🌿 Git + main' : '📁 Folder thuần'}
-                      </span>
-                    </div>
-
-                    <div className="space-y-1">
-                      <Label
-                        htmlFor="new-parent-path"
-                        className="text-[11px] text-normal"
-                      >
-                        Thư mục cha
-                      </Label>
-                      <div className="flex gap-1.5">
-                        <Input
-                          id="new-parent-path"
-                          value={newParentPath}
-                          onChange={(e) => setNewParentPath(e.target.value)}
-                          disabled={isCreating}
-                          className="h-9 flex-1 rounded-lg border-border/80 bg-primary/70 font-mono text-xs"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handlePickNewParent()}
-                          disabled={isCreating}
-                          className="h-9 shrink-0 rounded-lg border border-border bg-secondary px-2.5 text-xs font-medium text-normal hover:bg-secondary/80 hover:text-high"
-                        >
-                          Chọn…
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <Label
-                        htmlFor="new-folder-name"
-                        className="text-[11px] text-normal"
-                      >
-                        Tên thư mục mới
-                      </Label>
-                      <Input
-                        id="new-folder-name"
-                        value={newFolderName}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setNewFolderName(val);
-                          if (!nameTouched || !name.trim()) {
-                            setName(val);
-                          }
-                          setError(null);
-                        }}
-                        placeholder="vd: landing-page-2027"
-                        disabled={isCreating}
-                        className="h-9 rounded-lg border-border/80 bg-primary/70 font-mono text-xs"
-                      />
-                      <div className="rounded-md border border-dashed border-border/80 bg-primary/40 px-2.5 py-1.5 text-[11px] font-mono text-low truncate">
-                        →{' '}
-                        {(newParentPath.trim() || '~/Development').replace(
-                          /\/+$/,
-                          ''
-                        )}
-                        /{newFolderName.trim() || 'new-folder'}
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setNewFolderWithGit(true)}
-                        disabled={isCreating}
-                        className={cn(
-                          'rounded-lg border p-2 text-left transition-colors',
-                          newFolderWithGit
-                            ? 'border-emerald-500/45 bg-emerald-500/10'
-                            : 'border-border/70 bg-primary/40 hover:bg-secondary/70'
-                        )}
-                      >
-                        <div className="text-[11px] font-semibold text-high">
-                          🌿 Tạo kèm Git (main)
-                        </div>
-                        <div className="mt-0.5 text-[10px] text-low">
-                          Đủ worktree, Diff &amp; Merge
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setNewFolderWithGit(false)}
-                        disabled={isCreating}
-                        className={cn(
-                          'rounded-lg border p-2 text-left transition-colors',
-                          !newFolderWithGit
-                            ? 'border-sky-500/45 bg-sky-500/10'
-                            : 'border-border/70 bg-primary/40 hover:bg-secondary/70'
-                        )}
-                      >
-                        <div className="text-[11px] font-semibold text-high">
-                          📁 Folder thuần
-                        </div>
-                        <div className="mt-0.5 text-[10px] text-low">
-                          Không Git · làm trực tiếp luôn
-                        </div>
-                      </button>
-                    </div>
-                  </div>
+                {entries.length === 0 && (
+                  <p className="rounded-xl border border-dashed border-border px-4 py-4 text-center text-xs text-low">
+                    {t('createProjectDialog.emptyHint')}
+                  </p>
                 )}
 
-                {/* Later Info Card */}
-                {sourceMode === 'later' && (
-                  <div className="rounded-xl border border-dashed border-border/80 bg-secondary/25 px-3 py-2.5 text-center text-[11.5px] leading-relaxed text-low">
-                    {t(
-                      'createProjectDialog.laterNote',
-                      'Bạn có thể tạo bảng Kanban trước rồi gắn Git Repo hoặc Folder trực tiếp sau bất cứ lúc nào.'
-                    )}
+                {repos.some((r) => !entries.some((e) => e.path === r.path)) && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] text-low">
+                      {t('createProjectDialog.quickAdd')}
+                    </p>
+                    <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto p-1">
+                      {repos
+                        .filter((r) => !entries.some((e) => e.path === r.path))
+                        .map((repo) => (
+                          <button
+                            key={repo.id}
+                            type="button"
+                            disabled={isCreating || isInspecting}
+                            onClick={(e) => {
+                              // The chip goes away; keep focus in the group.
+                              const group = e.currentTarget.parentElement;
+                              const next =
+                                e.currentTarget.nextElementSibling ??
+                                e.currentTarget.previousElementSibling;
+                              void addPath(repo.path).then(() =>
+                                setTimeout(() =>
+                                  (next?.isConnected
+                                    ? (next as HTMLElement)
+                                    : group
+                                        ?.closest('[role="dialog"]')
+                                        ?.querySelector('input')
+                                  )?.focus()
+                                )
+                              );
+                            }}
+                            className={sourceButton}
+                          >
+                            + {repo.display_name || repo.name}
+                            {isDirectRepo(repo) && ' (Folder)'}
+                          </button>
+                        ))}
+                    </div>
                   </div>
                 )}
               </div>
             )}
 
-            {error && (
+            {(error || syncError) && (
               <Alert variant="destructive">
-                <AlertDescription>{error}</AlertDescription>
+                <AlertDescription>
+                  {error || syncError?.message}
+                </AlertDescription>
               </Alert>
             )}
           </div>
 
-          <div className="grid w-full grid-cols-2 gap-2.5 pt-1">
+          <DialogFooter>
             <button
               type="button"
               onClick={handleCancel}
               disabled={isCreating}
-              className="w-full rounded-lg border border-border bg-secondary/70 px-4 py-2 text-xs font-medium text-normal transition-colors hover:bg-secondary hover:text-high disabled:cursor-not-allowed disabled:opacity-50"
+              className={cn(sourceButton, 'px-4')}
             >
-              {t('common:buttons.cancel', 'Huỷ')}
+              {t('createProjectDialog.cancel')}
             </button>
             <button
               type="button"
               onClick={() => void handleCreate()}
-              disabled={!name.trim() || isCreating || isInspecting}
-              className="w-full rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={isCreating || !name.trim() || hasRepoError}
+              className="rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-on-brand disabled:opacity-50"
             >
-              {submitButtonLabel}
+              {isCreating
+                ? t('createProjectDialog.creating')
+                : entries.length > 0
+                  ? t('createProjectDialog.createWithRepos', {
+                      count: entries.length,
+                    })
+                  : t('createProjectDialog.createButton')}
             </button>
-          </div>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     );

@@ -2155,6 +2155,31 @@ export const projectsApi = {
     return body.repos ?? [];
   },
 
+  /** Linked repos (primary first) with each repo's project default branch. */
+  listReposWithBranches: async (
+    projectId: string
+  ): Promise<{ repos: Repo[]; branches: Record<string, string> }> => {
+    const response = await makeRequest(`/v1/projects/${projectId}/repos`);
+    if (!response.ok) {
+      throw new Error(`Failed to load project repos (${response.status})`);
+    }
+    const body = (await response.json()) as {
+      repos?: Repo[];
+      branches?: Record<string, string>;
+    };
+    return { repos: body.repos ?? [], branches: body.branches ?? {} };
+  },
+
+  setPrimaryRepo: async (projectId: string, repoId: string): Promise<void> => {
+    const response = await makeRequest(
+      `/v1/projects/${projectId}/repos/${repoId}/primary`,
+      { method: 'PUT' }
+    );
+    if (!response.ok) {
+      throw new Error(`Failed to set primary repo (${response.status})`);
+    }
+  },
+
   linkRepo: async (projectId: string, repoId: string): Promise<void> => {
     const response = await makeRequest(`/v1/projects/${projectId}/repos`, {
       method: 'POST',

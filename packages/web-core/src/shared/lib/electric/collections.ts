@@ -159,13 +159,15 @@ function getOrCreateSourceRuntime(sourceKey: string): SourceRuntime {
 /// only surface through a shape (e.g. explicitly linking a workspace to a card)
 /// would otherwise lag behind the real-time workspace stream and render the
 /// running indicator on the wrong card.
-export function refreshShapeSource(
+/// Resolves when the mounted refreshers finish; a call may join a fetch that
+/// was already in flight, so await twice to be sure a write is included.
+export async function refreshShapeSource(
   shape: ShapeDefinition<unknown>,
   params: Record<string, string>
-): void {
+): Promise<void> {
   const sourceKey = buildSourceKey(shape.table, params);
   invalidateFallbackCache(sourceKey);
-  refreshFallbackSource(sourceKey);
+  await refreshFallbackSource(sourceKey);
 }
 
 function registerFallbackRefresher(
@@ -183,11 +185,9 @@ function invalidateFallbackCache(sourceKey: string): void {
   fallbackSnapshotCache.delete(sourceKey);
 }
 
-function refreshFallbackSource(sourceKey: string): void {
+async function refreshFallbackSource(sourceKey: string): Promise<void> {
   const runtime = getOrCreateSourceRuntime(sourceKey);
-  for (const refresher of runtime.refreshers) {
-    void refresher();
-  }
+  await Promise.all([...runtime.refreshers].map((refresher) => refresher()));
 }
 
 function isAbortError(error: unknown): boolean {

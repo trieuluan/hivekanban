@@ -85,6 +85,85 @@ struct McpCreateIssueRequest {
     )]
     #[serde(default)]
     plan_first: Option<bool>,
+    #[schemars(
+        description = "Repositories this card runs on (see list_projects). Omit to leave unchosen (primary repo only). An empty list means deliberately none, which blocks starting."
+    )]
+    repositories: Option<Vec<McpCardRepo>>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct McpCardRepo {
+    repo_id: Uuid,
+    /// Target branch for this card only. Omit for the project default.
+    branch: Option<String>,
+}
+
+fn card_repos_value(repos: Vec<McpCardRepo>) -> serde_json::Value {
+    repos
+        .into_iter()
+        .map(|r| serde_json::json!({"repo_id": r.repo_id, "target_branch": r.branch.unwrap_or_default()}))
+        .collect()
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+struct McpCardRepos {
+    #[schemars(
+        description = "'never_chosen' (runs on the primary repo), 'empty' (blocked) or 'selected'"
+    )]
+    state: &'static str,
+    repos: Vec<McpCardRepoStatus>,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+struct McpCardRepoStatus {
+    repo_id: String,
+    name: Option<String>,
+    #[schemars(description = "Branch the card will use")]
+    branch: Option<String>,
+    #[schemars(
+        description = "True when the repo is no longer linked to the project; blocks starting"
+    )]
+    removed_from_project: bool,
+}
+
+fn describe_card_repos(
+    metadata: &serde_json::Value,
+    project: &[super::projects::ProjectRepoSummary],
+) -> McpCardRepos {
+    let status = |id: &str, branch: Option<&str>| {
+        let linked = project.iter().find(|r| r.repo_id == id);
+        McpCardRepoStatus {
+            repo_id: id.to_string(),
+            name: linked.map(|r| r.name.clone()),
+            branch: branch
+                .filter(|b| !b.is_empty())
+                .map(str::to_string)
+                .or_else(|| linked.and_then(|r| r.default_branch.clone())),
+            removed_from_project: linked.is_none(),
+        }
+    };
+    match metadata.get("repos").and_then(|v| v.as_array()) {
+        None => McpCardRepos {
+            state: "never_chosen",
+            repos: project
+                .iter()
+                .filter(|r| r.primary)
+                .map(|r| status(&r.repo_id, None))
+                .collect(),
+        },
+        Some(chosen) => McpCardRepos {
+            state: if chosen.is_empty() {
+                "empty"
+            } else {
+                "selected"
+            },
+            repos: chosen
+                .iter()
+                .filter_map(|r| Some(status(r["repo_id"].as_str()?, r["target_branch"].as_str())))
+                .collect(),
+        },
+    }
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -283,6 +362,7 @@ struct IssueDetails {
     status_id: String,
     #[schemars(description = "Current priority of the issue")]
     priority: Option<String>,
+    card_repos: McpCardRepos,
     #[schemars(description = "Parent issue ID if this is a subissue")]
     parent_issue_id: Option<String>,
     #[schemars(description = "Optional planned start date")]
@@ -372,6 +452,10 @@ struct McpUpdateIssueRequest {
         description = "Optional reason when moving the issue to Cancelled (stored in extension_metadata.cancel_reason)."
     )]
     cancel_reason: Option<String>,
+    #[schemars(
+        description = "Replace the card's repositories before it starts. Omit to keep; empty list means deliberately none."
+    )]
+    repositories: Option<Vec<McpCardRepo>>,
 }
 
 /// Minimal write-acknowledgement returned by `update_issue`.
@@ -741,6 +825,7 @@ impl McpServer {
             parent_issue_id,
             tags,
             plan_first,
+            repositories,
         }): Parameters<McpCreateIssueRequest>,
     ) -> Result<CallToolResult, ErrorData> {
         let project_id = match self.resolve_project_id(project_id) {
@@ -838,6 +923,9 @@ impl McpServer {
         }
         if let Some(origin) = task_origin {
             extension_metadata["task_origin"] = serde_json::json!(origin);
+        }
+        if let Some(repos) = repositories {
+            extension_metadata["repos"] = card_repos_value(repos);
         }
         if parent_issue_id.is_some() && self.orchestrator_session_id().is_some() {
             extension_metadata["agent_child"] = serde_json::json!(true);
@@ -1112,6 +1200,7 @@ impl McpServer {
             priority,
             parent_issue_id,
             cancel_reason,
+            repositories,
         }): Parameters<McpUpdateIssueRequest>,
     ) -> Result<CallToolResult, ErrorData> {
         // Capture which fields the caller supplied BEFORE `title` / `description` / `priority` /
@@ -1123,6 +1212,7 @@ impl McpServer {
             status: status.is_some(),
             priority: priority.is_some(),
             parent_issue_id: parent_issue_id.is_some(),
+            repositories: repositories.is_some(),
         };
 
         // First get the issue to know its project_id for status resolution
@@ -1192,6 +1282,16 @@ impl McpServer {
             }
             serde_json::Value::Object(meta)
         });
+
+        // The server merges metadata by top-level key.
+        let extension_metadata = match repositories {
+            Some(repos) => {
+                let mut meta = extension_metadata.unwrap_or_else(|| serde_json::json!({}));
+                meta["repos"] = card_repos_value(repos);
+                Some(meta)
+            }
+            None => extension_metadata,
+        };
 
         let payload = UpdateIssueRequest {
             status_id,
@@ -1711,6 +1811,10 @@ impl McpServer {
             approval_revision: issue.approval_revision.clone(),
             approval_scope: issue.approval_scope.clone(),
             approval_at: issue.approval_at.map(|date| date.to_rfc3339()),
+            card_repos: describe_card_repos(
+                &issue.extension_metadata,
+                &self.project_repos(&issue.project_id.to_string()).await,
+            ),
             read_only_criteria: issue.extension_metadata.get("read_only_criteria").cloned(),
             suggestion: issue
                 .extension_metadata
@@ -2111,6 +2215,7 @@ struct ChangedFields {
     status: bool,
     priority: bool,
     parent_issue_id: bool,
+    repositories: bool,
 }
 
 impl ChangedFields {
@@ -2128,6 +2233,9 @@ impl ChangedFields {
         }
         if self.priority {
             names.push("priority".to_string());
+        }
+        if self.repositories {
+            names.push("repositories".to_string());
         }
         if self.parent_issue_id {
             names.push("parent_issue_id".to_string());
@@ -2401,6 +2509,7 @@ mod tests {
                 status: true,
                 priority: true,
                 parent_issue_id: true,
+                repositories: false,
             },
         ] {
             let ack = build_update_ack(&issue, "Todo".to_string(), changed);
@@ -2440,6 +2549,7 @@ mod tests {
                 status: true,
                 priority: true,
                 parent_issue_id: true,
+                repositories: false,
             },
         );
         let (_, obj) = ack_json(&all);
@@ -2564,6 +2674,7 @@ mod tests {
             "Todo".to_string(),
             ChangedFields {
                 parent_issue_id: true,
+                repositories: false,
                 ..ChangedFields::default()
             },
         );
@@ -2582,6 +2693,7 @@ mod tests {
             "Todo".to_string(),
             ChangedFields {
                 parent_issue_id: true,
+                repositories: false,
                 ..ChangedFields::default()
             },
         );
@@ -2625,6 +2737,7 @@ mod tests {
                 .priority
                 .map(McpServer::issue_priority_label)
                 .map(str::to_string),
+            card_repos: describe_card_repos(&serde_json::json!({}), &[]),
             parent_issue_id: issue.parent_issue_id.map(|id| id.to_string()),
             start_date: None,
             target_date: None,
@@ -3945,5 +4058,33 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod card_repo_tests {
+    use serde_json::json;
+
+    use super::{super::projects::ProjectRepoSummary, describe_card_repos};
+
+    #[test]
+    fn states() {
+        let project = [ProjectRepoSummary {
+            repo_id: "a".into(),
+            name: "web".into(),
+            primary: true,
+            default_branch: Some("main".into()),
+        }];
+        let never = describe_card_repos(&json!({}), &project);
+        assert_eq!((never.state, never.repos.len()), ("never_chosen", 1));
+        assert_eq!(
+            describe_card_repos(&json!({"repos": []}), &project).state,
+            "empty"
+        );
+        let gone = describe_card_repos(
+            &json!({"repos": [{"repo_id": "x", "target_branch": ""}]}),
+            &project,
+        );
+        assert!(gone.repos[0].removed_from_project);
     }
 }

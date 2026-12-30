@@ -294,7 +294,8 @@
         "nameLabel": "Name",
         "namePlaceholder": "my-project",
         "locationLabel": "Location",
-        "locationPlaceholder": "Current directory"
+        "locationPlaceholder": "Current directory",
+        "initGitLabel": "Initialize Git (uncheck for a plain folder)"
       },
       "browseDialog": {
         "title": "Select Parent Directory",

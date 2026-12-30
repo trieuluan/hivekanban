@@ -61,7 +61,10 @@ struct StartWorkspaceRequest {
         description = "Optional installed profile. Omit to use Default. Set plan_first to request planning and automatically select the marked Plan profile."
     )]
     variant: Option<String>,
-    #[schemars(description = "Repository selection for the workspace")]
+    #[schemars(
+        description = "Repositories for the workspace. With `issue_id`, omit to use the card's own selection (the project's primary repo when never chosen)."
+    )]
+    #[serde(default)]
     repositories: Vec<McpWorkspaceRepoInput>,
     #[schemars(
         description = "Optional issue ID to link the workspace to. When provided, the workspace will be associated with this remote issue."
@@ -191,7 +194,7 @@ impl McpServer {
             base_from,
         }): Parameters<StartWorkspaceRequest>,
     ) -> Result<CallToolResult, ErrorData> {
-        if repositories.is_empty() {
+        if repositories.is_empty() && issue_id.is_none() {
             return Self::err("At least one repository must be specified.", None::<&str>);
         }
 

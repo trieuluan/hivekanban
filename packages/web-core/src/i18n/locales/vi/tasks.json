@@ -293,7 +293,8 @@
         "nameLabel": "Tên",
         "namePlaceholder": "my-project",
         "locationLabel": "Vị trí",
-        "locationPlaceholder": "Thư mục hiện tại"
+        "locationPlaceholder": "Thư mục hiện tại",
+        "initGitLabel": "Khởi tạo Git (bỏ chọn để tạo folder thuần)"
       },
       "browseDialog": {
         "title": "Chọn thư mục cha",
