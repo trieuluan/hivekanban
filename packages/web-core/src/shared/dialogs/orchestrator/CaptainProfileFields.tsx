@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import type { BaseCodingAgent, ExecutorProfileId } from 'shared/types';
 import { getAgentName } from '@/shared/components/AgentIcon';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
+import { useHiveRouterRouting } from '@/shared/lib/hiveRouterRouting';
 import { profileModel } from './captainProfile';
 
 const field =
@@ -14,6 +15,7 @@ export function CaptainProfileFields({
   onChange,
   onEdit,
   fallback,
+  showRouting,
 }: {
   value: ExecutorProfileId;
   agents?: BaseCodingAgent[];
@@ -21,6 +23,7 @@ export function CaptainProfileFields({
   onChange: (profile: ExecutorProfileId) => void;
   onEdit?: () => void;
   fallback?: string;
+  showRouting?: boolean;
 }) {
   const { t } = useTranslation('settings', { keyPrefix: 'settings.captain' });
   const { profiles } = useUserSystem();
@@ -82,6 +85,9 @@ export function CaptainProfileFields({
           </span>
         )}
       </div>
+      {showRouting && !missing && profiles && (
+        <CaptainRouting executor={value.executor} model={model} />
+      )}
       {agents && (
         <div className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-low">
           <span className="break-all">
@@ -102,5 +108,45 @@ export function CaptainProfileFields({
         </div>
       )}
     </>
+  );
+}
+
+function CaptainRouting({
+  executor,
+  model,
+}: {
+  executor: BaseCodingAgent;
+  model: string | null;
+}) {
+  const { t } = useTranslation('settings', { keyPrefix: 'settings.captain' });
+  const { isRouted, available, isLoading, defaultPlannerCombo } =
+    useHiveRouterRouting(executor);
+  if (!isRouted) return null;
+
+  const pinned = model && model !== 'default';
+  const planner = available && !pinned && defaultPlannerCombo;
+  function description() {
+    if (isLoading) return t('routingChecking');
+    if (!available) return t('routingUnavailable');
+    if (pinned) return t('routingPinned', { model });
+    if (defaultPlannerCombo)
+      return t('routingPlanner', { combo: defaultPlannerCombo });
+    return t('routingDefault');
+  }
+
+  return (
+    <p
+      role="status"
+      className="mb-2 flex items-baseline gap-2 text-base text-normal"
+    >
+      <span
+        className={
+          planner ? 'text-success' : isLoading ? 'text-low' : 'text-brand'
+        }
+      >
+        ● HiveRouter
+      </span>
+      <span className="min-w-0 break-words">{description()}</span>
+    </p>
   );
 }

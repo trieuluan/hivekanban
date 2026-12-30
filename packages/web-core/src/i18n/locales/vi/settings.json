@@ -43,6 +43,11 @@
     "captain": {
       "launch": "Khởi động Captain",
       "launchHint": "Có thể đổi agent và profile riêng cho từng phiên.",
+      "routingChecking": "Đang kiểm tra kết nối…",
+      "routingUnavailable": "Không thể xác nhận kết nối. Hãy kiểm tra HiveRouter trước khi khởi động.",
+      "routingPinned": "Model cố định · Profile ưu tiên {{model}} thay cho combo Planner.",
+      "routingPlanner": "Planner · Tự động chọn model theo combo {{combo}}.",
+      "routingDefault": "Không có combo Planner khả dụng. Dùng model mặc định của agent.",
       "agentModel": "Theo mặc định của agent",
       "preview": "Xem trước",
       "previewHint": "Xem trước cấu hình khởi động. Các thay đổi tại đây sẽ không được lưu.",

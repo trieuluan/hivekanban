@@ -43,6 +43,11 @@
     "captain": {
       "launch": "Launch Captain",
       "launchHint": "Override the agent and profile for individual sessions.",
+      "routingChecking": "Checking connection…",
+      "routingUnavailable": "Connection unconfirmed. Check HiveRouter before starting.",
+      "routingPinned": "Pinned model · The profile uses {{model}} instead of the Planner combo.",
+      "routingPlanner": "Planner · Automatically selects a model from {{combo}}.",
+      "routingDefault": "No Planner combo available. Using the agent’s default model.",
       "agentModel": "Agent default",
       "preview": "Preview",
       "previewHint": "Preview launch settings. Changes here will not be saved.",

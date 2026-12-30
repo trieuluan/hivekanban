@@ -385,6 +385,7 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
                 />
                 <fieldset disabled={busy || loadingPolicy}>
                   <CaptainProfileFields
+                    showRouting
                     value={profile}
                     variants={variants}
                     onChange={setChoice}

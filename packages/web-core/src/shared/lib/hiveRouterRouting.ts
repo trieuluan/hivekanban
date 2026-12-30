@@ -49,12 +49,16 @@ export function useHiveRouterRouting(
   const bypassed = isAgentBypassed(executor, nineRouter?.bypassed_agents);
   const isRouted = supportsHiveRouter && routeAgents && !bypassed;
 
-  const { available, combos } = useRouterCombos(isRouted, nineRouter?.port);
+  const { available, combos, isLoading } = useRouterCombos(
+    isRouted,
+    nineRouter?.port
+  );
   const roles = nineRouter?.roles;
   return {
     isRouted,
     supportsHiveRouter,
     available,
+    isLoading,
     combos,
     defaultCoderCombo: liveCombo(combos, roles?.coder),
     defaultPlannerCombo: liveCombo(combos, roles?.planner),
@@ -69,7 +73,11 @@ export function liveCombo(combos: readonly string[], name?: string | null) {
 }
 
 export function useRouterCombos(enabled: boolean, port?: number) {
-  const { data: status, isError } = useQuery({
+  const {
+    data: status,
+    isError,
+    isLoading,
+  } = useQuery({
     queryKey: ['router', 'status', 'for-selector', port],
     queryFn: () => nineRouterApi.getStatus(false),
     enabled,
@@ -88,5 +96,5 @@ export function useRouterCombos(enabled: boolean, port?: number) {
         : [],
     [available, status]
   );
-  return { available, combos };
+  return { available, combos, isLoading };
 }
