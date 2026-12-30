@@ -73,6 +73,8 @@
       "docker": "Docker in use or unavailable",
       "external": "Folder in use",
       "unknown": "Could not verify usage",
+      "scanBusy": "Another scan is still running. Please check again shortly.",
+      "timeout": "Process scan timed out twice (15 seconds each). Please check again.",
       "failed": "Deletion failed",
       "changed": "State changed or dependent workspace",
       "kept": "Kept"

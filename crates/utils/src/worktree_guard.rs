@@ -140,12 +140,76 @@ async fn processes(root: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+
+// Cleanup conflicts cross the workspace manager as strings.
+pub const PROCESS_SCAN_TIMEOUT: &str = "recursive process scan timed out after two attempts";
+
+pub const PROCESS_SCAN_BUSY: &str = "another process scan is still running";
+
+#[cfg(unix)]
+const SCAN_LIMIT: Duration = Duration::from_secs(15);
+
+// Concurrent lsof +D probes can report one another as holders. Coordinate
+// across runtimes and backends, but never reuse a previous deletion check.
+#[cfg(unix)]
+async fn lock_scan(root: &Path, wait: Duration) -> io::Result<std::fs::File> {
+    use std::{
+        fs::{File, TryLockError},
+        os::unix::fs::MetadataExt,
+    };
+
+    let meta = root.metadata()?;
+    let dir = dirs::cache_dir()
+        .ok_or_else(|| retained("scan lock directory unavailable"))?
+        .join("hivekanban/scan-locks");
+    std::fs::create_dir_all(&dir)?;
+    // Keep the empty file outside the scanned tree. Unlinking it on release
+    // would let a new caller bypass waiters with the old inode open.
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(format!("{}-{}.lock", meta.dev(), meta.ino())))?;
+    timeout(wait, async {
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(TryLockError::WouldBlock) => {
+                    tokio::time::sleep(Duration::from_millis(75)).await
+                }
+                Err(TryLockError::Error(error)) => return Err(error),
+            }
+        }
+    })
+    .await
+    .map_err(|_| retained(PROCESS_SCAN_BUSY))?
+}
+
+#[cfg(unix)]
+async fn scan_output(cmd: &mut Command, limit: Duration) -> io::Result<std::process::Output> {
+    // Large dependency trees can make a cold lsof +D slow. Drop the timed-out
+    // child before retrying. Never retry a completed scan or a spawn error.
+    cmd.kill_on_drop(true);
+    let result = match timeout(limit, cmd.output()).await {
+        Ok(result) => result,
+        Err(_) => timeout(limit, cmd.output())
+            .await
+            .map_err(|_| retained(PROCESS_SCAN_TIMEOUT))?,
+    };
+    result.map_err(|_| retained("local usage check unavailable"))
+}
+
 #[cfg(unix)]
 pub async fn process_ids(root: &Path) -> io::Result<Vec<u32>> {
     let lsof = which::which("lsof")
         .or_else(|_| which::which("/usr/sbin/lsof"))
         .map_err(|_| retained("lsof unavailable"))?;
-    let result = output(Command::new(lsof).args(["-nP", "-t", "+D"]).arg(root)).await?;
+    let _lease = lock_scan(root, SCAN_LIMIT * 2 + Duration::from_secs(1)).await?;
+    let result = scan_output(
+        Command::new(lsof).args(["-nP", "-t", "+D"]).arg(root),
+        SCAN_LIMIT,
+    )
+    .await?;
     // macOS lsof +D can return 1 with valid PIDs when only some paths match.
     // A positive match always blocks cleanup. Only a clean empty exit 1 means idle.
     if !result.stderr.is_empty()
@@ -253,6 +317,59 @@ pub fn check_sync(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scan_lock_serializes_aliases_but_not_other_roots() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let other = root.with_extension("other");
+        let alias = root.with_extension("alias");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let wait = Duration::from_millis(150);
+        let lease = lock_scan(&root, wait).await.unwrap();
+        let err = lock_scan(&alias, wait).await.unwrap_err();
+        assert!(err.to_string().contains(PROCESS_SCAN_BUSY));
+        drop(lock_scan(&other, wait).await.unwrap());
+        drop(lease);
+        drop(lock_scan(&alias, wait).await.unwrap());
+        std::fs::remove_file(alias).unwrap();
+        std::fs::remove_dir(other).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recursive_scan_retries_only_one_timeout() {
+        let marker = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        for (first, second, expected) in [
+            ("exit 2", "exit 1", Some(2)),
+            ("exec sleep 10", "exit 1", Some(1)),
+            ("exec sleep 10", "exec sleep 10", None),
+        ] {
+            let mut cmd = Command::new("sh");
+            cmd.env("MARKER", &marker).arg("-c").arg(format!(
+                r#"if [ -f "$MARKER" ]; then echo retry >> "$MARKER"; {second}; else echo first > "$MARKER"; {first}; fi"#
+            ));
+            let result = scan_output(&mut cmd, Duration::from_millis(500)).await;
+            let attempts = std::fs::read_to_string(&marker).unwrap();
+            std::fs::remove_file(&marker).unwrap();
+            assert_eq!(
+                attempts.lines().count(),
+                if expected == Some(2) { 1 } else { 2 }
+            );
+            match expected {
+                Some(code) => assert_eq!(result.unwrap().status.code(), Some(code)),
+                None => assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains(PROCESS_SCAN_TIMEOUT)
+                ),
+            }
+        }
+    }
+
     #[test]
     fn worktree_guard_matches_components_in_both_directions() {
         let root = Path::new("/worktrees/a");

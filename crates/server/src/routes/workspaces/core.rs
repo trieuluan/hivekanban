@@ -462,6 +462,10 @@ async fn run_finished_cleanup(
                         retained.push(format!("{} — {}", w.branch, reason));
                         if !pids.is_empty() {
                             "external"
+                        } else if reason.contains(utils::worktree_guard::PROCESS_SCAN_BUSY) {
+                            "scanBusy"
+                        } else if reason.contains(utils::worktree_guard::PROCESS_SCAN_TIMEOUT) {
+                            "timeout"
                         } else if reason.contains("Docker") {
                             "docker"
                         } else if reason.contains("dependent children") {

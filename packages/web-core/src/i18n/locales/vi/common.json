@@ -73,6 +73,8 @@
       "docker": "Docker đang dùng hoặc chưa kết nối",
       "external": "Tiến trình ngoài",
       "unknown": "Chưa xác minh được quyền sử dụng",
+      "scanBusy": "Workspace đang được quét. Hãy kiểm tra lại sau.",
+      "timeout": "Quét tiến trình quá thời gian sau 2 lần thử (15 giây/lần). Hãy kiểm tra lại.",
       "failed": "Không thể xoá",
       "changed": "Trạng thái đã đổi hoặc có workspace con",
       "kept": "Giữ lại"

@@ -40,16 +40,18 @@ it('requires confirmation, preserves review on cancel and counts only verified d
   const client = new QueryClient();
   const el = document.createElement('div');
   const root = createRoot(el);
-  const rows = ['ready', 'ready', 'external'].map((reason, i) => ({
-    issue_key: 'TEST-' + i,
-    workspace_id: String(i),
-    status: 'Done',
-    branch: 'branch-' + i,
-    size_kib: 1024,
-    managed_servers: 0,
-    reason,
-    holders: i === 2 ? [[123, 'editor']] : [],
-  }));
+  const rows = ['ready', 'ready', 'external', 'timeout', 'scanBusy'].map(
+    (reason, i) => ({
+      issue_key: 'TEST-' + i,
+      workspace_id: String(i),
+      status: 'Done',
+      branch: 'branch-' + i,
+      size_kib: 1024,
+      managed_servers: 0,
+      reason,
+      holders: i === 2 ? [[123, 'editor']] : [],
+    })
+  );
   const scan = Promise.withResolvers<unknown>();
   const deletion = Promise.withResolvers<unknown>();
   cleanup
@@ -97,6 +99,8 @@ it('requires confirmation, preserves review on cancel and counts only verified d
     );
     expect(cleanup).toHaveBeenCalledTimes(1);
     expect(el.textContent).toContain('editor');
+    expect(el.textContent).toContain('cleanup.groups.timeout');
+    expect(el.textContent).toContain('cleanup.groups.scanBusy');
     expect(el.textContent).toContain('2 MiB');
     await click('cleanup.next');
     expect(cleanup).toHaveBeenCalledTimes(2);
