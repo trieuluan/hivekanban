@@ -35,13 +35,8 @@ impl ServerHandle {
     /// Run both the main and proxy servers until the shutdown token is cancelled.
     pub async fn serve(self) -> anyhow::Result<()> {
         self.deployment
-            .client_info()
-            .set_server_addr(self.main_listener.local_addr()?)
-            .expect("client server address already set");
-        self.deployment
-            .client_info()
-            .set_preview_proxy_port(self.proxy_port)
-            .expect("client preview proxy port already set");
+            .listeners_ready(self.main_listener.local_addr()?, self.proxy_port)
+            .await;
 
         let app_router = routes::router(self.deployment.clone());
         let proxy_router: axum::Router = routes::preview::subdomain_router(self.deployment.clone())

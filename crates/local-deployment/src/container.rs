@@ -8,6 +8,7 @@ use std::{
 
 use anyhow::anyhow;
 use async_trait::async_trait;
+use client_info::ClientInfo;
 use command_group::AsyncGroupChild;
 use db::{
     DBService,
@@ -94,6 +95,7 @@ struct DetachedHandle {
 
 #[derive(Clone)]
 pub struct LocalContainerService {
+    client_info: Arc<ClientInfo>,
     db: DBService,
     workspace_manager: WorkspaceManager,
     child_store: Arc<RwLock<HashMap<Uuid, Arc<RwLock<AsyncGroupChild>>>>>,
@@ -571,7 +573,16 @@ impl LocalContainerService {
         Ok(with_model(model))
     }
 
-    async fn attach_llm_inspector_proxy(
+    // External discovery can point at another worktree. Execution IDs and
+    // MCP grants belong to this deployment alone.
+    fn backend_port(&self) -> Result<u16, ContainerError> {
+        self.client_info
+            .get_server_addr()
+            .map(|addr| addr.port())
+            .ok_or_else(|| ContainerError::Other(anyhow!("backend listener is not ready")))
+    }
+
+    fn attach_llm_inspector_proxy(
         &self,
         execution_id: Uuid,
         session_id: Uuid,
@@ -583,7 +594,7 @@ impl LocalContainerService {
         let Some(base) = executor_action.base_executor() else {
             return;
         };
-        let Ok(port) = utils::port_file::read_port_file("hivekanban").await else {
+        let Ok(port) = self.backend_port() else {
             return;
         };
 
@@ -728,6 +739,7 @@ impl LocalContainerService {
         approvals: Approvals,
         queued_message_service: QueuedMessageService,
         llm_inspector: services::services::llm_inspector::LlmInspector,
+        client_info: Arc<ClientInfo>,
     ) -> Self {
         let child_store = Arc::new(RwLock::new(HashMap::new()));
         let detached_store = Arc::new(RwLock::new(HashMap::new()));
@@ -739,6 +751,7 @@ impl LocalContainerService {
         let deferred_nested_cleanup_repos = Arc::new(tokio::sync::Mutex::new(HashSet::new()));
 
         let container = LocalContainerService {
+            client_info,
             db,
             workspace_manager,
             child_store,
@@ -2783,13 +2796,7 @@ impl LocalContainerService {
             // backend's MCP endpoint; no external plugin needed. Both flags go
             // just before the trailing positional prompt.
             if services::services::captain::is_captain(claude.agent.as_deref()) {
-                let port = utils::port_file::read_port_file("hivekanban")
-                    .await
-                    .map_err(|e| {
-                        ContainerError::Other(anyhow!(
-                            "cannot start the captain: backend port unknown ({e})"
-                        ))
-                    })?;
+                let port = self.backend_port()?;
                 let pos = argv.len().saturating_sub(1);
                 argv.insert(
                     pos,
@@ -2854,9 +2861,8 @@ impl LocalContainerService {
             // the positional prompt). The hook command is a self-contained curl
             // with the backend URL baked in — NOT an env var — because a
             // `command` hook is run via `sh -c "$cmd"` and a nested `$VAR` inside
-            // would not be re-expanded. The backend port is discovered from the
-            // port file the server writes at startup.
-            match utils::port_file::read_port_file("hivekanban").await {
+            // would not be re-expanded.
+            match self.backend_port() {
                 Ok(port) => {
                     let url =
                         format!("http://127.0.0.1:{port}/api/headed-approvals/{exec_id}/request");
@@ -4187,13 +4193,7 @@ impl ContainerService for LocalContainerService {
                     .iter()
                     .any(|s| s.name == services::services::captain::MCP_SERVER_NAME)
             {
-                let port = utils::port_file::read_port_file("hivekanban")
-                    .await
-                    .map_err(|e| {
-                        ContainerError::Other(anyhow!(
-                            "cannot start the captain: backend port unknown ({e})"
-                        ))
-                    })?;
+                let port = self.backend_port()?;
                 env.agy_captain_mcp = cli == "antigravity";
                 servers.push(executors::mcp_registry::InjectedMcpServer {
                     name: services::services::captain::MCP_SERVER_NAME.to_string(),
@@ -4212,7 +4212,7 @@ impl ContainerService for LocalContainerService {
             if !captain
                 && !env.planning_crew
                 && !servers.iter().any(|s| s.name == "hivekanban-preview")
-                && let Ok(port) = utils::port_file::read_port_file("hivekanban").await
+                && let Ok(port) = self.backend_port()
             {
                 servers.push(executors::mcp_registry::InjectedMcpServer {
                         name: "hivekanban-preview".to_string(),
@@ -4243,7 +4243,7 @@ impl ContainerService for LocalContainerService {
             if !captain
                 && !env.planning_crew
                 && !servers.iter().any(|s| s.name == "hivekanban-memory")
-                && let Ok(port) = utils::port_file::read_port_file("hivekanban").await
+                && let Ok(port) = self.backend_port()
             {
                 servers.push(executors::mcp_registry::InjectedMcpServer {
                         name: "hivekanban-memory".to_string(),
@@ -4265,7 +4265,7 @@ impl ContainerService for LocalContainerService {
             if !captain
                 && !env.planning_crew
                 && !servers.iter().any(|s| s.name == "hivekanban-wakeup")
-                && let Ok(port) = utils::port_file::read_port_file("hivekanban").await
+                && let Ok(port) = self.backend_port()
             {
                 servers.push(executors::mcp_registry::InjectedMcpServer {
                         name: "hivekanban-wakeup".to_string(),
@@ -4768,8 +4768,7 @@ impl ContainerService for LocalContainerService {
             execution_process.session_id,
             executor_action,
             &mut env,
-        )
-        .await;
+        );
 
         if launch.hive_router
             && let Some(primary) = launch
@@ -4789,13 +4788,7 @@ impl ContainerService for LocalContainerService {
             && executor_action.base_executor() == Some(BaseCodingAgent::Codex)
         {
             use executors::executors::codex;
-            let port = utils::port_file::read_port_file("hivekanban")
-                .await
-                .map_err(|e| {
-                    ContainerError::Other(anyhow!(
-                        "cannot start the captain: backend port unknown ({e})"
-                    ))
-                })?;
+            let port = self.backend_port()?;
             env.insert(
                 codex::CAPTAIN_MCP_URL_ENV,
                 services::services::captain::mcp_url_for_workspace(port, workspace.id),
@@ -4809,13 +4802,7 @@ impl ContainerService for LocalContainerService {
             && executor_action.base_executor() == Some(BaseCodingAgent::ClaudeCode)
         {
             use executors::executors::claude;
-            let port = utils::port_file::read_port_file("hivekanban")
-                .await
-                .map_err(|e| {
-                    ContainerError::Other(anyhow!(
-                        "cannot start the captain: backend port unknown ({e})"
-                    ))
-                })?;
+            let port = self.backend_port()?;
             env.insert(
                 claude::CAPTAIN_AGENTS_ENV,
                 services::services::captain::agents_json_with_prompt(&build_captain_prompt()),

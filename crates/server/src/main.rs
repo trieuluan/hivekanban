@@ -182,9 +182,10 @@ async fn serve() -> Result<(), HiveKanbanError> {
     let proxy_listener = tokio::net::TcpListener::bind(format!("{host}:{proxy_port}")).await?;
     let actual_proxy_port = proxy_listener.local_addr()?.port();
 
-    if let Err(e) = write_port_file_with_proxy(actual_main_port, Some(actual_proxy_port)).await {
-        tracing::warn!("Failed to write port file: {}", e);
-    }
+    let _discovery_lock = write_port_file_with_proxy(actual_main_port, Some(actual_proxy_port))
+        .await
+        .map_err(|e| tracing::warn!("Port discovery unavailable for this instance: {e}"))
+        .ok();
 
     tracing::info!(
         "Main server on :{}, Preview proxy on :{}",
@@ -193,13 +194,8 @@ async fn serve() -> Result<(), HiveKanbanError> {
     );
 
     deployment
-        .client_info()
-        .set_server_addr(main_listener.local_addr()?)
-        .expect("client server address already set");
-    deployment
-        .client_info()
-        .set_preview_proxy_port(actual_proxy_port)
-        .expect("client preview proxy port already set");
+        .listeners_ready(main_listener.local_addr()?, actual_proxy_port)
+        .await;
 
     let app_router = routes::router(deployment.clone());
 

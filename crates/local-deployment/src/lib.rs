@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 
 use async_trait::async_trait;
 use client_info::ClientInfo;
@@ -49,11 +49,26 @@ pub struct LocalDeployment {
     file_search_cache: Arc<FileSearchCache>,
     approvals: Approvals,
     queued_message_service: QueuedMessageService,
-    client_info: ClientInfo,
+    client_info: Arc<ClientInfo>,
     preview_proxy: PreviewProxyService,
     llm_inspector: services::services::llm_inspector::LlmInspector,
     pty: PtyService,
     pr_sync_notify: Arc<Notify>,
+}
+
+impl LocalDeployment {
+    /// Both schedulers can launch an executor on their first tick. Start them
+    /// only after the listener address is available to every container clone.
+    pub async fn listeners_ready(&self, main: SocketAddr, preview_port: u16) {
+        self.client_info
+            .set_server_addr(main)
+            .expect("client server address already set");
+        self.client_info
+            .set_preview_proxy_port(preview_port)
+            .expect("client preview proxy port already set");
+        RecurrentScheduler::spawn(self.db.clone(), self.container.clone()).await;
+        OrchestratorCompactor::spawn(self.db.clone(), self.container.clone()).await;
+    }
 }
 
 #[async_trait]
@@ -144,7 +159,7 @@ impl Deployment for LocalDeployment {
         let approvals = Approvals::new();
         let queued_message_service = QueuedMessageService::new();
 
-        let client_info = ClientInfo::new();
+        let client_info = Arc::new(ClientInfo::new());
         let preview_proxy = PreviewProxyService::new();
         let llm_inspector = services::services::llm_inspector::LlmInspector::new();
 
@@ -159,6 +174,7 @@ impl Deployment for LocalDeployment {
             approvals.clone(),
             queued_message_service.clone(),
             llm_inspector.clone(),
+            client_info.clone(),
         )
         .await;
 
@@ -172,19 +188,6 @@ impl Deployment for LocalDeployment {
             let db = db.clone();
             PrMonitorService::spawn(db, pr_sync_notify.clone()).await;
         }
-        {
-            let db = db.clone();
-            let container = container.clone();
-            tracing::info!("Starting recurrent scheduler");
-            RecurrentScheduler::spawn(db, container).await;
-        }
-        {
-            let db = db.clone();
-            let container = container.clone();
-            tracing::info!("Starting orchestrator compactor");
-            OrchestratorCompactor::spawn(db, container).await;
-        }
-
         let deployment = Self {
             config,
             db,
