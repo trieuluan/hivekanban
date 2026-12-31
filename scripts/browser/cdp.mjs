@@ -3,9 +3,9 @@
 // headless run: it needs no OS permission, no approval and no external
 // browser host, unlike Computer Use or a Paradev/Superset browser pane.
 
-import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { fork } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { once } from 'node:events';
 import { join } from 'node:path';
 
 const CANDIDATES = {
@@ -71,10 +71,8 @@ export async function launch({
     throw new Error('Node 22+ is required (global WebSocket).');
   }
   const chrome = findChrome();
-  const profile = mkdtempSync(join(tmpdir(), 'hivekanban-cdp-'));
   const args = [
     '--remote-debugging-port=0',
-    `--user-data-dir=${profile}`,
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-gpu',
@@ -83,41 +81,61 @@ export async function launch({
     ...(headless ? ['--headless=new'] : []),
     'about:blank',
   ];
-  const proc = spawn(chrome, args, { stdio: 'ignore' });
-  let exited = false;
-  proc.on('exit', () => (exited = true));
-
-  const portFile = join(profile, 'DevToolsActivePort');
-  for (let i = 0; i < 100 && !existsSync(portFile); i++) {
-    if (exited) throw new Error(`Chrome exited during startup (${chrome})`);
-    await sleep(100);
-  }
-  if (!existsSync(portFile)) {
-    proc.kill();
-    throw new Error('Chrome did not open a DevTools port within 10s');
-  }
-  const { port } = parseDevToolsActivePort(readFileSync(portFile, 'utf8'));
-  const targets = await (
-    await fetch(`http://127.0.0.1:${port}/json/list`)
-  ).json();
-  const pageTarget = targets.find((t) => t.type === 'page');
-  if (!pageTarget) throw new Error('Chrome has no page target');
-
-  const page = await Page.connect(pageTarget.webSocketDebuggerUrl);
-  await page.send('Emulation.setDeviceMetricsOverride', {
-    width,
-    height,
-    deviceScaleFactor: 1,
-    mobile: false,
+  const owner = fork(new URL('./chrome-owner.mjs', import.meta.url), [], {
+    detached: true,
+    execArgv: [],
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
   });
-
+  let page;
+  const exited = once(owner, 'exit');
   const close = async () => {
-    page.close();
-    proc.kill();
-    for (let i = 0; i < 30 && !exited; i++) await sleep(100);
-    rmSync(profile, { recursive: true, force: true });
+    try {
+      page?.close();
+    } finally {
+      if (owner.connected) owner.disconnect();
+      await exited;
+    }
   };
-  return { page, close };
+  try {
+    const ready = once(owner, 'message');
+    owner.send({ chrome, args }, (err) => {
+      if (err && owner.connected) owner.disconnect();
+    });
+    const [profile] = await Promise.race([
+      ready,
+      exited.then(() => {
+        throw new Error('Chrome supervisor exited during startup');
+      }),
+    ]);
+    const portFile = join(profile, 'DevToolsActivePort');
+    for (let i = 0; i < 100 && !existsSync(portFile); i++) {
+      if (owner.exitCode !== null || owner.signalCode)
+        throw new Error(`Chrome exited during startup (${chrome})`);
+      await sleep(100);
+    }
+    if (!existsSync(portFile)) {
+      throw new Error('Chrome did not open a DevTools port within 10s');
+    }
+    const { port } = parseDevToolsActivePort(readFileSync(portFile, 'utf8'));
+    const targets = await (
+      await fetch(`http://127.0.0.1:${port}/json/list`)
+    ).json();
+    const pageTarget = targets.find((t) => t.type === 'page');
+    if (!pageTarget) throw new Error('Chrome has no page target');
+
+    page = await Page.connect(pageTarget.webSocketDebuggerUrl);
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+
+    return { page, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 /** One page: navigation, script evaluation, clicks, screenshots, errors. */
@@ -135,6 +153,11 @@ export class Page {
     await new Promise((resolve, reject) => {
       page.#ws.addEventListener('open', resolve, { once: true });
       page.#ws.addEventListener('error', reject, { once: true });
+    });
+    page.#ws.addEventListener('close', () => {
+      for (const pending of page.#pending.values())
+        pending.reject(new Error('Chrome closed'));
+      page.#pending.clear();
     });
     page.#ws.addEventListener('message', (event) => page.#onMessage(event));
     await page.send('Page.enable');
@@ -205,14 +228,18 @@ export class Page {
 
   /** Poll `predicate` (a page expression) until truthy or `timeoutMs`. */
   async waitFor(predicate, { timeoutMs = 15000, intervalMs = 250 } = {}) {
-    const deadline = Date.now() + timeoutMs;
+    // Do not charge an overnight pause between polls to a short UI timeout.
+    let deadline = performance.now() + timeoutMs;
     for (;;) {
       const value = await this.evaluate(predicate).catch(() => false);
       if (value) return value;
-      if (Date.now() > deadline) {
+      if (performance.now() > deadline) {
         throw new Error(`Timed out waiting for: ${predicate}`);
       }
+      const before = performance.now();
       await sleep(intervalMs);
+      const overrun = performance.now() - before - intervalMs;
+      if (overrun >= 30000) deadline += overrun;
     }
   }
 
@@ -245,9 +272,7 @@ export class Page {
     const jpeg = /\.jpe?g$/i.test(path);
     const params = jpeg ? { format: 'jpeg', quality } : { format: 'png' };
     if (scale !== 1) {
-      const { cssLayoutViewport: v } = await this.send(
-        'Page.getLayoutMetrics'
-      );
+      const { cssLayoutViewport: v } = await this.send('Page.getLayoutMetrics');
       params.clip = {
         x: 0,
         y: 0,

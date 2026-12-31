@@ -1818,6 +1818,7 @@ impl LocalContainerService {
             let mut stall_future = if let Some(timeout) = stall_timeout {
                 let container_watch = container.clone();
                 async move {
+                    let mut wake = utils::wake_guard::WakeGuard::new();
                     let mut last_progress_at = Instant::now();
                     let mut prev_count = 0usize;
                     let mut effective_timeout = timeout;
@@ -1839,7 +1840,10 @@ impl LocalContainerService {
                         } else if container_watch.approvals.has_pending_for_process(exec_id) {
                             last_progress_at = Instant::now();
                         }
-                        if last_progress_at.elapsed() >= effective_timeout {
+                        let recovering = wake.recovering();
+                        last_progress_at =
+                            (last_progress_at + wake.take_pause()).min(Instant::now());
+                        if !recovering && last_progress_at.elapsed() >= effective_timeout {
                             return;
                         }
                     }
@@ -1855,6 +1859,7 @@ impl LocalContainerService {
             let mut bg_idle_future = if let Some(grace) = bg_idle_grace {
                 let container_watch = container.clone();
                 async move {
+                    let mut wake = utils::wake_guard::WakeGuard::new();
                     let mut waiting_since: Option<Instant> = None;
                     loop {
                         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -1862,11 +1867,17 @@ impl LocalContainerService {
                             Some(store) => background_wait_grace(&store.get_history(), grace),
                             None => None,
                         };
+                        let recovering = wake.recovering();
+                        let pause = wake.take_pause();
+                        waiting_since =
+                            waiting_since.map(|start| (start + pause).min(Instant::now()));
                         let Some(limit) = wait else {
                             waiting_since = None;
                             continue;
                         };
-                        if waiting_since.get_or_insert_with(Instant::now).elapsed() >= limit {
+                        if waiting_since.get_or_insert_with(Instant::now).elapsed() >= limit
+                            && !recovering
+                        {
                             return;
                         }
                     }
@@ -3860,6 +3871,8 @@ impl ContainerService for LocalContainerService {
     ) -> Result<(), ContainerError> {
         #[cfg(unix)]
         let mut pending = utils::mcp_lifetime::PendingRun(None);
+        #[cfg(unix)]
+        let mut run_socket = None;
         // Get the worktree path
         let container_ref = workspace
             .container_ref
@@ -4297,6 +4310,7 @@ impl ContainerService for LocalContainerService {
                     let path = utils::mcp_lifetime::listen(execution_process.id)
                         .map_err(|e| anyhow!(e))?;
                     pending.0 = Some(execution_process.id);
+                    run_socket = Some(path.clone());
                     path
                 };
                 let binary = std::env::current_exe().map_err(|e| anyhow!(e))?;
@@ -4866,6 +4880,23 @@ impl ContainerService for LocalContainerService {
             let temp = crew_temp_path(execution_process.id);
             create_crew_temp(&temp).await.map_err(|e| anyhow!(e))?;
             env.insert("HIVEKANBAN_TEMP_DIR", temp.to_string_lossy());
+            // Reuse the execution lease, never tie detached tmux or managed
+            // previews to a transient backend. Some CLIs have no stdio MCP.
+            #[cfg(unix)]
+            if env.planning_crew || executor_action.interactive_config().is_none() {
+                let socket = match run_socket {
+                    Some(path) => path,
+                    None => {
+                        let path = utils::mcp_lifetime::listen(execution_process.id)
+                            .map_err(|e| anyhow!(e))?;
+                        pending.0 = Some(execution_process.id);
+                        path
+                    }
+                };
+                env.insert("HIVEKANBAN_RUN_SOCKET", socket.to_string_lossy());
+                let binary = std::env::current_exe().map_err(|e| anyhow!(e))?;
+                env.insert("HIVEKANBAN_RUN_SUPERVISOR", binary.to_string_lossy());
+            }
             if executor_action.discuss_plan.is_some()
                 && let Some(source) = &crew_artifacts
             {

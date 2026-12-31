@@ -110,3 +110,9 @@ const bridge: DesktopBridge = {
 
 contextBridge.exposeInMainWorld('hivekanbanDesktop', bridge);
 contextBridge.exposeInMainWorld('hivedeckDesktop', bridge);
+
+ipcRenderer.on('desktop:power', (_event, state) => {
+  if (state === 'suspend' || state === 'resume') {
+    window.dispatchEvent(new Event(`hivedeck-${state}`));
+  }
+});

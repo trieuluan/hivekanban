@@ -27,6 +27,7 @@ pub mod text;
 pub mod tokio;
 pub mod utf8_stream;
 pub mod version;
+pub mod wake_guard;
 pub mod worktree_guard;
 
 /// Cache for WSL2 detection result

@@ -10,6 +10,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  powerMonitor,
   shell,
 } from 'electron';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -721,6 +722,13 @@ if (standalone) {
 void app
   .whenReady()
   .then(async () => {
+    const notifyPower = (event: 'suspend' | 'resume') => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('desktop:power', event);
+      }
+    };
+    powerMonitor.on('suspend', () => notifyPower('suspend'));
+    powerMonitor.on('resume', () => notifyPower('resume'));
     if (computerHost) computerPip = new ComputerPip(computerHost);
     applyAppBranding();
     registerWebviewGuards();

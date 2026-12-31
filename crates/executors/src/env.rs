@@ -170,6 +170,12 @@ impl ExecutionEnv {
         if let Some(ref profile_env) = cmd.env {
             let mut env = self;
             for (key, value) in profile_env {
+                if matches!(
+                    key.as_str(),
+                    "HIVEKANBAN_RUN_SOCKET" | "HIVEKANBAN_RUN_SUPERVISOR"
+                ) {
+                    continue;
+                }
                 if !key.starts_with("HIVEKANBAN_MCP_") || !env.vars.contains_key(key) {
                     env.insert(key, value);
                 }

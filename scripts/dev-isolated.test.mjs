@@ -99,3 +99,18 @@ test('keeps explicit non-default free ports while replacing default proxy port',
     rmSync(tmpBase, { recursive: true, force: true });
   }
 });
+
+test('a temporary dev server consumes its lease exactly once', () => {
+  const env = {
+    ...process.env,
+    VK_WORKSPACE_ID: 'test-only',
+    HIVEKANBAN_ISOLATION_ACTIVE: '1',
+    HIVEKANBAN_RUN_SOCKET: '/tmp/lease-for-test',
+    HIVEKANBAN_RUN_SUPERVISOR: '/bin/echo',
+  };
+  const args = [SCRIPT, 'node', 'test server.mjs'];
+  assert.equal(
+    execFileSync('bash', args, { env, encoding: 'utf8' }).trim(),
+    '--hivedeck-stdio-mcp /tmp/lease-for-test node test server.mjs'
+  );
+});

@@ -95,7 +95,7 @@ const reasons: Record<string, string> = {
   pinned: 'Workspace đang ghim.',
   running: 'Còn execution hoặc dev server đang chạy.',
   open: 'Thẻ chưa kết thúc. Giữ lại môi trường làm việc.',
-  busy: 'Có tiến trình đang sử dụng workspace.',
+  busy: 'Còn tiến trình giữ workspace. Kiểm tra các PID bên dưới trước khi dọn.',
   unverified: 'Chưa thể kiểm tra đủ các tiến trình đang dùng workspace.',
   mounted: 'Container đang tham chiếu đến workspace.',
   children: 'Workspace con vẫn cần nhánh này.',

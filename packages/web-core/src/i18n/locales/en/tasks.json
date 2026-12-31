@@ -1,5 +1,7 @@
 {
   "liveTurn": {
+    "sleeping": "Computer asleep",
+    "recovering": "Checking connection after wake",
     "openPip": "Open PiP",
     "details": "Status details",
     "phase": "Phase",

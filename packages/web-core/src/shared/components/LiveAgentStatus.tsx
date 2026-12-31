@@ -6,6 +6,7 @@ import { ElapsedTime } from '@vibe/ui/components/AgentActivityIndicator';
 import type { ComputerSession } from '@vibe/ui/lib/computerUse.d';
 import { getDesktopBridge } from '@/shared/lib/platform';
 import { executionProcessesApi } from '@/shared/lib/api';
+import { useWakeStatus } from '@/shared/hooks/useWakeStatus';
 import { turnLabel, type LiveTurn } from './liveTurn';
 
 type Props = { turn: LiveTurn; captain?: boolean };
@@ -144,6 +145,7 @@ export function LiveAgentStatus({
   contextPercent?: number | null;
 }) {
   const { t } = useTranslation('tasks');
+  const wake = useWakeStatus();
   const { label, phase } = turnLabel(turn, captain);
   const [mode, setMode] = useState<'preview' | 'pinned' | null>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -207,7 +209,9 @@ export function LiveAgentStatus({
           }}
         >
           <span className="truncate">
-            {!phase && fallback ? (
+            {wake ? (
+              t(`liveTurn.${wake}`)
+            ) : !phase && fallback ? (
               fallback
             ) : (
               <>

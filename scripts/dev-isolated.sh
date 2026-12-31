@@ -29,6 +29,13 @@ run_next() {
     env | grep -E '^(DISABLE_WORKTREE_CLEANUP|SQLX_OFFLINE|CARGO_TARGET_DIR|CARGO_HOME|RUSTUP_HOME|HOME|TMPDIR|HIVEKANBAN_ASSET_DIR|HIVEKANBAN_ISOLATION_ACTIVE|FRONTEND_PORT|BACKEND_PORT|PREVIEW_PROXY_PORT|VK_ALLOWED_ORIGINS|VK_DISABLE_BROWSER_OPEN|VITE_OPEN)=' | sort
   fi
   if [ $# -gt 0 ]; then
+    # Only isolated commands launched by a supervised headless crew run.
+    # Do not propagate this lease to nested servers or their managed previews.
+    if [ "${HIVEKANBAN_ISOLATION_ACTIVE:-0}" = 1 ] && [ -n "${HIVEKANBAN_RUN_SOCKET:-}" ] && [ -n "${HIVEKANBAN_RUN_SUPERVISOR:-}" ]; then
+      local supervisor="$HIVEKANBAN_RUN_SUPERVISOR" lease="$HIVEKANBAN_RUN_SOCKET"
+      unset HIVEKANBAN_RUN_SUPERVISOR HIVEKANBAN_RUN_SOCKET
+      exec "$supervisor" --hivedeck-stdio-mcp "$lease" "$@"
+    fi
     exec "$@"
   fi
 }

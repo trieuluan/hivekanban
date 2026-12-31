@@ -403,30 +403,40 @@ impl ProtocolPeer {
         mut exit_signal_tx: Option<oneshot::Sender<ExecutorExitResult>>,
         mut steer_rx: Option<tokio::sync::mpsc::Receiver<SteerCommand>>,
     ) -> Result<(), ExecutorError> {
-        let mut reader = BufReader::new(stdout);
-        let mut buffer = String::new();
+        // next_line retains partial JSON across watchdog ticks in select!.
+        let mut reader = BufReader::new(stdout).lines();
         let mut interrupt_sent = false;
         let mut active_bg_tasks: HashMap<String, BgTaskInfo> = HashMap::new();
         let mut main_turn_finished = false;
         let mut main_turn_succeeded = false;
         let mut unconsumed_steers: usize = 0;
+        let mut wake = workspace_utils::wake_guard::WakeGuard::new();
+        let mut wake_tick = tokio::time::interval(std::time::Duration::from_secs(5));
+        wake_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_step_progress_at = Instant::now();
         let mut post_turn_started_at: Option<Instant> = None;
         let mut awaiting_prediction = false;
         let mut pending_stdin_close_at: Option<Instant> = None;
 
         loop {
-            buffer.clear();
-            let watchdog_target = if main_turn_finished && !active_bg_tasks.is_empty() {
-                let post_turn_start = post_turn_started_at.unwrap_or(last_step_progress_at);
-                compute_post_turn_watchdog_deadline(
-                    &active_bg_tasks,
-                    last_step_progress_at,
-                    post_turn_start,
-                )
-            } else {
-                None
-            };
+            let recovering = wake.recovering();
+            let pause = wake.take_pause();
+            if !pause.is_zero() {
+                let now = Instant::now();
+                last_step_progress_at = (last_step_progress_at + pause).min(now);
+                post_turn_started_at = post_turn_started_at.map(|start| (start + pause).min(now));
+            }
+            let watchdog_target =
+                if !recovering && main_turn_finished && !active_bg_tasks.is_empty() {
+                    let post_turn_start = post_turn_started_at.unwrap_or(last_step_progress_at);
+                    compute_post_turn_watchdog_deadline(
+                        &active_bg_tasks,
+                        last_step_progress_at,
+                        post_turn_start,
+                    )
+                } else {
+                    None
+                };
             let watchdog_deadline = watchdog_target.map(|(deadline, _)| deadline);
 
             tokio::select! {
@@ -439,6 +449,7 @@ impl ProtocolPeer {
                     }
                     // Continue the loop to read Claude's response (it should send a result)
                 }
+                _ = wake_tick.tick() => continue,
                 maybe_steer = async {
                     if let Some(rx) = steer_rx.as_mut() {
                         rx.recv().await
@@ -505,6 +516,7 @@ impl ProtocolPeer {
                         std::future::pending::<()>().await;
                     }
                 }, if watchdog_deadline.is_some() => {
+                    if wake.recovering() { continue; }
                     let expired_kind = watchdog_target
                         .map(|(_, kind)| kind)
                         .unwrap_or(BgTaskKind::Subagent);
@@ -547,10 +559,10 @@ impl ProtocolPeer {
                     }
                     break;
                 }
-                line_result = reader.read_line(&mut buffer) => {
+                line_result = reader.next_line() => {
                     match line_result {
-                        Ok(0) => break, // EOF
-                        Ok(_) => {
+                        Ok(None) => break, // EOF
+                        Ok(Some(buffer)) => {
                             let line = buffer.trim();
                             if line.is_empty() {
                                 continue;

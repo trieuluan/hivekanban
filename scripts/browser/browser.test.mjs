@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { findChrome, parseDevToolsActivePort } from './cdp.mjs';
+import { findChrome, parseDevToolsActivePort, Page } from './cdp.mjs';
 import { classifyErrors, parseArgs } from './ui-smoke.mjs';
 
 test('findChrome prefers CHROME_PATH, then the first installed browser', () => {
@@ -51,10 +51,37 @@ test('parseArgs takes a URL argument, HIVEKANBAN_URL, or FRONTEND_PORT', () => {
     parseArgs(['--', 'http://localhost:3005/'], {}).url,
     'http://localhost:3005'
   );
-  assert.equal(parseArgs([], { HIVEKANBAN_URL: 'http://h:1' }).url, 'http://h:1');
+  assert.equal(
+    parseArgs([], { HIVEKANBAN_URL: 'http://h:1' }).url,
+    'http://h:1'
+  );
   assert.equal(
     parseArgs([], { FRONTEND_PORT: '4000' }).url,
     'http://localhost:4000'
   );
   assert.equal(parseArgs(['--out', '/tmp/s'], {}).out, '/tmp/s');
+});
+
+test('a sleep between browser polls preserves the remaining timeout', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  let attempts = 0;
+  const page = new Page();
+  page.evaluate = async () => {
+    if (++attempts === 1)
+      setTimeout(() => {
+        now += 8 * 3600000;
+      }, 0);
+    return attempts === 3;
+  };
+  await page.waitFor('ready', { timeoutMs: 100, intervalMs: 5 });
+  assert.equal(attempts, 3);
+  page.evaluate = async () => {
+    now += 101;
+    return false;
+  };
+  await assert.rejects(
+    page.waitFor('not ready', { timeoutMs: 100 }),
+    /Timed out/
+  );
 });

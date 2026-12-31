@@ -1,5 +1,7 @@
 {
   "liveTurn": {
+    "sleeping": "Máy đang ngủ",
+    "recovering": "Đang kiểm tra kết nối sau khi mở máy",
     "openPip": "Mở PiP",
     "details": "Chi tiết trạng thái",
     "phase": "Giai đoạn",
