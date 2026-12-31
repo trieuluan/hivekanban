@@ -34,7 +34,7 @@ async function update(m = { action: 'status' }) {
       el(
         a,
         'p',
-        'Agent muốn bấm nút “' +
+        'Agent muốn thực hiện “' +
           r.description +
           '”. Chỉ xác nhận nếu bạn đã kiểm tra tác động.'
       );

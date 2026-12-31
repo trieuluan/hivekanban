@@ -142,7 +142,11 @@ pub fn authorize(token: Uuid) -> Option<Client> {
 }
 
 pub async fn dispatch(token: Uuid, client: Client, params: Value) -> Result<Value, String> {
-    let timeout = if params["action"] == "request" || params["op"] == "click" {
+    let timeout = if params["action"] == "request"
+        || matches!(
+            params["op"].as_str(),
+            Some("click" | "key" | "drag" | "select")
+        ) {
         120
     } else {
         14

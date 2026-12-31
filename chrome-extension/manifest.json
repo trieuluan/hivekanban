@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
   "name": "HiveDeck Companion",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "minimum_chrome_version": "120",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAweaUvLhIPI3lV/z+l6U6I5WrRH3/SUiswgVS1CG/rUd6fv8z12PWwP+jrKNBPekv2X1eUtKOTsnYXa+Iot+l3whSd9X8U2A1IKDUWQxuqm9CyYE68S+Ax+QR5DAkZSB8c/ymjauQskqeb7KL7bh7m4mQlNW2rybMl4BzVSCBepu3BiRA00uHiV3t6szAHiExSYJ/1R7wgh8xT2+eR6VnYS/lEke8wnb2AQMHi/yCcJoZ1rIUGYGw6YLpKfd5tsx9tQCrtf4h9FauzeKmOC2g/xc8ILIJOj5DLE0DzcpkC4t4T4iPsB+dyFhnyH/Va4zv51J3omMyNJS5dTE6EL0FPQIDAQAB",
   "description": "Run HiveDeck tasks in background tab groups you control.",
-  "permissions": ["tabGroups", "storage", "scripting", "alarms"],
+  "permissions": ["tabGroups", "storage", "scripting", "alarms", "debugger"],
   "host_permissions": ["https://*/*", "http://*/*"],
   "background": {
     "service_worker": "worker.js",

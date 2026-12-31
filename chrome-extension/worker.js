@@ -205,37 +205,90 @@ async function execute(req, source) {
     await close(t);
     return { closed: true };
   }
-  if (
-    !['read', 'click', 'fill'].includes(p.op) ||
-    (!t.control && p.op !== 'read')
-  )
+  if (!t.control && !['read', 'wait', 'scroll', 'screenshot'].includes(p.op))
     throw Error('No permission for action');
-  const tab = await verified(t);
-  if (tab.status !== 'complete')
-    throw Error('Page loading; read again shortly');
-  check();
-  const run = async (documentId) => {
+  if (p.frame && ['back', 'forward', 'reload', 'screenshot'].includes(p.op))
+    throw Error('This action targets the entire tab. Omit frame.');
+  const guard = async () => {
+    check();
+    const tab = await verified(t);
+    check();
+    if (tab.url && new URL(tab.url).origin !== t.origin)
+      throw Error('Unexpected site. Open that URL separately.');
+    return tab;
+  };
+  const run = async (documentId, params = p) => {
+    await guard();
     const [result] = await chrome.scripting.executeScript({
       target: documentId
         ? { tabId: t.id, documentIds: [documentId] }
         : { tabId: t.id },
       func: interact,
-      args: [
-        t.origin,
-        t.handle,
-        p.op,
-        p.element ?? null,
-        p.text ?? null,
-        !!documentId,
-      ],
+      args: [t.origin, t.handle, params, !!documentId],
     });
-    check();
-    await verified(t);
+    await guard();
     if (!result?.result || result.result.error)
       throw Error(result?.result?.error || 'Page unavailable');
     return result;
   };
+  if (p.op === 'wait') {
+    if (!p.text) throw Error('Provide text to wait for');
+    const deadline = Date.now() + Math.min(p.timeout_ms ?? 5000, 9000);
+    do {
+      const tab = await guard();
+      if (tab.status === 'complete') {
+        const { result } = await run();
+        if (result.matched) return result;
+      }
+      if (Date.now() >= deadline) return { matched: false, timedOut: true };
+      await new Promise((resolve) => setTimeout(resolve, 180));
+    } while (true);
+  }
+  if ((await guard()).status !== 'complete')
+    throw Error('Page loading; read again shortly');
   let result = await run();
+  const refresh = p.op === 'scroll' && result.result.moved;
+  if (p.op === 'screenshot' || refresh) {
+    if (!result.documentId) throw Error('Document unavailable');
+    // Never activate the tab or capture the active window. Only this fixed CDP
+    // command is exposed, and we release our attachment even when capture fails.
+    const debuggee = { tabId: t.id };
+    try {
+      await chrome.debugger.attach(debuggee, '1.3');
+    } catch (e) {
+      if (refresh) return { ...result.result, rendered: false };
+      throw e;
+    }
+    try {
+      await run(result.documentId, { op: 'screenshot' });
+      const { data } = await chrome.debugger.sendCommand(
+        debuggee,
+        'Page.captureScreenshot',
+        {
+          format: 'jpeg',
+          quality: 72,
+          fromSurface: true,
+          captureBeyondViewport: false,
+          // Rendering one discarded pixel lets Chrome flush native scroll events
+          // and IntersectionObserver callbacks on a background page.
+          ...(refresh
+            ? { clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 } }
+            : {}),
+        }
+      );
+      await run(result.documentId, { op: 'screenshot' });
+      if (refresh) return { ...result.result, rendered: true };
+      if (!data || data.length > 1900000)
+        throw Error('Screenshot unavailable or too large');
+      return { jpeg: data };
+    } finally {
+      await chrome.debugger.detach(debuggee).catch(() => {});
+    }
+  }
+  if (p.op === 'reload') {
+    await tabs.reload(t.id);
+    return { dispatched: true, verify: 'Wait for page text or read again.' };
+  }
   if (result.result.confirm) {
     if (!result.documentId) throw Error('Document unavailable');
     await confirmClick(req, t, result.result.confirm);

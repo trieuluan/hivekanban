@@ -73,7 +73,7 @@ export class ChromeBridge {
     const listener = new WebSocketServer({
       host: '127.0.0.1',
       port,
-      maxPayload: 128 * 1024,
+      maxPayload: 2 * 1024 * 1024,
       verifyClient: (info: { origin: string }) => info.origin === origin,
     });
     this.listener = listener;
@@ -180,7 +180,9 @@ export class ChromeBridge {
           this.send({ cancel: req.id });
           finish('Chrome timeout. Verify before retrying.');
         },
-        req.params.op === 'click' ? 105000 : 12000
+        ['click', 'key', 'drag', 'select'].includes(req.params.op ?? '')
+          ? 105000
+          : 12000
       );
       this.pending.set(req.id, { execution: req.execution, finish });
       ws.send(JSON.stringify(req));
