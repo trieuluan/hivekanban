@@ -74,13 +74,15 @@ const ForcePushDialogImpl = create<ForcePushDialogProps>((props) => {
             <DialogTitle>{t('tasks:git.forcePushDialog.title')}</DialogTitle>
           </div>
           <DialogDescription className="text-left pt-2 space-y-2">
-            <p>{t('tasks:git.forcePushDialog.description', { branchLabel })}</p>
-            <p className="font-medium">
+            <span className="block">
+              {t('tasks:git.forcePushDialog.description', { branchLabel })}
+            </span>
+            <span className="block font-medium">
               {t('tasks:git.forcePushDialog.warning')}
-            </p>
-            <p className="text-sm text-muted-foreground">
+            </span>
+            <span className="block text-sm text-muted-foreground">
               {t('tasks:git.forcePushDialog.note')}
-            </p>
+            </span>
           </DialogDescription>
         </DialogHeader>
         {error && (

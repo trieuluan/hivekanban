@@ -120,6 +120,7 @@ export function WorkspaceQuickFileOpenDialog({
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const diffPathSet = useMemo(() => {
@@ -157,6 +158,14 @@ export function WorkspaceQuickFileOpenDialog({
 
   useEffect(() => {
     if (!open) return;
+    openerRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     setQuery('');
     setActiveIndex(0);
     const id = window.setTimeout(() => inputRef.current?.focus(), 10);
@@ -175,6 +184,11 @@ export function WorkspaceQuickFileOpenDialog({
   }, [activeIndex, open]);
 
   if (!open) return null;
+
+  const dismiss = () => {
+    onOpenChange(false);
+    openerRef.current?.focus();
+  };
 
   const openSelected = (filePath: string) => {
     const hasDiff = diffPathSet.has(filePath);
@@ -206,7 +220,7 @@ export function WorkspaceQuickFileOpenDialog({
       role="dialog"
       aria-modal="true"
       aria-label="Mở nhanh tệp trong workspace"
-      onClick={() => onOpenChange(false)}
+      onClick={dismiss}
       className="fixed inset-0 z-[120] flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-[1px]"
     >
       <div
@@ -226,7 +240,7 @@ export function WorkspaceQuickFileOpenDialog({
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.preventDefault();
-                onOpenChange(false);
+                dismiss();
               } else if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 if (results.length > 0) {

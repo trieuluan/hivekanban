@@ -1,6 +1,6 @@
 import { PluginDependencies, useDependencies } from './PluginDependencies';
 import { DependencyProvider } from './DependencyProvider';
-import { useEffect, useState, useId } from 'react';
+import { useEffect, useState, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   EyeIcon,
@@ -194,6 +194,7 @@ export function AddPluginDialog({
   const aliases = preview?.notes.filter((n) => n.action === 'alias') ?? [];
   const [conflicts, setConflicts] = useState<PluginConflict[]>([]);
   const [busy, setBusy] = useState<'preview' | 'install' | null>(null);
+  const busyRef = useRef(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -224,6 +225,7 @@ export function AddPluginDialog({
     setBusy(null);
   };
   const close = () => {
+    if (busyRef.current) return;
     reset();
     onClose();
   };
@@ -306,6 +308,8 @@ export function AddPluginDialog({
   };
 
   const runPreview = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy('preview');
     setError('');
     try {
@@ -349,12 +353,14 @@ export function AddPluginDialog({
       setPreview(null);
       setError(errorText(reason));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   };
 
   const install = async (policy: ConflictPolicy) => {
-    if (!preview || check.blocked) return;
+    if (!preview || check.blocked || busyRef.current) return;
+    busyRef.current = true;
     setBusy('install');
     setError('');
     const grouped: Record<string, Record<string, string>> = {};
@@ -380,6 +386,7 @@ export function AddPluginDialog({
       if (reason instanceof PluginConflictError) setConflicts(reason.conflicts);
       else setError(errorText(reason));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   };
@@ -421,7 +428,11 @@ export function AddPluginDialog({
     }
   }, [dependency, initialSource, open]);
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && close()}>
+    <Dialog
+      open={open}
+      uncloseable={busy !== null}
+      onOpenChange={(next) => !next && close()}
+    >
       <DialogContent className="min-w-0 max-h-[calc(100dvh-6rem)] overflow-hidden">
         <DialogHeader>
           <div className="flex items-start gap-3">
@@ -1052,7 +1063,12 @@ export function AddPluginDialog({
             </button>
           )}
           <div className="flex items-center justify-end gap-2">
-            <button type="button" className={button} onClick={close}>
+            <button
+              type="button"
+              className={button}
+              onClick={close}
+              disabled={busy !== null}
+            >
               {t('settings.plugins.addDialog.cancel')}
             </button>
             {unresolved.length ? (

@@ -55,6 +55,7 @@ export function ContextDialog({
   const [selected, setSelected] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [failure, setFailure] = useState('');
   const checkpoint =
     data?.checkpoints.find(
@@ -68,10 +69,21 @@ export function ContextDialog({
     '';
   useEffect(() => {
     const node = dialog.current;
+    const opener = document.activeElement;
     node?.showModal();
-    return () => node?.close();
+    return () => {
+      node?.close();
+      if (
+        opener instanceof HTMLElement &&
+        (document.activeElement === document.body ||
+          node?.contains(document.activeElement))
+      )
+        opener.focus();
+    };
   }, []);
   async function run(action: string) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setFailure('');
     setBusy(true);
     try {
@@ -119,6 +131,7 @@ export function ContextDialog({
     } catch (e) {
       setFailure(String(e));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

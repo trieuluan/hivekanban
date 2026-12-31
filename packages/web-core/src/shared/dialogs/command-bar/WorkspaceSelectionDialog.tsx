@@ -48,6 +48,7 @@ function WorkspaceSelectionContent({
   const modal = useModal();
   const { openWorkspaceCreateFromState } = useProjectWorkspaceCreateDraft();
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Get local workspaces from WorkspaceContext (both active and archived)
   const { activeWorkspaces, archivedWorkspaces } = useWorkspaceContext();
@@ -130,6 +131,7 @@ function WorkspaceSelectionContent({
           getLinkWorkspaceErrorMessage(err) ??
           t('workspaces.linkError', 'Failed to link workspace');
 
+        searchInputRef.current?.focus();
         await ErrorDialog.show({
           title: t('common:error'),
           message: errorMessage,
@@ -176,11 +178,12 @@ function WorkspaceSelectionContent({
         linkedIssue: buildLinkedIssueCreateState(issue, projectId),
       });
 
-      modal.hide();
       const draftId = await openWorkspaceCreateFromState(createState, {
         issueId,
       });
-      if (!draftId) {
+      if (draftId) {
+        modal.hide();
+      } else {
         await ErrorDialog.show({
           title: t('common:error'),
           message: t(
@@ -212,17 +215,11 @@ function WorkspaceSelectionContent({
     previousFocusRef.current?.focus();
   }, []);
 
-  // Prevent Radix from managing focus on open - let cmdk handle it
-  const handleOpenAutoFocus = useCallback((event: Event) => {
-    event.preventDefault();
-  }, []);
-
   return (
     <CommandDialog
       open={modal.visible}
-      onOpenChange={(open) => !open && modal.hide()}
+      onOpenChange={(open) => !open && !isLinking && modal.hide()}
       onCloseAutoFocus={handleCloseAutoFocus}
-      onOpenAutoFocus={handleOpenAutoFocus}
     >
       <Command
         className="rounded-sm border border-border [&_[cmdk-group-heading]]:px-base [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-low [&_[cmdk-group]:not([hidden])_~[cmdk-group]]:pt-0 [&_[cmdk-group]]:px-half [&_[cmdk-input-wrapper]_svg]:h-4 [&_[cmdk-input-wrapper]_svg]:w-4 [&_[cmdk-input]]:h-12 [&_[cmdk-item]]:px-base [&_[cmdk-item]]:py-half"
@@ -234,6 +231,7 @@ function WorkspaceSelectionContent({
       >
         <div className="flex items-center border-b border-border">
           <CommandInput
+            ref={searchInputRef}
             placeholder={t('kanban.linkWorkspace', 'Link workspace...')}
             value={search}
             onValueChange={setSearch}

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Dialog,
@@ -44,6 +44,8 @@ const DeleteWorkspaceDialogImpl = NiceModal.create<DeleteWorkspaceDialogProps>(
     const { t } = useTranslation();
     const [deleteBranches, setDeleteBranches] = useState(false);
     const [unlinkFromIssue, setUnlinkFromIssue] = useState(true);
+    const deleteBranchesId = useId();
+    const unlinkFromIssueId = useId();
 
     const canDeleteBranches = !hasOpenPR && !isDirectFolder;
 
@@ -84,23 +86,24 @@ const DeleteWorkspaceDialogImpl = NiceModal.create<DeleteWorkspaceDialogProps>(
               <div className="rounded-md border border-sky-500/25 bg-sky-500/10 px-3 py-2 text-xs text-sky-200 leading-relaxed">
                 Đây là workspace chạy trên <strong>Folder trực tiếp</strong>{' '}
                 (không dùng Git worktree). Chỉ xoá bản ghi workspace trong
-                HiveKanban; thư mục và tệp nguồn trên máy của bạn được giữ nguyên.
+                HiveKanban; thư mục và tệp nguồn trên máy của bạn được giữ
+                nguyên.
               </div>
             ) : (
               <div className="flex flex-col gap-1">
-                <div
+                <label
+                  htmlFor={deleteBranchesId}
                   className={`flex items-center gap-3 text-sm font-medium select-none ${
                     canDeleteBranches
                       ? 'cursor-pointer'
                       : 'text-muted-foreground cursor-not-allowed'
                   }`}
-                  onClick={() => {
-                    if (canDeleteBranches) setDeleteBranches((v) => !v);
-                  }}
                 >
                   <Checkbox
+                    id={deleteBranchesId}
                     checked={deleteBranches}
                     disabled={!canDeleteBranches}
+                    onCheckedChange={setDeleteBranches}
                   />
                   <span className="flex items-center gap-2">
                     <GitBranchIcon className="h-4 w-4" />
@@ -112,7 +115,7 @@ const DeleteWorkspaceDialogImpl = NiceModal.create<DeleteWorkspaceDialogProps>(
                       {branchName}
                     </code>
                   </span>
-                </div>
+                </label>
                 {hasOpenPR && (
                   <p className="text-xs text-muted-foreground pl-7">
                     {t(
@@ -124,11 +127,15 @@ const DeleteWorkspaceDialogImpl = NiceModal.create<DeleteWorkspaceDialogProps>(
               </div>
             )}
             {isLinkedToIssue && (
-              <div
+              <label
+                htmlFor={unlinkFromIssueId}
                 className="flex items-center gap-3 text-sm font-medium cursor-pointer select-none"
-                onClick={() => setUnlinkFromIssue((v) => !v)}
               >
-                <Checkbox checked={unlinkFromIssue} />
+                <Checkbox
+                  id={unlinkFromIssueId}
+                  checked={unlinkFromIssue}
+                  onCheckedChange={setUnlinkFromIssue}
+                />
                 <span className="flex items-center gap-2">
                   <LinkBreakIcon className="h-4 w-4" />
                   {t(
@@ -144,7 +151,7 @@ const DeleteWorkspaceDialogImpl = NiceModal.create<DeleteWorkspaceDialogProps>(
                     </>
                   )}
                 </span>
-              </div>
+              </label>
             )}
           </div>
 

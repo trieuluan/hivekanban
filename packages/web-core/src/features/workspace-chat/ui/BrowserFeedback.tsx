@@ -489,6 +489,9 @@ function IssueBadge({ workspace, tab }: Scope) {
   const [ids, setIds] = useState<string[]>([]);
   const [expandedIds, setExpandedIds] = useState<string[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [clearError, setClearError] = useState('');
+  const [clearing, setClearing] = useState(false);
+  const clearingRef = useRef(false);
   const copyTimer = useRef<number | undefined>(undefined);
   const { canAdd, canSend, error, submit } = useSubmit(workspace, tab);
 
@@ -555,25 +558,32 @@ function IssueBadge({ workspace, tab }: Scope) {
   }
 
   async function handleClearVisible() {
+    if (clearingRef.current) return;
+    clearingRef.current = true;
+    setClearing(true);
     const targetKind = filter === 'all' ? undefined : filter;
+    setClearError('');
     try {
       await getDesktopBridge()?.clearBrowserIssues?.(
         workspace,
         tab,
         targetKind
       );
+      const remaining = targetKind
+        ? items.filter((item) => item.kind !== targetKind)
+        : [];
+      setItems(remaining);
+      setIds((prev) => prev.filter((id) => remaining.some((i) => i.id === id)));
+      setExpandedIds((prev) =>
+        prev.filter((id) => remaining.some((i) => i.id === id))
+      );
+      if (!remaining.length) setOpen(false);
     } catch {
-      // ignore desktop bridge error and update local state
+      setClearError('Không xoá được sự cố. Hãy thử lại.');
+    } finally {
+      clearingRef.current = false;
+      setClearing(false);
     }
-    const remaining = targetKind
-      ? items.filter((item) => item.kind !== targetKind)
-      : [];
-    setItems(remaining);
-    setIds((prev) => prev.filter((id) => remaining.some((i) => i.id === id)));
-    setExpandedIds((prev) =>
-      prev.filter((id) => remaining.some((i) => i.id === id))
-    );
-    if (!remaining.length) setOpen(false);
   }
 
   function handleCopyIssue(item: BrowserIssue) {
@@ -678,7 +688,7 @@ function IssueBadge({ workspace, tab }: Scope) {
               <button
                 type="button"
                 onClick={() => void handleClearVisible()}
-                disabled={!shown.length}
+                disabled={!shown.length || clearing}
                 title="Xoá danh sách sự cố đang hiển thị"
                 className="inline-flex items-center gap-1 rounded-md border border-border bg-secondary px-2 py-1 text-2xs font-medium text-low transition-colors hover:text-high disabled:opacity-40"
               >
@@ -886,9 +896,9 @@ function IssueBadge({ workspace, tab }: Scope) {
             })}
           </div>
 
-          {error && (
+          {(clearError || error) && (
             <div role="alert" className="px-3.5 pb-1.5 text-2xs text-error">
-              {error}
+              {clearError || error}
             </div>
           )}
 

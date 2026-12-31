@@ -3,7 +3,7 @@ import {
   PopoverTrigger,
   PopoverContent,
 } from '@vibe/ui/components/Popover';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Switch } from '@vibe/ui/components/Switch';
 import {
@@ -63,6 +63,7 @@ export function PluginScopeEditor({
     draft: Draft;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
 
   const items: Resource[] = [
     ...plugin.skills.map((scope) => ({ kind: 'Skill' as const, scope })),
@@ -98,7 +99,8 @@ export function PluginScopeEditor({
     setDraft(null);
   }
   async function apply() {
-    if (!patch || !dirty || busy) return;
+    if (!patch || !dirty || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       const update =
@@ -109,6 +111,7 @@ export function PluginScopeEditor({
     } catch (error) {
       notify({ kind: 'error', text: errorText(error) });
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

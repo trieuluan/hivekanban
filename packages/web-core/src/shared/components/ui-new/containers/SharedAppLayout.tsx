@@ -117,6 +117,7 @@ export function SharedAppLayout() {
   const isMobile = useIsMobile();
   const mobileFontScale = useUiPreferencesStore((s) => s.mobileFontScale);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const drawerTriggerRef = useRef<HTMLButtonElement>(null);
   // `selectedIssueIds.size > 1` matches `useIssueMultiSelect`'s
   // `isMultiSelectActive` definition. We don't call the hook from web-core
   // here because it lives in web-core already — we just need the boolean
@@ -1116,6 +1117,7 @@ export function SharedAppLayout() {
                       <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
                         <NavbarContainer
                           mobileMode={isMobile}
+                          drawerTriggerRef={drawerTriggerRef}
                           onOpenDrawer={() => setIsDrawerOpen(true)}
                         />
                         <div className="flex-1 min-h-0 overflow-hidden">
@@ -1132,6 +1134,7 @@ export function SharedAppLayout() {
                   two trees can't each own a drag-and-drop backend. */}
                 {!orbit && isMobile && (
                   <MobileDrawer
+                    returnFocusRef={drawerTriggerRef}
                     open={isDrawerOpen}
                     onClose={() => setIsDrawerOpen(false)}
                   >

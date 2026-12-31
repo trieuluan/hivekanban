@@ -42,7 +42,7 @@ export function DependencyInstall({
     };
   }, [items, attempt]);
   async function install() {
-    if (!plan?.commands.length || running) return;
+    if (!plan?.commands.length || abort.current) return;
     const controller = new AbortController();
     abort.current = controller;
     setRunning(true);
@@ -64,6 +64,7 @@ export function DependencyInstall({
             : errorText(e)
       );
     } finally {
+      abort.current = undefined;
       setRunning(false);
     }
   }

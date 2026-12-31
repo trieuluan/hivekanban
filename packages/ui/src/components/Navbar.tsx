@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import type { ButtonHTMLAttributes, ReactNode, RefObject } from 'react';
 import type { Icon } from '@phosphor-icons/react';
 import {
   Layout as LayoutIcon,
@@ -178,6 +178,7 @@ export interface NavbarProps {
   onNavigateBack?: () => void;
   onReload?: () => void;
   onOpenDrawer?: () => void;
+  drawerTriggerRef?: RefObject<HTMLButtonElement>;
   isOnProjectSubRoute?: boolean;
   mobileActiveTab?: MobileTabId;
   onMobileTabChange?: (tab: MobileTabId) => void;
@@ -204,6 +205,7 @@ export function Navbar({
   onNavigateBack,
   onReload,
   onOpenDrawer,
+  drawerTriggerRef,
   isOnProjectSubRoute = false,
   mobileActiveTab = 'chat',
   onMobileTabChange,
@@ -265,6 +267,7 @@ export function Navbar({
                       type="button"
                       className="flex min-h-8 min-w-8 items-center justify-center text-low hover:text-normal"
                       onClick={onOpenDrawer}
+                      ref={drawerTriggerRef}
                       aria-label={t('common:ui.openMenu')}
                     >
                       <SidebarSimpleIcon className="size-icon-base" />
@@ -296,6 +299,7 @@ export function Navbar({
                       type="button"
                       className="flex min-h-8 min-w-8 items-center justify-center px-1.5 py-1 text-low hover:text-normal"
                       onClick={onOpenDrawer}
+                      ref={drawerTriggerRef}
                       aria-label={t('common:ui.projects')}
                       title={t('common:ui.projects')}
                     >
@@ -438,7 +442,10 @@ export function Navbar({
       )}
     >
       {/* Left - Brand + Archive & Old UI Link + optional slot */}
-      <div data-desktop-drag-region className="flex-1 flex items-center gap-base">
+      <div
+        data-desktop-drag-region
+        className="flex-1 flex items-center gap-base"
+      >
         {brand}
         {leftItems.map((item, index) =>
           renderItem(

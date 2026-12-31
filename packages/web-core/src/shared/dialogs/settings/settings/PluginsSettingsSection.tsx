@@ -117,6 +117,8 @@ export function PluginsSettingsSection() {
   } | null>(null);
   const [previews, setPreviews] = useState<Record<string, InstalledPlugin>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  const updatingRef = useRef(false);
+  const [updating, setUpdating] = useState(false);
   const [latest, setLatest] = useState<Record<string, UpdateInfo>>({});
   const [checking, setChecking] = useState(false);
   const [review, setReview] = useState<{
@@ -215,24 +217,33 @@ export function PluginsSettingsSection() {
       );
     });
 
-  const applyUpdate = (plugin: PluginView, info: UpdateInfo) =>
-    run(plugin.name, async () => {
-      const next = await pluginsApi.upgrade(plugin.name, {
-        tag: info.tag,
-        commit: info.commit,
-        expected_hash: info.hash,
+  const applyUpdate = async (plugin: PluginView, info: UpdateInfo) => {
+    if (updatingRef.current) return;
+    updatingRef.current = true;
+    setUpdating(true);
+    try {
+      await run(plugin.name, async () => {
+        const next = await pluginsApi.upgrade(plugin.name, {
+          tag: info.tag,
+          commit: info.commit,
+          expected_hash: info.hash,
+        });
+        setLatest((prev) => {
+          const rest = { ...prev };
+          delete rest[plugin.name];
+          return rest;
+        });
+        setReview(null);
+        return t('settings.plugins.notice.upgraded', {
+          name: plugin.name,
+          version: next.version,
+        });
       });
-      setLatest((prev) => {
-        const rest = { ...prev };
-        delete rest[plugin.name];
-        return rest;
-      });
-      setReview(null);
-      return t('settings.plugins.notice.upgraded', {
-        name: plugin.name,
-        version: next.version,
-      });
-    });
+    } finally {
+      updatingRef.current = false;
+      setUpdating(false);
+    }
+  };
 
   function upgrade(plugin: PluginView, info: UpdateInfo) {
     notify(null);
@@ -241,7 +252,7 @@ export function PluginsSettingsSection() {
   const dialog = review && (
     <PluginUpdateDialog
       {...review}
-      busy={!!busy}
+      busy={!!busy || updating}
       error={notice?.kind === 'error' ? notice.text : undefined}
       close={() => {
         setReview(null);

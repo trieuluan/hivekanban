@@ -13,3 +13,8 @@ patchedDependencies:
 # Never relink another checkout through a shared node_modules before our
 # worktree guard runs. Install explicitly via node scripts/worktree.mjs setup.
 verifyDepsBeforeRun: warn
+
+# Share layer and focus-guard state across overlapping menus and dialogs.
+overrides:
+  '@radix-ui/react-dismissable-layer': 1.1.12
+  '@radix-ui/react-focus-guards': 1.1.3

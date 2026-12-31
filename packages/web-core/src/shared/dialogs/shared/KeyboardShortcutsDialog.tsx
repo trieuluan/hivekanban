@@ -1,7 +1,6 @@
-import { useMemo, useCallback, useEffect } from 'react';
-import { createPortal } from 'react-dom';
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { XIcon, GearIcon } from '@phosphor-icons/react';
+import { GearIcon } from '@phosphor-icons/react';
 import { create, useModal } from '@ebay/nice-modal-react';
 import { defineModal, type NoProps } from '@/shared/lib/modals';
 
@@ -14,6 +13,7 @@ import {
 } from '@/shared/keyboard/registry';
 import { isMac, getModifierKey } from '@/shared/lib/platform';
 import { Tooltip } from '@vibe/ui/components/Tooltip';
+import { Dialog, DialogTitle } from '@vibe/ui/components/KeyboardDialog';
 
 interface ShortcutItem {
   keys: string | string[];
@@ -200,71 +200,32 @@ const KeyboardShortcutsDialogImpl = create<NoProps>(() => {
   const modal = useModal();
   const groups = useShortcutGroups();
 
-  const handleClose = useCallback(() => {
-    modal.hide();
+  const handleClose = () => {
     modal.resolve();
+    modal.hide();
     modal.remove();
-  }, [modal]);
+  };
 
-  // Handle ESC key
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        handleClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleClose]);
-
-  return createPortal(
-    <>
-      {/* Overlay */}
-      <div
-        className="fixed inset-0 z-[9998] bg-black/50 animate-in fade-in-0 duration-200"
-        onClick={handleClose}
-      />
-      {/* Dialog wrapper - handles positioning */}
-      <div className="fixed z-[9999] left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
-        {/* Dialog content - handles animation */}
-        <div
-          className={cn(
-            'w-[700px] max-h-[80vh]',
-            'bg-panel/95 backdrop-blur-sm rounded-sm border border-border/50 shadow-lg',
-            'animate-in fade-in-0 slide-in-from-bottom-4 duration-200',
-            'flex flex-col overflow-hidden'
-          )}
-        >
-          {/* Header */}
-          <div className="flex items-center justify-between p-4 border-b border-border">
-            <h2 className="text-lg font-semibold text-high">
-              {t('shortcuts.title')}
-            </h2>
-            <button
-              onClick={handleClose}
-              className="p-1 rounded-sm hover:bg-secondary text-low hover:text-normal"
-            >
-              <XIcon className="size-icon-sm" weight="bold" />
-            </button>
-          </div>
-          {/* Content */}
-          <div className="flex-1 overflow-y-auto p-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
-              {groups.map((group, i) => (
-                <ShortcutSection key={i} group={group} />
-              ))}
-            </div>
-            {/* Footer hint */}
-            <div className="mt-4 pt-4 border-t border-border text-center">
-              <p className="text-xs text-low">
-                {t('shortcuts.sequentialHint')}
-              </p>
-            </div>
-          </div>
+  return (
+    <Dialog
+      open={modal.visible}
+      onOpenChange={(open) => !open && handleClose()}
+      className="max-w-[700px] max-h-[80vh] gap-0 overflow-hidden rounded-sm bg-panel/95 p-0 backdrop-blur-sm"
+    >
+      <DialogTitle className="border-b border-border p-4 pr-12 text-lg text-high">
+        {t('shortcuts.title')}
+      </DialogTitle>
+      <div className="flex-1 overflow-y-auto p-4">
+        <div className="grid grid-cols-1 gap-x-8 md:grid-cols-2">
+          {groups.map((group, i) => (
+            <ShortcutSection key={i} group={group} />
+          ))}
         </div>
+        <p className="mt-4 border-t border-border pt-4 text-center text-xs text-low">
+          {t('shortcuts.sequentialHint')}
+        </p>
       </div>
-    </>,
-    document.body
+    </Dialog>
   );
 });
 

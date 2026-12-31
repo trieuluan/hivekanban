@@ -199,6 +199,7 @@ const FolderPickerDialogImpl = create<FolderPickerDialogProps>(
               <div className="flex items-center space-x-2 min-w-0">
                 <Button
                   onClick={handleHomeDirectory}
+                  aria-label={t('folderPicker.home')}
                   variant="outline"
                   size="sm"
                   className="flex-shrink-0"
@@ -207,6 +208,7 @@ const FolderPickerDialogImpl = create<FolderPickerDialogProps>(
                 </Button>
                 <Button
                   onClick={handleParentDirectory}
+                  aria-label={t('folderPicker.parentDirectory')}
                   variant="outline"
                   size="sm"
                   disabled={!currentPath || currentPath === '/'}
@@ -215,7 +217,7 @@ const FolderPickerDialogImpl = create<FolderPickerDialogProps>(
                   <ChevronUp className="h-4 w-4" />
                 </Button>
                 <div className="text-sm text-muted-foreground flex-1 truncate min-w-0">
-                  {currentPath || 'Home'}
+                  {currentPath || t('folderPicker.home')}
                 </div>
                 <Button
                   onClick={handleSelectCurrent}

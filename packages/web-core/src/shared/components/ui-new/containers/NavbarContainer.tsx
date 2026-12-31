@@ -1,4 +1,4 @@
-import { useMemo, useCallback } from 'react';
+import { useMemo, useCallback, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
@@ -115,9 +115,11 @@ export function toNavbarSectionItems(
 export function NavbarContainer({
   mobileMode = false,
   onOpenDrawer,
+  drawerTriggerRef,
 }: {
   mobileMode?: boolean;
   onOpenDrawer?: () => void;
+  drawerTriggerRef?: RefObject<HTMLButtonElement>;
 }) {
   const { t } = useTranslation();
   const { executeAction } = useActions();
@@ -311,6 +313,7 @@ export function NavbarContainer({
       onNavigateBack={handleNavigateBack}
       onNavigateToBoard={handleNavigateToBoard}
       onOpenDrawer={onOpenDrawer}
+      drawerTriggerRef={drawerTriggerRef}
       mobileActiveTab={mobileActiveTab as MobileTabId}
       onMobileTabChange={(tab) => setMobileActiveTab(tab)}
       leftSlot={

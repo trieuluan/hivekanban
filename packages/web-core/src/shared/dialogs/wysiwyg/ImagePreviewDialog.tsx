@@ -1,6 +1,6 @@
 import { ImagePreviewError } from '@/shared/components/ImagePreviewError';
-import { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { create, useModal } from '@ebay/nice-modal-react';
 import {
   ArrowSquareOutIcon,
@@ -9,6 +9,7 @@ import {
   XIcon,
 } from '@phosphor-icons/react';
 import { InteractiveImageViewer } from '@vibe/ui/components/InteractiveImageViewer';
+import { Dialog, DialogTitle } from '@vibe/ui/components/KeyboardDialog';
 import { getDesktopBridge, isDesktopMac } from '@vibe/ui/lib/platform';
 import { defineModal } from '@/shared/lib/modals';
 import { cn, formatFileSize } from '@/shared/lib/utils';
@@ -23,23 +24,11 @@ export interface ImagePreviewDialogProps {
 
 const ImagePreviewDialogImpl = create<ImagePreviewDialogProps>((props) => {
   const modal = useModal();
+  const { t } = useTranslation(['common', 'tasks']);
   const { imageUrl, altText, fileName, format, sizeBytes } = props;
   const [dimensions, setDimensions] = useState<{ w: number; h: number } | null>(
     null
   );
-
-  useEffect(() => {
-    if (!modal.visible) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        modal.hide();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modal]);
 
   if (!modal.visible || typeof document === 'undefined') {
     return null;
@@ -61,14 +50,14 @@ const ImagePreviewDialogImpl = create<ImagePreviewDialogProps>((props) => {
   }
   const metadataLine = metadataParts.join(' · ');
 
-  return createPortal(
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={fileName ?? altText}
+  return (
+    <Dialog
+      open={modal.visible}
+      onOpenChange={(open) => !open && modal.hide()}
+      hideCloseButton
       data-no-drag=""
       onClick={() => modal.hide()}
-      className="fixed inset-0 z-50 flex flex-col bg-zinc-950/95 select-none"
+      className="!fixed inset-0 !my-0 !max-w-none !gap-0 overflow-hidden !rounded-none !border-0 !bg-zinc-950/95 !p-0 select-none"
     >
       <header
         data-no-drag=""
@@ -80,9 +69,9 @@ const ImagePreviewDialogImpl = create<ImagePreviewDialogProps>((props) => {
       >
         <div className="flex min-w-0 items-center gap-2.5">
           <ImageIcon className="size-4 shrink-0 text-brand" />
-          <span className="truncate text-sm font-medium text-white">
+          <DialogTitle className="truncate text-sm font-medium text-white">
             {fileName ?? altText}
-          </span>
+          </DialogTitle>
           {metadataLine && (
             <span className="hidden shrink-0 rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] text-zinc-400 tabular-nums sm:inline-flex">
               {metadataLine}
@@ -94,8 +83,8 @@ const ImagePreviewDialogImpl = create<ImagePreviewDialogProps>((props) => {
           type="button"
           onClick={() => modal.hide()}
           className="rounded-lg border border-white/10 bg-white/5 p-2 text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
-          aria-label="Đóng"
-          title="Đóng (Esc)"
+          aria-label={t('ui.close')}
+          title={t('ui.close')}
         >
           <XIcon className="size-4" weight="bold" />
         </button>
@@ -116,8 +105,8 @@ const ImagePreviewDialogImpl = create<ImagePreviewDialogProps>((props) => {
                 target="_blank"
                 rel="noreferrer"
                 className="rounded-md border border-white/10 bg-white/5 p-1.5 text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
-                aria-label="Mở tab mới"
-                title="Mở ở tab mới"
+                aria-label={t('tasks:preview.toolbar.openInTab')}
+                title={t('tasks:preview.toolbar.openInTab')}
               >
                 <ArrowSquareOutIcon className="size-3.5" />
               </a>
@@ -125,8 +114,8 @@ const ImagePreviewDialogImpl = create<ImagePreviewDialogProps>((props) => {
                 href={imageUrl}
                 download={fileName ?? 'image.png'}
                 className="rounded-md border border-white/10 bg-white/5 p-1.5 text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
-                aria-label="Tải xuống"
-                title="Tải xuống"
+                aria-label={t('kanban.downloadAttachment')}
+                title={t('kanban.downloadAttachment')}
               >
                 <DownloadSimpleIcon className="size-3.5" />
               </a>
@@ -134,8 +123,7 @@ const ImagePreviewDialogImpl = create<ImagePreviewDialogProps>((props) => {
           }
         />
       </div>
-    </div>,
-    document.body
+    </Dialog>
   );
 });
 

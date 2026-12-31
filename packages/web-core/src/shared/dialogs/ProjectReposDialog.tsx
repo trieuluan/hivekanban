@@ -1,5 +1,5 @@
 import { VerificationSettings } from './Verification';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { create, useModal } from '@ebay/nice-modal-react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -51,6 +51,7 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
     const { t } = useTranslation('projects');
     const queryClient = useQueryClient();
     const [busy, setBusy] = useState(false);
+    const busyRef = useRef(false);
     const [isAddingFolder, setIsAddingFolder] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const disabled = busy || isAddingFolder;
@@ -110,6 +111,8 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
     };
 
     const run = async (change: () => Promise<unknown>) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
       // Disabling controls while saving drops keyboard focus; give it back.
       const from = document.activeElement as HTMLElement | null;
       const row = from?.closest('li');
@@ -122,8 +125,12 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
-        await refresh();
-        setBusy(false);
+        try {
+          await refresh();
+        } finally {
+          busyRef.current = false;
+          setBusy(false);
+        }
         setTimeout(() => {
           const near = [row, next, dialog].find((el) => el?.isConnected);
           const target = from?.isConnected
@@ -176,16 +183,17 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
     };
 
     const handleBrowseFolder = async () => {
-      setError(null);
-      const selectedPath = await FolderPickerDialog.show({
-        title: 'Chọn thư mục cho Project',
-        description:
-          'Chọn Git Repo có sẵn hoặc thư mục thường trên máy để làm trực tiếp.',
-      });
-      if (!selectedPath) return;
-
+      if (busyRef.current) return;
+      busyRef.current = true;
       setIsAddingFolder(true);
+      setError(null);
       try {
+        const selectedPath = await FolderPickerDialog.show({
+          title: 'Chọn thư mục cho Project',
+          description:
+            'Chọn Git Repo có sẵn hoặc thư mục thường trên máy để làm trực tiếp.',
+        });
+        if (!selectedPath) return;
         const inspected = await repoApi.inspect(selectedPath);
         const registered = await repoApi.register({
           path: inspected.path,
@@ -198,28 +206,37 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
+        busyRef.current = false;
         setIsAddingFolder(false);
       }
     };
 
     const handleCreateFolder = async () => {
+      if (busyRef.current) return;
+      busyRef.current = true;
+      setIsAddingFolder(true);
       setError(null);
-      await CreateRepoDialog.show({
-        onBrowseForPath: async (currentPath) =>
-          FolderPickerDialog.show({
-            title: 'Chọn thư mục cha',
-            description: 'Chọn nơi lưu thư mục mới',
-            value: currentPath,
-          }),
-        onCreateRepo: async ({ parentPath, folderName }) => {
-          const created = await repoApi.init({
-            parent_path: parentPath,
-            folder_name: folderName,
-            init_git: true,
-          });
-          await linkNewlyAddedRepo(created);
-        },
-      });
+      try {
+        await CreateRepoDialog.show({
+          onBrowseForPath: async (currentPath) =>
+            FolderPickerDialog.show({
+              title: 'Chọn thư mục cha',
+              description: 'Chọn nơi lưu thư mục mới',
+              value: currentPath,
+            }),
+          onCreateRepo: async ({ parentPath, folderName }) => {
+            const created = await repoApi.init({
+              parent_path: parentPath,
+              folder_name: folderName,
+              init_git: true,
+            });
+            await linkNewlyAddedRepo(created);
+          },
+        });
+      } finally {
+        busyRef.current = false;
+        setIsAddingFolder(false);
+      }
     };
 
     const handleConvertDirectToGit = async (repo: Repo) => {
@@ -243,25 +260,18 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
       });
     };
 
-    // Opened from a dropdown: the focused menu item is gone by close time, so
-    // remember the menu's trigger instead.
-    const [opener] = useState(() => {
-      const active = document.activeElement as HTMLElement | null;
-      const menu = active?.closest('[role="menu"]');
-      return menu
-        ? document.getElementById(menu.getAttribute('aria-labelledby') ?? '')
-        : active;
-    });
-
     const close = () => {
+      if (disabled) return;
       modal.resolve();
       modal.hide();
-      // After the dialog's own (failing) focus restore.
-      setTimeout(() => opener?.focus(), 50);
     };
 
     return (
-      <Dialog open={modal.visible} onOpenChange={(open) => !open && close()}>
+      <Dialog
+        open={modal.visible}
+        onOpenChange={(open) => !open && close()}
+        uncloseable={disabled}
+      >
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>
@@ -432,7 +442,9 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
                 ? t('projectRepos.fixFirst')
                 : t('projectRepos.appliesNext')}
             </p>
-            <Button onClick={close}>{t('projectRepos.done', 'Done')}</Button>
+            <Button onClick={close} disabled={disabled}>
+              {t('projectRepos.done', 'Done')}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

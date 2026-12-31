@@ -48,13 +48,13 @@ export function DependencyProvider({
         {plugin && (
           <>
             <PluginScopeEditor
-              key={plugin.name + plugin.asset_hash}
+              key={`scope:${plugin.name}:${plugin.asset_hash}`}
               plugin={plugin}
               onChanged={load}
               notify={notify}
             />
             <PluginDetail
-              key={plugin.name + plugin.asset_hash}
+              key={`detail:${plugin.name}:${plugin.asset_hash}`}
               dependencies={
                 check.needed ? <PluginDependencies check={check} /> : null
               }

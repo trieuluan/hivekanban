@@ -71,6 +71,8 @@ export function KanbanDiffDialog({
   onOpenWorkspace,
 }: KanbanDiffDialogProps) {
   const [diffStore] = useState(createWorkspaceDiffStore);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const open = Boolean(target);
   const [selectedWsId, setSelectedWsId] = useState<string | null>(null);
   const [compareMode, setCompareMode] = useState<'parent' | 'root'>('parent');
@@ -83,7 +85,8 @@ export function KanbanDiffDialog({
   const workspaceList = target?.workspaces ?? [];
   const activeWs =
     workspaceList.find(
-      (w) => (w.localWorkspaceId ?? w.id) === (selectedWsId ?? target?.workspaceId)
+      (w) =>
+        (w.localWorkspaceId ?? w.id) === (selectedWsId ?? target?.workspaceId)
     ) ?? null;
   const workspaceId =
     activeWs?.localWorkspaceId ?? activeWs?.id ?? target?.workspaceId ?? null;
@@ -200,7 +203,15 @@ export function KanbanDiffDialog({
       getFirstCommentLineForFile: noopGetFirstCommentLine,
     });
     setSyncedDiffKey(currentDiffKey);
-  }, [open, isInitialized, currentDiffKey, diffs, diffPaths, diffStats, diffStore]);
+  }, [
+    open,
+    isInitialized,
+    currentDiffKey,
+    diffs,
+    diffPaths,
+    diffStats,
+    diffStore,
+  ]);
 
   useEffect(() => {
     setSelectedFile(null);
@@ -218,7 +229,14 @@ export function KanbanDiffDialog({
     if (allCollapsed) {
       setExpanded(`diff:${diffPathsList[0]}`, true);
     }
-  }, [open, syncedDiffKey, currentDiffKey, diffPathsList, allCollapsed, setExpanded]);
+  }, [
+    open,
+    syncedDiffKey,
+    currentDiffKey,
+    diffPathsList,
+    allCollapsed,
+    setExpanded,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -231,6 +249,23 @@ export function KanbanDiffDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        ref={contentRef}
+        onOpenAutoFocus={() => {
+          openerRef.current =
+            document.activeElement instanceof HTMLElement
+              ? document.activeElement
+              : null;
+        }}
+        onCloseAutoFocus={(event) => {
+          const active = document.activeElement;
+          if (
+            active === document.body ||
+            contentRef.current?.contains(active)
+          ) {
+            event.preventDefault();
+            openerRef.current?.focus();
+          }
+        }}
         hideCloseButton
         className="flex h-[85vh] w-[min(94vw,80rem)] max-w-none flex-col gap-0 overflow-hidden p-0"
       >

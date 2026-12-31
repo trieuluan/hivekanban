@@ -5,7 +5,7 @@ import {
 } from '@vibe/ui/components/Popover';
 import { PluginModels } from './PluginModels';
 import { PluginAudioPreview } from './PluginAudioPreview';
-import { useState, useId } from 'react';
+import { useState, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Switch } from '@vibe/ui/components/Switch';
 import {
@@ -116,6 +116,7 @@ export function PluginSettings({
   const [text, setText] = useState(initial.schema.preview ?? '');
   const [media, setMedia] = useState<Result>({});
   const [busy, setBusy] = useState('');
+  const busyRef = useRef(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
   const id = useId();
@@ -172,6 +173,8 @@ export function PluginSettings({
     clear();
   }
   async function run(action: string) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(action);
     clear();
     try {
@@ -207,6 +210,7 @@ export function PluginSettings({
           : t('settings.plugins.detail.actionError')
       );
     } finally {
+      busyRef.current = false;
       setBusy('');
     }
   }

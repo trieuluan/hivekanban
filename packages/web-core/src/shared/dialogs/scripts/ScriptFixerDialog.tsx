@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { create, useModal } from '@ebay/nice-modal-react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -59,6 +59,7 @@ const ScriptFixerDialogImpl = create<ScriptFixerDialogProps>(
     const [isLoadingRepo, setIsLoadingRepo] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
     const [isTesting, setIsTesting] = useState(false);
+    const pendingRef = useRef(false);
     const [error, setError] = useState<string | null>(null);
     // Track session ID locally so we can update it after starting a script
     const [activeSessionId, setActiveSessionId] = useState<string | undefined>(
@@ -168,8 +169,9 @@ const ScriptFixerDialogImpl = create<ScriptFixerDialogProps>(
     };
 
     const handleSave = useCallback(async () => {
-      if (!selectedRepoId) return;
+      if (!selectedRepoId || pendingRef.current) return;
 
+      pendingRef.current = true;
       setIsSaving(true);
       setError(null);
 
@@ -198,13 +200,15 @@ const ScriptFixerDialogImpl = create<ScriptFixerDialogProps>(
           err instanceof Error ? err.message : t('common:errors.generic')
         );
       } finally {
+        pendingRef.current = false;
         setIsSaving(false);
       }
     }, [selectedRepoId, script, scriptType, queryClient, modal, t]);
 
     const handleSaveAndTest = useCallback(async () => {
-      if (!selectedRepoId) return;
+      if (!selectedRepoId || pendingRef.current) return;
 
+      pendingRef.current = true;
       setIsTesting(true);
       setError(null);
 
@@ -228,21 +232,17 @@ const ScriptFixerDialogImpl = create<ScriptFixerDialogProps>(
         setOriginalScript(script);
 
         // Then run the script and capture the session ID from the returned process
-        if (scriptType === 'setup') {
-          const result = await workspacesApi.runSetupScript(workspaceId);
-          if (result.success) {
-            setActiveSessionId(result.data.session_id);
+        if (scriptType !== 'dev_server') {
+          const result = await (scriptType === 'setup'
+            ? workspacesApi.runSetupScript(workspaceId)
+            : scriptType === 'cleanup'
+              ? workspacesApi.runCleanupScript(workspaceId)
+              : workspacesApi.runArchiveScript(workspaceId));
+          if (!result.success) {
+            setError(result.message || t('common:errors.generic'));
+            return;
           }
-        } else if (scriptType === 'cleanup') {
-          const result = await workspacesApi.runCleanupScript(workspaceId);
-          if (result.success) {
-            setActiveSessionId(result.data.session_id);
-          }
-        } else if (scriptType === 'archive') {
-          const result = await workspacesApi.runArchiveScript(workspaceId);
-          if (result.success) {
-            setActiveSessionId(result.data.session_id);
-          }
+          setActiveSessionId(result.data.session_id);
         } else {
           // Start the dev server
           const processes = await workspacesApi.startDevServer(workspaceId);
@@ -258,6 +258,7 @@ const ScriptFixerDialogImpl = create<ScriptFixerDialogProps>(
           err instanceof Error ? err.message : t('common:errors.generic')
         );
       } finally {
+        pendingRef.current = false;
         setIsTesting(false);
       }
     }, [selectedRepoId, script, scriptType, workspaceId, queryClient, t]);
@@ -275,6 +276,7 @@ const ScriptFixerDialogImpl = create<ScriptFixerDialogProps>(
       <Dialog
         open={modal.visible}
         onOpenChange={handleOpenChange}
+        uncloseable={isSaving || isTesting}
         className="max-w-4xl w-[90vw]"
       >
         <DialogContent className="max-h-[80vh] flex flex-col overflow-hidden">
@@ -399,7 +401,11 @@ const ScriptFixerDialogImpl = create<ScriptFixerDialogProps>(
           </div>
 
           <DialogFooter className="gap-2 sm:gap-0">
-            <Button variant="outline" onClick={handleClose}>
+            <Button
+              variant="outline"
+              onClick={handleClose}
+              disabled={isSaving || isTesting}
+            >
               {t('common:buttons.close')}
             </Button>
             <Button

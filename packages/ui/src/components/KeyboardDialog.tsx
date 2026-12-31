@@ -35,7 +35,13 @@ const Dialog = React.forwardRef<
   const triggerRef = React.useRef<HTMLElement | null>(null);
   const wasOpenRef = React.useRef(false);
   if (open && !wasOpenRef.current) {
-    triggerRef.current = document.activeElement as HTMLElement | null;
+    const active = document.activeElement;
+    const menuTriggerId = active
+      ?.closest('[role="menu"]')
+      ?.getAttribute('aria-labelledby');
+    triggerRef.current =
+      (menuTriggerId && document.getElementById(menuTriggerId)) ||
+      (active instanceof HTMLElement ? active : null);
   }
   wasOpenRef.current = !!open;
 
@@ -132,7 +138,9 @@ const Dialog = React.forwardRef<
             aria-describedby={undefined}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              triggerRef.current?.focus();
+              if (!document.activeElement?.closest('[role="dialog"]')) {
+                triggerRef.current?.focus({ preventScroll: true });
+              }
             }}
             onEscapeKeyDown={(event) => {
               if (uncloseable) event.preventDefault();
@@ -145,6 +153,7 @@ const Dialog = React.forwardRef<
           >
             {!uncloseable && !hideCloseButton && (
               <button
+                type="button"
                 className="absolute right-4 top-4 rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 z-10"
                 onClick={() => onOpenChange?.(false)}
               >

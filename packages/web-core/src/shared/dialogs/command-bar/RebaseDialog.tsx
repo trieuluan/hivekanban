@@ -169,7 +169,7 @@ function RebaseDialogContent({
   }, [initialTargetBranch, isInitialLoading, hasInitializedBranches]);
 
   const handleConfirm = async () => {
-    if (!selectedBranch) return;
+    if (!selectedBranch || git.states.rebasePending) return;
 
     setError(null);
     try {
@@ -250,7 +250,11 @@ function RebaseDialogContent({
   }
 
   return (
-    <Dialog open={modal.visible} onOpenChange={handleOpenChange}>
+    <Dialog
+      open={modal.visible}
+      onOpenChange={handleOpenChange}
+      uncloseable={isRebasePending}
+    >
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{t('rebase.dialog.title')}</DialogTitle>

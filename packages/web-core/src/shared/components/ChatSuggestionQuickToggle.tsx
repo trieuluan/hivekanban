@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SlidersHorizontalIcon, SparkleIcon } from '@phosphor-icons/react';
 import {
@@ -6,7 +6,8 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@vibe/ui/components/Popover';
-import type { SuggestionProvider } from 'shared/types';
+import type { Config, SuggestionProvider } from 'shared/types';
+import { ErrorDialog } from '@vibe/ui/components/ErrorDialog';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
 import { SettingsDialog } from '@/shared/dialogs/settings/SettingsDialog';
 import { SettingsSwitch } from '@/shared/dialogs/settings/settings/SettingsComponents';
@@ -22,6 +23,8 @@ export function ChatSuggestionQuickToggle({
   const { t } = useTranslation('settings');
   const { config, updateAndSaveConfig } = useUserSystem();
   const [open, setOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
 
   if (!config) return null;
 
@@ -36,6 +39,22 @@ export function ChatSuggestionQuickToggle({
     claude: 'Claude Code CLI',
     codex: 'Codex CLI',
     gemini: 'Gemini CLI',
+  };
+
+  const savePreference = async (updates: Partial<Config>) => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      if (!(await updateAndSaveConfig(updates)))
+        void ErrorDialog.show({
+          title: t('common:error'),
+          message: t('common:errors.generic'),
+        });
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   };
 
   const openChatSettings = () => {
@@ -91,8 +110,9 @@ export function ChatSuggestionQuickToggle({
                 compact
                 label={t('settings.chat.suggestions.nextLabel')}
                 checked={config.next_prompt}
+                disabled={saving}
                 onChange={(next_prompt) => {
-                  void updateAndSaveConfig({ next_prompt });
+                  void savePreference({ next_prompt });
                 }}
               />
             )}
@@ -101,8 +121,9 @@ export function ChatSuggestionQuickToggle({
               compact
               label={t('settings.chat.suggestions.inlineLabel')}
               checked={config.chat_suggestions}
+              disabled={saving}
               onChange={(chat_suggestions) => {
-                void updateAndSaveConfig({ chat_suggestions });
+                void savePreference({ chat_suggestions });
               }}
             />
           </div>

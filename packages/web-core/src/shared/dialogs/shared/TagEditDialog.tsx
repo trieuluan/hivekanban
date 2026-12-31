@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@vibe/ui/components/Button';
 import { Input } from '@vibe/ui/components/Input';
@@ -32,6 +32,7 @@ const TagEditDialogImpl = create<TagEditDialogProps>(({ tag }) => {
     content: '',
   });
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [tagNameError, setTagNameError] = useState<string | null>(null);
 
@@ -54,11 +55,13 @@ const TagEditDialogImpl = create<TagEditDialogProps>(({ tag }) => {
   }, [tag]);
 
   const handleSave = async () => {
+    if (savingRef.current) return;
     if (!formData.tag_name.trim()) {
       setError(t('settings.general.tags.dialog.errors.nameRequired'));
       return;
     }
 
+    savingRef.current = true;
     setSaving(true);
     setError(null);
 
@@ -85,6 +88,7 @@ const TagEditDialogImpl = create<TagEditDialogProps>(({ tag }) => {
           t('settings.general.tags.dialog.errors.saveFailed')
       );
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -107,7 +111,11 @@ const TagEditDialogImpl = create<TagEditDialogProps>(({ tag }) => {
   };
 
   return (
-    <Dialog open={modal.visible} onOpenChange={handleOpenChange}>
+    <Dialog
+      open={modal.visible}
+      onOpenChange={handleOpenChange}
+      uncloseable={saving}
+    >
       <DialogContent className="sm:max-w-[500px]">
         <DialogHeader>
           <DialogTitle>

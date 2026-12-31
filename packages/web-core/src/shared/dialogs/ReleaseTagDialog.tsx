@@ -145,6 +145,7 @@ const ReleaseTagDialogImpl = create<ReleaseTagDialogProps>(
     return (
       <Dialog
         open={modal.visible}
+        uncloseable={isSubmitting}
         onOpenChange={(open) => {
           if (!open) modal.hide();
         }}
@@ -347,7 +348,11 @@ const ReleaseTagDialogImpl = create<ReleaseTagDialogProps>(
           ) : null}
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => modal.hide()}>
+            <Button
+              variant="outline"
+              onClick={() => modal.hide()}
+              disabled={isSubmitting}
+            >
               {releaseResult ? 'Xong' : 'Huỷ'}
             </Button>
             {!releaseResult && (

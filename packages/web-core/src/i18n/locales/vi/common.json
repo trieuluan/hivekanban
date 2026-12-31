@@ -213,6 +213,8 @@
     }
   },
   "folderPicker": {
+    "home": "Thư mục nhà",
+    "parentDirectory": "Thư mục cha",
     "legend": "Bấm tên thư mục để di chuyển • Dùng các nút để chọn",
     "manualPathLabel": "Nhập đường dẫn:",
     "go": "Đi",

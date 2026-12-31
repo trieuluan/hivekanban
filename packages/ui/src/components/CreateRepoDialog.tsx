@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Dialog,
@@ -37,6 +37,9 @@ const CreateRepoDialogImpl = NiceModal.create<CreateRepoDialogProps>(
     const [initGit, setInitGit] = useState(true);
     const [parentPath, setParentPath] = useState('');
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const submitting = useRef(false);
+    const nameId = useId();
+    const locationId = useId();
     const [error, setError] = useState<string | null>(null);
 
     const handleBrowseForPath = useCallback(async () => {
@@ -49,12 +52,14 @@ const CreateRepoDialogImpl = NiceModal.create<CreateRepoDialogProps>(
     }, [onBrowseForPath, parentPath]);
 
     const handleCreate = useCallback(async () => {
+      if (submitting.current) return;
       const trimmedName = name.trim();
       if (!trimmedName) {
         setError(t('git.createRepo.errors.nameRequired'));
         return;
       }
 
+      submitting.current = true;
       setIsSubmitting(true);
       setError(null);
       try {
@@ -72,11 +77,13 @@ const CreateRepoDialogImpl = NiceModal.create<CreateRepoDialogProps>(
             : t('git.createRepo.errors.createFailed')
         );
       } finally {
+        submitting.current = false;
         setIsSubmitting(false);
       }
     }, [name, initGit, onCreateRepo, parentPath, modal, t]);
 
     const handleCancel = useCallback(() => {
+      if (submitting.current) return;
       modal.resolve({ action: 'canceled' } as CreateRepoDialogResult);
       modal.hide();
     }, [modal]);
@@ -84,7 +91,11 @@ const CreateRepoDialogImpl = NiceModal.create<CreateRepoDialogProps>(
     const canSubmit = name.trim().length > 0;
 
     return (
-      <Dialog open={modal.visible} onOpenChange={handleCancel}>
+      <Dialog
+        open={modal.visible}
+        onOpenChange={handleCancel}
+        uncloseable={isSubmitting}
+      >
         <DialogContent className="sm:max-w-[425px]">
           <DialogHeader>
             <DialogTitle>{t('git.createRepo.dialog.title')}</DialogTitle>
@@ -96,10 +107,11 @@ const CreateRepoDialogImpl = NiceModal.create<CreateRepoDialogProps>(
           <div className="flex flex-col gap-4 py-4">
             {/* Name input */}
             <div className="flex flex-col gap-2">
-              <label className="text-sm font-medium">
+              <label htmlFor={nameId} className="text-sm font-medium">
                 {t('git.createRepo.form.nameLabel')}
               </label>
               <input
+                id={nameId}
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -111,11 +123,12 @@ const CreateRepoDialogImpl = NiceModal.create<CreateRepoDialogProps>(
 
             {/* Location input */}
             <div className="flex flex-col gap-2">
-              <label className="text-sm font-medium">
+              <label htmlFor={locationId} className="text-sm font-medium">
                 {t('git.createRepo.form.locationLabel')}
               </label>
               <div className="flex gap-2">
                 <input
+                  id={locationId}
                   type="text"
                   value={parentPath}
                   onChange={(e) => setParentPath(e.target.value)}
@@ -127,6 +140,7 @@ const CreateRepoDialogImpl = NiceModal.create<CreateRepoDialogProps>(
                   type="button"
                   variant="outline"
                   size="icon"
+                  aria-label={t('git.createRepo.browseDialog.title')}
                   onClick={handleBrowseForPath}
                   disabled={isSubmitting || !onBrowseForPath}
                 >
@@ -149,7 +163,11 @@ const CreateRepoDialogImpl = NiceModal.create<CreateRepoDialogProps>(
             )}
 
             {/* Error */}
-            {error && <p className="text-sm text-destructive">{error}</p>}
+            {error && (
+              <p role="alert" className="text-sm text-destructive">
+                {error}
+              </p>
+            )}
           </div>
 
           <DialogFooter>

@@ -902,7 +902,9 @@ export function ArtifactLightbox({
   const open = current !== null;
   useEffect(() => {
     if (!open) return;
-    const trigger = returnFocus.current;
+    const active = document.activeElement;
+    const trigger =
+      returnFocus.current ?? (active instanceof HTMLElement ? active : null);
     dialogRef.current?.focus();
     return () => trigger?.focus();
   }, [open, returnFocus]);

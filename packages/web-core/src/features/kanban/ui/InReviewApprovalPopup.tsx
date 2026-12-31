@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowsClockwiseIcon,
@@ -18,6 +18,7 @@ import {
   PopoverTrigger,
 } from '@vibe/ui/components/Popover';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
+import { ErrorDialog } from '@vibe/ui/components/ErrorDialog';
 import {
   kanbanApi,
   workspacesApi,
@@ -177,6 +178,8 @@ export function InReviewApprovalPopup({
     'approve' | 'merge' | 'push' | 'abort' | 'batch_children' | null
   >(null);
   const [error, setError] = useState<string | null>(null);
+  const approving = useRef(false);
+  const completeButton = useRef<HTMLButtonElement>(null);
   const hasOpenSubIssues = Boolean(openSubIssues && openSubIssues.length > 0);
   const canBatchMergeSubIssues = Boolean(
     hasOpenSubIssues && readyStackedSubIssueCount === openSubIssues!.length
@@ -264,13 +267,14 @@ export function InReviewApprovalPopup({
         : busy;
 
   const approve = async () => {
-    if (busy) return;
+    if (busy || approving.current) return;
     if (effectiveHasCodeChanges && !headOid) {
       setError(
         t('review.revisionRequired', 'Chưa lấy được commit SHA hiện tại.')
       );
       return;
     }
+    approving.current = true;
     setBusy('approve');
     setError(null);
     try {
@@ -285,14 +289,24 @@ export function InReviewApprovalPopup({
       }
       await invalidateProject();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      if (effectiveHasCodeChanges) setError(message);
+      else
+        void ErrorDialog.show({
+          title: t('common:error'),
+          message,
+          returnFocus: () => completeButton.current,
+        });
     } finally {
+      approving.current = false;
       setBusy(null);
     }
   };
 
   const confirmProposal = async () => {
-    if (busy || !proposal || proposal.revision !== headOid) return;
+    if (busy || approving.current || !proposal || proposal.revision !== headOid)
+      return;
+    approving.current = true;
     setBusy('approve');
     setError(null);
     try {
@@ -305,6 +319,7 @@ export function InReviewApprovalPopup({
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      approving.current = false;
       setBusy(null);
     }
   };
@@ -593,6 +608,7 @@ export function InReviewApprovalPopup({
 
     return (
       <button
+        ref={completeButton}
         type="button"
         disabled={runningAction !== null || hasRunningWorkspace}
         aria-busy={runningAction === 'approve'}

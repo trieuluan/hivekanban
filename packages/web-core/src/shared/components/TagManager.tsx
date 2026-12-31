@@ -4,6 +4,7 @@ import { PlusIcon, PencilSimpleIcon, TrashIcon } from '@phosphor-icons/react';
 import { SpinnerGap } from '@phosphor-icons/react';
 import { tagsApi } from '@/shared/lib/api';
 import { TagEditDialog } from '@/shared/dialogs/shared/TagEditDialog';
+import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import { PrimaryButton } from '@vibe/ui/components/PrimaryButton';
 import { IconButton } from '@vibe/ui/components/IconButton';
 import type { Tag } from 'shared/types';
@@ -49,11 +50,14 @@ export function TagManager() {
   const handleDelete = useCallback(
     async (tag: Tag) => {
       if (
-        !confirm(
-          t('settings.general.tags.manager.deleteConfirm', {
+        (await ConfirmDialog.show({
+          title: t('common:buttons.delete'),
+          message: t('settings.general.tags.manager.deleteConfirm', {
             tagName: tag.tag_name,
-          })
-        )
+          }),
+          confirmText: t('common:buttons.delete'),
+          variant: 'destructive',
+        })) !== 'confirmed'
       ) {
         return;
       }

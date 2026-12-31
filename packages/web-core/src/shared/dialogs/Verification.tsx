@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { ShieldCheckIcon, GearIcon } from '@phosphor-icons/react';
 import {
@@ -109,7 +109,17 @@ type Trust = {
   custom: boolean;
   enabled: boolean;
 };
-function RepositoryChecks({ projectId }: { projectId: string }) {
+function RepositoryChecks({
+  projectId,
+  start,
+  finish,
+  busy,
+}: {
+  projectId: string;
+  start: () => boolean;
+  finish: () => void;
+  busy: boolean;
+}) {
   const url = `/v1/projects/${projectId}/verification/trust`;
   const client = useQueryClient();
   const key = ['verification-trust', projectId];
@@ -124,6 +134,7 @@ function RepositoryChecks({ projectId }: { projectId: string }) {
         granted,
       }),
     onSuccess: (saved) => client.setQueryData(key, saved),
+    onSettled: finish,
   });
   if (!data)
     return (
@@ -158,8 +169,10 @@ function RepositoryChecks({ projectId }: { projectId: string }) {
         <button
           type="button"
           className="text-brand"
-          disabled={change.isPending}
-          onClick={() => change.mutate(true)}
+          disabled={busy}
+          onClick={() => {
+            if (start()) change.mutate(true);
+          }}
         >
           Cho phép chạy kiểm thử trên các kho này
         </button>
@@ -168,8 +181,10 @@ function RepositoryChecks({ projectId }: { projectId: string }) {
         <button
           type="button"
           className="text-low"
-          disabled={change.isPending}
-          onClick={() => change.mutate(false)}
+          disabled={busy}
+          onClick={() => {
+            if (start()) change.mutate(false);
+          }}
         >
           Thu hồi quyền kiểm thử tự động trên các kho này
         </button>
@@ -190,6 +205,18 @@ export function VerificationSettings({
   compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const saving = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const start = () => {
+    if (saving.current) return false;
+    saving.current = true;
+    setBusy(true);
+    return true;
+  };
+  const finish = () => {
+    saving.current = false;
+    setBusy(false);
+  };
   const { data, isError } = useConfig(projectId);
   const [edited, setDraft] = useState<Config>();
   const draft = edited ?? data;
@@ -209,6 +236,7 @@ export function VerificationSettings({
       client.setQueryData(['verification', projectId], saved);
       setOpen(false);
     },
+    onSettled: finish,
   });
   return (
     <>
@@ -226,7 +254,13 @@ export function VerificationSettings({
         <GearIcon size={15} />
         {!compact && `Xác minh bắt buộc · ${data?.enabled ? 'Bật' : 'Tắt'}`}
       </button>
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog
+        open={open}
+        uncloseable={busy}
+        onOpenChange={(next) => {
+          if (!saving.current) setOpen(next);
+        }}
+      >
         <DialogContent className="sm:max-w-xl max-h-[85vh] overflow-y-auto">
           <DialogTitle>Hooks & Xác minh</DialogTitle>
           <DialogDescription>
@@ -234,7 +268,14 @@ export function VerificationSettings({
             so với nhánh đích. Chỉ bật cho dự án tin cậy vì script và mã kiểm
             thử chạy trên máy này.
           </DialogDescription>
-          {open && <RepositoryChecks projectId={projectId} />}
+          {open && (
+            <RepositoryChecks
+              projectId={projectId}
+              start={start}
+              finish={finish}
+              busy={busy}
+            />
+          )}
           {!draft ? (
             <p>{isError ? 'Không tải được cấu hình' : 'Đang tải…'}</p>
           ) : (
@@ -371,7 +412,7 @@ export function VerificationSettings({
               {save.isError && <p role="alert">Không lưu được cấu hình.</p>}
               <Button
                 disabled={
-                  save.isPending ||
+                  busy ||
                   !Number.isInteger(draft.seconds) ||
                   draft.seconds < 5 ||
                   draft.seconds > 600 ||
@@ -382,7 +423,9 @@ export function VerificationSettings({
                       (k) => draft[k]
                     ))
                 }
-                onClick={() => save.mutate(draft)}
+                onClick={() => {
+                  if (start()) save.mutate(draft);
+                }}
               >
                 Lưu cấu hình
               </Button>

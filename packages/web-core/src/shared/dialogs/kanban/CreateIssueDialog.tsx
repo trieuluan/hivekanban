@@ -110,6 +110,7 @@ const CreateIssueDialogImpl = NiceModal.create<CreateIssueDialogProps>(
     const [cardRepos, setCardRepos] = useState<CardRepo[] | null>(null);
     const [savedIssueId, setSavedIssueId] = useState<string | null>(null);
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const submittingRef = useRef(false);
     const [error, setError] = useState<string | null>(null);
     const buildPersistedDescription = useCallback((rawDescription: string) => {
       const trimmed = rawDescription.trim();
@@ -239,7 +240,7 @@ const CreateIssueDialogImpl = NiceModal.create<CreateIssueDialogProps>(
         return;
       }
       const trimmedTitle = title.trim();
-      if (!trimmedTitle || isSubmitting) {
+      if (!trimmedTitle || submittingRef.current) {
         return;
       }
       if (!statusId) {
@@ -247,6 +248,7 @@ const CreateIssueDialogImpl = NiceModal.create<CreateIssueDialogProps>(
         return;
       }
 
+      submittingRef.current = true;
       setIsSubmitting(true);
       setError(null);
       try {
@@ -258,17 +260,10 @@ const CreateIssueDialogImpl = NiceModal.create<CreateIssueDialogProps>(
           getErrorMessage(err) || t('createIssueDialog.errorCreateFailed')
         );
       } finally {
+        submittingRef.current = false;
         setIsSubmitting(false);
       }
-    }, [
-      savedIssueId,
-      title,
-      isSubmitting,
-      statusId,
-      onCreate,
-      buildUpdatePatch,
-      t,
-    ]);
+    }, [savedIssueId, title, statusId, onCreate, buildUpdatePatch, t]);
 
     // Enter submits when focus is in the title input; Cmd/Ctrl+Enter submits
     // globally. While the textarea is focused, Enter is left alone so the user
@@ -316,7 +311,11 @@ const CreateIssueDialogImpl = NiceModal.create<CreateIssueDialogProps>(
     }, [parentIssueSimpleId, t]);
 
     return (
-      <Dialog open={modal.visible} onOpenChange={handleOpenChange}>
+      <Dialog
+        open={modal.visible}
+        onOpenChange={handleOpenChange}
+        uncloseable={isSubmitting}
+      >
         <DialogContent className="sm:max-w-2xl max-h-[calc(85vh-3rem-2px)]">
           <DialogHeader>
             <DialogTitle>{t('createIssueDialog.title')}</DialogTitle>

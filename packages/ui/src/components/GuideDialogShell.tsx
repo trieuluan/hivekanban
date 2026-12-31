@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { useState, type ReactNode } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import { CaretLeftIcon, XIcon } from '@phosphor-icons/react';
 import { cn } from '../lib/cn';
 
@@ -27,6 +28,7 @@ export function GuideDialogShell({
   const { t } = useTranslation();
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [mobileShowContent, setMobileShowContent] = useState(false);
+  const [opener] = useState(() => document.activeElement as HTMLElement | null);
 
   if (topics.length === 0) {
     return null;
@@ -35,13 +37,17 @@ export function GuideDialogShell({
   const selectedTopic = topics[selectedIndex] ?? topics[0];
 
   return (
-    <>
-      <div
-        className="fixed inset-0 z-[9998] bg-black/50 animate-in fade-in-0 duration-200"
-        onClick={onClose}
-      />
+    <Dialog.Root open onOpenChange={(open) => !open && onClose()}>
+      <Dialog.Overlay className="fixed inset-0 z-[9998] bg-black/50 animate-in fade-in-0 duration-200" />
       {/* Dialog wrapper - handles positioning */}
-      <div
+      <Dialog.Content
+        aria-describedby={undefined}
+        onCloseAutoFocus={(event) => {
+          if (opener?.isConnected) {
+            event.preventDefault();
+            opener.focus();
+          }
+        }}
         className={cn(
           'fixed z-[9999]',
           // Mobile: full screen
@@ -50,6 +56,7 @@ export function GuideDialogShell({
           'md:inset-auto md:left-1/2 md:top-1/2 md:-translate-x-1/2 md:-translate-y-1/2'
         )}
       >
+        <Dialog.Title className="sr-only">{selectedTopic.title}</Dialog.Title>
         <div
           className={cn(
             'h-full w-full flex overflow-hidden',
@@ -79,6 +86,7 @@ export function GuideDialogShell({
                 {t('common:ui.topics')}
               </span>
               <button
+                aria-label={closeLabel}
                 onClick={onClose}
                 className="p-1 rounded-sm hover:bg-secondary text-low hover:text-normal"
               >
@@ -118,6 +126,7 @@ export function GuideDialogShell({
             {/* Mobile header with back button */}
             <div className="flex items-center gap-2 p-3 border-b border-border/50 md:hidden">
               <button
+                aria-label={t('common:ui.back')}
                 onClick={() => setMobileShowContent(false)}
                 className="p-1 rounded-sm hover:bg-secondary text-low hover:text-normal"
               >
@@ -127,6 +136,7 @@ export function GuideDialogShell({
                 {t('common:ui.back')}
               </span>
               <button
+                aria-label={closeLabel}
                 onClick={onClose}
                 className="ml-auto p-1 rounded-sm hover:bg-secondary text-low hover:text-normal"
               >
@@ -162,7 +172,7 @@ export function GuideDialogShell({
             </div>
           </div>
         </div>
-      </div>
-    </>
+      </Dialog.Content>
+    </Dialog.Root>
   );
 }

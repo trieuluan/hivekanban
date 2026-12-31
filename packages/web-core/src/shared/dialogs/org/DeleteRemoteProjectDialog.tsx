@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Button } from '@vibe/ui/components/Button';
 import {
   Dialog,
@@ -29,9 +29,12 @@ const DeleteRemoteProjectDialogImpl = create<DeleteRemoteProjectDialogProps>(
     const modal = useModal();
     const { t } = useTranslation(['projects', 'common']);
     const [isDeleting, setIsDeleting] = useState(false);
+    const deleting = useRef(false);
     const [error, setError] = useState<string | null>(null);
 
     const handleDelete = async () => {
+      if (deleting.current || childBoardCount > 0) return;
+      deleting.current = true;
       setIsDeleting(true);
       setError(null);
 
@@ -49,11 +52,13 @@ const DeleteRemoteProjectDialogImpl = create<DeleteRemoteProjectDialogProps>(
               )
         );
       } finally {
+        deleting.current = false;
         setIsDeleting(false);
       }
     };
 
     const handleCancel = () => {
+      if (deleting.current) return;
       modal.resolve('canceled' as DeleteRemoteProjectResult);
       modal.hide();
     };
@@ -65,7 +70,11 @@ const DeleteRemoteProjectDialogImpl = create<DeleteRemoteProjectDialogProps>(
     };
 
     return (
-      <Dialog open={modal.visible} onOpenChange={handleOpenChange}>
+      <Dialog
+        open={modal.visible}
+        onOpenChange={handleOpenChange}
+        uncloseable={isDeleting}
+      >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>

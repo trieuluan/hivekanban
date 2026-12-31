@@ -277,6 +277,7 @@ function SettingsDialogContent({
                 {/* Close button - mobile only */}
                 <button
                   onClick={handleCloseWithConfirmation}
+                  aria-label={t('common:ui.close')}
                   className="p-1 rounded-sm hover:bg-secondary text-low hover:text-normal md:hidden"
                 >
                   <XIcon className="size-icon-sm" weight="bold" />
@@ -301,6 +302,7 @@ function SettingsDialogContent({
               <div className="flex items-center gap-2 p-3 border-b border-border md:hidden">
                 <button
                   onClick={handleMobileBack}
+                  aria-label={t('common:ui.back')}
                   className="p-1 rounded-sm hover:bg-secondary text-low hover:text-normal"
                 >
                   <CaretLeftIcon className="size-icon-sm" weight="bold" />
@@ -310,6 +312,7 @@ function SettingsDialogContent({
                 </span>
                 <button
                   onClick={handleCloseWithConfirmation}
+                  aria-label={t('common:ui.close')}
                   className="ml-auto p-1 rounded-sm hover:bg-secondary text-low hover:text-normal"
                 >
                   <XIcon className="size-icon-sm" weight="bold" />

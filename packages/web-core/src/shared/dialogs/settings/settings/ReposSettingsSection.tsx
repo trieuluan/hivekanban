@@ -15,6 +15,7 @@ import type { Repo, UpdateRepo } from 'shared/types';
 import { SearchableDropdownContainer } from '@/shared/components/ui-new/containers/SearchableDropdownContainer';
 import { FolderPickerDialog } from '@/shared/dialogs/shared/FolderPickerDialog';
 import { Button } from '@vibe/ui/components/Button';
+import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import {
   Dialog,
   DialogContent,
@@ -232,14 +233,17 @@ export function ReposSettingsSection({
 
   // Handle repo selection
   const handleRepoSelect = useCallback(
-    (id: string) => {
+    async (id: string) => {
       if (id === selectedRepoId) return;
 
       if (hasUnsavedChanges) {
-        const confirmed = window.confirm(
-          t('settings.repos.save.confirmSwitch')
-        );
-        if (!confirmed) return;
+        const result = await ConfirmDialog.show({
+          title: t('common:buttons.discard'),
+          message: t('settings.repos.save.confirmSwitch'),
+          confirmText: t('common:buttons.discard'),
+          variant: 'destructive',
+        });
+        if (result !== 'confirmed') return;
         setDraft(null);
         setSelectedRepo(null);
         setSuccess(false);

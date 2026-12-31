@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect } from 'react';
+import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Dialog,
@@ -120,6 +120,20 @@ const ResolveConflictsDialogImpl = create<ResolveConflictsDialogProps>(
     const [userSelectedProfile, setUserSelectedProfile] =
       useState<ExecutorProfileId | null>(null);
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const submittingRef = useRef(false);
+    const createdSessionRef = useRef<{
+      id: string;
+      executor: BaseCodingAgent;
+      workspaceId: string;
+    } | null>(null);
+    const generationRef = useRef(0);
+    useEffect(() => {
+      const generation = generationRef;
+      return () => {
+        generation.current++;
+        createdSessionRef.current = null;
+      };
+    }, [modal.visible, workspaceId]);
     const [error, setError] = useState<string | null>(null);
 
     const effectiveProfile = userSelectedProfile ?? resolvedDefaultProfile;
@@ -139,8 +153,10 @@ const ResolveConflictsDialogImpl = create<ResolveConflictsDialogProps>(
     );
 
     const handleSubmit = useCallback(async () => {
-      if (!effectiveProfile) return;
+      if (!effectiveProfile || submittingRef.current) return;
 
+      submittingRef.current = true;
+      const generation = generationRef.current;
       setIsSubmitting(true);
       setError(null);
 
@@ -150,12 +166,23 @@ const ResolveConflictsDialogImpl = create<ResolveConflictsDialogProps>(
 
         // Create new session if user selected that option or no existing session
         if (creatingNewSession) {
-          const session = await sessionsApi.create({
-            workspace_id: workspaceId,
-            executor: effectiveProfile.executor,
-            name: t('resolveConflicts.dialog.sessionName'),
-          });
-          targetSessionId = session.id;
+          if (
+            createdSessionRef.current?.executor !== effectiveProfile.executor ||
+            createdSessionRef.current.workspaceId !== workspaceId
+          ) {
+            const session = await sessionsApi.create({
+              workspace_id: workspaceId,
+              executor: effectiveProfile.executor,
+              name: t('resolveConflicts.dialog.sessionName'),
+            });
+            if (generation !== generationRef.current) return;
+            createdSessionRef.current = {
+              id: session.id,
+              executor: effectiveProfile.executor,
+              workspaceId,
+            };
+          }
+          targetSessionId = createdSessionRef.current.id;
         }
 
         if (!targetSessionId) {
@@ -175,6 +202,7 @@ const ResolveConflictsDialogImpl = create<ResolveConflictsDialogProps>(
           force_when_dirty: null,
           perform_git_reset: null,
         });
+        if (generation !== generationRef.current) return;
 
         // Invalidate queries and wait for them to complete
         await Promise.all([
@@ -188,6 +216,7 @@ const ResolveConflictsDialogImpl = create<ResolveConflictsDialogProps>(
             queryKey: ['branchStatus', workspaceId],
           }),
         ]);
+        if (generation !== generationRef.current) return;
 
         // Navigate to the new session if one was created
         // Do this after queries are refreshed so the session exists in the list
@@ -201,9 +230,11 @@ const ResolveConflictsDialogImpl = create<ResolveConflictsDialogProps>(
         } as ResolveConflictsDialogResult);
         modal.hide();
       } catch (err) {
+        if (generation !== generationRef.current) return;
         console.error('Failed to resolve conflicts:', err);
         setError('Failed to start conflict resolution. Please try again.');
       } finally {
+        submittingRef.current = false;
         setIsSubmitting(false);
       }
     }, [
@@ -238,7 +269,11 @@ const ResolveConflictsDialogImpl = create<ResolveConflictsDialogProps>(
     const hasExistingSession = Boolean(selectedSessionId);
 
     return (
-      <Dialog open={modal.visible} onOpenChange={handleOpenChange}>
+      <Dialog
+        open={modal.visible}
+        onOpenChange={handleOpenChange}
+        uncloseable={isSubmitting}
+      >
         <DialogContent className="sm:max-w-[500px]">
           <DialogHeader>
             <DialogTitle>
@@ -313,6 +348,7 @@ const ResolveConflictsDialogImpl = create<ResolveConflictsDialogProps>(
                   <Switch
                     id="new-session-switch"
                     checked={createNewSession}
+                    disabled={isSubmitting}
                     onCheckedChange={handleNewSessionChange}
                     aria-label={t(
                       'resolveConflicts.dialog.newSession',

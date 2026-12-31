@@ -1,5 +1,5 @@
 import { PluginSections } from './PluginSections';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowSquareOutIcon,
@@ -285,6 +285,7 @@ export function PluginDetail({
   const { theme } = useTheme();
   const resolvedTheme = getResolvedTheme(theme);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
   const [openToolsMcps, setOpenToolsMcps] = useState<Record<string, boolean>>(
@@ -356,6 +357,8 @@ export function PluginDetail({
     plugin.oauth_status?.find((s) => s.mcp === mcp);
 
   const run = async (action: () => Promise<unknown>, ok: string) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       await action();
@@ -364,6 +367,7 @@ export function PluginDetail({
     } catch (reason) {
       notify({ kind: 'error', text: errorText(reason) });
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };

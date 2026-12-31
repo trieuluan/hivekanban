@@ -221,6 +221,8 @@
     }
   },
   "folderPicker": {
+    "home": "Home folder",
+    "parentDirectory": "Parent folder",
     "legend": "Click folder names to navigate • Use action buttons to select",
     "manualPathLabel": "Enter path manually:",
     "go": "Go",

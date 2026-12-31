@@ -287,7 +287,7 @@ const ProjectTokenUsageDialogImpl = create<ProjectTokenUsageDialogProps>(
       >
         <div className="flex flex-col max-h-[88vh] min-h-0">
           {/* Header — single horizontal row */}
-          <header className="flex shrink-0 items-center justify-between gap-4 border-b border-border bg-secondary/40 px-5 py-3.5">
+          <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-secondary/40 px-5 py-3.5">
             <div className="flex min-w-0 items-center gap-3">
               <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-brand/25 bg-brand/15 text-brand">
                 <ChartBarIcon className="size-4" weight="duotone" />
@@ -307,7 +307,7 @@ const ProjectTokenUsageDialogImpl = create<ProjectTokenUsageDialogProps>(
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
                 variant="outline"
