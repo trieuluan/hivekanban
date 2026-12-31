@@ -11,6 +11,8 @@ files:
   - assets/**/*
   - package.json
 extraResources:
+  - from: ../../chrome-extension
+    to: chrome-extension
   - from: ../../target/release/server
     to: bin/server
     filter:

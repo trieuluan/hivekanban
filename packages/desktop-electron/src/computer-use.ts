@@ -1,3 +1,4 @@
+import { ChromeBridge } from './chrome-bridge';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -15,6 +16,7 @@ import type {
 
 type Params = {
   action: string;
+  op?: string;
   grant?: string;
   app?: string;
   control?: boolean;
@@ -95,6 +97,7 @@ type Lease = {
 type Permission = Omit<Grant, 'session'> & { lease?: Lease };
 
 export class ComputerHost {
+  readonly chrome = new ChromeBridge();
   private readonly grants = new Map<string, Permission>();
   private socket?: WebSocket;
   private timer?: NodeJS.Timeout;
@@ -322,6 +325,7 @@ export class ComputerHost {
       ws.on('close', () => {
         if (this.socket !== ws) return;
         this.socket = undefined;
+        this.chrome.reset();
         this.clear();
         this.retry = setTimeout(connect, 2000);
       });
@@ -354,6 +358,7 @@ export class ComputerHost {
     this.timer = setInterval(() => this.expire(), 1000);
   }
   shutdown() {
+    this.chrome.stop();
     clearInterval(this.timer);
     clearTimeout(this.retry);
     const old = this.socket;
@@ -369,6 +374,7 @@ export class ComputerHost {
     this.onActivity?.();
   }
   finish(execution: string) {
+    this.chrome.end(execution);
     for (const [id, run] of this.discovering)
       if (run === execution) this.discovering.delete(id);
     for (const p of this.pending.values())
@@ -380,6 +386,7 @@ export class ComputerHost {
   }
   private revision = 0;
   stopAll() {
+    this.chrome.reset();
     this.clear();
     if (this.trusted.length) this.save([]);
   }
@@ -509,6 +516,7 @@ export class ComputerHost {
   async execute(req: Request): Promise<unknown> {
     this.expire();
     const { params: p, role, execution, workspace } = req;
+    if (p.action === 'chrome') return this.chrome.execute(req);
     if (p.action === 'request') {
       const g = await this.request(req);
       return { grant: g.id, name: g.target.name, control: g.control };

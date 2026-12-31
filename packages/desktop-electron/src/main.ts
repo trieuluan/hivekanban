@@ -12,6 +12,7 @@ import {
   nativeImage,
   powerMonitor,
   shell,
+  safeStorage,
 } from 'electron';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -89,6 +90,48 @@ function applyAppBranding(): void {
         submenu: [
           { role: 'about', label: 'About HiveKanban' },
           { type: 'separator' },
+          {
+            label: 'Show HiveDeck Companion Folder…',
+            visible: !!computerHost,
+            click: () => {
+              const folder = app.isPackaged
+                ? path.join(process.resourcesPath, 'chrome-extension')
+                : path.resolve(__dirname, '../../../chrome-extension');
+              void shell.openPath(folder).then((error) => {
+                if (error) dialog.showErrorBox('HiveDeck Companion', error);
+              });
+            },
+          },
+          {
+            label: 'Pair HiveDeck Companion…',
+            visible: !!computerHost,
+            click: async () => {
+              if (!computerHost) return;
+              const answer = await dialog.showMessageBox({
+                message: 'Ghép nối Chrome với HiveDeck',
+                detail:
+                  'Mã mới thay thế kết nối cũ. Chỉ dán vào HiveDeck Companion. Sau khi ghép nối, Captain và Crew có thể dùng phiên đăng nhập của bạn trong tab riêng mà không hỏi lại từng website.',
+                buttons: ['Hủy', 'Tạo và sao chép mã'],
+                cancelId: 0,
+                defaultId: 0,
+              });
+              if (answer.response !== 1) return;
+              try {
+                const code = await computerHost.chrome.pair();
+                clipboard.writeText(code);
+                setTimeout(() => {
+                  if (clipboard.readText() === code) clipboard.clear();
+                }, 120000);
+              } catch (error) {
+                dialog.showErrorBox('HiveDeck Companion', String(error));
+              }
+            },
+          },
+          {
+            label: 'Disconnect HiveDeck Companion',
+            visible: !!computerHost,
+            click: () => computerHost?.chrome.unpair(),
+          },
           { label: 'Show Computer Use PiP', visible: !!computerHost, click: () => computerPip?.show() },
           { label: 'Stop Computer Use', visible: !!computerHost, click: () => computerHost?.stopAll() },
           { role: 'hide', label: 'Hide HiveKanban' },
@@ -730,6 +773,16 @@ void app
     powerMonitor.on('suspend', () => notifyPower('suspend'));
     powerMonitor.on('resume', () => notifyPower('resume'));
     if (computerHost) computerPip = new ComputerPip(computerHost);
+    if (computerHost) {
+      try {
+        await computerHost.chrome.restore(
+          path.join(app.getPath('userData'), 'hivedeck-chrome.bin'),
+          safeStorage
+        );
+      } catch {
+        console.warn('Chrome pairing unavailable. Pair HiveDeck Companion again.');
+      }
+    }
     applyAppBranding();
     registerWebviewGuards();
     registerIpcHandlers();
