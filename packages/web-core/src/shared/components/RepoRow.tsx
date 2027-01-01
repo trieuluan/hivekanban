@@ -8,7 +8,8 @@ import {
 } from '@phosphor-icons/react';
 import { cn } from '@/shared/lib/utils';
 import { repoError } from '@/shared/hooks/useProjectRepoDetails';
-import { DIRECT_FOLDER_BRANCH } from '@/shared/lib/directFolder';
+import { TargetBranchPicker } from './TargetBranchPicker';
+import type { BranchOptions } from '@/shared/hooks/useProjectRepoDetails';
 
 const pill =
   'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold';
@@ -19,11 +20,10 @@ export const repoBadge = {
   error: `${pill} border-error/50 bg-error/10 text-error`,
 };
 
-export interface RepoRowData {
+export interface RepoRowData extends BranchOptions {
   name: string;
   path: string;
   isGit: boolean;
-  branches: string[];
   branch: string;
   missing: boolean;
 }
@@ -33,6 +33,8 @@ export function RepoRow({
   primary,
   disabled,
   onBranch,
+  onOptions,
+  canFetch,
   onPrimary,
   onRemove,
   onInitGit,
@@ -42,12 +44,14 @@ export function RepoRow({
   primary?: boolean;
   disabled?: boolean;
   onBranch: (branch: string) => void;
+  onOptions?: (options: BranchOptions) => void;
+  canFetch?: boolean;
   onPrimary: () => void;
   onRemove: () => void;
   onInitGit?: () => void;
 }) {
   const { t } = useTranslation('common');
-  const error = repoError({ ...row, repo: undefined as never }, row.branch);
+  const error = repoError(row, row.branch);
   const direct = !row.isGit;
   const Icon = error ? WarningIcon : direct ? FolderOpenIcon : GitBranchIcon;
   const button =
@@ -102,7 +106,8 @@ export function RepoRow({
                 onPrimary();
                 requestAnimationFrame(() =>
                   (
-                    row?.querySelector('select') ?? row?.querySelector('button')
+                    row?.querySelector<HTMLElement>('[data-branch-picker]') ??
+                    row?.querySelector('button')
                   )?.focus()
                 );
               }}
@@ -136,7 +141,7 @@ export function RepoRow({
                 const near = next?.isConnected ? next : dialog;
                 // Prefer the branch picker: Enter on a focused button acts.
                 (
-                  near?.querySelector('select') ??
+                  near?.querySelector<HTMLElement>('[data-branch-picker]') ??
                   near?.querySelector<HTMLElement>('input, button')
                 )?.focus();
               });
@@ -147,30 +152,21 @@ export function RepoRow({
         </div>
       </div>
       {row.isGit && !row.missing && (
-        <label className="mt-2 flex flex-wrap items-center gap-2 pl-10 text-xs text-low">
+        <div className="mt-2 flex flex-wrap items-center gap-2 pl-10 text-xs text-low">
           {t('cardRepos.targetBranch')}
-          <select
-            aria-label={t('cardRepos.branchFor', { repo: row.name })}
-            className={cn(
-              'rounded-sm border border-border bg-secondary px-2 py-1 font-mono text-xs text-high',
-              error && 'border-error text-error'
-            )}
-            disabled={disabled}
+          <TargetBranchPicker
+            path={row.path}
+            name={row.name}
             value={row.branch}
-            onChange={(e) => onBranch(e.target.value)}
-          >
-            {[...new Set([row.branch, ...row.branches])]
-              .filter((b) => b !== DIRECT_FOLDER_BRANCH)
-              .map((b) => (
-                <option key={b} value={b}>
-                  {b}
-                </option>
-              ))}
-            <option value={DIRECT_FOLDER_BRANCH}>
-              {t('cardRepos.direct')}
-            </option>
-          </select>
-        </label>
+            options={row}
+            allowDirect
+            invalid={!!error}
+            disabled={disabled}
+            onChange={onBranch}
+            onOptions={onOptions}
+            canFetch={canFetch}
+          />
+        </div>
       )}
       {error && (
         <p

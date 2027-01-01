@@ -1182,6 +1182,23 @@ export const repoApi = {
     return handleApiResponse<Repo[]>(response);
   },
 
+  fetchBranches: async (path: string): Promise<GitBranch[]> => {
+    const response = await makeRequest('/api/repos/fetch-branches', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    });
+    await handleApiResponse<void>(response);
+    return (await repoApi.inspect(path)).branches;
+  },
+
+  trackBranch: async (path: string, remoteBranch: string): Promise<string> => {
+    const response = await makeRequest('/api/repos/track-branch', {
+      method: 'POST',
+      body: JSON.stringify({ path, remote_branch: remoteBranch }),
+    });
+    return handleApiResponse<string>(response);
+  },
+
   inspect: async (
     path: string,
     hostId?: string | null

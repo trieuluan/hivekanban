@@ -762,6 +762,10 @@ pub fn plan_ship_steps(
     steps
 }
 
+fn ship_target<'a>(root: bool, parent_branch: &'a str, repo_target: &'a str) -> &'a str {
+    if root { repo_target } else { parent_branch }
+}
+
 pub(crate) struct ShipIssuePreflight {
     pub lineage: Vec<super::lineage::WorkspaceLineageNode>,
     pub selected_tips: Vec<Uuid>,
@@ -833,26 +837,40 @@ pub(crate) async fn preflight_ship_issue(
     };
 
     let primary_node = lineage.iter().find(|n| n.workspace_id == primary_tip_id);
-    if request.push
-        && let Some(first_wr) = primary_repos.first()
-        && let Ok(Some(repo)) = Repo::find_by_id(pool, first_wr.repo_id).await
-    {
-        let dest_branch = primary_node
-            .and_then(|n| {
-                if request.mode == ShipChainMode::ToParent {
-                    n.target_branch.as_deref()
-                } else {
-                    n.root_branch.as_deref().or(n.target_branch.as_deref())
-                }
-            })
-            .unwrap_or(&first_wr.target_branch);
-        validate_not_pushing_internal_parent_branch(pool, primary_ws.id, &repo, dest_branch)
-            .await?;
+    // Validate all destinations before committing or merging the first repo.
+    // The lineage has only one representative branch per workspace.
+    let mut destinations = Vec::new();
+    for (ws_id, chain_target, root) in plan_ship_steps(&lineage, &selected_tips, request.mode) {
+        for wr in WorkspaceRepo::find_by_workspace_id(pool, ws_id).await? {
+            let repo = Repo::find_by_id(pool, wr.repo_id)
+                .await?
+                .ok_or(RepoError::NotFound)?;
+            let target = ship_target(root, &chain_target, &wr.target_branch);
+            if git.is_remote_branch(&repo.path, target)? {
+                return Err(ApiError::BadRequest(format!(
+                    "{}: select a local tracking branch for '{target}'",
+                    repo.name
+                )));
+            }
+            if request.push && (root || request.mode == ShipChainMode::ToParent) {
+                validate_not_pushing_internal_parent_branch(pool, ws_id, &repo, target).await?;
+            }
+            if root || request.mode == ShipChainMode::ToParent {
+                destinations.push((repo.name, target.to_owned()));
+            }
+        }
     }
-    let root_label = primary_node
-        .and_then(|n| n.root_branch.as_deref().or(n.target_branch.as_deref()))
-        .unwrap_or("main")
-        .to_string();
+    destinations.sort();
+    destinations.dedup();
+    let root_label = match destinations.first() {
+        None => return Err(ApiError::BadRequest("No merge destination".into())),
+        Some((_, branch)) if destinations.iter().all(|(_, b)| b == branch) => branch.clone(),
+        _ => destinations
+            .iter()
+            .map(|(repo, branch)| format!("{repo} → {branch}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
     let chain_label = if selected_tips.len() > 1 {
         format!("{} nhánh", selected_tips.len())
     } else if primary_node.is_some_and(|n| n.depth > 0) {
@@ -893,7 +911,7 @@ pub(crate) async fn execute_ship_issue_authorized(
     let mut to_push: Vec<(PathBuf, String)> = Vec::new();
     let mut merged_to_root = false;
 
-    for (ws_id, target, is_root_merge) in steps {
+    for (ws_id, chain_target, is_root_merge) in steps {
         let workspace = Workspace::find_by_id(pool, ws_id)
             .await?
             .ok_or_else(|| ApiError::NotFound("Workspace not found".into()))?;
@@ -910,6 +928,10 @@ pub(crate) async fn execute_ship_issue_authorized(
             let repo = Repo::find_by_id(pool, workspace_repo.repo_id)
                 .await?
                 .ok_or(RepoError::NotFound)?;
+            // The lineage only carries one representative target. The parent
+            // workspace branch is shared, but each root repo has its own base.
+            let target =
+                ship_target(is_root_merge, &chain_target, &workspace_repo.target_branch).to_owned();
             if git.is_remote_branch(&repo.path, &target)? {
                 return Err(ApiError::BadRequest(format!(
                     "{}: the target '{target}' is a remote branch; create a pull request instead.",
@@ -1526,10 +1548,24 @@ pub(crate) async fn preflight_push_workspace(
             for node in &lineage {
                 super::origin::guard(pool, node.workspace_id).await?;
             }
-            lineage
+            let mut root = workspace.id;
+            let mut visited = HashSet::new();
+            while let Some(parent) = lineage
                 .iter()
-                .find(|n| n.workspace_id == workspace.id)
-                .and_then(|n| n.root_branch.clone().or_else(|| n.target_branch.clone()))
+                .find(|n| n.workspace_id == root)
+                .and_then(|n| n.parent_workspace_id)
+            {
+                if !visited.insert(root) {
+                    return Err(ApiError::BadRequest("Workspace lineage cycle".into()));
+                }
+                root = parent;
+            }
+            Some(
+                WorkspaceRepo::find_by_workspace_and_repo_id(pool, root, request.repo_id)
+                    .await?
+                    .ok_or(RepoError::NotFound)?
+                    .target_branch,
+            )
         } else {
             None
         }
@@ -2109,6 +2145,18 @@ pub async fn continue_workspace_rebase(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ship_uses_each_repo_base_only_at_the_root() {
+        assert_eq!(
+            super::ship_target(true, "main", "feature/dev"),
+            "feature/dev"
+        );
+        assert_eq!(
+            super::ship_target(false, "vk/parent", "feature/dev"),
+            "vk/parent"
+        );
+    }
 
     #[tokio::test]
     async fn pending_confirmation_gates_mocked_git_actions() {

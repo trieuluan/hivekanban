@@ -135,7 +135,7 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
           const near = [row, next, dialog].find((el) => el?.isConnected);
           const target = from?.isConnected
             ? from
-            : (near?.querySelector('select') ??
+            : (near?.querySelector<HTMLElement>('[data-branch-picker]') ??
               near?.querySelector<HTMLElement>('input, button'));
           target?.focus();
         });

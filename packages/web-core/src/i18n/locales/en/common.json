@@ -1160,6 +1160,18 @@
     "cacheFootnote": "* Cache Read is shown for prompt-caching visibility only and does not count toward 24h budgets.",
     "unknownModel": "Unknown model"
   },
+  "branchPicker": {
+    "local": "Local",
+    "remote": "Remote",
+    "agent": "Agent · Local",
+    "agentRemote": "Agent · Remote",
+    "search": "Search branches…",
+    "empty": "No branches found",
+    "fetch": "Fetch from remotes",
+    "back": "Back",
+    "track": "Use branch",
+    "confirm": "Use the same-named local branch tracking this remote. Git creates it immediately if missing and keeps it even if you cancel. No checkout, pull or push."
+  },
   "cardRepos": {
     "title": "Card repositories",
     "selected": "{{selected}}/{{total}} selected",

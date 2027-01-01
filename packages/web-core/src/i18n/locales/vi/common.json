@@ -1155,6 +1155,18 @@
     "cacheFootnote": "* Cache Read chỉ hiển thị tham khảo để đánh giá hiệu quả prompt caching, không cộng vào hạn mức 24h.",
     "unknownModel": "Chưa rõ model"
   },
+  "branchPicker": {
+    "local": "Local",
+    "remote": "Remote",
+    "agent": "Agent · Local",
+    "agentRemote": "Agent · Remote",
+    "search": "Tìm nhánh…",
+    "empty": "Không tìm thấy nhánh",
+    "fetch": "Fetch từ remote",
+    "back": "Quay lại",
+    "track": "Dùng nhánh này",
+    "confirm": "Dùng nhánh local cùng tên theo dõi remote này. Nếu chưa có, Git sẽ tạo ngay và giữ lại kể cả khi bạn huỷ. Không checkout, pull hay push."
+  },
   "cardRepos": {
     "title": "Repo làm việc của card",
     "selected": "Đã chọn {{selected}}/{{total}}",

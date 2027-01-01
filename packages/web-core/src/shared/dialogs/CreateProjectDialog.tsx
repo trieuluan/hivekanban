@@ -37,7 +37,7 @@ import {
   isDirectRepo,
 } from '@/shared/lib/directFolder';
 import { RepoRow, type RepoRowData } from '@/shared/components/RepoRow';
-import { repoError } from '@/shared/hooks/useProjectRepoDetails';
+import { branchOptions, repoError } from '@/shared/hooks/useProjectRepoDetails';
 import { CreateRepoDialog } from '@vibe/ui/components/CreateRepoDialog';
 import { cn } from '@/shared/lib/utils';
 
@@ -57,18 +57,18 @@ interface Entry extends RepoRowData {
   initGit: boolean;
 }
 
-const rowError = (e: Entry) =>
-  repoError({ ...e, repo: undefined as never }, e.branch);
+const rowError = (e: Entry) => repoError(e, e.branch);
 
 async function inspectEntry(path: string): Promise<Entry> {
   const info = await repoApi.inspect(path);
-  const branches = info.branches.filter((b) => !b.is_remote).map((b) => b.name);
+  const { branches, remoteBranches } = branchOptions(info.branches);
   const saved = info.existing_repo?.default_target_branch?.trim();
   return {
     path: info.path,
     name: info.name,
     isGit: info.is_git_repo,
     branches,
+    remoteBranches,
     branch: !info.is_git_repo
       ? DIRECT_FOLDER_BRANCH
       : saved || info.default_branch || branches[0] || 'main',
@@ -119,7 +119,6 @@ const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
         setShowRecent(false);
         setIsInspecting(false);
       }
-      // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [modal.visible]);
 
     useEffect(() => {
@@ -155,7 +154,7 @@ const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
         description: t('createProjectDialog.browseDescription'),
       });
       if (path) await addPath(path);
-    }, [addPath]);
+    }, [addPath, t]);
 
     const handleCreateFolder = useCallback(async () => {
       await CreateRepoDialog.show({
@@ -176,7 +175,7 @@ const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
           await addPath(created.path);
         },
       });
-    }, [addPath, queryClient]);
+    }, [addPath, queryClient, t]);
 
     const validateName = (value: string): string | null => {
       const trimmedValue = value.trim();
@@ -462,6 +461,8 @@ const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
                           primary={entries.length > 1 ? index === 0 : undefined}
                           disabled={isCreating}
                           onBranch={(branch) => patch({ branch })}
+                          onOptions={patch}
+                          canFetch={!entry.initGit}
                           onPrimary={() =>
                             setEntries((prev) => [
                               entry,

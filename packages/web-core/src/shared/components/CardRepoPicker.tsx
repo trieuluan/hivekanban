@@ -2,7 +2,8 @@ import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { repoApi } from '@/shared/lib/api';
 import { StarIcon, WarningIcon } from '@phosphor-icons/react';
-import { cn } from '@/shared/lib/utils';
+import { TargetBranchPicker } from './TargetBranchPicker';
+import type { RepoDetail } from '@/shared/hooks/useProjectRepoDetails';
 import {
   repoError,
   useProjectRepoDetails,
@@ -103,6 +104,26 @@ export function CardRepoPicker({
       </div>
     );
   }
+  const branchPicker = (r: RepoDetail, value: string) => (
+    <TargetBranchPicker
+      name={r.name}
+      path={r.repo.path}
+      options={r}
+      value={value}
+      disabled={disabled || r.missing}
+      invalid={!!repoError(r, value)}
+      onChange={(branch) =>
+        onChange(
+          selection.map((s) =>
+            s.repo_id === r.repo.id
+              ? { ...s, target_branch: branch === r.branch ? '' : branch }
+              : s
+          )
+        )
+      }
+    />
+  );
+
   if (single && selection.length === 1) {
     const only = repos[0];
     const branch = selection[0].target_branch || only.branch;
@@ -111,7 +132,9 @@ export function CardRepoPicker({
         <p className="rounded-sm border border-border px-3 py-2 text-xs text-low">
           {t('cardRepos.title')}:{' '}
           <span className="font-medium text-high">{only.name}</span> ·{' '}
-          {branch === DIRECT_FOLDER_BRANCH ? t('cardRepos.direct') : branch}
+          {branch === DIRECT_FOLDER_BRANCH
+            ? t('cardRepos.direct')
+            : branchPicker(only, branch)}
         </p>
         {directNote}
         {run}
@@ -148,7 +171,6 @@ export function CardRepoPicker({
           const pick = chosen(r.repo.id);
           const branch = pick?.target_branch || r.branch;
           const error = pick ? repoError(r, branch) : null;
-          const options = [...new Set([branch, ...r.branches])];
           return (
             <li key={r.repo.id} className="px-3 py-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -184,37 +206,10 @@ export function CardRepoPicker({
                         : t('cardRepos.direct')}
                   </span>
                 </label>
-                {pick && r.isGit && branch !== DIRECT_FOLDER_BRANCH && (
-                  <select
-                    aria-label={t('cardRepos.branchFor', { repo: r.name })}
-                    className={cn(
-                      'max-w-[11rem] rounded-sm border border-border bg-secondary px-2 py-1 font-mono text-xs text-high',
-                      error && 'border-error text-error'
-                    )}
-                    value={branch}
-                    onChange={(e) =>
-                      onChange(
-                        selection.map((s) =>
-                          s.repo_id === r.repo.id
-                            ? {
-                                ...s,
-                                target_branch:
-                                  e.target.value === r.branch
-                                    ? ''
-                                    : e.target.value,
-                              }
-                            : s
-                        )
-                      )
-                    }
-                  >
-                    {options.map((b) => (
-                      <option key={b} value={b}>
-                        {b}
-                      </option>
-                    ))}
-                  </select>
-                )}
+                {pick &&
+                  r.isGit &&
+                  branch !== DIRECT_FOLDER_BRANCH &&
+                  branchPicker(r, branch)}
               </div>
               {error && (
                 <p role="alert" className="mt-1 text-xs text-error">

@@ -1,3 +1,5 @@
+mod branches;
+
 use std::path::PathBuf;
 
 use axum::{
@@ -776,6 +778,8 @@ pub fn router() -> Router<DeploymentImpl> {
         .route("/repos", get(get_repos).post(register_repo))
         .route("/repos/recent", get(get_recent_repos))
         .route("/repos/inspect", post(inspect_folder))
+        .route("/repos/fetch-branches", post(branches::fetch))
+        .route("/repos/track-branch", post(branches::track))
         .route("/repos/init", post(init_repo))
         .route("/repos/batch", post(get_repos_batch))
         .route(

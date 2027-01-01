@@ -880,10 +880,11 @@ impl GitService {
                 // Update the task branch to the new squash commit so follow-up
                 // work can continue from the merged state without conflicts.
                 let task_refname = format!("refs/heads/{task_branch_name}");
-                base_repo.reference(
+                base_repo.reference_matching(
                     &task_refname,
                     squash_commit_id,
                     true,
+                    task_commit.id(),
                     "Reset task branch after squash merge",
                 )?;
 
@@ -1338,7 +1339,13 @@ impl GitService {
 
         // Update the base branch reference to point to the new commit
         let refname = format!("refs/heads/{base_branch_name}");
-        repo.reference(&refname, squash_commit_id, true, "Squash merge")?;
+        repo.reference_matching(
+            &refname,
+            squash_commit_id,
+            true,
+            base_commit.id(),
+            "Squash merge",
+        )?;
 
         Ok(squash_commit_id)
     }
@@ -1677,7 +1684,11 @@ impl GitService {
             .name()
             .map(|name| name.to_string())
             .ok_or_else(|| GitServiceError::InvalidRepository("Invalid branch ref".into()))?;
-        let remote_name_buf = repo.branch_remote_name(&branch_name)?;
+        let remote_name_buf = if branch_ref.is_remote() {
+            repo.branch_remote_name(&branch_name)?
+        } else {
+            repo.branch_upstream_remote(&branch_name)?
+        };
 
         let remote_name = str::from_utf8(&remote_name_buf)
             .map_err(|e| {
@@ -1702,7 +1713,30 @@ impl GitService {
         let repo = Repository::open(worktree_path)?;
         self.check_worktree_clean(&repo)?;
 
-        // Get the remote
+        // A tracking target belongs to its configured remote, which need not be
+        // the first remote. Passing the name also respects that remote's push URL.
+        let config = repo.config()?;
+        match config.get_string(&format!("branch.{branch_name}.remote")) {
+            Ok(name) => {
+                let merge = config.get_string(&format!("branch.{branch_name}.merge"))?;
+                let push_remote = config
+                    .get_string(&format!("branch.{branch_name}.pushRemote"))
+                    .or_else(|_| config.get_string("remote.pushDefault"));
+                if name.starts_with('-')
+                    || repo.find_remote(&name).is_err()
+                    || merge != format!("refs/heads/{branch_name}")
+                    || push_remote.is_ok_and(|dest| dest != name)
+                {
+                    return Err(GitServiceError::InvalidRepository(format!(
+                        "Ambiguous push destination for '{branch_name}'. Check its upstream and push remote."
+                    )));
+                }
+                GitCli::new().push(worktree_path, &name, branch_name, force)?;
+                return Ok(());
+            }
+            Err(e) if e.code() == git2::ErrorCode::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
         let remote = self.default_remote(&repo, worktree_path)?;
 
         let git_cli = GitCli::new();
@@ -2103,6 +2137,31 @@ mod commit_tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn push_uses_the_tracking_remote_not_the_first_remote() {
+        let git = GitService::new();
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("client");
+        git.initialize_repo_with_main_branch(&path).unwrap();
+        let repo = Repository::open(&path).unwrap();
+        let first = Repository::init_bare(tmp.path().join("first.git")).unwrap();
+        let tracked = Repository::init_bare(tmp.path().join("tracked.git")).unwrap();
+        repo.remote("a", first.path().to_str().unwrap()).unwrap();
+        repo.remote("z", tracked.path().to_str().unwrap()).unwrap();
+        let mut cfg = repo.config().unwrap();
+        cfg.set_str("branch.main.remote", "z").unwrap();
+        cfg.set_str("branch.main.merge", "refs/heads/main").unwrap();
+        cfg.set_str("remote.pushDefault", "a").unwrap();
+        assert!(git.push_to_remote(&path, "main", false).is_err());
+        cfg.set_str("remote.pushDefault", "z").unwrap();
+        git.push_to_remote(&path, "main", false).unwrap();
+        assert_eq!(
+            tracked.refname_to_id("refs/heads/main").unwrap(),
+            repo.head().unwrap().target().unwrap()
+        );
+        assert!(first.refname_to_id("refs/heads/main").is_err());
+    }
 
     /// `GitService::commit` is the plumbing behind the `POST /commit` route:
     /// a dirty worktree produces a new commit (returns `true` and HEAD moves),
