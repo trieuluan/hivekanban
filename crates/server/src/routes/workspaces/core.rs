@@ -256,7 +256,7 @@ async fn delete_checked(
     Ok(())
 }
 
-async fn still_finished(
+pub(super) async fn still_finished(
     pool: &sqlx::SqlitePool,
     workspace: &Workspace,
     project_id: Option<Uuid>,

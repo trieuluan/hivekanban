@@ -1398,6 +1398,8 @@ impl LocalContainerService {
             tracing::error!("Failed to update execution process completion: {}", e);
         }
 
+        #[cfg(target_os = "macos")]
+        services::services::orphan::after_exit(&db.pool, exec_id);
         if let Ok(ctx) = ExecutionProcess::load_context(&db.pool, exec_id).await {
             if !maintenance
                 && ctx.execution_process.run_reason == ExecutionProcessRunReason::CodingAgent
@@ -4567,7 +4569,7 @@ impl ContainerService for LocalContainerService {
                     }
                 }
                 if !captain {
-                    prompt.push_str("\nBefore ending your turn, stop temporary QA helpers, servers and watchers you started. Preserve pre-existing services, managed previews and services the owner requested to keep running.");
+                    prompt.push_str("\nBefore ending your turn, stop temporary QA helpers, servers and watchers you started. Bound polling loops and exit if their input disappears. On Unix, when HIVEKANBAN_RUN_SUPERVISOR and HIVEKANBAN_RUN_SOCKET are set, launch disposable background helpers through \"$HIVEKANBAN_RUN_SUPERVISOR\" --hivedeck-stdio-mcp \"$HIVEKANBAN_RUN_SOCKET\" <command> [args] so they stop at execution end. Preserve pre-existing services, managed previews and services the owner requested to keep running.");
                 }
                 prompt.push_str("\nKeep only deliverables, plans, mockups and their assets, reports and QA evidence in $HIVEKANBAN_ARTIFACTS_DIR. Use $HIVEKANBAN_TEMP_DIR for scratch scripts and disposable test data, $HIVEKANBAN_TEMP_DIR/logs for temporary service logs and a private browser profile (Chrome --user-data-dir=\"$HIVEKANBAN_TEMP_DIR/chrome\"). Use ephemeral containers (--rm) for disposable tests where suitable. Clean up only your own temporary tunnels, databases and browsers unless asked to keep them. Scratch is removed at execution end, subject to diagnostic retention settings.");
                 if env.contains_key("HIVEKANBAN_REQUIRE_PREVIEW_QA") {
@@ -5233,6 +5235,8 @@ impl ContainerService for LocalContainerService {
         self.remove_child_from_store(&execution_process.id).await;
         cleanup_crew_temp(execution_process.id).await;
 
+        #[cfg(target_os = "macos")]
+        services::services::orphan::after_exit(&self.db.pool, execution_process.id);
         // Mark the process finished in the MsgStore and wait for DB persistence
         let db_stream_handle = self.take_db_stream_handle(&execution_process.id).await;
         tokio::time::sleep(Duration::from_millis(50)).await;

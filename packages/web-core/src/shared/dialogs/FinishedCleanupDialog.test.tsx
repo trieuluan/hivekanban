@@ -5,8 +5,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
 import { FinishedCleanupDialog } from './FinishedCleanupDialog';
 
-const { cleanup, confirm, request } = vi.hoisted(() => ({
+const { cleanup, confirm, request, inspect, stop } = vi.hoisted(() => ({
   cleanup: vi.fn(),
+  inspect: vi.fn(),
+  stop: vi.fn(),
   confirm: vi.fn(),
   request: vi.fn(),
 }));
@@ -15,7 +17,11 @@ vi.mock('@/shared/hooks/useOperations', () => ({
   request,
 }));
 vi.mock('@/shared/lib/api', () => ({
-  workspacesApi: { cleanupFinished: cleanup },
+  workspacesApi: {
+    cleanupFinished: cleanup,
+    cleanupProcesses: inspect,
+    stopCleanupProcess: stop,
+  },
 }));
 vi.mock('@vibe/ui/components/ConfirmDialog', () => ({
   ConfirmDialog: { show: confirm },
@@ -222,6 +228,97 @@ it('only submits reviewed MCP tickets and refreshes the preview without deleting
     expect(cleanup).toHaveBeenCalledTimes(2);
     expect(cleanup.mock.calls.every(([args]) => args.dry_run)).toBe(true);
     expect(el.textContent).toContain('cleanup.next');
+  } finally {
+    act(() => root.unmount());
+    client.clear();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('only offers a verified group, confirms a single ticket and rescans without deleting', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const client = new QueryClient();
+  const el = document.createElement('div');
+  const root = createRoot(el);
+  const row = {
+    issue_key: 'HIVE-110',
+    workspace_id: 'ws',
+    branch: 'qa',
+    status: 'Done',
+    managed_servers: 0,
+    reason: 'external',
+    holders: [
+      [54, 'zsh'],
+      [55, 'sleep'],
+      [56, 'editor'],
+    ],
+  };
+  cleanup
+    .mockReset()
+    .mockResolvedValueOnce({ details: [row] })
+    .mockResolvedValue({ details: [{ ...row, reason: 'ready', holders: [] }] });
+  inspect.mockResolvedValue({
+    supported: true,
+    items: [
+      {
+        name: 'zsh',
+        pid: 54,
+        group: 54,
+        started: 0,
+        ticket: 'one',
+        command: 'zsh -c …',
+      },
+      { name: 'sleep', pid: 55, group: 54, started: 0 },
+      { name: 'editor', pid: 56, group: 56, started: 0 },
+    ],
+  });
+  confirm
+    .mockReset()
+    .mockResolvedValueOnce('canceled')
+    .mockResolvedValueOnce('confirmed');
+  stop.mockResolvedValue({ stopped: true });
+  const click = async (label: string) => {
+    await vi.waitFor(async () => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      });
+      expect(el.textContent).toContain(label);
+    });
+    await act(async () => {
+      [...el.querySelectorAll('button')]
+        .find((b) => b.textContent?.includes(label))!
+        .click();
+    });
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <FinishedCleanupDialog projectId="test" />
+        </QueryClientProvider>
+      )
+    );
+    await click('HIVE-110');
+    await click('cleanup.inspect');
+    await click('cleanup.stopProcess');
+    expect(stop).not.toHaveBeenCalled();
+    if (el.textContent?.includes('cleanup.inspect'))
+      await click('cleanup.inspect');
+    await vi.waitFor(async () => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      });
+      expect(el.textContent).toContain('cleanup.protected');
+    });
+    expect(
+      [...el.querySelectorAll('button')].filter(
+        (b) => b.textContent === 'cleanup.stopProcess'
+      )
+    ).toHaveLength(1);
+    await click('cleanup.stopProcess');
+    expect(stop).toHaveBeenCalledExactlyOnceWith('ws', 'one');
+    expect(cleanup).toHaveBeenCalledTimes(2);
+    expect(cleanup.mock.calls.every(([arg]) => arg.dry_run)).toBe(true);
   } finally {
     act(() => root.unmount());
     client.clear();

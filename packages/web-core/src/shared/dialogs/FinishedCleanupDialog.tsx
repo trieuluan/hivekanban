@@ -40,12 +40,148 @@ function size(kib: number) {
       : kib + ' KiB';
 }
 
+function HolderDetails({
+  row,
+  otherHolders,
+  onStop,
+}: {
+  row: CleanupWorkspaceDetail;
+  otherHolders: CleanupWorkspaceDetail['holders'];
+  onStop: (ticket: string, pid: number, name: string) => void;
+}) {
+  const { t } = useTranslation('common');
+  const scan = useQuery({
+    queryKey: ['cleanup-processes', row.workspace_id],
+    queryFn: () => workspacesApi.cleanupProcesses(row.workspace_id),
+    enabled: false,
+    gcTime: 0,
+    retry: false,
+  });
+  const items =
+    scan.data?.items.filter(
+      (p) =>
+        !row.holders.some(
+          ([pid]) =>
+            pid === p.pid && !otherHolders.some(([other]) => other === pid)
+        )
+    ) ?? [];
+  const leaders = new Set(items.filter((p) => p.ticket).map((p) => p.pid));
+  return (
+    <div className="mt-2 space-y-2">
+      {!scan.data?.supported && (
+        <div className="flex flex-wrap items-center gap-1">
+          {t('cleanup.processes', {
+            count: otherHolders.length,
+          })}
+          {otherHolders.map(([pid, name]) => (
+            <code
+              key={pid}
+              className="rounded border border-border bg-primary px-1 text-normal"
+            >
+              {name || t('cleanup.unknown')} (PID {pid})
+            </code>
+          ))}
+        </div>
+      )}
+      {row.reason === 'external' && (
+        <button
+          type="button"
+          className="font-medium text-brand hover:underline disabled:opacity-60"
+          disabled={scan.isFetching}
+          onClick={() => void scan.refetch()}
+        >
+          {t(
+            scan.isFetching
+              ? 'cleanup.scanning'
+              : scan.data
+                ? 'cleanup.rescan'
+                : 'cleanup.inspect'
+          )}
+        </button>
+      )}
+      {scan.isError ? (
+        <p role="alert" className="text-error">
+          {t('cleanup.inspectFailed')}
+        </p>
+      ) : (
+        scan.data &&
+        !scan.isFetching &&
+        (!scan.data.supported ? (
+          <p>{t('cleanup.unsupported')}</p>
+        ) : items.length === 0 ? (
+          <p>{t('cleanup.gone')}</p>
+        ) : (
+          items
+            .filter((p) => p.pid === p.group || !leaders.has(p.group))
+            .map((p) => {
+              const minutes = Math.max(
+                0,
+                Math.floor((Date.now() / 1000 - p.started) / 60)
+              );
+              const children = items.filter(
+                (c) => c.group === p.pid && c.pid !== p.pid
+              );
+              return (
+                <div
+                  key={p.pid}
+                  className="rounded-lg border border-border bg-primary p-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-normal">
+                      {p.name} (PID {p.pid})
+                    </span>
+                    <span>
+                      {t('cleanup.elapsed', {
+                        hours: Math.floor(minutes / 60),
+                        minutes: minutes % 60,
+                      })}
+                    </span>
+                  </div>
+                  {p.command && (
+                    <code className="block break-all py-1 text-normal">
+                      {p.command}
+                    </code>
+                  )}
+                  {p.ticket &&
+                    children.map((child) => (
+                      <div key={child.pid}>
+                        ↳ {child.name} (PID {child.pid})
+                      </div>
+                    ))}
+                  {p.ticket ? (
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                      <span>{t('cleanup.verified')}</span>
+                      <button
+                        type="button"
+                        className="min-h-8 rounded-lg border border-error/40 px-2 font-medium text-error hover:bg-error/10"
+                        onClick={() => {
+                          if (p.ticket) onStop(p.ticket, p.pid, p.name);
+                        }}
+                      >
+                        {t('cleanup.stopProcess')}
+                      </button>
+                    </div>
+                  ) : (
+                    <p>{t('cleanup.protected')}</p>
+                  )}
+                </div>
+              );
+            })
+        ))
+      )}
+    </div>
+  );
+}
+
 const Cleanup = create<Props>((props) => {
   const { projectId, ids, projectName, statusName, fromResources } = props;
   const { t } = useTranslation('common');
   const modal = useModal();
   const [result, setResult] = useState<CleanupWorkspaceDetail[] | null>(null);
-  const [step, setStep] = useState<'review' | 'confirm' | 'cleaning'>('review');
+  const [step, setStep] = useState<
+    'review' | 'confirm' | 'cleaning' | 'stopping'
+  >('review');
+  const [notice, setNotice] = useState<string | null>(null);
   const go = useOperationsNavigation();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const scroll = useRef(0);
@@ -82,7 +218,8 @@ const Cleanup = create<Props>((props) => {
     setResult(null);
     await preview.refetch();
   });
-  const busy = step === 'cleaning' || manager.step === 'stop';
+  const busy =
+    step === 'stopping' || step === 'cleaning' || manager.step === 'stop';
   const candidates = manager.groups.filter(
     (g) =>
       !g.supervised &&
@@ -110,6 +247,43 @@ const Cleanup = create<Props>((props) => {
       modal.remove();
     }
   };
+  const stopProcess = async (
+    row: CleanupWorkspaceDetail,
+    ticket: string,
+    pid: number,
+    name: string
+  ) => {
+    if (step !== 'review' || busy || preview.isFetching) return;
+    setStep('confirm');
+    setNotice(null);
+    try {
+      const answer = await ConfirmDialog.show({
+        variant: 'destructive',
+        title: t('cleanup.stopTitle', { issue: row.issue_key }),
+        message: t('cleanup.stopMessage', { name, pid }),
+        note: t('cleanup.stopNote'),
+        confirmText: t('cleanup.stopProcess'),
+        cancelText: t('cleanup.cancel'),
+      });
+      if (answer !== 'confirmed') return;
+      setStep('stopping');
+      const response = await workspacesApi.stopCleanupProcess(
+        row.workspace_id,
+        ticket
+      );
+      setNotice(
+        t(response.stopped ? 'cleanup.stopped' : 'cleanup.stopFailed', {
+          issue: row.issue_key,
+        })
+      );
+    } catch {
+      setNotice(t('cleanup.stopFailed', { issue: row.issue_key }));
+    } finally {
+      setStep('review');
+    }
+    setResult(null);
+    await preview.refetch();
+  };
   const clean = async () => {
     if (
       !completed.length ||
@@ -119,6 +293,7 @@ const Cleanup = create<Props>((props) => {
       result
     )
       return;
+    setNotice(null);
     const servers = completed.reduce((sum, r) => sum + r.managed_servers, 0);
     setStep('confirm');
     try {
@@ -308,19 +483,13 @@ const Cleanup = create<Props>((props) => {
                       </>
                     )}
                     {otherHolders.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1">
-                        {t('cleanup.processes', {
-                          count: otherHolders.length,
-                        })}
-                        {otherHolders.map(([pid, name]) => (
-                          <code
-                            key={pid}
-                            className="rounded border border-border bg-primary px-1 text-normal"
-                          >
-                            {name || t('cleanup.unknown')} (PID {pid})
-                          </code>
-                        ))}
-                      </div>
+                      <HolderDetails
+                        row={row}
+                        otherHolders={otherHolders}
+                        onStop={(ticket, pid, name) =>
+                          void stopProcess(row, ticket, pid, name)
+                        }
+                      />
                     )}
                   </div>
                 )}
@@ -374,6 +543,11 @@ const Cleanup = create<Props>((props) => {
           scroll.current = e.currentTarget.scrollTop;
         }}
       >
+        {notice && !waiting && (
+          <p role="status" className="text-xs text-normal">
+            {notice}
+          </p>
+        )}
         {showRows ? (
           <>
             {group(result ? 'deleted' : 'ready', completed)}
@@ -382,7 +556,13 @@ const Cleanup = create<Props>((props) => {
         ) : waiting ? (
           <div className="flex flex-col items-center gap-3 py-3">
             <p role="status" className="text-center text-sm text-normal">
-              {t(busy ? 'cleanup.cleaning' : 'cleanup.loading')}
+              {t(
+                step === 'stopping'
+                  ? 'cleanup.stopping'
+                  : busy
+                    ? 'cleanup.cleaning'
+                    : 'cleanup.loading'
+              )}
             </p>
             <div
               aria-hidden="true"
@@ -446,6 +626,7 @@ const Cleanup = create<Props>((props) => {
             className={secondary + ' mr-auto'}
             disabled={waiting}
             onClick={() => {
+              setNotice(null);
               setFailed(false);
               setResult(null);
               scroll.current = 0;

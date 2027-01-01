@@ -21,6 +21,8 @@ pub mod nine_router;
 pub mod notification;
 pub mod opencode_agents;
 pub mod orchestrator_compactor;
+#[cfg(target_os = "macos")]
+pub mod orphan;
 pub mod pipeline_stage;
 pub mod pipelines;
 pub mod plan_first;

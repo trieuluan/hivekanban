@@ -752,6 +752,31 @@ export const workspacesApi = {
     );
   },
 
+  cleanupProcesses: async (id: string) => {
+    const response = await makeRequest(
+      `/api/workspaces/${id}/cleanup-processes`
+    );
+    return handleApiResponse<{
+      supported: boolean;
+      items: {
+        pid: number;
+        group: number;
+        name: string;
+        started: number;
+        ticket?: string;
+        command?: string;
+      }[];
+    }>(response);
+  },
+
+  stopCleanupProcess: async (id: string, ticket: string) => {
+    const response = await makeRequest(
+      `/api/workspaces/${id}/cleanup-processes`,
+      { method: 'POST', body: JSON.stringify({ ticket }) }
+    );
+    return handleApiResponse<{ stopped: boolean }>(response);
+  },
+
   cleanupFinished: async (
     data: CleanupFinishedWorkspacesRequest
   ): Promise<CleanupFinishedWorkspacesResponse> => {

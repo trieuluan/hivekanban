@@ -9,6 +9,7 @@ pub mod files;
 pub mod flutter;
 pub mod gh_cli_setup;
 pub mod git;
+mod holders;
 pub mod integration;
 pub mod lineage;
 pub mod links;
@@ -34,6 +35,7 @@ pub fn router(deployment: &DeploymentImpl) -> Router<DeploymentImpl> {
                 .put(core::update_workspace)
                 .delete(core::delete_workspace),
         )
+        .route("/cleanup-processes", get(holders::list).post(holders::stop))
         .route("/messages/first", get(core::get_first_user_message))
         .route("/lineage", get(lineage::get_workspace_lineage))
         .route("/seen", axum::routing::put(core::mark_seen))
