@@ -356,6 +356,7 @@ async fn create_crew_temp(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 async fn cleanup_crew_temp(id: Uuid) {
+    executors::browser_driver::release_detached(id);
     #[cfg(unix)]
     utils::mcp_lifetime::finish(id);
     if let Err(error) = tokio::fs::remove_dir_all(crew_temp_path(id)).await
@@ -4713,6 +4714,13 @@ impl ContainerService for LocalContainerService {
             _ => None,
         };
         if let Some((prompt, followup)) = target {
+            if !env.planning_crew
+                && !env.captain_plan
+                && executors::browser_driver::bind(&mut env)
+                && !prompt.trim_start().starts_with('/')
+            {
+                prompt.push_str(executors::browser_driver::GUIDANCE);
+            }
             if let Some(notes) = delegation_notes
                 && !prompt.trim_start().starts_with('/')
             {
@@ -4874,29 +4882,33 @@ impl ContainerService for LocalContainerService {
             })
             .await;
         }
+        // Reuse the execution lease, never tie detached tmux or managed
+        // previews to a transient backend. Some CLIs have no stdio MCP.
+        #[cfg(unix)]
+        if (has_crew_output || env.contains_key("HIVEKANBAN_BROWSER_DRIVER"))
+            && (env.planning_crew || executor_action.interactive_config().is_none())
+        {
+            let socket = match run_socket {
+                Some(path) => path,
+                None => {
+                    let path = utils::mcp_lifetime::listen(execution_process.id)
+                        .map_err(|e| anyhow!(e))?;
+                    pending.0 = Some(execution_process.id);
+                    path
+                }
+            };
+            env.insert("HIVEKANBAN_RUN_SOCKET", socket.to_string_lossy());
+            if has_crew_output {
+                let binary = std::env::current_exe().map_err(|e| anyhow!(e))?;
+                env.insert("HIVEKANBAN_RUN_SUPERVISOR", binary.to_string_lossy());
+            }
+        }
         if has_crew_output {
             services::services::crew_resources::record(&self.db.pool, execution_process.id, false)
                 .await;
             let temp = crew_temp_path(execution_process.id);
             create_crew_temp(&temp).await.map_err(|e| anyhow!(e))?;
             env.insert("HIVEKANBAN_TEMP_DIR", temp.to_string_lossy());
-            // Reuse the execution lease, never tie detached tmux or managed
-            // previews to a transient backend. Some CLIs have no stdio MCP.
-            #[cfg(unix)]
-            if env.planning_crew || executor_action.interactive_config().is_none() {
-                let socket = match run_socket {
-                    Some(path) => path,
-                    None => {
-                        let path = utils::mcp_lifetime::listen(execution_process.id)
-                            .map_err(|e| anyhow!(e))?;
-                        pending.0 = Some(execution_process.id);
-                        path
-                    }
-                };
-                env.insert("HIVEKANBAN_RUN_SOCKET", socket.to_string_lossy());
-                let binary = std::env::current_exe().map_err(|e| anyhow!(e))?;
-                env.insert("HIVEKANBAN_RUN_SUPERVISOR", binary.to_string_lossy());
-            }
             if executor_action.discuss_plan.is_some()
                 && let Some(source) = &crew_artifacts
             {
@@ -4955,6 +4967,13 @@ impl ContainerService for LocalContainerService {
             self.llm_inspector
                 .live_launches
                 .insert(execution_process.id, launch);
+            if env.contains_key("HIVEKANBAN_BROWSER_DRIVER")
+                && let Err(error) = executors::browser_driver::pin_detached(execution_process.id)
+            {
+                tracing::warn!(%error,"Skipping unpinned detached Chrome runtime");
+                env.vars.remove("HIVEKANBAN_BROWSER_DRIVER");
+                env.vars.remove("HIVEKANBAN_BROWSER_COMPAT");
+            }
             let result = executors::versions::SESSION
                 .scope(
                     binding,

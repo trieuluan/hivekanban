@@ -13,7 +13,9 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launch } from './cdp.mjs';
+const { launch } = await import(
+  process.env.HIVEKANBAN_BROWSER_DRIVER ?? './cdp.mjs'
+);
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 

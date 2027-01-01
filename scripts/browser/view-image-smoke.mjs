@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { launch } from "./cdp.mjs";
+const { launch } = await import(
+  process.env.HIVEKANBAN_BROWSER_DRIVER ?? "./cdp.mjs"
+);
 
 const url = process.argv[2];
 assert(

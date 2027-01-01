@@ -1,6 +1,8 @@
 // Run against a local project with at least one active Crew workspace.
 import assert from "node:assert/strict";
-import { launch } from "./cdp.mjs";
+const { launch } = await import(
+  process.env.HIVEKANBAN_BROWSER_DRIVER ?? "./cdp.mjs"
+);
 
 const url = new URL(
   "/operations/orbit",

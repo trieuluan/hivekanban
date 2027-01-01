@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod agent_input;
 pub mod approvals;
+pub mod browser_driver;
 pub mod command;
 pub mod command_guard;
 pub mod env;

@@ -172,7 +172,10 @@ impl ExecutionEnv {
             for (key, value) in profile_env {
                 if matches!(
                     key.as_str(),
-                    "HIVEKANBAN_RUN_SOCKET" | "HIVEKANBAN_RUN_SUPERVISOR"
+                    "HIVEKANBAN_RUN_SOCKET"
+                        | "HIVEKANBAN_RUN_SUPERVISOR"
+                        | "HIVEKANBAN_BROWSER_DRIVER"
+                        | "HIVEKANBAN_BROWSER_COMPAT"
                 ) {
                     continue;
                 }
@@ -221,6 +224,22 @@ mod tests {
         assert_eq!(merged.vars.get("VK_PROJECT_NAME").unwrap(), "runtime");
         assert_eq!(merged.vars.get("FOO").unwrap(), "profile"); // overrides
         assert_eq!(merged.vars.get("BAR").unwrap(), "profile");
+    }
+
+    #[test]
+    fn profile_cannot_replace_managed_browser() {
+        let mut env = ExecutionEnv::new(Default::default(), false, String::new());
+        env.insert("HIVEKANBAN_BROWSER_DRIVER", "trusted");
+        let profile = CmdOverrides {
+            env: Some(HashMap::from([
+                ("HIVEKANBAN_BROWSER_DRIVER".into(), "other".into()),
+                ("HIVEKANBAN_BROWSER_COMPAT".into(), "other".into()),
+            ])),
+            ..Default::default()
+        };
+        let result = env.with_profile(&profile);
+        assert_eq!(result.get("HIVEKANBAN_BROWSER_DRIVER").unwrap(), "trusted");
+        assert!(!result.contains_key("HIVEKANBAN_BROWSER_COMPAT"));
     }
 
     #[test]

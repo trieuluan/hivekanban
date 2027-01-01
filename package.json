@@ -15,7 +15,7 @@
     "check": "pnpm run local-web:legacy-path-guard && pnpm run check:db && pnpm run local-web:check && pnpm run web-core:check && pnpm run ui:check && pnpm run backend:check",
     "check:db": "bash scripts/check-migration-frozen.sh",
     "ui:smoke": "node scripts/browser/ui-smoke.mjs",
-    "test:browser-tools": "node --test scripts/browser/browser.test.mjs",
+    "test:browser-tools": "node --test scripts/browser/*.test.mjs",
     "dev": "bash scripts/dev-isolated.sh bash -c 'export FRONTEND_PORT=${FRONTEND_PORT:-3001} && export BACKEND_PORT=${BACKEND_PORT:-3002} && export PREVIEW_PROXY_PORT=${PREVIEW_PROXY_PORT:-3003} && export VK_ALLOWED_ORIGINS=\"http://localhost:${FRONTEND_PORT}\" && bash scripts/check-dev-ports.sh && concurrently \"pnpm run backend:dev:watch\" \"pnpm run local-web:dev\"'",
     "dev:nowatch": "bash scripts/dev-isolated.sh bash -c 'export FRONTEND_PORT=${FRONTEND_PORT:-3001} && export BACKEND_PORT=${BACKEND_PORT:-3002} && export PREVIEW_PROXY_PORT=${PREVIEW_PROXY_PORT:-3003} && export VK_ALLOWED_ORIGINS=\"http://localhost:${FRONTEND_PORT}\" && bash scripts/check-dev-ports.sh && concurrently \"pnpm run backend:dev:nowatch\" \"pnpm run local-web:dev\"'",
     "test:npm": "./test-npm-package.sh",
