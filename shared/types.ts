@@ -727,6 +727,34 @@ pushed: boolean,
  */
 push_error: string | null, };
 
+export type KeptWorkspaceReason = "pinned" | "direct" | "no_worktree" | "other_project" | "not_in_project";
+
+export type WorkspaceGitState = "merged" | "unmerged" | "unknown" | "uncommitted";
+
+export type ProjectDeletionWorkspace = { id: string, card: string, branch: string, running: boolean, kept: KeptWorkspaceReason | null, 
+/**
+ * `None` for kept workspaces.
+ */
+git: WorkspaceGitState | null, uncommitted_files: number, };
+
+export type ProjectDeletionPreview = { child_board_count: number, workspaces: Array<ProjectDeletionWorkspace>, };
+
+export type DeleteProjectRequest = { 
+/**
+ * Exactly the workspaces the owner saw and confirmed. Empty keeps all.
+ */
+workspace_ids: Array<string>, };
+
+export type WorkspaceDeletionStatus = "deleted" | "kept" | "running" | "failed" | "unverified";
+
+export type WorkspaceDeletionResult = { id: string, status: WorkspaceDeletionStatus, kept: KeptWorkspaceReason | null, detail: string | null, };
+
+export type DeleteProjectResponse = { 
+/**
+ * `false` guarantees that nothing was stopped or removed.
+ */
+project_deleted: boolean, error: string | null, results: Array<WorkspaceDeletionResult>, };
+
 export type CleanupFinishedWorkspacesRequest = { project_id: string | null, dry_run: boolean, workspace_ids?: Array<string>, details?: boolean, };
 
 export type CleanupWorkspaceDetail = { workspace_id: string, issue_key: string, branch: string, status: string, reason: string, holders: Array<[number, string]>, managed_servers: number, size_kib: number | null, };

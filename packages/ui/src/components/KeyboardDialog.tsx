@@ -153,7 +153,7 @@ const Dialog = React.forwardRef<
             }
             className={twMerge(
               cn(
-                'relative z-[10000] my-auto flex flex-col w-full max-w-[560px] max-h-[calc(100dvh-2rem)] overflow-y-auto gap-4 bg-overlay border border-border/90 rounded-2xl p-6 shadow-2xl duration-200 focus:outline-none',
+                'relative z-[10000] my-auto flex flex-col w-full max-w-[560px] max-h-[calc(100dvh-2rem)] overflow-y-auto gap-4 bg-overlay border border-border/90 rounded-2xl p-6 shadow-2xl focus:outline-none',
                 confirm && 'max-w-[420px]',
                 className
               )

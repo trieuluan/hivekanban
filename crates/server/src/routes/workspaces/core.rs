@@ -172,7 +172,16 @@ pub(crate) async fn delete_workspace_and_cleanup(
     workspace: Workspace,
     delete_branches: bool,
 ) -> Result<(), ApiError> {
-    delete_checked(deployment, workspace, delete_branches, None).await
+    delete_checked(deployment, workspace, delete_branches, None, false).await
+}
+
+/// Delete worktree and local branch before the record, so any failure is
+/// reported and the workspace stays retryable.
+pub(crate) async fn delete_workspace_strict(
+    deployment: &DeploymentImpl,
+    workspace: Workspace,
+) -> Result<(), ApiError> {
+    delete_checked(deployment, workspace, true, None, true).await
 }
 
 async fn delete_checked(
@@ -180,6 +189,7 @@ async fn delete_checked(
     workspace: Workspace,
     delete_branches: bool,
     finished: Option<&CleanupFinishedWorkspacesRequest>,
+    strict: bool,
 ) -> Result<(), ApiError> {
     let pool = &deployment.db().pool;
     let workspace_manager = deployment.workspace_manager();
@@ -235,12 +245,28 @@ async fn delete_checked(
     let managed_workspace = workspace_manager.load_managed_workspace(workspace).await?;
     let mut deletion_context = managed_workspace.prepare_deletion_context().await?;
     // Keep the record retryable if a new holder appears during cleanup.
-    if finished.is_some()
+    if (strict || finished.is_some())
         && let Some(dir) = deletion_context.workspace_dir.take()
     {
         WorkspaceManager::cleanup_workspace(&dir, &deletion_context.repositories)
             .await
             .map_err(|e| ApiError::Conflict(e.to_string()))?;
+    }
+    if strict && !db::models::repo::is_direct_branch(&deletion_context.branch_name) {
+        let git = git::GitService::new();
+        let branch = &deletion_context.branch_name;
+        for repo in &deletion_context.repositories {
+            if repo.is_direct_folder() {
+                continue;
+            }
+            let failed = |e: git::GitServiceError| ApiError::Conflict(e.to_string());
+            if git
+                .check_branch_exists(&repo.path, branch)
+                .map_err(failed)?
+            {
+                git.delete_branch(&repo.path, branch).map_err(failed)?;
+            }
+        }
     }
     let rows_affected = managed_workspace.delete_record().await?;
 
@@ -248,8 +274,10 @@ async fn delete_checked(
         return Err(ApiError::Database(SqlxError::RowNotFound));
     }
 
-    if finished.is_some() {
-        WorkspaceManager::complete_workspace_deletion(deletion_context, delete_branches).await;
+    if strict || finished.is_some() {
+        // Strict mode already removed the branches above.
+        WorkspaceManager::complete_workspace_deletion(deletion_context, delete_branches && !strict)
+            .await;
     } else {
         WorkspaceManager::spawn_workspace_deletion_cleanup(deletion_context, delete_branches);
     }
@@ -384,7 +412,7 @@ async fn cleanup_candidate(
             .map_err(|_| ApiError::Conflict("Failed to stop managed dev server".into()))?;
     }
     // The final check has no exceptions, including newly opened files or mounts.
-    delete_checked(deployment, workspace.clone(), true, Some(request)).await
+    delete_checked(deployment, workspace.clone(), true, Some(request), false).await
 }
 
 pub async fn cleanup_finished_workspaces(

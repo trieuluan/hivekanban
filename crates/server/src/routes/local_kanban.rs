@@ -822,29 +822,40 @@ async fn delete_project(
     // ADR-032: look the project's captain up before the project goes.
     let captain = db::models::workspace::Workspace::find_captain(pool, Some(id)).await?;
     delete_project_record(pool, id).await?;
-    // Retire its captain: stop the backend loop and any running tick, then
-    // archive the workspace (its history stays reachable from the archive).
     if let Some(captain) = captain {
-        crate::captain_loop::stop(captain.id);
-        if let Ok(Some(process)) =
-            db::models::execution_process::ExecutionProcess::find_latest_running_coding_agent_for_workspace(
-                pool, captain.id,
-            )
-            .await
-        {
-            let _ = deployment
-                .container()
-                .stop_execution(
-                    &process,
-                    db::models::execution_process::ExecutionProcessStatus::Killed,
-                )
-                .await;
-        }
-        if let Err(e) = deployment.container().archive_workspace(captain.id).await {
-            tracing::warn!("failed to archive captain of deleted project {id}: {e}");
-        }
+        retire_captain(&deployment, captain).await;
     }
     Ok(deleted())
+}
+
+/// Retire a deleted project's captain: stop the backend loop and any running
+/// tick, then archive the workspace (its history stays reachable).
+pub(crate) async fn retire_captain(
+    deployment: &DeploymentImpl,
+    captain: db::models::workspace::Workspace,
+) {
+    let pool = &deployment.db().pool;
+    crate::captain_loop::stop(captain.id);
+    if let Ok(Some(process)) =
+        db::models::execution_process::ExecutionProcess::find_latest_running_coding_agent_for_workspace(
+            pool, captain.id,
+        )
+        .await
+    {
+        let _ = deployment
+            .container()
+            .stop_execution(
+                &process,
+                db::models::execution_process::ExecutionProcessStatus::Killed,
+            )
+            .await;
+    }
+    if let Err(e) = deployment.container().archive_workspace(captain.id).await {
+        tracing::warn!(
+            "failed to archive captain {} of deleted project: {e}",
+            captain.id
+        );
+    }
 }
 
 pub(crate) async fn delete_project_record(pool: &SqlitePool, id: Uuid) -> Result<(), ApiError> {
@@ -1967,6 +1978,10 @@ pub fn router() -> Router<DeploymentImpl> {
         .route(
             "/v1/projects/{id}",
             patch(update_project).delete(delete_project),
+        )
+        .route(
+            "/v1/projects/{id}/deletion",
+            get(super::project_deletion::preview).post(super::project_deletion::delete),
         )
         // ADR-016: orchestrator-prompt endpoints live on the `/api/*` router
         // (`routes/kanban.rs`) because BOTH consumers — the MCP tool

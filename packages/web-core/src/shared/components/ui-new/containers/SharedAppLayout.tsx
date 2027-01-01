@@ -146,11 +146,7 @@ export function SharedAppLayout() {
   }, [isMobile, mobileFontScale]);
 
   // Sidebar state - projects (ADR-018: tenant-less, no org selection)
-  const {
-    data: projects = [],
-    isLoading,
-    remove: removeProject,
-  } = useProjects();
+  const { data: projects = [], isLoading } = useProjects();
   const sortedProjects = useMemo(
     () => sortProjectsByOrder(projects),
     [projects]
@@ -327,15 +323,9 @@ export function SharedAppLayout() {
     async (projectId: string) => {
       const project = projects.find((p) => p.id === projectId);
       if (!project) return;
-      const childBoardCount = projects.filter(
-        (p) => p.parent_id === projectId
-      ).length;
       const result = await DeleteRemoteProjectDialog.show({
+        projectId,
         projectName: project.name,
-        childBoardCount,
-        onConfirm: async () => {
-          await removeProject(projectId).persisted;
-        },
       });
       if (
         result === 'deleted' &&
@@ -346,7 +336,7 @@ export function SharedAppLayout() {
         appNavigation.goToWorkspaces();
       }
     },
-    [projects, removeProject, currentDestination, appNavigation]
+    [projects, currentDestination, appNavigation]
   );
 
   // ADR-015: open the project-create dialog with `parentId` set so the new

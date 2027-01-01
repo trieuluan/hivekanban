@@ -51,6 +51,7 @@ mod operations;
 pub mod pipelines;
 pub mod plugins;
 pub mod preview;
+pub mod project_deletion;
 pub mod recurrent;
 pub mod repo;
 pub mod resources;

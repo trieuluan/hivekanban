@@ -139,6 +139,9 @@ import {
   SessionWakeupsResponse,
   CancelWakeupsResponse,
   PendingGitConfirmation,
+  DeleteProjectRequest,
+  DeleteProjectResponse,
+  ProjectDeletionPreview,
 } from 'shared/types';
 import type { WorkspaceWithSession } from '@/shared/types/attempt';
 import type { Issue as RemoteIssue } from 'shared/remote-types';
@@ -2888,5 +2891,25 @@ export const gitConfirmationsApi = {
       }
     );
     return handleApiResponse<GitConfirmationActionResult>(response);
+  },
+};
+
+export const projectDeletionApi = {
+  preview: async (projectId: string): Promise<ProjectDeletionPreview> => {
+    const response = await makeRequest(`/v1/projects/${projectId}/deletion`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  },
+  /** Rejects only when the outcome is unknown. */
+  delete: async (
+    projectId: string,
+    request: DeleteProjectRequest
+  ): Promise<DeleteProjectResponse> => {
+    const response = await makeRequest(`/v1/projects/${projectId}/deletion`, {
+      method: 'POST',
+      body: JSON.stringify(request),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
   },
 };

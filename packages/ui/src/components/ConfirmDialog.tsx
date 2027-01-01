@@ -81,10 +81,13 @@ export function ConfirmBadge({
 export function ConfirmTarget({
   label,
   branch,
-}: NonNullable<ConfirmDialogProps["target"]>) {
+  icon: Override,
+}: NonNullable<ConfirmDialogProps["target"]> & { icon?: Icon }) {
   return (
     <div className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border/80 bg-secondary/60 px-3 py-1.5 text-xs text-normal">
-      {branch?.trim() === "__direct__" ? (
+      {Override ? (
+        <Override className="size-3.5 shrink-0 text-low" weight="bold" />
+      ) : branch?.trim() === "__direct__" ? (
         <FolderOpenIcon
           className="size-3.5 shrink-0 text-sky-400"
           weight="bold"
