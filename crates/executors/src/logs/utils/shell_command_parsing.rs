@@ -29,7 +29,7 @@ impl CommandCategory {
 
         let command = unwrap_shell_command(command);
 
-        // Any output redirect to a real file is an edit operation, e.g. echo > file
+        // Count file redirects as edits, except for log output and fd redirection.
         if has_file_redirect(command) {
             return Self::Edit;
         }
@@ -104,9 +104,11 @@ fn redirect_target(token: &str) -> Option<&str> {
     if after.is_empty() { None } else { Some(after) }
 }
 
-/// Returns true if the redirect target is a real file (not /dev/null or &fd).
+/// Only count non-log files, excluding /dev/null and fd duplication.
 fn is_file_target(target: &str) -> bool {
-    !target.starts_with('&') && target != "/dev/null"
+    // A persistent server writing its log is not an editor. Explicit
+    // edit commands (tee, sed -i, etc.) are still categorized separately.
+    !target.starts_with('&') && target != "/dev/null" && !target.ends_with(".log")
 }
 
 /// Unwrap shell wrappers to get the actual command.
@@ -177,4 +179,26 @@ fn strip_quotes(s: &str) -> &str {
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CommandCategory;
+
+    #[test]
+    fn distinguish_log_output_from_file_writes() {
+        for cmd in [
+            "exec pnpm run dev:nowatch > dev.log 2>&1",
+            r#"node app.js >>"dir with space/app.log""#,
+        ] {
+            assert_eq!(CommandCategory::from_command(cmd), CommandCategory::Other);
+        }
+        for cmd in [
+            "echo hello > code.rs",
+            "cmd > x.log 2>errors.txt",
+            "tee x.log",
+        ] {
+            assert_eq!(CommandCategory::from_command(cmd), CommandCategory::Edit);
+        }
+    }
 }

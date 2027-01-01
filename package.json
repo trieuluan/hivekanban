@@ -16,8 +16,8 @@
     "check:db": "bash scripts/check-migration-frozen.sh",
     "ui:smoke": "node scripts/browser/ui-smoke.mjs",
     "test:browser-tools": "node --test scripts/browser/*.test.mjs",
-    "dev": "bash scripts/dev-isolated.sh bash -c 'export FRONTEND_PORT=${FRONTEND_PORT:-3001} && export BACKEND_PORT=${BACKEND_PORT:-3002} && export PREVIEW_PROXY_PORT=${PREVIEW_PROXY_PORT:-3003} && export VK_ALLOWED_ORIGINS=\"http://localhost:${FRONTEND_PORT}\" && bash scripts/check-dev-ports.sh && concurrently \"pnpm run backend:dev:watch\" \"pnpm run local-web:dev\"'",
-    "dev:nowatch": "bash scripts/dev-isolated.sh bash -c 'export FRONTEND_PORT=${FRONTEND_PORT:-3001} && export BACKEND_PORT=${BACKEND_PORT:-3002} && export PREVIEW_PROXY_PORT=${PREVIEW_PROXY_PORT:-3003} && export VK_ALLOWED_ORIGINS=\"http://localhost:${FRONTEND_PORT}\" && bash scripts/check-dev-ports.sh && concurrently \"pnpm run backend:dev:nowatch\" \"pnpm run local-web:dev\"'",
+    "dev": "bash scripts/dev-isolated.sh --qa-web bash -c 'export FRONTEND_PORT=${FRONTEND_PORT:-3001} && export BACKEND_PORT=${BACKEND_PORT:-3002} && export PREVIEW_PROXY_PORT=${PREVIEW_PROXY_PORT:-3003} && export VK_ALLOWED_ORIGINS=\"http://localhost:${FRONTEND_PORT}\" && bash scripts/check-dev-ports.sh && concurrently ${HIVEKANBAN_QA_PAIR:+--kill-others} \"pnpm run backend:dev:watch\" \"pnpm run local-web:dev\"'",
+    "dev:nowatch": "bash scripts/dev-isolated.sh --qa-web bash -c 'export FRONTEND_PORT=${FRONTEND_PORT:-3001} && export BACKEND_PORT=${BACKEND_PORT:-3002} && export PREVIEW_PROXY_PORT=${PREVIEW_PROXY_PORT:-3003} && export VK_ALLOWED_ORIGINS=\"http://localhost:${FRONTEND_PORT}\" && bash scripts/check-dev-ports.sh && concurrently ${HIVEKANBAN_QA_PAIR:+--kill-others} \"pnpm run backend:dev:nowatch\" \"pnpm run local-web:dev\"'",
     "test:npm": "./test-npm-package.sh",
     "local-web:lint": "pnpm --filter @vibe/local-web run lint",
     "local-web:legacy-path-guard": "./scripts/check-legacy-frontend-paths.sh",
@@ -37,7 +37,7 @@
     "backend:dev:watch": "bash scripts/dev-isolated.sh bash -c 'DISABLE_WORKTREE_CLEANUP=1 RUST_LOG=debug cargo watch -w crates -x \"run --bin server\"'",
     "backend:dev:nowatch": "bash scripts/dev-isolated.sh bash -c 'DISABLE_WORKTREE_CLEANUP=1 RUST_LOG=debug cargo run --bin server'",
     "backend:dev:watch:qa": "bash scripts/dev-isolated.sh bash -c 'DISABLE_WORKTREE_CLEANUP=1 RUST_LOG=debug cargo watch -w crates -x \"run --bin server --features qa-mode\"'",
-    "dev:qa": "bash scripts/dev-isolated.sh bash -c 'export FRONTEND_PORT=${FRONTEND_PORT:-3001} && export BACKEND_PORT=${BACKEND_PORT:-3002} && export PREVIEW_PROXY_PORT=${PREVIEW_PROXY_PORT:-3003} && export VK_ALLOWED_ORIGINS=\"http://localhost:${FRONTEND_PORT}\" && bash scripts/check-dev-ports.sh && concurrently \"pnpm run backend:dev:watch:qa\" \"pnpm run local-web:dev\"'",
+    "dev:qa": "bash scripts/dev-isolated.sh --qa-web bash -c 'export FRONTEND_PORT=${FRONTEND_PORT:-3001} && export BACKEND_PORT=${BACKEND_PORT:-3002} && export PREVIEW_PROXY_PORT=${PREVIEW_PROXY_PORT:-3003} && export VK_ALLOWED_ORIGINS=\"http://localhost:${FRONTEND_PORT}\" && bash scripts/check-dev-ports.sh && concurrently ${HIVEKANBAN_QA_PAIR:+--kill-others} \"pnpm run backend:dev:watch:qa\" \"pnpm run local-web:dev\"'",
     "generate-types": "cargo run --bin generate_types",
     "generate-types:check": "cargo run --bin generate_types -- --check",
     "prepare-db": "node scripts/prepare-db.js",
@@ -51,7 +51,7 @@
     "electron:dev:nowatch": "pnpm run electron:dev --nowatch",
     "electron:build": "cargo build --release --bin server && pnpm --filter @vibe/local-web run build && pnpm --filter @vibe/desktop-electron run dist",
     "dev:isolated": "HIVEKANBAN_ISOLATED=1 pnpm run dev",
-    "test:dev-isolated": "node --test scripts/dev-isolated.test.mjs",
+    "test:dev-isolated": "node --test scripts/dev-isolated.test.mjs scripts/qa-server.test.mjs",
     "probe:isolated": "python3 scripts/probe-isolated-mcp.py"
   },
   "devDependencies": {

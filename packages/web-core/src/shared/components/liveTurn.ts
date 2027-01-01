@@ -3,6 +3,9 @@ import { getAgentName } from './AgentIcon';
 
 export type ToolActivity = {
   kind:
+    | 'server'
+    | 'readiness'
+    | 'watch'
     | 'build'
     | 'test'
     | 'check'

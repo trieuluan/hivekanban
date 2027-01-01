@@ -352,7 +352,15 @@ async fn create_crew_temp(path: &std::path::Path) -> std::io::Result<()> {
         .recursive(true)
         .create(path.parent().unwrap())
         .await?;
-    builder.recursive(false).create(path).await
+    builder.recursive(false).create(path).await?;
+    // An execution-private copy also works in older and non-HiveDeck repos.
+    #[cfg(unix)]
+    tokio::fs::write(
+        path.join("qa-server.mjs"),
+        include_bytes!("../../../scripts/qa-server.mjs"),
+    )
+    .await?;
+    Ok(())
 }
 
 async fn cleanup_crew_temp(id: Uuid) {
@@ -4564,6 +4572,8 @@ impl ContainerService for LocalContainerService {
                     }
                 }
                 if !captain {
+                    prompt.push_str(r#"
+For disposable foreground web servers with HIVEKANBAN_QA_SERVER available, use node "$HIVEKANBAN_QA_SERVER" http://127.0.0.1:PORT/health [other local HTTP URLs] -- command args. Choose unused ports and real readiness endpoints. The launcher returns after all endpoints respond, logs under the run temp directory and stops the server on execution end. Use its log to diagnose failures. Do not wrap a launcher that already manages readiness. For existing services, check readiness with bounded HTTP requests and preserve them."#);
                     prompt.push_str("\nBefore ending your turn, stop temporary QA helpers, servers and watchers you started. Bound polling loops and exit if their input disappears. On Unix, when HIVEKANBAN_RUN_SUPERVISOR and HIVEKANBAN_RUN_SOCKET are set, launch disposable background helpers through \"$HIVEKANBAN_RUN_SUPERVISOR\" --hivedeck-stdio-mcp \"$HIVEKANBAN_RUN_SOCKET\" <command> [args] so they stop at execution end. Preserve pre-existing services, managed previews and services the owner requested to keep running.");
                 }
                 prompt.push_str("\nKeep only deliverables, plans, mockups and their assets, reports and QA evidence in $HIVEKANBAN_ARTIFACTS_DIR. Use $HIVEKANBAN_TEMP_DIR for scratch scripts and disposable test data, $HIVEKANBAN_TEMP_DIR/logs for temporary service logs and a private browser profile (Chrome --user-data-dir=\"$HIVEKANBAN_TEMP_DIR/chrome\"). Use ephemeral containers (--rm) for disposable tests where suitable. Clean up only your own temporary tunnels, databases and browsers unless asked to keep them. Scratch is removed at execution end, subject to diagnostic retention settings.");
@@ -4898,6 +4908,12 @@ impl ContainerService for LocalContainerService {
             if has_crew_output {
                 let binary = std::env::current_exe().map_err(|e| anyhow!(e))?;
                 env.insert("HIVEKANBAN_RUN_SUPERVISOR", binary.to_string_lossy());
+                env.insert(
+                    "HIVEKANBAN_QA_SERVER",
+                    crew_temp_path(execution_process.id)
+                        .join("qa-server.mjs")
+                        .to_string_lossy(),
+                );
             }
         }
         if has_crew_output {
@@ -6359,6 +6375,11 @@ mod crew_temp_tests {
         create_crew_temp(&first).await.unwrap();
         create_crew_temp(&second).await.unwrap();
         assert!(create_crew_temp(&first).await.is_err());
+        #[cfg(unix)]
+        assert_eq!(
+            tokio::fs::read(first.join("qa-server.mjs")).await.unwrap(),
+            include_bytes!("../../../scripts/qa-server.mjs").as_slice()
+        );
         tokio::fs::write(first.join("Local State"), b"test")
             .await
             .unwrap();

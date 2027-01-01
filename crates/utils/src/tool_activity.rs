@@ -68,6 +68,7 @@ impl ActiveTools {
             .max_by_key(|a| match a.kind {
                 "approval" | "input" => 3,
                 "build" | "test" | "check" | "install" | "format" => 2,
+                "server" | "watch" => 0,
                 _ => 1,
             })
             .copied()
@@ -88,23 +89,136 @@ fn command(action: &Value) -> (&'static str, Option<&'static str>) {
     } else {
         tail
     };
-    for part in line.split([';', '\n', '&', '|']) {
+    let mut quote = None;
+    let mut escape = false;
+    for part in line.split(|ch| {
+        if escape {
+            escape = false;
+        } else if ch == '\\' && quote != Some('\'') {
+            escape = true;
+        } else if quote == Some(ch) {
+            quote = None;
+        } else if quote.is_none() {
+            if matches!(ch, '\'' | '"') {
+                quote = Some(ch);
+            } else {
+                return matches!(ch, ';' | '\n' | '&' | '|');
+            }
+        }
+        false
+    }) {
         let part = part.trim_start_matches(|c: char| c.is_whitespace() || c == '(');
-        let mut tokens = part
-            .split_ascii_whitespace()
-            .skip_while(|w| *w == "env" || w.contains('='));
-        let name = tokens
-            .next()
-            .unwrap_or_default()
-            .rsplit('/')
-            .next()
-            .unwrap_or_default();
-        let mut args = tokens.filter(|w| {
-            !w.starts_with('-')
-                && !(name == "cargo" && w.starts_with('+'))
-                && !matches!(*w, "run" | "exec")
+        let Some(words) = shlex::split(part) else {
+            continue;
+        };
+        let mut tokens = words.iter().map(String::as_str).skip_while(|w| {
+            matches!(*w, "env" | "exec" | "nohup" | "command")
+                || w.split_once('=').is_some_and(|(k, _)| {
+                    !k.is_empty() && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                })
         });
-        let sub = args.next().unwrap_or_default();
+        let Some(name) = tokens.next().and_then(|n| n.rsplit('/').next()) else {
+            continue;
+        };
+        let mut args = tokens.peekable();
+        let js = matches!(name, "pnpm" | "npm" | "npx" | "yarn" | "bun");
+        if js {
+            while let Some(&flag) = args.peek() {
+                if flag == "--" || !flag.starts_with('-') {
+                    break;
+                }
+                args.next();
+                if matches!(
+                    flag,
+                    "--filter"
+                        | "-F"
+                        | "--dir"
+                        | "-C"
+                        | "--cwd"
+                        | "--prefix"
+                        | "--workspace"
+                        | "-w"
+                ) {
+                    args.next();
+                }
+            }
+        }
+        let first = args.peek().copied().unwrap_or_default();
+        let sub = args
+            .clone()
+            .find(|w| {
+                !w.starts_with('-')
+                    && !(name == "cargo" && w.starts_with('+'))
+                    && !matches!(*w, "run" | "exec")
+            })
+            .unwrap_or_default();
+        let watch = args.clone().any(|w| {
+            matches!(
+                w,
+                "--watch" | "--watchAll" | "--watch=true" | "--watchAll=true"
+            )
+        });
+        // Activity is descriptive only. Never use these heuristics to stop a process.
+        if matches!(name, "node" | "nodejs")
+            && (first.ends_with("/qa-server.mjs") || first == "$HIVEKANBAN_QA_SERVER")
+        {
+            return ("readiness", None);
+        }
+        if (name == "vite" || (js && sub == "vite")) && args.clone().any(|w| w == "build") {
+            return ("build", Some("JS"));
+        }
+        if (js
+            && matches!(
+                sub,
+                "dev"
+                    | "dev:nowatch"
+                    | "dev:watch"
+                    | "dev:qa"
+                    | "dev:isolated"
+                    | "local-web:dev"
+                    | "backend:dev:nowatch"
+                    | "backend:dev:watch"
+                    | "backend:dev:watch:qa"
+                    | "serve"
+                    | "start"
+                    | "preview"
+                    | "http-server"
+                    | "vite"
+                    | "next"
+                    | "nuxt"
+                    | "astro"
+            )
+            && !args
+                .clone()
+                .any(|a| matches!(a, "build" | "test" | "check" | "lint")))
+            || matches!(
+                (name, sub),
+                ("vite", _)
+                    | ("next" | "nuxt" | "astro", "dev" | "start" | "preview")
+                    | ("python" | "python3", "http.server")
+                    | ("uvicorn" | "gunicorn" | "http-server" | "serve", _)
+            )
+            || (name == "flask" && args.clone().any(|w| w == "run"))
+            || (matches!(name, "python" | "python3")
+                && sub == "manage.py"
+                && args.clone().any(|x| x == "runserver"))
+        {
+            return ("server", None);
+        }
+        if (watch && (js || matches!(name, "node" | "vitest" | "jest" | "tsc" | "dotnet" | "bun")))
+            || (js && matches!(sub, "watch" | "test:watch" | "nodemon"))
+            || matches!(
+                (name, sub),
+                ("cargo" | "dotnet", "watch") | ("watch" | "nodemon", _) | ("sleep", "infinity")
+            )
+            || (matches!(name, "tail" | "docker" | "kubectl")
+                && args.clone().any(|a| matches!(a, "-f" | "-F" | "--follow")))
+        {
+            return ("watch", None);
+        }
+        if name == "node" && first == "--test" {
+            return ("test", Some("JS"));
+        }
         let (kind, tool) = match (name, sub) {
             ("cargo", "test" | "nextest")
                 if output
@@ -193,8 +307,50 @@ mod tests {
     }
 
     #[test]
+    fn server_with_redirect_never_masks_active_work() {
+        let mut tools = ActiveTools::default();
+        let mut server = entry(
+            "export PORT=3141; exec pnpm run dev:nowatch > dev.log 2>&1",
+            "created",
+        );
+        server["entry_type"]["action_type"]["category"] = json!("edit");
+        tools.update(4, &server);
+        assert_eq!(tools.current().unwrap().kind, "server");
+        tools.update(1, &entry("python3 shots.py", "created"));
+        assert_eq!(tools.current().unwrap().kind, "command");
+        tools.remove(1);
+        assert_eq!(tools.current().unwrap().kind, "server");
+        assert_eq!(
+            command(&json!({"command":"echo x > code.rs","category":"edit"})).0,
+            "edit"
+        );
+    }
+
+    #[test]
     fn classifies_tools_without_guessing_from_repo_names() {
         for (cmd, want) in [
+            (
+                "export HIVEKANBAN_ISOLATED=1 FRONTEND_PORT=3141; exec pnpm run dev:nowatch > $HIVEKANBAN_TEMP_DIR/logs/dev.log 2>&1",
+                "server",
+            ),
+            ("cd repo && env PORT=8111 nohup npm run dev", "server"),
+            ("python3 -m http.server 8000", "server"),
+            ("pnpm -s --filter @vibe/ui run test", "test"),
+            ("npx vite build", "build"),
+            ("vite --host localhost", "server"),
+            ("cargo watch -x test", "watch"),
+            ("pnpm run dev:qa", "server"),
+            ("sleep infinity", "watch"),
+            ("sleep 2", "command"),
+            ("tail -n 10 -f dev.log", "watch"),
+            ("tail -n 10 dev.log", "command"),
+            ("npm run test -- --watch", "watch"),
+            ("node --test suite.mjs", "test"),
+            (
+                "node \"$HIVEKANBAN_QA_SERVER\" http://localhost:8001 -- python3 -m http.server 8001",
+                "readiness",
+            ),
+            ("echo 'text; pnpm run dev'", "command"),
             ("go test ./...", "test"),
             ("python3 -m unittest", "test"),
             ("pnpm run build", "build"),

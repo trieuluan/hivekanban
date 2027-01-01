@@ -15,8 +15,10 @@ is_truthy() {
 
 FORCE=0
 PRINT_ENV=0
+QA_WEB=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    --qa-web) QA_WEB=1; shift ;;
     --force) FORCE=1; shift ;;
     --print-env) PRINT_ENV=1; shift ;;
     --) shift; break ;;
@@ -32,6 +34,12 @@ run_next() {
     # Only isolated commands launched by a supervised headless crew run.
     # Do not propagate this lease to nested servers or their managed previews.
     if [ "${HIVEKANBAN_ISOLATION_ACTIVE:-0}" = 1 ] && [ -n "${HIVEKANBAN_RUN_SOCKET:-}" ] && [ -n "${HIVEKANBAN_RUN_SUPERVISOR:-}" ]; then
+      if [ "$QA_WEB" = 1 ] && [ -n "${HIVEKANBAN_TEMP_DIR:-}" ] && ! is_truthy "${HIVEKANBAN_QA_FOREGROUND:-}"; then
+        # Use the actual ports selected below, including reassigned ports.
+        export HIVEKANBAN_QA_PAIR=1
+        exec node "$(dirname "${BASH_SOURCE[0]}")/qa-server.mjs" \
+          "http://127.0.0.1:${BACKEND_PORT}/api/health" "http://localhost:${FRONTEND_PORT}/" -- "$@"
+      fi
       local supervisor="$HIVEKANBAN_RUN_SUPERVISOR" lease="$HIVEKANBAN_RUN_SOCKET"
       unset HIVEKANBAN_RUN_SUPERVISOR HIVEKANBAN_RUN_SOCKET
       exec "$supervisor" --hivedeck-stdio-mcp "$lease" "$@"

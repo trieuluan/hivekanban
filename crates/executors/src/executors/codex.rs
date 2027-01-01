@@ -872,7 +872,7 @@ impl Codex {
             ));
         }
         if !is_captain_env(env) {
-            const CODEX_LONG_COMMAND_GUIDANCE: &str = "When running builds, tests, or linters (e.g. `cargo test`, `cargo check`, `cargo clippy`, `pnpm build`), pass `yield_time_ms: 120000` on `exec_command` and `yield_time_ms: 60000` on `write_stdin` instead of polling every few seconds. Prefer crate-scoped commands (`cargo test -p <crate>`) over `--workspace` while iterating.";
+            const CODEX_LONG_COMMAND_GUIDANCE: &str = "For finite, non-watch builds, tests, or linters (e.g. `cargo test`, `cargo check`, `cargo clippy`, `pnpm build`), pass `yield_time_ms: 120000` on `exec_command` and `yield_time_ms: 60000` on `write_stdin` instead of polling every few seconds. Prefer crate-scoped commands (`cargo test -p <crate>`) over `--workspace` while iterating. For dev servers, watch mode, log followers and interactive commands, never wait for exit to infer readiness. Use the supervised QA launcher when available, or yield quickly and check actual HTTP readiness with short request timeouts and a bounded deadline. Check the log and exit status on failure. Do not queue multiple write_stdin calls on the same session. Use one-shot test modes and finite log tails.";
             let combined_guidance = format!(
                 "{CODEX_LONG_COMMAND_GUIDANCE}\n\n{}",
                 crate::command_guard::ROOT_SCAN_GUARDRAIL_GUIDANCE

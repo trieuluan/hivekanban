@@ -1,6 +1,9 @@
 {
   "liveTurn": {
     "activity": {
+      "server": "Running server",
+      "readiness": "Waiting for server readiness",
+      "watch": "Watching for changes",
       "build": "Building",
       "test": "Running tests",
       "check": "Checking code",

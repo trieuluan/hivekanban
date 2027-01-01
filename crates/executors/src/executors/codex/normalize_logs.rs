@@ -2795,6 +2795,19 @@ mod tests {
     };
 
     #[test]
+    fn board_follows_codex_redirected_dev_server() {
+        let store = Arc::new(MsgStore::new());
+        let indices = EntryIndexProvider::start_from(&store);
+        let command = CommandState {
+            command: "/bin/zsh -lc 'export FRONTEND_PORT=3141; exec pnpm run dev:nowatch > $HIVEKANBAN_TEMP_DIR/logs/dev.log 2>&1'".into(),
+            status: ToolStatus::Created,
+            ..Default::default()
+        };
+        add_normalized_entry(&store, &indices, command.to_normalized_entry());
+        assert_eq!(store.active_tool().unwrap().kind, "server");
+    }
+
+    #[test]
     fn board_follows_codex_cargo_output_until_completion() {
         let store = Arc::new(MsgStore::new());
         let indices = EntryIndexProvider::start_from(&store);

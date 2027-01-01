@@ -1,6 +1,9 @@
 {
   "liveTurn": {
     "activity": {
+      "server": "Đang chạy máy chủ",
+      "readiness": "Chờ máy chủ sẵn sàng",
+      "watch": "Đang theo dõi",
       "build": "Đang biên dịch",
       "test": "Đang chạy kiểm thử",
       "check": "Đang kiểm tra mã",

@@ -233,6 +233,7 @@ impl ExecutionEnv {
                     key.as_str(),
                     "HIVEKANBAN_RUN_SOCKET"
                         | "HIVEKANBAN_RUN_SUPERVISOR"
+                        | "HIVEKANBAN_QA_SERVER"
                         | "HIVEKANBAN_BROWSER_DRIVER"
                         | "HIVEKANBAN_BROWSER_COMPAT"
                 ) {
@@ -293,6 +294,7 @@ mod tests {
         let profile = CmdOverrides {
             env: Some(HashMap::from([
                 ("HIVEKANBAN_BROWSER_DRIVER".into(), "other".into()),
+                ("HIVEKANBAN_QA_SERVER".into(), "other".into()),
                 ("HIVEKANBAN_BROWSER_COMPAT".into(), "other".into()),
             ])),
             ..Default::default()
@@ -300,6 +302,7 @@ mod tests {
         let result = env.with_profile(&profile);
         assert_eq!(result.get("HIVEKANBAN_BROWSER_DRIVER").unwrap(), "trusted");
         assert!(!result.contains_key("HIVEKANBAN_BROWSER_COMPAT"));
+        assert!(!result.contains_key("HIVEKANBAN_QA_SERVER"));
     }
 
     #[test]

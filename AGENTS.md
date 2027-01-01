@@ -61,6 +61,7 @@ Card agents run in their own git worktree (`~/.hivekanban*/worktrees/<id>/…`).
 
 Headless agent runs cannot use Computer Use or a Paradev/Superset browser pane: Computer Use needs the owner to approve control of Chrome (nobody can approve in a headless run), and the `superset` browser CLI is not installed here. Test the UI with headless Chrome instead (no permission needed; Node 22+ and an installed Chrome/Chromium, or `CHROME_PATH`):
 
+- In a supervised Unix crew run, use `HIVEKANBAN_ISOLATED=1 pnpm run dev:nowatch` for QA. When the launcher prints `QA ready`, use the reported ports. The execution owns the service until it ends. Set `HIVEKANBAN_QA_FOREGROUND=1` for an attached server. If a server stays attached, probe its HTTP endpoints with a short timeout and a bounded deadline. Never queue repeated waits for a persistent command to exit.
 - `pnpm run ui:smoke [URL]` — real UI smoke test of a running app (default `http://localhost:3001`; pass your worktree dev server's URL). It opens the home, a project board, a workspace, and the project ↔ workspace navigations that have crashed before; it fails on uncaught errors, React fatals, the error screen, or a doubled page, and prints where the screenshots are.
 - For isolated QA, use the managed driver when available. Run older scripts that import `scripts/browser/cdp.mjs` from the repository root with `node --import "$HIVEKANBAN_BROWSER_COMPAT" script.mjs` when that variable is set. Use the local module directly when testing driver changes themselves.
 

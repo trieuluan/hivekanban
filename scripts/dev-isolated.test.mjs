@@ -114,3 +114,24 @@ test('a temporary dev server consumes its lease exactly once', () => {
     '--hivedeck-stdio-mcp /tmp/lease-for-test node test server.mjs'
   );
 });
+
+test('manual web launches and the crew foreground override keep the command attached', () => {
+  const env = {
+    ...process.env,
+    HIVEKANBAN_ISOLATED: '1',
+    HIVEKANBAN_ISOLATION_ACTIVE: '1',
+    HIVEKANBAN_TEMP_DIR: '/tmp/qa-example',
+    HIVEKANBAN_RUN_SOCKET: '',
+  };
+  const args = [SCRIPT, '--qa-web', '/bin/echo', 'attached'];
+  const run = () =>
+    execFileSync('bash', args, { env, encoding: 'utf8' }).trim();
+  assert.equal(run(), 'attached');
+  env.HIVEKANBAN_RUN_SOCKET = '/tmp/example-socket';
+  env.HIVEKANBAN_RUN_SUPERVISOR = '/bin/echo';
+  env.HIVEKANBAN_QA_FOREGROUND = '1';
+  assert.equal(
+    run(),
+    '--hivedeck-stdio-mcp /tmp/example-socket /bin/echo attached'
+  );
+});
