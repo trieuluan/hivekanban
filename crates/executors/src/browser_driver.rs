@@ -96,7 +96,7 @@ fn collect(root: &Path, current: &Path) -> io::Result<()> {
             old.push((entry.metadata()?.modified()?, entry.path()));
         }
     }
-    old.sort_by(|a, b| b.0.cmp(&a.0));
+    old.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     // Retain the two newest alternatives for explicit rollback. Never
     // remove an unknown directory, an unverified version or a live lease.
     for (_, path) in old.into_iter().skip(2) {
