@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { installMacSounds } from "./mac-sounds.mjs";
-import { backendDevScript } from "./dev-backend.mjs";
+import { backendBuildEnv, backendDevScript } from "./dev-backend.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
@@ -235,7 +235,12 @@ async function main() {
     console.log(
       `[electron:dev] Starting Rust backend on :${backendPort} (${backendScript})...`,
     );
-    spawnGroup(pnpmCmd, ["run", backendScript], repoRoot, desktopEnv);
+    spawnGroup(
+      pnpmCmd,
+      ["run", backendScript],
+      repoRoot,
+      backendBuildEnv(repoRoot, desktopEnv),
+    );
   } else {
     console.log(
       `[electron:dev] Reusing running Rust backend on :${backendPort}`,

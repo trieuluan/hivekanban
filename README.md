@@ -210,6 +210,10 @@ the backend once. Vite still reloads frontend changes. Restart the dev session
 manually to pick up Rust changes.
 
 Both modes respect Cargo’s configured compiler wrapper, including `sccache`.
+On macOS, Electron checks the backend's compiler through Cargo before launch.
+If macOS denies the `sccache rustc -vV` probe, Electron warns and builds that
+backend directly with Rust. The server restores the original wrapper setting
+for agents. The next Electron launch checks again.
 Electron waits up to 20 minutes for a cold backend build and reports every
 15 seconds while waiting.
 
