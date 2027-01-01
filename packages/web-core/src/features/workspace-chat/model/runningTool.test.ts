@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { DisplayEntry } from '@/shared/hooks/useConversationHistory/types';
-import { getRunningToolLabel, hasRunningTool } from './runningTool';
+import {
+  getRunningToolLabel,
+  hasRunningTool,
+  withoutLoading,
+} from './runningTool';
 
 const tool = (status: string) =>
   ({
@@ -72,4 +76,14 @@ describe('hasRunningTool', () => {
     expect(hasRunningTool([focusTool])).toBe(false);
     expect(getRunningToolLabel([focusTool])).toBeNull();
   });
+});
+
+it('finds the running command behind the trailing loading row', () => {
+  const loading = {
+    type: 'NORMALIZED_ENTRY',
+    content: { entry_type: { type: 'loading' } },
+  } as unknown as DisplayEntry;
+  const rows = [tool('created'), loading];
+  expect(getRunningToolLabel(rows)).toBeNull();
+  expect(getRunningToolLabel(withoutLoading(rows))).toBe('sleep 60');
 });

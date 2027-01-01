@@ -66,10 +66,13 @@ export function ElapsedTime({ startedAt }: { startedAt: string }) {
 export function AgentActivityIndicator({
   activity,
   compact = false,
+  hideElapsed = false,
   className,
 }: {
   activity: AgentActivity;
   compact?: boolean;
+  /** The caller already shows the run time. */
+  hideElapsed?: boolean;
   className?: string;
 }) {
   const { t } = useTranslation('tasks');
@@ -89,24 +92,39 @@ export function AgentActivityIndicator({
   if (compact) {
     return (
       <span
-        title={detailLabel}
+        title={
+          stale
+            ? `${detailLabel} · ${t('conversation.activity.unresponsive')}`
+            : detailLabel
+        }
         className={cn(
           'inline-flex min-w-0 items-center gap-1.5 text-xs',
           stale ? 'text-warning' : 'text-low',
           className
         )}
       >
-        <span aria-hidden="true" className="opacity-50">
-          ·
-        </span>
+        {!hideElapsed && (
+          <span aria-hidden="true" className="opacity-50">
+            ·
+          </span>
+        )}
         {!stale && <ThinkingIndicator />}
-        <span className="font-ibm-plex-mono tabular-nums">
-          {elapsed.padStart(5, '0')}
-        </span>
+        {!hideElapsed && (
+          <span className="font-ibm-plex-mono tabular-nums">
+            {elapsed.padStart(5, '0')}
+          </span>
+        )}
         {stale && (
           <span role="status" className="flex shrink-0 items-center gap-1">
             <WarningIcon aria-hidden="true" className="size-icon-xs" />
-            <span className="truncate">
+            <span
+              className={cn(
+                'truncate',
+                // Narrow crew rows keep the icon; the text stays readable
+                // to screen readers and in the tooltip.
+                hideElapsed && 'sr-only @[640px]:not-sr-only'
+              )}
+            >
               {t('conversation.activity.unresponsive')}
             </span>
           </span>

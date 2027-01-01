@@ -1,5 +1,6 @@
 import { CardRepoChips } from '@/shared/components/CardRepoChips';
 import { usePlanPopup } from '@/shared/lib/usePlanPopup';
+import { useLiveTelemetry } from '@/shared/hooks/useLiveTelemetry';
 import { LiveAgentStatus } from '@/shared/components/LiveAgentStatus';
 import {
   runningSummary,
@@ -114,7 +115,6 @@ import { DragDropContext } from '@hello-pangea/dnd';
 import { KanbanCardContent } from '@vibe/ui/components/KanbanCardContent';
 import { PriorityIcon } from '@vibe/ui/components/PriorityIcon';
 import { KanbanWorkspaceDispatch } from '@vibe/ui/components/KanbanWorkspaceDispatch';
-import { handleApiResponse } from '@/shared/lib/api';
 import { getPlanWorkflowMeta } from '@/shared/lib/planWorkflow';
 import { FinishedCleanupDialog } from '@/shared/dialogs/FinishedCleanupDialog';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
@@ -1244,16 +1244,7 @@ export function KanbanContainer({
     [workspacesByIssueId]
   );
 
-  const { data: liveTelemetry = {} } = useQuery({
-    queryKey: ['workspaces', 'live-telemetry'],
-    queryFn: async () =>
-      handleApiResponse<Record<string, WorkspaceTurn>>(
-        await fetch('/api/workspaces/live-telemetry')
-      ),
-    enabled: hasAnyRunningWorkspace,
-    refetchInterval: hasAnyRunningWorkspace ? 5000 : false,
-    retry: false,
-  });
+  const { data: liveTelemetry = {} } = useLiveTelemetry(hasAnyRunningWorkspace);
 
   // Calculate sort_order based on column index and issue position
   // Formula: 1000 * [COLUMN_INDEX] + [ISSUE_INDEX] (both 1-based)

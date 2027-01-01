@@ -57,6 +57,14 @@ export function hasRunningTool(entries: DisplayEntry[]): boolean {
   return isRunningTool(unwrapNewestEntry(entries));
 }
 
+/** The synthetic loading row trails every live turn and hides the tool. */
+export function withoutLoading(entries: DisplayEntry[]): DisplayEntry[] {
+  return entries.filter(
+    (e) =>
+      e.type !== 'NORMALIZED_ENTRY' || e.content.entry_type.type !== 'loading'
+  );
+}
+
 /**
  * Short label of the currently running tool (command, subagent, or tool name)
  * for prominent status display across all CLI executors.

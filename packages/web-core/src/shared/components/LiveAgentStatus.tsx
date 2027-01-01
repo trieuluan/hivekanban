@@ -129,7 +129,11 @@ function BuildEnvironment({ turn }: Props) {
   );
 }
 
-function RunDetails({ turn, captain }: Props) {
+function RunDetails({
+  turn,
+  captain,
+  details,
+}: Props & { details?: (string | null)[] }) {
   const { t } = useTranslation('tasks');
   const { agent, phase } = turnLabel(turn, captain);
   const { data } = useQuery({
@@ -193,9 +197,35 @@ function RunDetails({ turn, captain }: Props) {
           ))}
       </dl>
       <CurrentWork turn={turn} />
+      {details?.some(Boolean) && (
+        <div className="mt-2 max-h-32 space-y-1 overflow-y-auto border-t border-border pt-2 [overflow-wrap:anywhere]">
+          {details.map((text) => text && <div key={text}>{text}</div>)}
+        </div>
+      )}
       <BuildEnvironment turn={turn} />
       <ComputerSessionLink key={turn.process_id} execution={turn.process_id} />
     </>
+  );
+}
+
+// One-line current step for the workspace chat; details stay in the popover.
+function CurrentStep({ turn }: Props) {
+  const { t } = useTranslation('tasks');
+  const { activity, inference } = turn;
+  const step = activity ?? inference;
+  if (!step) return null;
+  const kind = activity?.kind ?? (inference?.receiving ? 'receiving' : 'model');
+  return (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <span className="truncate text-high">
+        <span className="hidden @[640px]:inline">· </span>
+        {t(`liveTurn.activity.${kind}`)}
+        {activity?.tool && ' · ' + activity.tool}
+      </span>
+      <span className="shrink-0 font-ibm-plex-mono text-xs tabular-nums text-high">
+        <ElapsedTime startedAt={step.since} />
+      </span>
+    </span>
   );
 }
 
@@ -204,8 +234,13 @@ export function LiveAgentStatus({
   captain,
   fallback,
   card,
+  line,
+  details,
   contextPercent,
 }: Props & {
+  line?: boolean;
+  /** Row content that narrow chats hide. */
+  details?: (string | null)[];
   fallback?: string;
   card?: boolean;
   contextPercent?: number | null;
@@ -274,32 +309,46 @@ export function LiveAgentStatus({
             setMode((current) => (current === 'pinned' ? null : 'pinned'));
           }}
         >
-          <span className="flex min-w-0 max-w-full items-center gap-1.5">
-            <span className="truncate">
-              {wake ? (
-                t(`liveTurn.${wake}`)
-              ) : !phase && fallback ? (
-                fallback
-              ) : (
-                <>
-                  {captain && (
-                    <span className="hidden @[360px]:inline">
-                      {t('captain.title')} ·{' '}
-                    </span>
-                  )}
-                  {label}
-                </>
+          <span
+            className={
+              line
+                ? 'flex min-w-0 max-w-full flex-col @[640px]:flex-row @[640px]:items-center @[640px]:gap-1.5'
+                : 'flex min-w-0 max-w-full items-center gap-1.5'
+            }
+          >
+            <span className={line ? 'flex min-w-0 gap-1.5' : 'contents'}>
+              <span className={line ? 'min-w-0 truncate' : 'truncate'}>
+                {wake ? (
+                  t(`liveTurn.${wake}`)
+                ) : !line && !phase && fallback ? (
+                  fallback
+                ) : (
+                  <>
+                    {captain && (
+                      <span className="hidden @[360px]:inline">
+                        {t('captain.title')} ·{' '}
+                      </span>
+                    )}
+                    {label}
+                  </>
+                )}
+              </span>
+              {card && (
+                <span className="shrink-0 tabular-nums">
+                  · {!phase && t('common:workspaces.running') + ' '}
+                  <ElapsedTime startedAt={turn.started_at} />
+                </span>
+              )}
+              {line && (
+                <span className="shrink-0 tabular-nums">
+                  · <ElapsedTime startedAt={turn.started_at} />
+                </span>
+              )}
+              {contextPercent != null && (
+                <span className="truncate">· Context {contextPercent}%</span>
               )}
             </span>
-            {card && (
-              <span className="shrink-0 tabular-nums">
-                · {!phase && t('common:workspaces.running') + ' '}
-                <ElapsedTime startedAt={turn.started_at} />
-              </span>
-            )}
-            {contextPercent != null && (
-              <span className="truncate">· Context {contextPercent}%</span>
-            )}
+            {line && !wake && <CurrentStep turn={turn} />}
           </span>
           {card && !wake && <CurrentWork turn={turn} />}
         </button>
@@ -333,7 +382,7 @@ export function LiveAgentStatus({
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
         >
-          <RunDetails turn={turn} captain={captain} />
+          <RunDetails turn={turn} captain={captain} details={details} />
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

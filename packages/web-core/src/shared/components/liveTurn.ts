@@ -41,6 +41,13 @@ export type LiveTurn = {
 
 export type WorkspaceTurn = LiveTurn & { context_percent: number | null };
 
+// Telemetry is keyed by workspace: trust it only for the same process.
+export function withTelemetry(turn: LiveTurn, live?: LiveTurn): LiveTurn {
+  if (live?.process_id !== turn.process_id) return turn;
+  const { activity, inference, build_hints } = live;
+  return { ...turn, activity, inference, build_hints };
+}
+
 export function runningSummary(
   turn: WorkspaceTurn | undefined,
   running: string

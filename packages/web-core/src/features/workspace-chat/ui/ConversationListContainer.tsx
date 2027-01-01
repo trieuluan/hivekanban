@@ -1,5 +1,10 @@
 import { LiveAgentStatus } from '@/shared/components/LiveAgentStatus';
-import { processTurn } from '@/shared/components/liveTurn';
+import {
+  processTurn,
+  withTelemetry,
+  type LiveTurn,
+} from '@/shared/components/liveTurn';
+import { useLiveTelemetry } from '@/shared/hooks/useLiveTelemetry';
 import { useExecutionProcessesContext } from '@/shared/hooks/useExecutionProcessesContext';
 import { CrewReports, CrewLiveBar } from './CrewBrowser';
 import { CrewTranscript } from './crewTranscript';
@@ -29,6 +34,7 @@ import { deriveConversationTimeline } from '../model/deriveConversationTimeline'
 import { useConversationVirtualizer } from '../model/useConversationVirtualizer';
 import { useScrollCommandExecutor } from '../model/useScrollCommandExecutor';
 
+import { StatusExtras } from './StatusExtras';
 import DisplayConversationEntry from './DisplayConversationEntry';
 import { ApprovalFormProvider } from '@/shared/hooks/ApprovalForm';
 import { OutgoingMessage } from './OutgoingMessage';
@@ -56,7 +62,7 @@ import {
 } from '@/shared/stores/useUiPreferencesStore';
 import { useConversationHistory } from '../model/hooks/useConversationHistory';
 import { summarizeWork, WORK_KIND_ORDER } from '../model/summarizeWork';
-import { getRunningToolLabel } from '../model/runningTool';
+import { getRunningToolLabel, withoutLoading } from '../model/runningTool';
 import {
   extractWorkGroupFocus,
   getActiveTurnFocus,
@@ -234,16 +240,9 @@ function renderRowContent(
   return null;
 }
 
-function ConversationStatus({
-  sessionId,
-  captain,
-}: {
-  sessionId?: string;
-  captain: boolean;
-}) {
-  const { t } = useTranslation('tasks');
+function useRunningTurn(sessionId?: string) {
   const { executionProcessesVisible } = useExecutionProcessesContext();
-  const turn = processTurn(
+  return processTurn(
     executionProcessesVisible.find(
       (p) =>
         p.session_id === sessionId &&
@@ -251,6 +250,18 @@ function ConversationStatus({
         p.run_reason === 'codingagent'
     )
   );
+}
+
+function ConversationStatus({
+  turn,
+  captain,
+  details,
+}: {
+  turn?: LiveTurn;
+  captain: boolean;
+  details?: (string | null)[];
+}) {
+  const { t } = useTranslation('tasks');
   const fallback = captain
     ? t('captain.listening')
     : t('conversation.agentWorking');
@@ -259,6 +270,8 @@ function ConversationStatus({
       key={turn.process_id}
       turn={turn}
       captain={captain}
+      line={!captain}
+      details={details}
       fallback={fallback}
     />
   ) : (
@@ -919,10 +932,13 @@ export const ConversationList = forwardRef<
   // retrying a rate limit) hasn't answered yet. Say so instead of "working" —
   // unless a command is still running, which is the agent working, not the
   // model being slow.
-  const runningToolLabel = useMemo(
-    () => getRunningToolLabel(conversationRows.map((row) => row.entry)),
-    [conversationRows]
-  );
+  const runningToolLabel = useMemo(() => {
+    const entries = conversationRows.map((row) => row.entry);
+    // Captain chat keeps its current status behaviour.
+    return getRunningToolLabel(
+      attempt.kind === 'orchestrator' ? entries : withoutLoading(entries)
+    );
+  }, [conversationRows, attempt.kind]);
   const toolRunning = runningToolLabel !== null;
   const [isWaitingForModel, setIsWaitingForModel] = useState(false);
   useEffect(() => {
@@ -963,6 +979,17 @@ export const ConversationList = forwardRef<
         : getActiveTurnFocus(conversationRows.map((row) => row.entry)),
     [conversationRows, isCaptain]
   );
+  const runningTurn = useRunningTurn(attempt.session?.id);
+  const telemetry = useLiveTelemetry(!isCaptain && !!runningTurn);
+  const turn =
+    runningTurn &&
+    withTelemetry(
+      runningTurn,
+      telemetry.isError ? undefined : telemetry.data?.[attempt.id]
+    );
+  // A crew row always leads with the turn; the rest follows it.
+  const crewTurn = isCaptain ? undefined : turn;
+  const hasStep = !!(crewTurn?.activity || crewTurn?.inference);
   const radio = !!useContext(CrewTranscript);
   const showSetupPlaceholder =
     !isCaptain && !hasSetupScript && !hasSetupScriptRun && hasEntries;
@@ -1318,57 +1345,44 @@ export const ConversationList = forwardRef<
                         : false
                     }
                   />
-                  {toolRunning ? (
-                    <>
-                      {activeTurnFocus && (
-                        <span className="hidden max-w-[220px] truncate text-normal/85 md:inline">
-                          {activeTurnFocus} ·
-                        </span>
-                      )}
-                      <span className="shrink-0">
-                        {runningToolLabel
-                          ? t('tasks:conversation.runningCommandInline')
-                          : t('tasks:conversation.runningCommand')}
-                      </span>
-                      {runningToolLabel && (
-                        <code className="max-w-[240px] truncate rounded border border-white/[0.08] bg-white/[0.06] px-1.5 py-0.5 font-ibm-plex-mono text-xs text-normal sm:max-w-[360px]">
-                          {runningToolLabel}
-                        </code>
-                      )}
-                    </>
-                  ) : backgroundWaitMessage ? (
-                    <span className="truncate">
-                      {backgroundWait
-                        ? t('tasks:conversation.waitingBackgroundTasks', {
-                            count: backgroundWait.count,
-                          }) + backgroundWait.suffix
-                        : backgroundWaitMessage}
-                    </span>
-                  ) : activeTurnFocus ? (
-                    <>
-                      <span className="truncate font-medium text-normal/90">
-                        {activeTurnFocus}
-                      </span>
-                      {isWaitingForModel && (
-                        <span className="hidden shrink-0 text-low sm:inline">
-                          · {t('tasks:conversation.waitingForModel')}
-                        </span>
-                      )}
-                    </>
-                  ) : isWaitingForModel ? (
-                    <span className="truncate">
-                      {t('tasks:conversation.waitingForModel')}
-                    </span>
-                  ) : (
-                    <ConversationStatus
-                      sessionId={attempt.session?.id}
-                      captain={isCaptain}
-                    />
-                  )}
+                  {/* Fixed two-line budget: tools toggling must not move it. */}
+                  <div
+                    className={`flex min-w-0 ${hasStep ? 'items-center gap-1.5 [&>button]:max-w-full [&>button]:shrink-0' : 'flex-col @[640px]:flex-row @[640px]:items-center @[640px]:gap-1.5'}`}
+                  >
+                    {crewTurn && (
+                      <ConversationStatus
+                        turn={crewTurn}
+                        captain={false}
+                        details={[
+                          activeTurnFocus,
+                          runningToolLabel,
+                          backgroundWaitMessage,
+                        ]}
+                      />
+                    )}
+                    {/* ponytail: under 480px the step wins; the rest is in the popover. */}
+                    <div
+                      className={`min-w-0 items-center gap-1.5 empty:hidden ${hasStep ? 'hidden shrink-[100] @[480px]:flex' : 'flex'}`}
+                    >
+                      <StatusExtras
+                        crew={!!crewTurn}
+                        hasStep={hasStep}
+                        toolRunning={toolRunning}
+                        runningToolLabel={runningToolLabel}
+                        activeTurnFocus={activeTurnFocus}
+                        backgroundWaitMessage={backgroundWaitMessage}
+                        backgroundWait={backgroundWait}
+                        isWaitingForModel={isWaitingForModel}
+                      >
+                        <ConversationStatus turn={turn} captain={isCaptain} />
+                      </StatusExtras>
+                    </div>
+                  </div>
                   {runningActivity && (
                     <AgentActivityIndicator
                       activity={runningActivity}
                       compact
+                      hideElapsed={!!crewTurn}
                       className="shrink-0"
                     />
                   )}

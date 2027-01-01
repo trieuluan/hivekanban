@@ -209,3 +209,47 @@ it('separates tool and model activity and only shows build hints on demand', asy
     vi.unstubAllGlobals();
   }
 });
+
+it.each([
+  ['none', {}, null],
+  [
+    'activity',
+    { activity: { kind: 'check' as const, tool: 'JS', since: '' } },
+    'liveTurn.activity.check · JS',
+  ],
+  [
+    'inference',
+    { inference: { since: '', receiving: false } },
+    'liveTurn.activity.model',
+  ],
+])('shows agent and current step on one line: %s', async (_, extra, text) => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const client = new QueryClient();
+  const el = document.createElement('div');
+  const root = createRoot(el);
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <LiveAgentStatus
+            line
+            fallback="working"
+            turn={{
+              process_id: 'line',
+              executor: BaseCodingAgent.CODEX,
+              started_at: new Date().toISOString(),
+              ...extra,
+            }}
+          />
+        </QueryClientProvider>
+      )
+    );
+    expect(el.textContent).toContain('Codex');
+    expect(el.textContent).toContain('00:00');
+    if (text) expect(el.textContent).toContain(text);
+    else expect(el.textContent).not.toContain('liveTurn.activity.');
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

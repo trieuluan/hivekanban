@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BaseCodingAgent, type ExecutionProcess } from 'shared/types';
-import { processTurn, turnLabel } from './liveTurn';
+import { processTurn, turnLabel, withTelemetry } from './liveTurn';
 
 const turn = {
   executor: BaseCodingAgent.CLAUDE_CODE,
@@ -46,4 +46,20 @@ describe('live turn identity', () => {
   ])('labels %s consistently', (phase, label) => {
     expect(turnLabel({ ...turn, phase }).label).toBe('Claude Code · ' + label);
   });
+});
+
+it('merges telemetry only for the same process', () => {
+  const turn = { process_id: 'a', executor: null, started_at: 's' };
+  const activity = { kind: 'check' as const, tool: 'JS', since: 's' };
+  const inference = { since: 's', receiving: true };
+  expect(withTelemetry(turn, { ...turn, activity })).toMatchObject({
+    activity,
+  });
+  expect(withTelemetry(turn, { ...turn, inference })).toMatchObject({
+    inference,
+  });
+  expect(withTelemetry(turn, { ...turn, process_id: 'b', activity })).toBe(
+    turn
+  );
+  expect(withTelemetry(turn, undefined)).toBe(turn);
 });
