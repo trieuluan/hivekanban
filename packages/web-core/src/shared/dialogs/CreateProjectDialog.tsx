@@ -1,7 +1,6 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   ClockCounterClockwiseIcon,
-  FolderIcon,
   FolderOpenIcon,
   FolderPlusIcon,
   SpinnerIcon,
@@ -270,28 +269,17 @@ const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
       <Dialog
         open={modal.visible}
         onOpenChange={handleOpenChange}
-        hideCloseButton
-        style={{ maxWidth: 640 }}
-        className="rounded-2xl p-6"
+        uncloseable={isCreating}
+        className="max-w-[560px]"
       >
-        <DialogContent className="w-full gap-4 max-h-[86vh] overflow-y-auto">
-          <DialogHeader className="w-full items-center space-y-2 text-center sm:text-center">
-            <div
-              className="mx-auto flex h-11 w-11 items-center justify-center rounded-full"
-              style={{
-                backgroundColor: `hsl(${color} / 0.14)`,
-                color: `hsl(${color})`,
-                boxShadow: `inset 0 0 0 1px hsl(${color} / 0.35)`,
-              }}
-            >
-              <FolderIcon className="size-5" weight="duotone" />
-            </div>
-            <DialogTitle className="text-base font-semibold leading-snug text-high">
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
               {parentId
                 ? t('createProjectDialog.titleChildBoard', 'Create child board')
                 : t('createProjectDialog.title', 'Tạo project mới')}
             </DialogTitle>
-            <DialogDescription className="mx-auto max-w-[390px] text-center text-xs leading-relaxed text-low">
+            <DialogDescription>
               {parentId
                 ? t(
                     'createProjectDialog.descriptionChildBoard',

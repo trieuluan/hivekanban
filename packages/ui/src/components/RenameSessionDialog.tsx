@@ -78,8 +78,8 @@ const RenameSessionDialogImpl = NiceModal.create<RenameSessionDialogProps>(
     };
 
     return (
-      <Dialog open={modal.visible} onOpenChange={handleOpenChange}>
-        <DialogContent className="sm:max-w-md">
+      <Dialog className="max-w-[440px]" open={modal.visible} onOpenChange={handleOpenChange}>
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('conversation.sessions.renameTitle')}</DialogTitle>
             <DialogDescription>

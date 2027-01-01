@@ -288,7 +288,7 @@ function LinkPrToIssueContent({ issueId }: { issueId: string }) {
 
   return (
     <Dialog open={modal.visible} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-[500px]">
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>{t('linkPrToIssue.title')}</DialogTitle>
           <DialogDescription>

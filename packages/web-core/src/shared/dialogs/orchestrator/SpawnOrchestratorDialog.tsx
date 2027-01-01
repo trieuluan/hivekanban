@@ -264,7 +264,7 @@ const SpawnOrchestratorDialogImpl = create<SpawnOrchestratorDialogProps>(
       <Dialog
         open={modal.visible}
         onOpenChange={handleOpenChange}
-        className="sm:max-w-[740px] max-h-[90vh] overflow-y-auto"
+        className="max-w-[720px]"
       >
         <DialogContent>
           <DialogHeader>

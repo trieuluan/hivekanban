@@ -28,8 +28,9 @@ export function Tooltip({
           <TooltipPrimitive.Content
             side={side}
             sideOffset={4}
+            collisionPadding={8}
             className={cn(
-              'z-[10000] flex items-center rounded-sm bg-panel px-base py-half text-xs text-normal shadow-md',
+              'z-[10000] flex max-w-[calc(100vw-16px)] items-center rounded-[10px] border border-border bg-panel px-base py-half text-xs text-normal shadow-md',
               'animate-in fade-in-0 zoom-in-95',
               className
             )}

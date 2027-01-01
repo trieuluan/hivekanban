@@ -75,8 +75,8 @@ const RenameWorkspaceDialogImpl = NiceModal.create<RenameWorkspaceDialogProps>(
     };
 
     return (
-      <Dialog open={modal.visible} onOpenChange={handleOpenChange}>
-        <DialogContent className="sm:max-w-md">
+      <Dialog className="max-w-[440px]" open={modal.visible} onOpenChange={handleOpenChange}>
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('workspaces.rename.title')}</DialogTitle>
             <DialogDescription>

@@ -144,7 +144,7 @@ const FolderPickerDialogImpl = create<FolderPickerDialogProps>(
     return (
       <div className="fixed inset-0 z-[10000] pointer-events-none [&>*]:pointer-events-auto">
         <Dialog open={modal.visible} onOpenChange={handleOpenChange}>
-          <DialogContent className="max-w-[600px] w-full h-[700px] flex flex-col overflow-hidden">
+          <DialogContent className="w-full h-[min(640px,calc(100dvh-82px))] flex flex-col">
             <DialogHeader>
               <DialogTitle>{title}</DialogTitle>
               <DialogDescription>{description}</DialogDescription>

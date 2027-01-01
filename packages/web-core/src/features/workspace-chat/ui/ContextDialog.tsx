@@ -150,7 +150,7 @@ export function ContextDialog({
         e.preventDefault();
         if (!busy) close();
       }}
-      className="m-auto w-[680px] max-w-[94vw] overflow-hidden rounded-xl border border-border bg-panel p-0 text-sm text-normal shadow-xl backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+      className="m-auto w-[680px] max-w-[94vw] overflow-hidden rounded-2xl border border-border bg-panel p-0 text-sm text-normal shadow-xl backdrop:bg-black/60 backdrop:backdrop-blur-sm"
     >
       <header className="flex items-center gap-3 border-b border-border px-4 py-3">
         <strong className="text-high">{title}</strong>

@@ -278,7 +278,7 @@ export function KanbanFiltersDialog({
         <button
           type="button"
           onClick={() => onOpenChange(false)}
-          className="inline-flex h-7 items-center rounded bg-brand px-3 text-xs font-semibold text-white transition-colors hover:bg-brand-hover"
+          className="inline-flex h-7 items-center rounded bg-brand px-3 text-xs font-semibold text-on-brand transition-colors hover:bg-brand-hover"
         >
           Xong
         </button>
@@ -292,7 +292,9 @@ export function KanbanFiltersDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-[440px] p-0">{content}</DialogContent>
+      <DialogContent className="max-w-[440px] p-0 gap-0" hideCloseButton>
+        {content}
+      </DialogContent>
     </Dialog>
   );
 }

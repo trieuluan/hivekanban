@@ -1,11 +1,6 @@
+import { ConfirmBadge } from '@vibe/ui/components/ConfirmDialog';
 import { useEffect, useState } from 'react';
 import { create, useModal } from '@ebay/nice-modal-react';
-import {
-  WarningIcon,
-  InfoIcon,
-  CheckCircleIcon,
-  XCircleIcon,
-} from '@phosphor-icons/react';
 import {
   Dialog,
   DialogContent,
@@ -69,33 +64,15 @@ const ConfirmCheckboxDialogImpl = create<ConfirmCheckboxDialogProps>(
       modal.hide();
     };
 
-    const icon = (() => {
-      const cls = 'h-6 w-6 shrink-0';
-      switch (variant) {
-        case 'destructive':
-          return <WarningIcon className={`${cls} text-destructive`} />;
-        case 'info':
-          return <InfoIcon className={`${cls} text-blue-500`} />;
-        case 'success':
-          return <CheckCircleIcon className={`${cls} text-green-500`} />;
-        default:
-          return <XCircleIcon className={`${cls} text-muted-foreground`} />;
-      }
-    })();
-
     return (
-      <Dialog open={modal.visible} onOpenChange={handleCancel}>
-        <DialogContent className="sm:max-w-[440px]">
-          <DialogHeader>
-            <div className="flex items-center gap-3">
-              {icon}
-              <DialogTitle>{title}</DialogTitle>
-            </div>
-            <DialogDescription className="text-left pt-2">
-              {message}
-            </DialogDescription>
+      <Dialog confirm open={modal.visible} onOpenChange={handleCancel}>
+        <DialogContent>
+          <DialogHeader className="items-center space-y-3 text-center">
+            <ConfirmBadge variant={variant} />
+            <DialogTitle>{title}</DialogTitle>
+            <DialogDescription>{message}</DialogDescription>
           </DialogHeader>
-          <div className="py-2 space-y-1.5">
+          <div className="space-y-1.5 rounded-[10px] border border-border px-3 py-2.5">
             <label
               className={`flex items-center gap-2.5 text-sm font-medium select-none ${
                 checkboxDisabled
@@ -116,7 +93,7 @@ const ConfirmCheckboxDialogImpl = create<ConfirmCheckboxDialogProps>(
               </p>
             )}
           </div>
-          <DialogFooter className="gap-2">
+          <DialogFooter>
             <Button variant="outline" onClick={handleCancel}>
               {cancelText}
             </Button>

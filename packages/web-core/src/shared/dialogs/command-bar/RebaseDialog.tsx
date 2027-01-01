@@ -251,11 +251,12 @@ function RebaseDialogContent({
 
   return (
     <Dialog
+      className="max-w-[440px]"
       open={modal.visible}
       onOpenChange={handleOpenChange}
       uncloseable={isRebasePending}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>{t('rebase.dialog.title')}</DialogTitle>
           <DialogDescription>

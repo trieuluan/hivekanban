@@ -116,7 +116,7 @@ const TagEditDialogImpl = create<TagEditDialogProps>(({ tag }) => {
       onOpenChange={handleOpenChange}
       uncloseable={saving}
     >
-      <DialogContent className="sm:max-w-[500px]">
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>
             {isEditMode

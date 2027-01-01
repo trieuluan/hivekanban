@@ -1,3 +1,4 @@
+import { ConfirmBadge } from '@vibe/ui/components/ConfirmDialog';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -41,13 +42,12 @@ const CancelIssueDialogImpl = create<CancelIssueDialogProps>(
     };
 
     return (
-      <Dialog open={modal.visible} onOpenChange={() => close(null)}>
-        <DialogContent className="sm:max-w-[440px]">
-          <DialogHeader>
+      <Dialog confirm open={modal.visible} onOpenChange={() => close(null)}>
+        <DialogContent>
+          <DialogHeader className="items-center space-y-3 text-center">
+            <ConfirmBadge variant="destructive" />
             <DialogTitle>{t('cancelIssue.title', { subject })}</DialogTitle>
-            <DialogDescription className="text-left pt-1">
-              {t('cancelIssue.body')}
-            </DialogDescription>
+            <DialogDescription>{t('cancelIssue.body')}</DialogDescription>
           </DialogHeader>
           <textarea
             autoFocus

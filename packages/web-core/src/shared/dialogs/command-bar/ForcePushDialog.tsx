@@ -1,3 +1,4 @@
+import { ConfirmBadge } from '@vibe/ui/components/ConfirmDialog';
 import {
   Dialog,
   DialogContent,
@@ -8,7 +9,7 @@ import {
 } from '@vibe/ui/components/KeyboardDialog';
 import { Button } from '@vibe/ui/components/Button';
 import { create, useModal } from '@ebay/nice-modal-react';
-import { AlertTriangle, Loader2 } from 'lucide-react';
+import { ArrowUp, Loader2 } from 'lucide-react';
 import { defineModal } from '@/shared/lib/modals';
 import { useForcePush } from '@/shared/hooks/useForcePush';
 import { useState } from 'react';
@@ -66,21 +67,19 @@ const ForcePushDialogImpl = create<ForcePushDialogProps>((props) => {
   const isProcessing = forcePush.isPending;
 
   return (
-    <Dialog open={modal.visible} onOpenChange={handleCancel}>
-      <DialogContent className="sm:max-w-[500px]">
-        <DialogHeader>
-          <div className="flex items-center gap-3">
-            <AlertTriangle className="h-6 w-6 text-destructive" />
-            <DialogTitle>{t('tasks:git.forcePushDialog.title')}</DialogTitle>
-          </div>
-          <DialogDescription className="text-left pt-2 space-y-2">
+    <Dialog confirm open={modal.visible} onOpenChange={handleCancel}>
+      <DialogContent>
+        <DialogHeader className="items-center space-y-3 text-center">
+          <ConfirmBadge variant="destructive" icon={ArrowUp} />
+          <DialogTitle>{t('tasks:git.forcePushDialog.title')}</DialogTitle>
+          <DialogDescription className="space-y-2">
             <span className="block">
               {t('tasks:git.forcePushDialog.description', { branchLabel })}
             </span>
             <span className="block font-medium">
               {t('tasks:git.forcePushDialog.warning')}
             </span>
-            <span className="block text-sm text-muted-foreground">
+            <span className="block text-[11px]">
               {t('tasks:git.forcePushDialog.note')}
             </span>
           </DialogDescription>

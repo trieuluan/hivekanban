@@ -312,11 +312,12 @@ const CreateIssueDialogImpl = NiceModal.create<CreateIssueDialogProps>(
 
     return (
       <Dialog
+        className="max-w-[720px]"
         open={modal.visible}
         onOpenChange={handleOpenChange}
         uncloseable={isSubmitting}
       >
-        <DialogContent className="sm:max-w-2xl max-h-[calc(85vh-3rem-2px)]">
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('createIssueDialog.title')}</DialogTitle>
             {parentHint ? (

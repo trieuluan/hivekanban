@@ -67,7 +67,7 @@ export function IssueDocumentsSection({ issueId }: { issueId: string }) {
         onOpenChange={(open) => !open && setSelected(null)}
       >
         <DialogContent
-          className="max-w-4xl max-h-[85vh] flex flex-col p-base gap-base"
+          className="max-w-[720px] max-h-[85vh] flex flex-col overflow-hidden p-6 gap-4"
           aria-describedby={undefined}
         >
           <DialogTitle className="pr-8 break-all">{current?.path}</DialogTitle>

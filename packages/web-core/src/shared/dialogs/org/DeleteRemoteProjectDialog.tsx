@@ -1,3 +1,4 @@
+import { ConfirmBadge } from '@vibe/ui/components/ConfirmDialog';
 import { useRef, useState } from 'react';
 import { Button } from '@vibe/ui/components/Button';
 import {
@@ -71,12 +72,14 @@ const DeleteRemoteProjectDialogImpl = create<DeleteRemoteProjectDialogProps>(
 
     return (
       <Dialog
+        confirm
         open={modal.visible}
         onOpenChange={handleOpenChange}
         uncloseable={isDeleting}
       >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
+        <DialogContent>
+          <DialogHeader className="items-center space-y-3 text-center">
+            <ConfirmBadge variant="destructive" />
             <DialogTitle>
               {t('deleteProjectDialog.title', 'Delete Project?')}
             </DialogTitle>

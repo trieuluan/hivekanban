@@ -169,7 +169,7 @@ const StartReviewDialogImpl = create<StartReviewDialogProps>(
 
     return (
       <Dialog open={modal.visible} onOpenChange={handleOpenChange}>
-        <DialogContent className="sm:max-w-[500px]">
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('startReviewDialog.title')}</DialogTitle>
             <DialogDescription>

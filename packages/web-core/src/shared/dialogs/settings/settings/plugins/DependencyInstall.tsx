@@ -1,3 +1,4 @@
+import { ConfirmBadge } from '@vibe/ui/components/ConfirmDialog';
 import { useEffect, useRef, useState } from 'react';
 import type { PluginDependency } from 'shared/types';
 import { useTranslation } from 'react-i18next';
@@ -74,13 +75,15 @@ export function DependencyInstall({
   };
   return (
     <Dialog
+      confirm
       open
       onOpenChange={(open) => {
         if (!open) close();
       }}
     >
-      <DialogContent className="max-h-[84vh] overflow-y-auto sm:max-w-[480px]">
-        <DialogHeader>
+      <DialogContent className="gap-4">
+        <DialogHeader className="items-center space-y-3 text-center">
+          <ConfirmBadge variant="info" />
           <DialogTitle>
             {t(
               running

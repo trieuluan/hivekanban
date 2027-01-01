@@ -268,11 +268,12 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
 
     return (
       <Dialog
+        className="max-w-[720px]"
         open={modal.visible}
         onOpenChange={(open) => !open && close()}
         uncloseable={disabled}
       >
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>
               {t('projectRepos.title', 'Repositories for {{name}}', {

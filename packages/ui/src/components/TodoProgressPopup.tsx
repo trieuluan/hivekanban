@@ -175,7 +175,7 @@ export function TodoProgressPopup({
       </Tooltip>
       <PopoverContent
         align="end"
-        className="w-80 sm:w-96 max-h-[min(75vh,var(--radix-popover-content-available-height))] flex flex-col rounded-md border-border bg-panel p-3 shadow-lg"
+        className="w-80 sm:w-96 max-h-[min(75vh,var(--radix-popover-content-available-height))] flex flex-col shadow-lg"
       >
         <div className="flex flex-col gap-2.5 min-h-0">
           {/* Header with progress ring, counter, and Workbench action */}

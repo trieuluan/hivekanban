@@ -4,8 +4,10 @@ import { X } from 'lucide-react';
 import { useHotkeys, useHotkeysContext } from 'react-hotkeys-hook';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 
+import { twMerge } from 'tailwind-merge';
 import { cn } from '../lib/cn';
 
+const FLUSH = /(^|\s|!)p-0(\s|$)/;
 const DIALOG_SCOPE = 'dialog';
 const KANBAN_SCOPE = 'kanban';
 const PROJECTS_SCOPE = 'projects';
@@ -27,9 +29,12 @@ const Dialog = React.forwardRef<
     onOpenChange?: (open: boolean) => void;
     uncloseable?: boolean;
     hideCloseButton?: boolean;
+    /** Centered confirmation layout: 420px, no X, equal-width actions. */
+    confirm?: boolean;
   }
->(({ className, open, onOpenChange, children, uncloseable, hideCloseButton, ...props }, ref) => {
+>(({ className, open, onOpenChange, children, uncloseable, hideCloseButton, confirm, ...props }, ref) => {
   const { t } = useTranslation();
+  const flush = FLUSH.test(className ?? '') || props.style?.padding === 0;
   const { enableScope, disableScope } = useHotkeysContext();
   const dialogRef = React.useRef<HTMLDivElement | null>(null);
   const triggerRef = React.useRef<HTMLElement | null>(null);
@@ -129,9 +134,7 @@ const Dialog = React.forwardRef<
     >
       <DialogPrimitive.Portal>
         <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 overflow-y-auto">
-          <DialogPrimitive.Overlay
-            className="fixed inset-0 bg-black/60 backdrop-blur-[2px]"
-          />
+          <DialogPrimitive.Overlay className="fixed inset-0 bg-black/60 backdrop-blur-[2px]" />
           <DialogPrimitive.Content
             ref={setDialogRef}
             aria-modal="true"
@@ -145,21 +148,36 @@ const Dialog = React.forwardRef<
             onEscapeKeyDown={(event) => {
               if (uncloseable) event.preventDefault();
             }}
-            className={cn(
-              'relative z-[10000] my-auto flex flex-col w-full max-w-xl gap-4 bg-overlay border border-border/90 rounded-xl p-6 shadow-2xl duration-200 focus:outline-none',
-              className
+            data-popup={
+              confirm ? 'confirm' : flush ? 'flush' : 'form'
+            }
+            className={twMerge(
+              cn(
+                'relative z-[10000] my-auto flex flex-col w-full max-w-[560px] max-h-[calc(100dvh-2rem)] overflow-y-auto gap-4 bg-overlay border border-border/90 rounded-2xl p-6 shadow-2xl duration-200 focus:outline-none',
+                confirm && 'max-w-[420px]',
+                className
+              )
             )}
             {...props}
           >
-            {!uncloseable && !hideCloseButton && (
-              <button
-                type="button"
-                className="absolute right-4 top-4 rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 z-10"
-                onClick={() => onOpenChange?.(false)}
+            {!uncloseable && !hideCloseButton && !confirm && (
+              <div
+                data-popup-close
+                className={
+                  flush
+                    ? 'absolute right-4 top-4 z-20'
+                    : 'sticky top-0 z-20 -mb-4 h-0 shrink-0'
+                }
               >
-                <X className="h-4 w-4" />
-                <span className="sr-only">{t('common:ui.close')}</span>
-              </button>
+                <button
+                  type="button"
+                  className="absolute -right-2 -top-2 flex h-8 w-8 items-center justify-center opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  onClick={() => onOpenChange?.(false)}
+                >
+                  <X className="h-4 w-4" />
+                  <span className="sr-only">{t('common:ui.close')}</span>
+                </button>
+              </div>
             )}
             {children}
           </DialogPrimitive.Content>
@@ -175,10 +193,8 @@ const DialogHeader = ({
   ...props
 }: React.HTMLAttributes<HTMLDivElement>) => (
   <div
-    className={cn(
-      'flex flex-col space-y-1.5 text-center sm:text-left',
-      className
-    )}
+    data-popup-header
+    className={cn('flex flex-col space-y-1 text-left', className)}
     {...props}
   />
 );
@@ -190,10 +206,7 @@ const DialogTitle = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Title
     ref={ref}
-    className={cn(
-      'text-xl font-semibold leading-tight tracking-tight',
-      className
-    )}
+    className={cn('text-base font-semibold leading-snug text-high', className)}
     {...props}
   />
 ));
@@ -203,7 +216,7 @@ const DialogDescription = React.forwardRef<
   HTMLParagraphElement,
   React.HTMLAttributes<HTMLParagraphElement>
 >(({ className, ...props }, ref) => (
-  <p ref={ref} className={cn('text-sm text-muted', className)} {...props} />
+  <p ref={ref} className={cn('text-xs text-low', className)} {...props} />
 ));
 DialogDescription.displayName = 'DialogDescription';
 
@@ -220,8 +233,9 @@ const DialogFooter = ({
   ...props
 }: React.HTMLAttributes<HTMLDivElement>) => (
   <div
+    data-popup-footer
     className={cn(
-      'flex flex-col-reverse gap-2 sm:flex-row sm:justify-end sm:space-x-2',
+      'flex flex-row flex-wrap justify-end gap-2 max-[480px]:[&>*]:flex-1',
       className
     )}
     {...props}

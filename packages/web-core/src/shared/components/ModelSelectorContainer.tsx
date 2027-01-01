@@ -766,7 +766,7 @@ export function ModelSelectorContainer({
                   size="sm"
                   label={`${t('modelSelector.role')}: ${agentLabel}`}
                 />
-                <DropdownMenuContent align="start">
+                <DropdownMenuContent align="start" className="!rounded-xl">
                   <DropdownMenuLabel>
                     {t('modelSelector.role')}
                   </DropdownMenuLabel>
@@ -802,7 +802,7 @@ export function ModelSelectorContainer({
             icon={SlidersHorizontalIcon}
             label={`${t('modelSelector.preset')}: ${presetLabel}`}
           />
-          <DropdownMenuContent align="start">
+          <DropdownMenuContent align="start" className="!rounded-xl">
             <DropdownMenuLabel>{t('modelSelector.preset')}</DropdownMenuLabel>
             {presets.length > 0 ? (
               presets.map((preset) => (

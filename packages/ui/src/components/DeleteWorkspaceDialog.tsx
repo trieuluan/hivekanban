@@ -1,3 +1,4 @@
+import { ConfirmBadge, ConfirmTarget } from './ConfirmDialog';
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -11,15 +12,12 @@ import {
 import { Button } from './Button';
 import { Checkbox } from './Checkbox';
 import NiceModal, { useModal } from '@ebay/nice-modal-react';
-import {
-  WarningIcon,
-  GitBranchIcon,
-  LinkBreakIcon,
-} from '@phosphor-icons/react';
+import { GitBranchIcon, LinkBreakIcon } from '@phosphor-icons/react';
 import { defineModal } from '../lib/modals';
 
 export interface DeleteWorkspaceDialogProps {
   branchName: string;
+  workspaceName?: string | null;
   hasOpenPR?: boolean;
   isDirectFolder?: boolean;
   isLinkedToIssue?: boolean;
@@ -35,6 +33,7 @@ export type DeleteWorkspaceDialogResult = {
 const DeleteWorkspaceDialogImpl = NiceModal.create<DeleteWorkspaceDialogProps>(
   ({
     branchName,
+    workspaceName,
     hasOpenPR = false,
     isDirectFolder = false,
     isLinkedToIssue = false,
@@ -64,16 +63,20 @@ const DeleteWorkspaceDialogImpl = NiceModal.create<DeleteWorkspaceDialogProps>(
     };
 
     return (
-      <Dialog open={modal.visible} onOpenChange={handleCancel}>
-        <DialogContent className="sm:max-w-[425px]">
-          <DialogHeader>
-            <div className="flex items-center gap-3">
-              <WarningIcon className="h-6 w-6 text-destructive" />
-              <DialogTitle>
-                {t('workspaces.deleteDialog.title', 'Delete Workspace')}
-              </DialogTitle>
-            </div>
-            <DialogDescription className="text-left pt-2">
+      <Dialog confirm open={modal.visible} onOpenChange={handleCancel}>
+        <DialogContent>
+          <DialogHeader className="items-center space-y-3 text-center">
+            <ConfirmBadge variant="destructive" />
+            <DialogTitle>
+              {t('workspaces.deleteDialog.title', 'Delete Workspace')}
+            </DialogTitle>
+            <ConfirmTarget
+              label={workspaceName || branchName}
+              branch={
+                workspaceName || isDirectFolder ? branchName : undefined
+              }
+            />
+            <DialogDescription>
               {t(
                 'workspaces.deleteDialog.description',
                 'Are you sure you want to delete this workspace? This action cannot be undone.'
@@ -81,7 +84,7 @@ const DeleteWorkspaceDialogImpl = NiceModal.create<DeleteWorkspaceDialogProps>(
             </DialogDescription>
           </DialogHeader>
 
-          <div className="py-4 space-y-4">
+          <div className="space-y-2 rounded-[10px] border border-border px-3 py-2.5 empty:hidden [&_label]:text-xs">
             {isDirectFolder ? (
               <div className="rounded-md border border-sky-500/25 bg-sky-500/10 px-3 py-2 text-xs text-sky-200 leading-relaxed">
                 Đây là workspace chạy trên <strong>Folder trực tiếp</strong>{' '}
@@ -105,7 +108,7 @@ const DeleteWorkspaceDialogImpl = NiceModal.create<DeleteWorkspaceDialogProps>(
                     disabled={!canDeleteBranches}
                     onCheckedChange={setDeleteBranches}
                   />
-                  <span className="flex items-center gap-2">
+                  <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
                     <GitBranchIcon className="h-4 w-4" />
                     {t(
                       'workspaces.deleteDialog.deleteBranchLabel',
@@ -136,7 +139,7 @@ const DeleteWorkspaceDialogImpl = NiceModal.create<DeleteWorkspaceDialogProps>(
                   checked={unlinkFromIssue}
                   onCheckedChange={setUnlinkFromIssue}
                 />
-                <span className="flex items-center gap-2">
+                <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
                   <LinkBreakIcon className="h-4 w-4" />
                   {t(
                     'workspaces.deleteDialog.unlinkFromIssueLabel',
@@ -155,7 +158,7 @@ const DeleteWorkspaceDialogImpl = NiceModal.create<DeleteWorkspaceDialogProps>(
             )}
           </div>
 
-          <DialogFooter className="gap-2">
+          <DialogFooter>
             <Button variant="outline" onClick={handleCancel}>
               {t('buttons.cancel')}
             </Button>

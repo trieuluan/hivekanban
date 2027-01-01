@@ -210,9 +210,9 @@ const KeyboardShortcutsDialogImpl = create<NoProps>(() => {
     <Dialog
       open={modal.visible}
       onOpenChange={(open) => !open && handleClose()}
-      className="max-w-[700px] max-h-[80vh] gap-0 overflow-hidden rounded-sm bg-panel/95 p-0 backdrop-blur-sm"
+      className="max-h-[80vh] gap-0 overflow-hidden p-0"
     >
-      <DialogTitle className="border-b border-border p-4 pr-12 text-lg text-high">
+      <DialogTitle className="border-b border-border px-6 py-5 pr-14">
         {t('shortcuts.title')}
       </DialogTitle>
       <div className="flex-1 overflow-y-auto p-4">

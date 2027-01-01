@@ -227,8 +227,9 @@ function SettingsDialogContent({
       }}
     >
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-[9998] bg-black/50 animate-in fade-in-0 duration-200" />
+        <DialogPrimitive.Overlay className="fixed inset-0 z-[9998] bg-black/60 backdrop-blur-[2px] animate-in fade-in-0 duration-200" />
         <DialogPrimitive.Content
+          data-popup="custom"
           aria-modal="true"
           aria-describedby={undefined}
           onOpenAutoFocus={() => {
@@ -255,7 +256,7 @@ function SettingsDialogContent({
               // Mobile: full screen, no rounded corners
               'rounded-none border-0',
               // Desktop: fixed size with rounded corners
-              'md:w-[900px] md:h-[700px] md:rounded-sm md:border md:border-border/50'
+              'md:w-[min(900px,calc(100vw-32px))] md:h-[min(700px,calc(100dvh-32px))] md:rounded-2xl md:border md:border-border/90 md:shadow-2xl md:overflow-hidden'
             )}
           >
             {/* Sidebar - hidden on mobile when showing content */}

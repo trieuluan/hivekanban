@@ -221,11 +221,11 @@ export function WorkspaceQuickFileOpenDialog({
       aria-modal="true"
       aria-label="Mở nhanh tệp trong workspace"
       onClick={dismiss}
-      className="fixed inset-0 z-[120] flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-[1px]"
+      className="fixed inset-0 z-[120] flex items-start justify-center bg-black/60 px-4 pt-[12vh] backdrop-blur-[1px]"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl overflow-hidden rounded-lg border border-border bg-primary shadow-2xl animate-in fade-in-0 zoom-in-95 duration-150 ease-out"
+        className="w-full max-w-xl overflow-hidden rounded-2xl border border-border bg-primary shadow-2xl animate-in fade-in-0 zoom-in-95 duration-150 ease-out"
       >
         <div className="flex items-center gap-2 border-b border-border bg-secondary/40 px-3 py-2.5">
           <MagnifyingGlassIcon className="size-4 shrink-0 text-sky-400" />

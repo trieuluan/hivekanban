@@ -92,8 +92,8 @@ const RebaseInProgressDialogImpl =
       };
 
       return (
-        <Dialog open={modal.visible} onOpenChange={handleOpenChange}>
-          <DialogContent className="sm:max-w-[450px]">
+        <Dialog className="max-w-[440px]" open={modal.visible} onOpenChange={handleOpenChange}>
+          <DialogContent>
             <DialogHeader>
               <DialogTitle>
                 {t('rebaseInProgress.dialog.title', 'Rebase In Progress')}

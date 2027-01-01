@@ -38,9 +38,10 @@ export function GuideDialogShell({
 
   return (
     <Dialog.Root open onOpenChange={(open) => !open && onClose()}>
-      <Dialog.Overlay className="fixed inset-0 z-[9998] bg-black/50 animate-in fade-in-0 duration-200" />
+      <Dialog.Overlay className="fixed inset-0 z-[9998] bg-black/60 backdrop-blur-[2px] animate-in fade-in-0 duration-200" />
       {/* Dialog wrapper - handles positioning */}
       <Dialog.Content
+        data-popup="custom"
         aria-describedby={undefined}
         onCloseAutoFocus={(event) => {
           if (opener?.isConnected) {
@@ -65,7 +66,7 @@ export function GuideDialogShell({
             // Mobile: full screen, no rounded corners
             'rounded-none border-0',
             // Desktop: fixed size with rounded corners
-            'md:w-[800px] md:h-[600px] md:rounded-sm md:border md:border-border/50',
+            'md:w-[min(800px,calc(100vw-32px))] md:h-[min(600px,calc(100dvh-32px))] md:rounded-2xl md:border md:border-border/90 md:shadow-2xl md:overflow-hidden',
             className
           )}
         >

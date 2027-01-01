@@ -1,6 +1,5 @@
 import NiceModal, { useModal } from '@ebay/nice-modal-react';
 import { useRef } from 'react';
-import { WarningIcon } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
 import {
   Dialog,
@@ -10,6 +9,7 @@ import {
   DialogTitle,
 } from './Dialog';
 import { Button } from './Button';
+import { ConfirmBadge } from './ConfirmDialog';
 import { defineModal } from '../lib/modals';
 
 export interface ErrorDialogProps {
@@ -38,7 +38,9 @@ const ErrorDialogImpl = NiceModal.create<ErrorDialogProps>((props) => {
     >
       <DialogContent
         ref={content}
-        className="sm:max-w-[425px] p-double"
+        data-popup="confirm"
+        hideCloseButton
+        className="flex max-w-[420px] flex-col gap-4 p-6"
         style={{ zIndex: 10001 }}
         onOpenAutoFocus={() => {
           const focused = document.activeElement;
@@ -68,17 +70,15 @@ const ErrorDialogImpl = NiceModal.create<ErrorDialogProps>((props) => {
           }
         }}
       >
-        <DialogHeader>
-          <div className="flex items-center gap-3">
-            <WarningIcon className="h-6 w-6 text-destructive" />
-            <DialogTitle>{title}</DialogTitle>
-          </div>
-          <DialogDescription className="text-left pt-2">
+        <DialogHeader className="items-center space-y-3 text-center">
+          <ConfirmBadge variant="destructive" />
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription className="break-words">
             {message}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex w-full justify-end">
+        <div data-popup-footer>
           <Button onClick={handleDismiss}>{buttonText}</Button>
         </div>
       </DialogContent>

@@ -317,6 +317,7 @@ export const Actions = {
 
       const result = await DeleteWorkspaceDialog.show({
         branchName: workspace.branch,
+        workspaceName: workspace.name,
         hasOpenPR,
         isDirectFolder,
         isLinkedToIssue: Boolean(remoteWs?.issue_id),

@@ -327,7 +327,7 @@ const CreatePRDialogImpl = create<CreatePRDialogProps>(
             }
           }}
         >
-          <DialogContent className="sm:max-w-[525px]">
+          <DialogContent>
             <DialogHeader>
               <DialogTitle>{t('createPrDialog.title')}</DialogTitle>
               <DialogDescription>
@@ -442,7 +442,6 @@ const CreatePRDialogImpl = create<CreatePRDialogProps>(
               <Button
                 onClick={handleConfirmCreatePR}
                 disabled={creatingPR || !prTitle.trim()}
-                className="bg-blue-600 hover:bg-blue-700"
               >
                 {creatingPR ? (
                   <>

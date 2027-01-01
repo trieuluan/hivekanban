@@ -274,7 +274,7 @@ const ResolveConflictsDialogImpl = create<ResolveConflictsDialogProps>(
         onOpenChange={handleOpenChange}
         uncloseable={isSubmitting}
       >
-        <DialogContent className="sm:max-w-[500px]">
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>
               {t('resolveConflicts.dialog.title', 'Resolve Conflicts')}

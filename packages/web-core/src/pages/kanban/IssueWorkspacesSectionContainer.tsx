@@ -356,6 +356,7 @@ export function IssueWorkspacesSectionContainer({
 
       const result = await DeleteWorkspaceDialog.show({
         branchName: localWorkspace.branch,
+        workspaceName: localWorkspace.name,
         hasOpenPR:
           !isDirectFolder &&
           (workspacesWithStats

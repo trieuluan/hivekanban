@@ -1,3 +1,4 @@
+import { ConfirmBadge } from '@vibe/ui/components/ConfirmDialog';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -96,9 +97,10 @@ const RemoveRepoDialogImpl = create<RemoveRepoDialogProps>(({ repoName }) => {
   };
 
   return (
-    <Dialog open={modal.visible} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
+    <Dialog confirm open={modal.visible} onOpenChange={handleOpenChange}>
+      <DialogContent>
+        <DialogHeader className="items-center space-y-3 text-center">
+          <ConfirmBadge variant="destructive" />
           <DialogTitle>
             {t('settings:settings.repos.remove.dialogTitle', {
               name: repoName,

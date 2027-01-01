@@ -8,6 +8,7 @@ import {
   DialogContent,
   DialogTitle,
   DialogDescription,
+  DialogHeader,
 } from '@vibe/ui/components/KeyboardDialog';
 import { pluginsApi } from './pluginsApi';
 import { PluginDetail } from './PluginDetail';
@@ -34,16 +35,19 @@ export function DependencyProvider({
   const check = useDependencies(plugin ?? null);
   return (
     <Dialog
+      className="max-w-[720px]"
       open
       onOpenChange={(open) => {
         if (!open) close();
       }}
     >
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[660px]">
-        <DialogTitle>{name}</DialogTitle>
-        <DialogDescription>
-          {t('settings.plugins.deps.shared')}
-        </DialogDescription>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{name}</DialogTitle>
+          <DialogDescription>
+            {t('settings.plugins.deps.shared')}
+          </DialogDescription>
+        </DialogHeader>
         {notice && <p role="status">{notice.text}</p>}
         {plugin && (
           <>

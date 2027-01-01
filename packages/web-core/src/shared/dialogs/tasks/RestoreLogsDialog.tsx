@@ -185,7 +185,7 @@ const RestoreLogsDialogImpl = create<RestoreLogsDialogProps>(
     return (
       <Dialog open={modal.visible} onOpenChange={handleOpenChange}>
         <DialogContent
-          className="max-h-[92vh] sm:max-h-[88vh] overflow-y-auto overflow-x-hidden"
+          className="min-w-0"
           onKeyDownCapture={(e) => {
             if (e.key === 'Escape') {
               e.stopPropagation();

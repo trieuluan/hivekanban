@@ -1180,3 +1180,89 @@ body.dnd-dragging * {
 [contenteditable][data-chat-suggestion] ~ .editor-placeholder {
   visibility: hidden;
 }
+
+/* Popup frame shared by KeyboardDialog and Dialog (HIVE-110).
+   Radius and sizing apply inside popups only. */
+@layer utilities {
+  [data-popup]
+    :is(
+      input:not(
+        [type='checkbox'],
+        [type='radio'],
+        [type='range'],
+        [cmdk-input]
+      ),
+      textarea,
+      select,
+      button:not([class*='rounded-full'], [role='switch'], [role='checkbox'])
+    ) {
+    border-radius: 10px;
+  }
+  [data-popup] [role='alert'] {
+    border-radius: 10px;
+  }
+  [data-popup] [role='checkbox'][aria-checked='false'] {
+    border-color: hsl(var(--text-low));
+  }
+  [data-popup] button.border-destructive {
+    border-color: transparent;
+    background: #e11d48;
+    color: #fff;
+  }
+  [data-popup] [data-popup-footer] > button {
+    height: auto;
+    min-height: 36px;
+    min-width: 0;
+    margin: 0;
+    padding: 8px 16px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.35;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  [data-popup] [data-popup-footer] > button.border-input {
+    background: hsl(var(--bg-secondary));
+  }
+  /* Header and footer stay put; the popup body scrolls under them. */
+  [data-popup='form'] :is([data-popup-header], [data-popup-footer]) {
+    position: sticky;
+    z-index: 10;
+    flex-shrink: 0;
+    background: hsl(var(--bg-overlay, var(--bg-primary)));
+  }
+  [data-popup='form'] [data-popup-header] {
+    top: -24px;
+    margin: -24px -24px 0;
+    padding: 20px 56px 8px 24px;
+  }
+  [data-popup='form'] [data-popup-footer] {
+    bottom: -24px;
+    margin: 0 -24px -24px;
+    padding: 14px 24px;
+    border-top: 1px solid hsl(var(--border));
+  }
+  [data-popup='confirm'] [data-popup-footer] {
+    position: sticky;
+    bottom: -24px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    width: 100%;
+    margin-bottom: -24px;
+    padding-bottom: 24px;
+    background: hsl(var(--bg-overlay, var(--bg-primary)));
+  }
+  [data-popup='confirm'] [data-popup-footer] > :only-child {
+    grid-column: 1 / -1;
+  }
+
+  [data-popup='flush'] [data-popup-close] > button {
+    top: 0;
+    right: 0;
+  }
+
+  [data-popup] .bg-brand.text-white {
+    color: hsl(var(--text-on-brand));
+  }
+}

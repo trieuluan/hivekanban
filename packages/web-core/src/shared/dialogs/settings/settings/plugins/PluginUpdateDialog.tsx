@@ -38,7 +38,7 @@ export function PluginUpdateDialog({
         if (!open && !busy) close();
       }}
     >
-      <DialogContent className="max-h-[85dvh] overflow-y-auto">
+      <DialogContent>
         <DialogHeader>
           <DialogTitle className="flex flex-wrap items-center gap-2 break-all">
             <ArrowClockwiseIcon size={16} />

@@ -82,7 +82,7 @@ const ImagePreviewDialogImpl = create<ImagePreviewDialogProps>((props) => {
         <button
           type="button"
           onClick={() => modal.hide()}
-          className="rounded-lg border border-white/10 bg-white/5 p-2 text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
+          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/10 hover:text-white"
           aria-label={t('ui.close')}
           title={t('ui.close')}
         >

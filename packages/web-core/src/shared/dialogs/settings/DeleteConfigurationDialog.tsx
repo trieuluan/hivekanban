@@ -1,3 +1,4 @@
+import { ConfirmBadge } from '@vibe/ui/components/ConfirmDialog';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@vibe/ui/components/Button';
@@ -55,9 +56,10 @@ const DeleteConfigurationDialogImpl = create<DeleteConfigurationDialogProps>(
     };
 
     return (
-      <Dialog open={modal.visible} onOpenChange={handleOpenChange}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
+      <Dialog confirm open={modal.visible} onOpenChange={handleOpenChange}>
+        <DialogContent>
+          <DialogHeader className="items-center space-y-3 text-center">
+            <ConfirmBadge variant="destructive" />
             <DialogTitle>
               {t('settings:settings.agents.deleteConfigDialog.title')}
             </DialogTitle>

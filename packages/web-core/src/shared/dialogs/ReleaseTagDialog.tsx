@@ -150,7 +150,7 @@ const ReleaseTagDialogImpl = create<ReleaseTagDialogProps>(
           if (!open) modal.hide();
         }}
       >
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <TagIcon className="size-4 text-brand" weight="duotone" />

@@ -50,10 +50,11 @@ const EditorSelectionDialogImpl = create<EditorSelectionDialogProps>(
 
     return (
       <Dialog
+        className="max-w-[440px]"
         open={modal.visible}
         onOpenChange={(open) => !open && handleCancel()}
       >
-        <DialogContent className="sm:max-w-[425px]">
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('common:ui.chooseEditor')}</DialogTitle>
             <DialogDescription>

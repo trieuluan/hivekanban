@@ -277,9 +277,9 @@ const ScriptFixerDialogImpl = create<ScriptFixerDialogProps>(
         open={modal.visible}
         onOpenChange={handleOpenChange}
         uncloseable={isSaving || isTesting}
-        className="max-w-4xl w-[90vw]"
+        className="max-w-[720px]"
       >
-        <DialogContent className="max-h-[80vh] flex flex-col overflow-hidden">
+        <DialogContent className="min-w-0">
           <DialogHeader>
             <DialogTitle>{dialogTitle}</DialogTitle>
           </DialogHeader>

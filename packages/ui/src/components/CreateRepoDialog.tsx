@@ -91,12 +91,12 @@ const CreateRepoDialogImpl = NiceModal.create<CreateRepoDialogProps>(
     const canSubmit = name.trim().length > 0;
 
     return (
-      <Dialog
+      <Dialog className="max-w-[440px]"
         open={modal.visible}
         onOpenChange={handleCancel}
         uncloseable={isSubmitting}
       >
-        <DialogContent className="sm:max-w-[425px]">
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('git.createRepo.dialog.title')}</DialogTitle>
             <DialogDescription>

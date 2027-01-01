@@ -3,6 +3,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "./KeyboardDialog";
@@ -15,6 +16,7 @@ import {
   FolderOpenIcon,
   GitBranchIcon,
   GitMergeIcon,
+  type Icon,
 } from "@phosphor-icons/react";
 import { cn } from "../lib/cn";
 import { defineModal, type ConfirmResult } from "../lib/modals";
@@ -32,6 +34,80 @@ export interface ConfirmDialogProps {
     label: string;
     branch?: string | null;
   };
+}
+
+type ConfirmVariant = NonNullable<ConfirmDialogProps["variant"]>;
+
+const BADGES = {
+  destructive: [
+    WarningIcon,
+    "bg-rose-500/15 text-rose-700 dark:text-rose-400 ring-1 ring-rose-500/35 shadow-[0_0_20px_-4px_rgba(244,63,94,0.35)]",
+  ],
+  merge: [
+    GitMergeIcon,
+    "bg-brand/15 text-brand ring-1 ring-brand/35 shadow-[0_0_20px_-4px_rgba(245,158,11,0.35)]",
+  ],
+  info: [InfoIcon, "bg-sky-500/15 text-sky-500 ring-1 ring-sky-500/35"],
+  success: [
+    CheckCircleIcon,
+    "bg-emerald-500/15 text-emerald-500 ring-1 ring-emerald-500/35",
+  ],
+  default: [XCircleIcon, "bg-secondary text-normal ring-1 ring-border"],
+} as const;
+
+/** Round icon at the top of every confirmation popup. */
+export function ConfirmBadge({
+  variant = "default",
+  icon,
+}: {
+  variant?: ConfirmVariant;
+  icon?: Icon;
+}) {
+  const [Fallback, style] = BADGES[variant];
+  const Glyph = icon ?? Fallback;
+  return (
+    <div
+      className={cn(
+        "mx-auto flex h-12 w-12 shrink-0 items-center justify-center rounded-full",
+        style,
+      )}
+    >
+      <Glyph className="size-6" weight="duotone" />
+    </div>
+  );
+}
+
+/** Chip naming what a confirmation acts on. */
+export function ConfirmTarget({
+  label,
+  branch,
+}: NonNullable<ConfirmDialogProps["target"]>) {
+  return (
+    <div className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border/80 bg-secondary/60 px-3 py-1.5 text-xs text-normal">
+      {branch?.trim() === "__direct__" ? (
+        <FolderOpenIcon
+          className="size-3.5 shrink-0 text-sky-400"
+          weight="bold"
+        />
+      ) : (
+        <GitBranchIcon
+          className="size-3.5 shrink-0 text-low"
+          weight="bold"
+        />
+      )}
+      <span className="truncate font-medium text-high">
+        {label}
+      </span>
+      {branch && (
+        <span className="truncate font-ibm-plex-mono text-[11px] text-low">
+          ·{" "}
+          {branch.trim() === "__direct__"
+            ? "Folder trực tiếp"
+            : branch}
+        </span>
+      )}
+    </div>
+  );
 }
 
 const ConfirmDialogImpl = NiceModal.create<ConfirmDialogProps>((props) => {
@@ -59,89 +135,19 @@ const ConfirmDialogImpl = NiceModal.create<ConfirmDialogProps>((props) => {
     modal.hide();
   };
 
-  const getIconBadge = () => {
-    if (!icon) return null;
-
-    const badgeStyle =
-      variant === "destructive"
-        ? "bg-rose-500/15 text-rose-400 ring-1 ring-rose-500/35 shadow-[0_0_20px_-4px_rgba(244,63,94,0.35)]"
-        : variant === "merge"
-          ? "bg-brand/15 text-brand ring-1 ring-brand/35 shadow-[0_0_20px_-4px_rgba(245,158,11,0.35)]"
-          : variant === "info"
-            ? "bg-sky-500/15 text-sky-400 ring-1 ring-sky-500/35"
-            : variant === "success"
-              ? "bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/35"
-              : "bg-secondary text-normal ring-1 ring-border";
-
-    const IconComponent =
-      variant === "destructive"
-        ? WarningIcon
-        : variant === "merge"
-          ? GitMergeIcon
-          : variant === "info"
-            ? InfoIcon
-            : variant === "success"
-              ? CheckCircleIcon
-              : XCircleIcon;
-
-    return (
-      <div
-        className={cn(
-          "mx-auto flex h-12 w-12 items-center justify-center rounded-full",
-          badgeStyle,
-        )}
-      >
-        <IconComponent className="size-6" weight="duotone" />
-      </div>
-    );
-  };
-
   const confirmBtnClass =
     variant === "destructive"
       ? "bg-rose-600 text-white hover:bg-rose-500"
-      : "bg-brand text-white hover:bg-brand-hover";
+      : "bg-brand text-on-brand hover:bg-brand-hover";
 
   return (
-    <Dialog
-      open={modal.visible}
-      onOpenChange={handleCancel}
-      hideCloseButton
-      style={{ maxWidth: 420 }}
-      className="rounded-2xl p-6"
-    >
+    <Dialog open={modal.visible} onOpenChange={handleCancel} confirm>
       <DialogContent className="w-full gap-4">
-        <DialogHeader className="w-full items-center space-y-3 text-center sm:text-center">
-          {getIconBadge()}
-          <DialogTitle className="text-base font-semibold leading-snug text-high">
-            {title}
-          </DialogTitle>
-          {target && (
-            <div className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border/80 bg-secondary/60 px-3 py-1.5 text-xs text-normal">
-              {target.branch?.trim() === "__direct__" ? (
-                <FolderOpenIcon
-                  className="size-3.5 shrink-0 text-sky-400"
-                  weight="bold"
-                />
-              ) : (
-                <GitBranchIcon
-                  className="size-3.5 shrink-0 text-low"
-                  weight="bold"
-                />
-              )}
-              <span className="truncate font-medium text-high">
-                {target.label}
-              </span>
-              {target.branch && (
-                <span className="truncate font-ibm-plex-mono text-[11px] text-low">
-                  ·{" "}
-                  {target.branch.trim() === "__direct__"
-                    ? "Folder trực tiếp"
-                    : target.branch}
-                </span>
-              )}
-            </div>
-          )}
-          <DialogDescription className="mx-auto max-w-[330px] text-center text-xs leading-relaxed text-low whitespace-pre-line">
+        <DialogHeader className="w-full items-center space-y-3 text-center">
+          {icon && <ConfirmBadge variant={variant} />}
+          <DialogTitle>{title}</DialogTitle>
+          {target && <ConfirmTarget {...target} />}
+          <DialogDescription className="mx-auto max-h-[45dvh] w-full max-w-[330px] overflow-y-auto text-center text-xs leading-relaxed text-low whitespace-pre-line">
             {message}
           </DialogDescription>
           {note && (
@@ -151,19 +157,12 @@ const ConfirmDialogImpl = NiceModal.create<ConfirmDialogProps>((props) => {
           )}
         </DialogHeader>
 
-        <div
-          className={cn(
-            "w-full pt-1",
-            showCancelButton
-              ? "grid grid-cols-2 gap-2.5"
-              : "flex justify-center",
-          )}
-        >
+        <DialogFooter>
           {showCancelButton && (
             <button
               type="button"
               onClick={handleCancel}
-              className="w-full rounded-lg border border-border bg-secondary/70 px-4 py-2 text-xs font-medium text-normal transition-colors hover:bg-secondary hover:text-high"
+              className="rounded-lg border border-border bg-secondary text-normal hover:text-high"
             >
               {cancelText}
             </button>
@@ -171,15 +170,11 @@ const ConfirmDialogImpl = NiceModal.create<ConfirmDialogProps>((props) => {
           <button
             type="button"
             onClick={handleConfirm}
-            className={cn(
-              "rounded-lg px-4 py-2 text-xs font-semibold transition-colors",
-              showCancelButton ? "w-full" : "min-w-[140px]",
-              confirmBtnClass,
-            )}
+            className={cn("rounded-lg", confirmBtnClass)}
           >
             {confirmText}
           </button>
-        </div>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

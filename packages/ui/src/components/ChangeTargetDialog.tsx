@@ -74,8 +74,8 @@ const ChangeTargetDialogImpl = NiceModal.create<ChangeTargetDialogProps>(
     };
 
     return (
-      <Dialog open={modal.visible} onOpenChange={handleOpenChange}>
-        <DialogContent className="sm:max-w-md">
+      <Dialog className="max-w-[440px]" open={modal.visible} onOpenChange={handleOpenChange}>
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('branches.changeTarget.dialog.title')}</DialogTitle>
             <DialogDescription>

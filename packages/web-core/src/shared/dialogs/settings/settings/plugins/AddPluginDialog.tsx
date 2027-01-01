@@ -429,11 +429,12 @@ export function AddPluginDialog({
   }, [dependency, initialSource, open]);
   return (
     <Dialog
+      className="max-w-[720px]"
       open={open}
       uncloseable={busy !== null}
       onOpenChange={(next) => !next && close()}
     >
-      <DialogContent className="min-w-0 max-h-[calc(100dvh-6rem)] overflow-hidden">
+      <DialogContent className="min-w-0">
         <DialogHeader>
           <div className="flex items-start gap-3">
             <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-brand/30 bg-brand/10 text-brand">

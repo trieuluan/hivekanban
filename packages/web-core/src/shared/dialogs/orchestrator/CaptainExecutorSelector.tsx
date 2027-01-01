@@ -287,7 +287,7 @@ export function CaptainExecutorSelector({
           role="radiogroup"
           aria-labelledby={labelId}
           aria-label={labelId ? undefined : t('spawnOrchestrator.agentLabel')}
-          className="grid max-h-[340px] grid-cols-1 gap-2.5 overflow-y-auto pr-1 sm:max-h-[380px] sm:grid-cols-2"
+          className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
         >
           {filteredExecutors.map((info, index) => {
             const isSelected = selectedExecutor === info.executor;

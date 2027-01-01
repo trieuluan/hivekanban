@@ -6,6 +6,7 @@ import {
   DialogContent,
   DialogTitle,
   DialogDescription,
+  DialogHeader,
 } from '@vibe/ui/components/KeyboardDialog';
 import { Button } from '@vibe/ui/components/Button';
 import { makeLocalApiRequest } from '@/shared/lib/localApiTransport';
@@ -261,13 +262,15 @@ export function VerificationSettings({
           if (!saving.current) setOpen(next);
         }}
       >
-        <DialogContent className="sm:max-w-xl max-h-[85vh] overflow-y-auto">
-          <DialogTitle>Hooks & Xác minh</DialogTitle>
-          <DialogDescription>
-            Trước khi chuyển sang Review hoặc Done, Crew kiểm tra các tệp đã đổi
-            so với nhánh đích. Chỉ bật cho dự án tin cậy vì script và mã kiểm
-            thử chạy trên máy này.
-          </DialogDescription>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Hooks & Xác minh</DialogTitle>
+            <DialogDescription>
+              Trước khi chuyển sang Review hoặc Done, Crew kiểm tra các tệp đã
+              đổi so với nhánh đích. Chỉ bật cho dự án tin cậy vì script và mã
+              kiểm thử chạy trên máy này.
+            </DialogDescription>
+          </DialogHeader>
           {open && (
             <RepositoryChecks
               projectId={projectId}
@@ -500,11 +503,13 @@ export function VerificationActivity({
         ))}
       </div>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-2xl">
-          <DialogTitle>Báo cáo xác minh</DialogTitle>
-          <DialogDescription>
-            5 lượt gần nhất của workspace, từ mới đến cũ
-          </DialogDescription>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Báo cáo xác minh</DialogTitle>
+            <DialogDescription>
+              5 lượt gần nhất của workspace, từ mới đến cũ
+            </DialogDescription>
+          </DialogHeader>
           <div className="space-y-3 max-h-[60vh] overflow-auto">
             {reports.data?.map((r, i) => (
               <article
