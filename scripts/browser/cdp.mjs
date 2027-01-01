@@ -3,6 +3,7 @@
 // headless run: it needs no OS permission, no approval and no external
 // browser host, unlike Computer Use or a Paradev/Superset browser pane.
 
+import { CdpTransport, activeTimeout } from './cdp-transport.mjs';
 import { fork } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { once } from 'node:events';
@@ -118,7 +119,10 @@ export async function launch({
     }
     const { port } = parseDevToolsActivePort(readFileSync(portFile, 'utf8'));
     const targets = await (
-      await fetch(`http://127.0.0.1:${port}/json/list`)
+      await fetch(`http://127.0.0.1:${port}/json/list`, {
+        signal: AbortSignal.timeout(10000),
+        redirect: 'error',
+      })
     ).json();
     const pageTarget = targets.find((t) => t.type === 'page');
     if (!pageTarget) throw new Error('Chrome has no page target');
@@ -142,26 +146,24 @@ export async function launch({
 export class Page {
   /** Uncaught exceptions and console.error lines seen so far. */
   errors = [];
-  #ws;
-  #nextId = 1;
-  #pending = new Map();
+  #transport;
   #listeners = new Map();
 
-  static async connect(url) {
+  static async connect(url, options) {
     const page = new Page();
-    page.#ws = new WebSocket(url);
-    await new Promise((resolve, reject) => {
-      page.#ws.addEventListener('open', resolve, { once: true });
-      page.#ws.addEventListener('error', reject, { once: true });
-    });
-    page.#ws.addEventListener('close', () => {
-      for (const pending of page.#pending.values())
-        pending.reject(new Error('Chrome closed'));
-      page.#pending.clear();
-    });
-    page.#ws.addEventListener('message', (event) => page.#onMessage(event));
-    await page.send('Page.enable');
-    await page.send('Runtime.enable');
+    page.#transport = new CdpTransport(
+      url,
+      (method, params) => {
+        for (const fn of page.#listeners.get(method) ?? []) fn(params);
+      },
+      options
+    );
+    try {
+      await page.send('Page.getFrameTree');
+    } catch (error) {
+      page.close();
+      throw error;
+    }
     page.on('Runtime.exceptionThrown', ({ exceptionDetails: d }) => {
       page.errors.push(
         `exception: ${d.exception?.description ?? d.text}`.slice(0, 2000)
@@ -177,31 +179,15 @@ export class Page {
     return page;
   }
 
-  #onMessage(event) {
-    const msg = JSON.parse(event.data);
-    if (msg.id && this.#pending.has(msg.id)) {
-      const { resolve, reject } = this.#pending.get(msg.id);
-      this.#pending.delete(msg.id);
-      if (msg.error)
-        reject(new Error(`${msg.error.message} (${msg.error.code})`));
-      else resolve(msg.result);
-    } else if (msg.method) {
-      for (const fn of this.#listeners.get(msg.method) ?? []) fn(msg.params);
-    }
-  }
-
   on(method, fn) {
-    const list = this.#listeners.get(method) ?? [];
-    list.push(fn);
+    const list = this.#listeners.get(method) ?? new Set();
+    list.add(fn);
     this.#listeners.set(method, list);
+    return () => list.delete(fn);
   }
 
   send(method, params = {}) {
-    const id = this.#nextId++;
-    this.#ws.send(JSON.stringify({ id, method, params }));
-    return new Promise((resolve, reject) =>
-      this.#pending.set(id, { resolve, reject })
-    );
+    return this.#transport.send(method, params);
   }
 
   /** Run `expression` in the page (awaits promises) and return its value. */
@@ -220,26 +206,53 @@ export class Page {
   }
 
   async goto(url, { settleMs = 1500 } = {}) {
-    const loaded = new Promise((r) => this.on('Page.loadEventFired', r));
-    await this.send('Page.navigate', { url });
-    await Promise.race([loaded, sleep(15000)]);
+    let off, timer;
+    const loaded = new Promise((resolve) => {
+      off = this.on('Page.loadEventFired', resolve);
+    });
+    try {
+      await this.send('Page.navigate', { url });
+      await Promise.race([
+        loaded,
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, 15000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      off();
+    }
     await sleep(settleMs);
   }
 
   /** Poll `predicate` (a page expression) until truthy or `timeoutMs`. */
   async waitFor(predicate, { timeoutMs = 15000, intervalMs = 250 } = {}) {
-    // Do not charge an overnight pause between polls to a short UI timeout.
-    let deadline = performance.now() + timeoutMs;
-    for (;;) {
-      const value = await this.evaluate(predicate).catch(() => false);
-      if (value) return value;
-      if (performance.now() > deadline) {
-        throw new Error(`Timed out waiting for: ${predicate}`);
+    // Keep a ticking budget even while evaluate is waiting for a reply.
+    let expired = false;
+    const cancel = activeTimeout(timeoutMs, () => {
+      expired = true;
+    });
+    const start = performance.now();
+    let paused = 0;
+    try {
+      for (;;) {
+        const before = performance.now();
+        const value = await this.evaluate(predicate).catch((error) => {
+          if (this.#transport?.closed) throw error;
+          return false;
+        });
+        if (value) return value;
+        const now = performance.now();
+        if (now - before >= 30000) paused += now - before;
+        if (expired || now - start - paused >= timeoutMs) {
+          throw new Error(`Timed out waiting for: ${predicate}`);
+        }
+        await sleep(intervalMs);
+        const overrun = performance.now() - now - intervalMs;
+        if (overrun >= 30000) paused += overrun;
       }
-      const before = performance.now();
-      await sleep(intervalMs);
-      const overrun = performance.now() - before - intervalMs;
-      if (overrun >= 30000) deadline += overrun;
+    } finally {
+      cancel();
     }
   }
 
@@ -288,6 +301,6 @@ export class Page {
   }
 
   close() {
-    this.#ws?.close();
+    this.#transport?.close();
   }
 }
