@@ -37,6 +37,7 @@ fn restore_dev_build_env() {
         "CARGO_BUILD_TARGET_DIR",
         "CARGO_INCREMENTAL",
         "CARGO_BUILD_INCREMENTAL",
+        "CARGO_CACHE_RUSTC_INFO",
         "RUSTFLAGS",
         "CARGO_ENCODED_RUSTFLAGS",
         "CARGO_BUILD_RUSTFLAGS",

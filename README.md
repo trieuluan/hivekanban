@@ -211,9 +211,12 @@ manually to pick up Rust changes.
 
 Both modes respect Cargo’s configured compiler wrapper, including `sccache`.
 On macOS, Electron checks the backend's compiler through Cargo before launch.
-If macOS denies the `sccache rustc -vV` probe, Electron warns and builds that
-backend directly with Rust. The server restores the original wrapper setting
-for agents. The next Electron launch checks again.
+The check and backend build bypass Cargo's cached compiler information so
+a previous `rustc -vV` failure cannot block a healthy wrapper. The compilation
+cache remains enabled. If macOS denies the live `sccache rustc -vV` probe,
+Electron warns and uses Rust directly for that launch. The debug server
+restores the caller's build settings before starting agents. The next
+Electron launch checks again.
 Electron waits up to 20 minutes for a cold backend build and reports every
 15 seconds while waiting.
 

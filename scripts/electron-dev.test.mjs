@@ -18,7 +18,7 @@ test('Electron isolates app build flags and preserves launcher arguments', (t) =
   );
   writeFileSync(
     join(cwd, '.env'),
-    'RUSTC_WRAPPER=""\nRUSTFLAGS="--cfg app"\nBACKEND_PORT=3900\n'
+    'RUSTC_WRAPPER=""\nRUSTFLAGS="--cfg app"\nCARGO_CACHE_RUSTC_INFO=1\nBACKEND_PORT=3900\n'
   );
   for (const wrapper of [undefined, '', '/tool path/wrapper']) {
     const { env, args } = JSON.parse(
@@ -38,6 +38,8 @@ test('Electron isolates app build flags and preserves launcher arguments', (t) =
     assert.equal(env.RUSTFLAGS, '--cfg app');
     assert.equal(env.HIVEKANBAN_DEV_RESTORE_RUSTFLAGS, 'x');
     assert.equal(env.RUSTC_WRAPPER, '');
+    assert.equal(env.CARGO_CACHE_RUSTC_INFO, '1');
+    assert.equal(env.HIVEKANBAN_DEV_RESTORE_CARGO_CACHE_RUSTC_INFO, '');
     assert.equal(
       env.HIVEKANBAN_DEV_RESTORE_RUSTC_WRAPPER,
       wrapper === undefined ? '' : wrapper ? 'x' + wrapper : undefined

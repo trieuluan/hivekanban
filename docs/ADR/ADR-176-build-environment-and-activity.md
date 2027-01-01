@@ -17,6 +17,11 @@ alone cannot tell you whether a test or a model request is still in progress.
 - Save the caller's values for the supported Cargo, Rust and sccache build
   variables that the dev launcher changes. Restore them once in the debug
   server before starting threads. Preserve absent, empty and custom values.
+- For macOS Electron dev launches with a compiler wrapper, set
+  `CARGO_CACHE_RUSTC_INFO=0` for both the Cargo probe and the backend build.
+  Cargo can replay a failed `rustc -vV` from `.rustc_info.json` after the
+  compiler has recovered. Keep the compilation cache and restore the
+  caller's metadata setting before starting agents.
 - Leave compiler selection and output directories to each project, the
   inherited environment and executor profiles. Avoid sharing a writable
   target directory across worktrees by default.

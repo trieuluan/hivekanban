@@ -11,6 +11,17 @@ export function backendDevScript(noWatch, running, port) {
   return noWatch ? "backend:dev:nowatch" : "backend:dev:watch";
 }
 
+// The debug server restores the shell value before launching agents.
+// Keep any pre-.env value already recorded by scripts/electron-dev.sh.
+function buildOverride(env, key, value) {
+  const marker = "HIVEKANBAN_DEV_RESTORE_" + key;
+  return {
+    ...env,
+    [key]: value,
+    [marker]: env[marker] ?? (env[key] === undefined ? "" : "x" + env[key]),
+  };
+}
+
 // Ask Cargo to select the wrapper. Probing sccache directly could start a
 // daemon even on machines where the project uses a different compiler wrapper.
 export function backendBuildEnv(
@@ -20,12 +31,16 @@ export function backendBuildEnv(
   run = spawnSync,
 ) {
   if (platform !== "darwin" || env.RUSTC_WRAPPER === "") return env;
+  // Cargo can replay a stale rustc -vV failure from .rustc_info.json.
+  // Bypass only that metadata for both the probe and the real build,
+  // including cargo-watch restarts. Keep the configured compilation cache.
+  const buildEnv = buildOverride(env, "CARGO_CACHE_RUSTC_INFO", "0");
   const probe = run(
     "cargo",
-    ["tree", "--locked", "--offline", "--depth", "0"],
+    ["tree", "--locked", "--offline", "--depth", "0", "--color", "never"],
     {
       cwd,
-      env: { ...env, CARGO_CACHE_RUSTC_INFO: "0" },
+      env: buildEnv,
       stdio: ["ignore", "ignore", "pipe"],
       encoding: "utf8",
       timeout: 5000,
@@ -43,18 +58,10 @@ export function backendBuildEnv(
       probe.stderr,
     )
   )
-    return env;
+    return buildEnv;
 
   console.warn(
     "[electron:dev] macOS denied the sccache compiler probe. Using rustc directly for this backend launch. The next launch will retry sccache.",
   );
-  // The debug server restores this before launching agents. Keep any
-  // pre-.env value already recorded by scripts/electron-dev.sh.
-  return {
-    ...env,
-    RUSTC_WRAPPER: "",
-    HIVEKANBAN_DEV_RESTORE_RUSTC_WRAPPER:
-      env.HIVEKANBAN_DEV_RESTORE_RUSTC_WRAPPER ??
-      (env.RUSTC_WRAPPER === undefined ? "" : "x" + env.RUSTC_WRAPPER),
-  };
+  return buildOverride(buildEnv, "RUSTC_WRAPPER", "");
 }
