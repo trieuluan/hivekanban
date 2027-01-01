@@ -72,6 +72,10 @@ WORKSPACE_SLUG="$(printf '%s' "$RAW_WS" | tr -c 'A-Za-z0-9._-' '-' | sed 's/^-*/
 
 export DISABLE_WORKTREE_CLEANUP=1
 export SQLX_OFFLINE=true
+# Keep this server's generated target out of nested project builds.
+if [[ -z "${CARGO_TARGET_DIR:-}" && -z "${HIVEKANBAN_DEV_RESTORE_CARGO_TARGET_DIR+x}" ]]; then
+  export HIVEKANBAN_DEV_RESTORE_CARGO_TARGET_DIR="${CARGO_TARGET_DIR+x}"
+fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${REPO_ROOT}/.target-isolated/${WORKSPACE_SLUG}}"
 
 REAL_HOME="${HOME:-}"

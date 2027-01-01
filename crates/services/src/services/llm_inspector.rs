@@ -278,6 +278,7 @@ impl SseUsageExtractor {
 /// Routing decision for a live execution, independent of later settings edits.
 #[derive(Debug, Clone, Default)]
 pub struct LaunchRoute {
+    pub build_hints: Arc<std::sync::OnceLock<executors::env::BuildHints>>,
     /// Resolved once at launch, independent of the selected model or combo.
     pub crew_task: Option<&'static str>,
     pub hive_router: bool,
@@ -362,6 +363,7 @@ fn live_route_uses_only_catalog_combos() {
 /// Shared registry for live LLM proxy routing and per-session context breakdown telemetry.
 #[derive(Debug, Default, Clone)]
 pub struct LlmInspector {
+    requests: Arc<DashMap<Uuid, (Uuid, Inference)>>,
     pub live_launches: Arc<DashMap<Uuid, LaunchRoute>>,
     /// Key: (execution_id, provider_slot) where provider_slot is "anthropic" | "openai" | "gemini"
     routes: Arc<DashMap<(Uuid, String), LlmProxyRoute>>,
@@ -373,7 +375,57 @@ pub struct LlmInspector {
     last_auto_compact: Arc<DashMap<Uuid, std::time::Instant>>,
 }
 
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct Inference {
+    pub since: chrono::DateTime<chrono::Utc>,
+    pub receiving: bool,
+}
+
+/// One guard per primary request, including the response stream. Drop also
+/// runs on cancellation, failed upstream connections and consumer disconnect.
+pub struct ActiveInference {
+    inspector: LlmInspector,
+    request: Uuid,
+}
+impl ActiveInference {
+    pub fn first_chunk(&self) {
+        if let Some(mut item) = self.inspector.requests.get_mut(&self.request) {
+            item.value_mut().1.receiving = true;
+        }
+    }
+}
+impl Drop for ActiveInference {
+    fn drop(&mut self) {
+        self.inspector.requests.remove(&self.request);
+    }
+}
+
 impl LlmInspector {
+    pub fn start_inference(&self, execution: Uuid) -> ActiveInference {
+        let request = Uuid::new_v4();
+        self.requests.insert(
+            request,
+            (
+                execution,
+                Inference {
+                    since: chrono::Utc::now(),
+                    receiving: false,
+                },
+            ),
+        );
+        ActiveInference {
+            inspector: self.clone(),
+            request,
+        }
+    }
+
+    pub fn current_inference(&self, execution: Uuid) -> Option<Inference> {
+        self.requests
+            .iter()
+            .filter_map(|r| (r.value().0 == execution).then_some(r.value().1))
+            .min_by_key(|a| a.since)
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -1565,4 +1617,20 @@ mod tests {
             None
         );
     }
+}
+
+#[test]
+fn concurrent_inference_tracks_independent_lifetimes() {
+    let inspector = LlmInspector::default();
+    let run = Uuid::new_v4();
+    let a = inspector.start_inference(run);
+    let b = inspector.start_inference(run);
+    assert!(inspector.current_inference(run).is_some());
+    assert!(inspector.current_inference(Uuid::new_v4()).is_none());
+    drop(a);
+    assert!(!inspector.current_inference(run).unwrap().receiving);
+    b.first_chunk();
+    assert!(inspector.current_inference(run).unwrap().receiving);
+    drop(b);
+    assert!(inspector.current_inference(run).is_none());
 }

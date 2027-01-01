@@ -1,5 +1,31 @@
 {
   "liveTurn": {
+    "activity": {
+      "build": "Building",
+      "test": "Running tests",
+      "check": "Checking code",
+      "install": "Installing dependencies",
+      "format": "Formatting",
+      "approval": "Awaiting approval",
+      "input": "Awaiting input",
+      "read": "Reading code",
+      "edit": "Editing files",
+      "web": "Fetching web content",
+      "command": "Running command",
+      "tool": "Using tool",
+      "receiving": "Receiving response",
+      "model": "Waiting for model"
+    },
+    "cache": {
+      "heading": "Launch environment",
+      "disabled": "Disabled by environment",
+      "sccache": "sccache",
+      "custom": "Custom wrapper",
+      "delegated": "Tool configuration",
+      "directory": "Cache directory",
+      "override": "Set by environment",
+      "note": "Commands and projects can override these settings. Cache hits are not measured here."
+    },
     "sleeping": "Computer asleep",
     "recovering": "Checking connection after wake",
     "openPip": "Open PiP",

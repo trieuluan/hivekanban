@@ -1,7 +1,34 @@
 import type { BaseCodingAgent, ExecutionProcess } from 'shared/types';
 import { getAgentName } from './AgentIcon';
 
+export type ToolActivity = {
+  kind:
+    | 'build'
+    | 'test'
+    | 'check'
+    | 'install'
+    | 'format'
+    | 'approval'
+    | 'input'
+    | 'read'
+    | 'edit'
+    | 'web'
+    | 'command'
+    | 'tool';
+  tool: string | null;
+  since: string;
+};
+
 export type LiveTurn = {
+  activity?: ToolActivity | null;
+  inference?: { since: string; receiving: boolean } | null;
+  build_hints?: {
+    rust_wrapper: 'disabled' | 'sccache' | 'custom' | 'delegated';
+    cargo_target_override: boolean;
+    go_cache_override: boolean;
+    node_cache_override: boolean;
+    python_cache_override: boolean;
+  } | null;
   process_id: string;
   executor: BaseCodingAgent | null;
   started_at: string;

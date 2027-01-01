@@ -251,6 +251,8 @@ async fn forward_request(
         .await
         .unwrap_or(false)
     };
+    let activity =
+        (inference && !auxiliary).then(|| deployment.llm_inspector().start_inference(execution_id));
     let (upstream_resp, first) =
         match recovery::send(upstream_req, payload, &request_id, active_captain).await {
             Ok(resp) => resp,
@@ -372,6 +374,7 @@ async fn forward_request(
     let mut err_peek = Vec::new();
 
     tokio::spawn(async move {
+        let mut first_chunk = activity.as_ref();
         let mut stream = futures_util::stream::iter(first).chain(upstream_resp.bytes_stream());
         let mut extractor = SseUsageExtractor::default();
         let mut interrupted = false;
@@ -384,6 +387,9 @@ async fn forward_request(
                     }
                     if chunk.is_empty() {
                         continue;
+                    }
+                    if let Some(guard) = first_chunk.take() {
+                        guard.first_chunk();
                     }
                     extractor.push_bytes(&chunk);
                     if tx.send(Ok(chunk)).await.is_err() {
@@ -399,6 +405,7 @@ async fn forward_request(
                 }
             }
         }
+        drop(activity);
         if is_9router_bad_request && !err_peek.is_empty() {
             let err_lower = String::from_utf8_lossy(&err_peek).to_ascii_lowercase();
             if err_lower.contains("context_length_exceeded")

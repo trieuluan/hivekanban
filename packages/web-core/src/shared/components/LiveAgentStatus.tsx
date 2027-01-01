@@ -65,6 +65,70 @@ function ComputerSessionLink({ execution }: { execution: string }) {
   );
 }
 
+function CurrentWork({ turn }: Props) {
+  const { t } = useTranslation('tasks');
+  const { activity, inference } = turn;
+  if (!activity && !inference) return null;
+  return (
+    <span className="flex w-full min-w-0 flex-col gap-0.5 text-high">
+      {activity && (
+        <span className="flex min-w-0 items-center justify-between gap-2">
+          <span className="truncate">
+            {t(`liveTurn.activity.${activity.kind}`)}
+            {activity.tool && ' · ' + activity.tool}
+          </span>
+          <span className="shrink-0 font-mono tabular-nums">
+            <ElapsedTime startedAt={activity.since} />
+          </span>
+        </span>
+      )}
+      {inference && (
+        <span className="flex min-w-0 items-center justify-between gap-2">
+          <span className="truncate">
+            {t(
+              inference.receiving
+                ? 'liveTurn.activity.receiving'
+                : 'liveTurn.activity.model'
+            )}
+          </span>
+          <span className="shrink-0 font-mono tabular-nums">
+            <ElapsedTime startedAt={inference.since} />
+          </span>
+        </span>
+      )}
+    </span>
+  );
+}
+
+function BuildEnvironment({ turn }: Props) {
+  const { t } = useTranslation('tasks');
+  const hints = turn.build_hints;
+  const tool = turn.activity?.tool;
+  if (!hints || !tool) return null;
+  const override = {
+    Rust: hints.cargo_target_override,
+    Go: hints.go_cache_override,
+    JS: hints.node_cache_override,
+    Python: hints.python_cache_override,
+  }[tool];
+  if (override == null) return null;
+  return (
+    <div className="mt-2 space-y-1 border-t border-border pt-2">
+      <div className="font-medium text-high">
+        {t('liveTurn.cache.heading')} · {tool}
+      </div>
+      {tool === 'Rust' && (
+        <div>RUSTC_WRAPPER · {t(`liveTurn.cache.${hints.rust_wrapper}`)}</div>
+      )}
+      <div>
+        {tool === 'Rust' ? 'Cargo target' : t('liveTurn.cache.directory')} ·{' '}
+        {t(override ? 'liveTurn.cache.override' : 'liveTurn.cache.delegated')}
+      </div>
+      <p className="text-low">{t('liveTurn.cache.note')}</p>
+    </div>
+  );
+}
+
 function RunDetails({ turn, captain }: Props) {
   const { t } = useTranslation('tasks');
   const { agent, phase } = turnLabel(turn, captain);
@@ -128,6 +192,8 @@ function RunDetails({ turn, captain }: Props) {
             </div>
           ))}
       </dl>
+      <CurrentWork turn={turn} />
+      <BuildEnvironment turn={turn} />
       <ComputerSessionLink key={turn.process_id} execution={turn.process_id} />
     </>
   );
@@ -174,7 +240,7 @@ export function LiveAgentStatus({
           type="button"
           aria-haspopup="dialog"
           aria-expanded={!!mode}
-          className="flex min-w-0 items-center gap-1.5 text-left hover:underline focus-visible:outline-brand"
+          className={`flex min-w-0 flex-col items-start gap-0.5 text-left hover:underline focus-visible:outline-brand ${card ? 'flex-1' : ''}`}
           onPointerDown={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
           onKeyDown={(e) => {
@@ -208,31 +274,34 @@ export function LiveAgentStatus({
             setMode((current) => (current === 'pinned' ? null : 'pinned'));
           }}
         >
-          <span className="truncate">
-            {wake ? (
-              t(`liveTurn.${wake}`)
-            ) : !phase && fallback ? (
-              fallback
-            ) : (
-              <>
-                {captain && (
-                  <span className="hidden @[360px]:inline">
-                    {t('captain.title')} ·{' '}
-                  </span>
-                )}
-                {label}
-              </>
+          <span className="flex min-w-0 max-w-full items-center gap-1.5">
+            <span className="truncate">
+              {wake ? (
+                t(`liveTurn.${wake}`)
+              ) : !phase && fallback ? (
+                fallback
+              ) : (
+                <>
+                  {captain && (
+                    <span className="hidden @[360px]:inline">
+                      {t('captain.title')} ·{' '}
+                    </span>
+                  )}
+                  {label}
+                </>
+              )}
+            </span>
+            {card && (
+              <span className="shrink-0 tabular-nums">
+                · {!phase && t('common:workspaces.running') + ' '}
+                <ElapsedTime startedAt={turn.started_at} />
+              </span>
+            )}
+            {contextPercent != null && (
+              <span className="truncate">· Context {contextPercent}%</span>
             )}
           </span>
-          {card && (
-            <span className="shrink-0 tabular-nums">
-              · {!phase && t('common:workspaces.running') + ' '}
-              <ElapsedTime startedAt={turn.started_at} />
-            </span>
-          )}
-          {contextPercent != null && (
-            <span className="truncate">· Context {contextPercent}%</span>
-          )}
+          {card && !wake && <CurrentWork turn={turn} />}
         </button>
       </Popover.Anchor>
       <Popover.Portal>

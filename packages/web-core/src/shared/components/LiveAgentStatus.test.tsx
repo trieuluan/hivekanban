@@ -148,3 +148,64 @@ it.each([
     }
   }
 );
+
+it('separates tool and model activity and only shows build hints on demand', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const client = new QueryClient();
+  const el = document.createElement('div');
+  document.body.append(el);
+  const root = createRoot(el);
+  const since = new Date().toISOString();
+  const render = (state: 'waiting' | 'receiving' | 'finished') =>
+    act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <LiveAgentStatus
+            card
+            turn={{
+              process_id: 'qa',
+              started_at: since,
+              executor: BaseCodingAgent.CODEX,
+              activity:
+                state === 'waiting'
+                  ? { kind: 'test', tool: 'Rust', since }
+                  : null,
+              inference:
+                state === 'finished'
+                  ? null
+                  : { since, receiving: state === 'receiving' },
+              build_hints: {
+                rust_wrapper: 'disabled',
+                cargo_target_override: false,
+                go_cache_override: false,
+                node_cache_override: false,
+                python_cache_override: false,
+              },
+            }}
+          />
+        </QueryClientProvider>
+      )
+    );
+  try {
+    await render('waiting');
+    expect(el.textContent).toContain('liveTurn.activity.test · Rust');
+    expect(el.textContent).toContain('liveTurn.activity.model');
+    expect(document.querySelector('[role=dialog]')).toBeNull();
+    const trigger = el.querySelector('button')!;
+    await act(async () => trigger.click());
+    const text = document.querySelector('[role=dialog]')?.textContent;
+    expect(text).toContain('liveTurn.cache.disabled');
+    expect(text).toContain('liveTurn.cache.delegated');
+    await act(async () => trigger.click());
+    await render('receiving');
+    expect(el.textContent).toContain('liveTurn.activity.receiving');
+    expect(el.textContent).not.toContain('Rust');
+    await render('finished');
+    expect(el.textContent).not.toContain('liveTurn.activity.');
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    client.clear();
+    vi.unstubAllGlobals();
+  }
+});

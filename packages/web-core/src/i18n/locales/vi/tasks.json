@@ -1,5 +1,31 @@
 {
   "liveTurn": {
+    "activity": {
+      "build": "Đang biên dịch",
+      "test": "Đang chạy kiểm thử",
+      "check": "Đang kiểm tra mã",
+      "install": "Đang cài thư viện",
+      "format": "Đang định dạng mã",
+      "approval": "Chờ duyệt quyền",
+      "input": "Chờ trả lời",
+      "read": "Đang đọc mã",
+      "edit": "Đang sửa tệp",
+      "web": "Đang truy cập web",
+      "command": "Đang chạy lệnh",
+      "tool": "Đang dùng công cụ",
+      "receiving": "Đang nhận phản hồi",
+      "model": "Đang chờ model"
+    },
+    "cache": {
+      "heading": "Môi trường khi khởi chạy",
+      "disabled": "Tắt qua biến môi trường",
+      "sccache": "sccache",
+      "custom": "Wrapper riêng",
+      "delegated": "Theo cấu hình công cụ",
+      "directory": "Thư mục cache",
+      "override": "Đặt qua biến môi trường",
+      "note": "Lệnh và dự án có thể thay đổi cấu hình. Thông tin này không xác nhận cache đã được dùng."
+    },
     "sleeping": "Máy đang ngủ",
     "recovering": "Đang kiểm tra kết nối sau khi mở máy",
     "openPip": "Mở PiP",

@@ -3935,14 +3935,8 @@ impl ContainerService for LocalContainerService {
         env.insert("VK_WORKSPACE_ID", workspace.id.to_string());
         env.insert("VK_WORKSPACE_BRANCH", &workspace.branch);
 
-        // Reuse compiled Rust artifacts across worktrees when sccache is installed,
-        // avoiding multi-minute cold builds and excessive agent polling.
-        if std::env::var_os("RUSTC_WRAPPER").is_none()
-            && let Some(sccache_path) = utils::shell::resolve_executable_path("sccache").await
-        {
-            env.insert("RUSTC_WRAPPER", sccache_path.to_string_lossy());
-        }
-
+        // Toolchains own compiler and cache selection. Leave the caller's
+        // environment intact so project config and executor profiles can apply.
         let is_coding_agent_request = matches!(
             executor_action.typ(),
             ExecutorActionType::CodingAgentInitialRequest(_)
@@ -4413,6 +4407,7 @@ impl ContainerService for LocalContainerService {
                 &mut env,
             )
             .await?;
+        launch.build_hints = env.build_hints.clone();
         launch.set_crew_task(
             env.planning_crew || captain_plan(executor_action),
             executor_action.is_review(),

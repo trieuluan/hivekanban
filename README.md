@@ -213,6 +213,15 @@ Both modes respect Cargo’s configured compiler wrapper, including `sccache`.
 Electron waits up to 20 minutes for a cold backend build and reports every
 15 seconds while waiting.
 
+For agent builds, configure a compiler wrapper in Cargo, the launching shell
+or the executor profile. HiveKanban no longer selects sccache just because it
+is installed. Build flags such as `RUSTC_WRAPPER` and `CARGO_TARGET_DIR` set
+by the Electron dev launcher for its own build stay separate from agent builds.
+
+On a running card, check the activity timers for a tool or a proxied model
+request. Click the status to see launch settings for recognized build tools.
+These settings cannot tell you whether a specific build hit the cache.
+
 The nowatch command refuses to reuse a running backend because it may be
 watched. Wait for active agents to finish before stopping the previous dev
 session and switching modes.

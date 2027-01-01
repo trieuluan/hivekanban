@@ -23,7 +23,47 @@ pub enum HiveKanbanError {
     Other(#[from] AnyhowError),
 }
 
+// Electron and isolated dev builds may have different Cargo settings from
+// the shell that launched them. Restore only the explicit dev build keys.
+// Never accept arbitrary environment names from a marker.
+#[cfg(debug_assertions)]
+fn restore_dev_build_env() {
+    for key in [
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "CARGO_BUILD_RUSTC_WRAPPER",
+        "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+        "CARGO_TARGET_DIR",
+        "CARGO_BUILD_TARGET_DIR",
+        "CARGO_INCREMENTAL",
+        "CARGO_BUILD_INCREMENTAL",
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_BUILD_RUSTFLAGS",
+        "SCCACHE_DIR",
+        "SCCACHE_CACHE_SIZE",
+    ] {
+        let marker = format!("HIVEKANBAN_DEV_RESTORE_{key}");
+        let Some(saved) = std::env::var_os(&marker) else {
+            continue;
+        };
+        // SAFETY: called only at the top of main, before Tokio, logging or
+        // any threads are started. No other thread can read the environment.
+        unsafe {
+            std::env::remove_var(&marker);
+            if saved.is_empty() {
+                std::env::remove_var(key);
+            } else if let Some(value) = saved.as_encoded_bytes().strip_prefix(b"x") {
+                // The shell saved an ASCII prefix followed by the original OsStr.
+                std::env::set_var(key, std::ffi::OsStr::from_encoded_bytes_unchecked(value));
+            }
+        }
+    }
+}
+
 fn main() -> Result<(), HiveKanbanError> {
+    #[cfg(debug_assertions)]
+    restore_dev_build_env();
     #[cfg(unix)]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new(utils::mcp_lifetime::FLAG))

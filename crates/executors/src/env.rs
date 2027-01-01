@@ -1,4 +1,8 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 
 use git::GitService;
 use tokio::process::Command;
@@ -74,9 +78,63 @@ impl RepoContext {
     }
 }
 
+/// Redacted environment hints, never an assertion that a cache was hit.
+/// Cargo configuration, nested scripts and shell overrides can change these.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct BuildHints {
+    pub rust_wrapper: &'static str,
+    pub cargo_target_override: bool,
+    pub node_cache_override: bool,
+    pub python_cache_override: bool,
+    pub go_cache_override: bool,
+}
+
+impl BuildHints {
+    fn capture(env: &ExecutionEnv) -> Self {
+        let lookup = |key: &str| {
+            env.get(key)
+                .map(std::ffi::OsString::from)
+                .or_else(|| std::env::var_os(key))
+        };
+        let configured = |keys: &[&str]| {
+            keys.iter()
+                .any(|key| lookup(key).is_some_and(|v| !v.is_empty()))
+        };
+        let wrapper = lookup("RUSTC_WRAPPER").or_else(|| lookup("CARGO_BUILD_RUSTC_WRAPPER"));
+        let rust_wrapper = match wrapper {
+            None => "delegated",
+            Some(value) if value.is_empty() => "disabled",
+            Some(value)
+                if matches!(
+                    std::path::Path::new(&value)
+                        .file_name()
+                        .and_then(|s| s.to_str()),
+                    Some("sccache" | "sccache.exe")
+                ) =>
+            {
+                "sccache"
+            }
+            Some(_) => "custom",
+        };
+        Self {
+            rust_wrapper,
+            cargo_target_override: configured(&["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"]),
+            node_cache_override: configured(&[
+                "npm_config_cache",
+                "NPM_CONFIG_CACHE",
+                "YARN_CACHE_FOLDER",
+                "npm_config_store_dir",
+            ]),
+            python_cache_override: configured(&["PIP_CACHE_DIR", "UV_CACHE_DIR"]),
+            go_cache_override: configured(&["GOCACHE", "GOMODCACHE"]),
+        }
+    }
+}
+
 /// Environment variables to inject into executor processes
 #[derive(Clone)]
 pub struct ExecutionEnv {
+    pub build_hints: Arc<OnceLock<BuildHints>>,
     /// Transient turn input only. Never exported to child environment variables.
     pub images: Vec<crate::agent_input::NativeImage>,
     pub(crate) image_links: usize,
@@ -128,6 +186,7 @@ impl ExecutionEnv {
         commit_reminder_prompt: String,
     ) -> Self {
         Self {
+            build_hints: Default::default(),
             images: Vec::new(),
             image_links: 0,
             vars: HashMap::new(),
@@ -191,6 +250,7 @@ impl ExecutionEnv {
 
     /// Apply all environment variables to a Command
     pub fn apply_to_command(&self, command: &mut Command) {
+        self.build_hints.get_or_init(|| BuildHints::capture(self));
         for (key, value) in &self.vars {
             command.env(key, value);
         }
@@ -240,6 +300,27 @@ mod tests {
         let result = env.with_profile(&profile);
         assert_eq!(result.get("HIVEKANBAN_BROWSER_DRIVER").unwrap(), "trusted");
         assert!(!result.contains_key("HIVEKANBAN_BROWSER_COMPAT"));
+    }
+
+    #[test]
+    fn profile_cache_settings_are_passive_and_redacted() {
+        let mut env = ExecutionEnv::new(Default::default(), false, String::new());
+        env.insert("RUSTC_WRAPPER", "sccache");
+        let inherited = env.build_hints.clone();
+        let env = env.with_profile(&CmdOverrides {
+            env: Some(HashMap::from([
+                ("RUSTC_WRAPPER".into(), "".into()),
+                ("CARGO_TARGET_DIR".into(), "/private/target".into()),
+                ("PIP_CACHE_DIR".into(), "/private/pip".into()),
+            ])),
+            ..Default::default()
+        });
+        env.apply_to_command(&mut Command::new("fixture"));
+        assert_eq!(env.get("RUSTC_WRAPPER").unwrap(), "");
+        let hints = inherited.get().unwrap();
+        assert_eq!(hints.rust_wrapper, "disabled");
+        assert!(hints.cargo_target_override && hints.python_cache_override);
+        assert!(!serde_json::to_string(hints).unwrap().contains("private"));
     }
 
     #[test]

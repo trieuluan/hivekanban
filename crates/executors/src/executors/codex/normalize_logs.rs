@@ -2795,6 +2795,30 @@ mod tests {
     };
 
     #[test]
+    fn board_follows_codex_cargo_output_until_completion() {
+        let store = Arc::new(MsgStore::new());
+        let indices = EntryIndexProvider::start_from(&store);
+        let mut command = CommandState {
+            command: "/bin/zsh -lc 'cargo test --offline'".into(),
+            status: ToolStatus::Created,
+            stderr: "   Compiling example".into(),
+            ..Default::default()
+        };
+        let idx = add_normalized_entry(&store, &indices, command.to_normalized_entry());
+        let activity = store.active_tool().unwrap();
+        assert_eq!(activity.kind, "build");
+        assert_eq!(activity.tool, Some("Rust"));
+        command
+            .stderr
+            .push_str("\n   Finished test profile\n   Running unittests");
+        replace_normalized_entry(&store, idx, command.to_normalized_entry());
+        assert_eq!(store.active_tool().unwrap().kind, "test");
+        command.status = ToolStatus::Success;
+        replace_normalized_entry(&store, idx, command.to_normalized_entry());
+        assert!(store.active_tool().is_none());
+    }
+
+    #[test]
     fn image_read_keeps_external_source_without_claiming_delivery() {
         let path = "/tmp/artifacts/source/owner/mock.png";
         let entry = image_read_entry(path, "/tmp/crew");

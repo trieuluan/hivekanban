@@ -1726,6 +1726,26 @@ export function KanbanContainer({
     [appNavigation, openIssue, parentIssueId, projectId]
   );
 
+  const activityLabel = useCallback(
+    (turn?: WorkspaceTurn) => {
+      if (turn?.activity)
+        return [
+          t(`tasks:liveTurn.activity.${turn.activity.kind}`),
+          turn.activity.tool,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+      if (turn?.inference)
+        return t(
+          turn.inference.receiving
+            ? 'tasks:liveTurn.activity.receiving'
+            : 'tasks:liveTurn.activity.model'
+        );
+      return t('workspaces.running');
+    },
+    [t]
+  );
+
   const buildRelationPreview = useCallback(
     (
       targetIssueId: string,
@@ -1747,7 +1767,7 @@ export function KanbanContainer({
       const telemetryLabel = primaryWs?.isRunning
         ? primaryWs.hasPendingApproval
           ? 'Chờ duyệt quyền'
-          : runningSummary(live, t('workspaces.running'))
+          : runningSummary(live, activityLabel(live))
         : (primaryWs?.name ?? primaryWs?.branch ?? null);
       return {
         issueKey: target.simple_id,
@@ -1763,8 +1783,8 @@ export function KanbanContainer({
     [
       issuesById,
       allEnrichedWorkspacesByIssueId,
+      activityLabel,
       liveTelemetry,
-      t,
       statusNameById,
       doneStatusIds,
     ]
@@ -3206,7 +3226,7 @@ export function KanbanContainer({
                                                   <span className="truncate">
                                                     {runningSummary(
                                                       childLive,
-                                                      t('workspaces.running')
+                                                      activityLabel(childLive)
                                                     )}
                                                   </span>
                                                 </>

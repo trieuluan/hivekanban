@@ -28,6 +28,7 @@ struct Inner {
     // Keep each normalized entry at its original position in replay order.
     history: BTreeMap<u64, StoredMsg>,
     slots: HashMap<usize, u64>,
+    active_tools: crate::tool_activity::ActiveTools,
     revision: u64,
     finished: bool,
     total_bytes: usize,
@@ -64,6 +65,7 @@ impl MsgStore {
             inner: RwLock::new(Inner {
                 history: BTreeMap::new(),
                 slots: HashMap::new(),
+                active_tools: Default::default(),
                 revision: 0,
                 finished: false,
                 total_bytes: 0,
@@ -100,6 +102,9 @@ impl MsgStore {
                         value: op.value.take(),
                     });
                 }
+                if let [PatchOperation::Add(op)] = patch.0.as_slice() {
+                    inner.active_tools.update(index, &op.value["content"]);
+                }
                 inner.slots.insert(index, position);
             } else if let [PatchOperation::Remove(op)] = patch.0.as_slice()
                 && let Some(id) = op
@@ -110,9 +115,11 @@ impl MsgStore {
                 // Normalized IDs are monotonic. Removing a stale tool entry
                 // does not invalidate a response streaming under another ID.
                 inner.slots.remove(&id);
+                inner.active_tools.remove(id);
             } else {
                 // A structural patch can re-index the array. Do not merge across it.
                 inner.slots.clear();
+                inner.active_tools = Default::default();
             }
         }
         let bytes = msg.approx_bytes();
@@ -137,6 +144,7 @@ impl MsgStore {
                 && inner.slots.get(&index) == Some(&key)
             {
                 inner.slots.remove(&index);
+                inner.active_tools.remove(index);
             }
         }
         drop(inner);
@@ -288,6 +296,14 @@ impl MsgStore {
             }
         }
         None
+    }
+
+    pub fn active_tool(&self) -> Option<crate::tool_activity::ToolActivity> {
+        let inner = self.inner.read().ok()?;
+        if inner.finished {
+            return None;
+        }
+        inner.active_tools.current()
     }
 
     pub fn get_history(&self) -> Vec<LogMsg> {
@@ -483,6 +499,32 @@ mod tests {
             );
         }
         assert_eq!(store.get_history().len(), 5);
+    }
+
+    #[test]
+    fn board_activity_follows_patches_and_finish() {
+        let store = MsgStore::new();
+        let patch = |op: &str, status: &str| {
+            serde_json::from_value(serde_json::json!([{
+                "op":op,"path":"/entries/3","value":{"type":"NORMALIZED_ENTRY","content":{
+                    "entry_type":{"type":"tool_use","status":{"status":status},
+                    "action_type":{"action":"command_run","command":"cargo test"}}
+                }}
+            }]))
+            .unwrap()
+        };
+        store.push_patch(patch("add", "created"));
+        let first = store.active_tool().unwrap();
+        store.push_patch(patch("replace", "created"));
+        assert_eq!(first.since, store.active_tool().unwrap().since);
+        store.push_patch(patch("replace", "success"));
+        assert!(store.active_tool().is_none());
+        store.push_patch(patch("add", "created"));
+        store.push_patch(serde_json::from_str(r#"[{"op":"remove","path":"/entries/3"}]"#).unwrap());
+        assert!(store.active_tool().is_none());
+        store.push_patch(patch("add", "created"));
+        store.push_finished();
+        assert!(store.active_tool().is_none());
     }
 
     #[test]

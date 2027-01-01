@@ -702,6 +702,9 @@ pub struct WorkspaceLiveTelemetry {
     pub executor: Option<executors::executors::BaseCodingAgent>,
     pub started_at: chrono::DateTime<chrono::Utc>,
     pub context_percent: Option<u32>,
+    pub activity: Option<utils::tool_activity::ToolActivity>,
+    pub inference: Option<services::services::llm_inspector::Inference>,
+    pub build_hints: Option<executors::env::BuildHints>,
 }
 
 #[axum::debug_handler]
@@ -711,7 +714,16 @@ pub async fn get_live_workspace_telemetry(
     ResponseJson<ApiResponse<std::collections::HashMap<Uuid, WorkspaceLiveTelemetry>>>,
     ApiError,
 > {
-    let live = live_turns(&deployment.db().pool, deployment.llm_inspector()).await?;
+    let mut live = live_turns(&deployment.db().pool, deployment.llm_inspector()).await?;
+    for turn in live.values_mut() {
+        if let Some(store) = deployment
+            .container()
+            .get_msg_store_by_id(&turn.process_id)
+            .await
+        {
+            turn.activity = store.active_tool();
+        }
+    }
     Ok(ResponseJson(ApiResponse::success(live)))
 }
 
@@ -770,6 +782,12 @@ async fn live_turns(
                 executor,
                 started_at: turn.started_at,
                 context_percent,
+                activity: None,
+                inference: inspector.current_inference(turn.id),
+                build_hints: inspector
+                    .live_launches
+                    .get(&turn.id)
+                    .and_then(|l| l.build_hints.get().copied()),
             },
         );
     }
