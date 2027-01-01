@@ -1156,6 +1156,13 @@
     "unknownModel": "Chưa rõ model"
   },
   "branchPicker": {
+    "inherit": "Dùng mặc định của repo",
+    "inherited": "Kế thừa từ repo",
+    "overridden": "Ghi đè mặc định",
+    "newDefault": "Nhánh mặc định cho repo mới",
+    "project": "Nhánh của project",
+    "checking": "Đang kiểm tra thư mục…",
+    "current": "Hiện tại",
     "local": "Local",
     "remote": "Remote",
     "agent": "Agent · Local",

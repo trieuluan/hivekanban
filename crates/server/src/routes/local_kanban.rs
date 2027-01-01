@@ -108,6 +108,41 @@ async fn fb_projects(
     Ok(ResponseJson(json!({ "projects": mapped })))
 }
 
+/// An unset Git default means "use the current branch" in Repo Settings.
+pub(crate) fn repo_base_branch(repo: &DbRepo) -> Option<String> {
+    repo.default_target_branch
+        .clone()
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| {
+            if repo.is_direct_folder() {
+                return None;
+            }
+            git::GitService::new()
+                .get_current_branch(&repo.path)
+                .ok()
+                .filter(|name| name != "HEAD")
+        })
+}
+
+pub(crate) async fn branch_overrides(
+    pool: &sqlx::SqlitePool,
+    project_id: Uuid,
+) -> Result<std::collections::HashMap<Uuid, String>, ApiError> {
+    let Some(Scratch {
+        payload: ScratchPayload::ProjectRepoDefaults(defaults),
+        ..
+    }) = Scratch::find_by_id(pool, project_id, &ScratchType::ProjectRepoDefaults).await?
+    else {
+        return Ok(Default::default());
+    };
+    Ok(defaults
+        .repos
+        .into_iter()
+        .filter(|d| !d.target_branch.trim().is_empty())
+        .map(|d| (d.repo_id, d.target_branch))
+        .collect())
+}
+
 /// `GET /v1/projects/{id}/repos` — the repos linked to a project (via the
 /// `project_repos` table; managed by the link/unlink endpoints below). Used by
 /// the TUI to default a card-launched workspace to the project's repo. Returns
@@ -119,26 +154,22 @@ async fn project_repos(
     let pool = &deployment.db().pool;
     let repo_ids = ProjectRepo::list_repo_ids(pool, project_id).await?;
     let repos = DbRepo::find_by_ids(pool, &repo_ids).await?;
-    // Project default branch per repo: project override, else the repo's own.
-    let mut branches: std::collections::HashMap<Uuid, String> = repos
+    let mut overrides = branch_overrides(pool, project_id).await?;
+    overrides.retain(|id, _| repo_ids.contains(id));
+    let branches: std::collections::HashMap<Uuid, String> = repos
         .iter()
-        .filter_map(|r| Some((r.id, r.default_target_branch.clone()?)))
+        .filter_map(|r| {
+            Some((
+                r.id,
+                overrides
+                    .get(&r.id)
+                    .cloned()
+                    .or_else(|| repo_base_branch(r))?,
+            ))
+        })
         .collect();
-    if let Ok(Some(Scratch {
-        payload: ScratchPayload::ProjectRepoDefaults(defaults),
-        ..
-    })) = Scratch::find_by_id(pool, project_id, &ScratchType::ProjectRepoDefaults).await
-    {
-        branches.extend(
-            defaults
-                .repos
-                .into_iter()
-                .filter(|d| !d.target_branch.trim().is_empty())
-                .map(|d| (d.repo_id, d.target_branch)),
-        );
-    }
     Ok(ResponseJson(
-        json!({ "repos": repos, "branches": branches }),
+        json!({ "repos": repos, "branches": branches, "overrides": overrides }),
     ))
 }
 
@@ -2039,6 +2070,58 @@ mod tests {
             .unwrap();
         sqlx::migrate!("../db/migrations").run(&pool).await.unwrap();
         pool
+    }
+
+    #[tokio::test]
+    async fn inherited_branches_migrate_copies_and_keep_project_choices() {
+        use db::models::{project_repo::ProjectRepo, repo::Repo};
+        use serde_json::json;
+
+        let pool = pool().await;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id, name) VALUES (?, 'Test')")
+            .bind(project)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut entries = Vec::new();
+        let mut ids = Vec::new();
+        for (name, branch) in [("web", "main"), ("api", "release")] {
+            let path = std::path::Path::new("/tmp").join(name);
+            let id = Repo::find_or_create(&pool, &path, name).await.unwrap().id;
+            ProjectRepo::link(&pool, project, id).await.unwrap();
+            sqlx::query("UPDATE repos SET default_target_branch = 'main' WHERE id = ?")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            entries.push(json!({"repo_id":id,"target_branch":branch}));
+            ids.push(id);
+        }
+        let data = json!({"type":"PROJECT_REPO_DEFAULTS","data":{"repos":entries}});
+        sqlx::query(
+            "INSERT INTO scratch(id, scratch_type, payload) VALUES (?, 'PROJECT_REPO_DEFAULTS', ?)",
+        )
+        .bind(project)
+        .bind(data.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../../db/migrations/20270102000000_inherit_repo_branches.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE repos SET default_target_branch = 'dev'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let overrides = super::branch_overrides(&pool, project).await.unwrap();
+        assert_eq!(overrides.len(), 1);
+        assert_eq!(overrides[&ids[1]], "release");
+        let repos = Repo::find_by_ids(&pool, &ids).await.unwrap();
+        assert_eq!(super::repo_base_branch(&repos[0]).as_deref(), Some("dev"));
     }
 
     #[tokio::test]

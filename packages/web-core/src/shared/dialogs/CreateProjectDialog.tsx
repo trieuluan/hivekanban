@@ -1,3 +1,5 @@
+import { chooseProjectFolder } from './shared/chooseProjectFolder';
+import { prepareProjectRepo, folderDefault } from '@/shared/lib/projectFolder';
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   ClockCounterClockwiseIcon,
@@ -31,11 +33,7 @@ import { getRandomPresetColor, PRESET_COLORS } from '@/shared/lib/colors';
 import { ColorPicker } from '@/shared/components/ui-new/containers/ColorPickerContainer';
 import { FolderPickerDialog } from '@/shared/dialogs/shared/FolderPickerDialog';
 import { saveProjectRepoDefaults } from '@/shared/hooks/useProjectRepoDefaults';
-import {
-  DIRECT_FOLDER_BRANCH,
-  isDirectFolderBranch,
-  isDirectRepo,
-} from '@/shared/lib/directFolder';
+import { DIRECT_FOLDER_BRANCH, isDirectRepo } from '@/shared/lib/directFolder';
 import { RepoRow, type RepoRowData } from '@/shared/components/RepoRow';
 import { branchOptions, repoError } from '@/shared/hooks/useProjectRepoDetails';
 import { CreateRepoDialog } from '@vibe/ui/components/CreateRepoDialog';
@@ -59,19 +57,20 @@ interface Entry extends RepoRowData {
 
 const rowError = (e: Entry) => repoError(e, e.branch);
 
-async function inspectEntry(path: string): Promise<Entry> {
+async function inspectEntry(path: string, choice = ''): Promise<Entry> {
   const info = await repoApi.inspect(path);
   const { branches, remoteBranches } = branchOptions(info.branches);
-  const saved = info.existing_repo?.default_target_branch?.trim();
+  const fallback = folderDefault(info);
   return {
     path: info.path,
     name: info.name,
     isGit: info.is_git_repo,
     branches,
     remoteBranches,
-    branch: !info.is_git_repo
-      ? DIRECT_FOLDER_BRANCH
-      : saved || info.default_branch || branches[0] || 'main',
+    inheritedBranch:
+      info.is_git_repo && info.existing_repo ? fallback : undefined,
+    override: choice || undefined,
+    branch: choice || fallback,
     missing: !info.exists,
     initGit: false,
   };
@@ -129,11 +128,11 @@ const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
     }, [syncError]);
 
     const addPath = useCallback(
-      async (path: string) => {
+      async (path: string, choice = '') => {
         setError(null);
         setIsInspecting(true);
         try {
-          const entry = await inspectEntry(path);
+          const entry = await inspectEntry(path, choice);
           setEntries((prev) =>
             prev.some((e) => e.path === entry.path) ? prev : [...prev, entry]
           );
@@ -149,11 +148,11 @@ const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
     );
 
     const handleBrowseFolder = useCallback(async () => {
-      const path = await FolderPickerDialog.show({
-        title: t('createProjectDialog.browseTitle'),
-        description: t('createProjectDialog.browseDescription'),
-      });
-      if (path) await addPath(path);
+      const selection = await chooseProjectFolder(
+        t('createProjectDialog.browseTitle'),
+        t('createProjectDialog.browseDescription')
+      );
+      if (selection) await addPath(selection.path, selection.branch);
     }, [addPath, t]);
 
     const handleCreateFolder = useCallback(async () => {
@@ -202,14 +201,12 @@ const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
       try {
         const linked: { repo_id: string; target_branch: string }[] = [];
         for (const entry of entries) {
-          const direct = isDirectFolderBranch(entry.branch) && !entry.initGit;
-          const branch = entry.initGit ? 'main' : entry.branch;
-          const registered = await repoApi.register({
-            path: entry.path,
-            mode: entry.initGit ? 'init_git' : direct ? 'direct' : 'git',
-            default_target_branch: branch,
-          });
-          linked.push({ repo_id: registered.id, target_branch: branch });
+          const { repo, override } = await prepareProjectRepo(
+            entry.path,
+            entry.override ?? '',
+            entry.initGit
+          );
+          linked.push({ repo_id: repo.id, target_branch: override });
         }
         if (linked.length > 0) {
           void queryClient.invalidateQueries({ queryKey: ['repos'] });
@@ -460,7 +457,13 @@ const CreateProjectDialogImpl = create<CreateProjectDialogProps>(
                           row={entry}
                           primary={entries.length > 1 ? index === 0 : undefined}
                           disabled={isCreating}
-                          onBranch={(branch) => patch({ branch })}
+                          onBranch={(branch) =>
+                            patch({
+                              branch:
+                                branch || entry.inheritedBranch || entry.branch,
+                              override: branch || undefined,
+                            })
+                          }
                           onOptions={patch}
                           canFetch={!entry.initGit}
                           onPrimary={() =>

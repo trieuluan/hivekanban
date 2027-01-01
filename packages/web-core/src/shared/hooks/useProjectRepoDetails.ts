@@ -21,24 +21,31 @@ export interface RepoDetail extends BranchOptions {
   isGit: boolean;
   /** Project default branch. */
   branch: string;
+  inheritedBranch: string;
+  override?: string;
   missing: boolean;
 }
 
 export async function loadRepoDetail(
   repo: Repo,
-  projectBranch?: string
+  projectBranch?: string,
+  override?: string
 ): Promise<RepoDetail> {
   const info = await repoApi.inspect(repo.path);
   const isGit = info.is_git_repo;
+  const inheritedBranch =
+    repo.default_target_branch || info.default_branch || 'main';
   return {
     repo,
     name: repo.display_name || repo.name,
     isGit,
     ...branchOptions(info.branches),
+    inheritedBranch,
+    override,
     branch:
       !isGit || (!projectBranch && isDirectRepo(repo))
         ? DIRECT_FOLDER_BRANCH
-        : projectBranch || info.default_branch || 'main',
+        : projectBranch || inheritedBranch,
     missing: !info.exists,
   };
 }
@@ -48,9 +55,11 @@ export function useProjectRepoDetails(projectId: string) {
   return useQuery({
     queryKey: ['projects', projectId, 'repos', 'details'],
     queryFn: async () => {
-      const { repos, branches } =
+      const { repos, branches, overrides } =
         await projectsApi.listReposWithBranches(projectId);
-      return Promise.all(repos.map((r) => loadRepoDetail(r, branches[r.id])));
+      return Promise.all(
+        repos.map((r) => loadRepoDetail(r, branches[r.id], overrides?.[r.id]))
+      );
     },
   });
 }

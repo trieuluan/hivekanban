@@ -1161,6 +1161,13 @@
     "unknownModel": "Unknown model"
   },
   "branchPicker": {
+    "inherit": "Use repo default",
+    "inherited": "Inherited from repo",
+    "overridden": "Project override",
+    "newDefault": "Default branch for new repo",
+    "project": "Project branch",
+    "checking": "Checking folder…",
+    "current": "Current",
     "local": "Local",
     "remote": "Remote",
     "agent": "Agent · Local",

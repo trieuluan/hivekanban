@@ -16,7 +16,6 @@ use db::models::{
         CreateWorkspaceApiRequest, OrchestratorStatus, SpawnOrchestratorRequest,
         SpawnOrchestratorResponse, SubIssueBaseMode, WorkspaceRepoInput,
     },
-    scratch::{Scratch, ScratchPayload, ScratchType},
     session::Session,
     workspace::{CreateWorkspace, Workspace, WorkspaceKind},
 };
@@ -351,24 +350,8 @@ pub(super) async fn launch(
     // Branch defaults for repos whose branch the caller/card left empty.
     let mut project_scratch_defaults: HashMap<Uuid, String> = HashMap::new();
     if let Some(issue) = &linked_local_issue {
-        match Scratch::find_by_id(pool, issue.project_id, &ScratchType::ProjectRepoDefaults).await {
-            Ok(Some(Scratch {
-                payload: ScratchPayload::ProjectRepoDefaults(defaults),
-                ..
-            })) => {
-                for d in defaults.repos {
-                    project_scratch_defaults
-                        .entry(d.repo_id)
-                        .or_insert(d.target_branch);
-                }
-            }
-            Ok(_) => {}
-            Err(e) => tracing::warn!(
-                "failed to read project repo defaults for project {}: {}",
-                issue.project_id,
-                e
-            ),
-        }
+        project_scratch_defaults =
+            crate::routes::local_kanban::branch_overrides(pool, issue.project_id).await?;
         let linked =
             db::models::project_repo::ProjectRepo::list_repo_ids(pool, issue.project_id).await?;
         let origin = super::origin::parse(&issue.extension_metadata)?.map(|o| o.repo_id);
@@ -399,8 +382,7 @@ pub(super) async fn launch(
             .or_else(|| {
                 configs
                     .get(id)
-                    .and_then(|r| r.default_target_branch.clone())
-                    .filter(|s| !s.trim().is_empty())
+                    .and_then(crate::routes::local_kanban::repo_base_branch)
             })
     };
     for input in repos.iter_mut() {
@@ -442,7 +424,7 @@ pub(super) async fn launch(
         let base_mode = base_from.unwrap_or_default();
         let repo_defaults = configs
             .iter()
-            .map(|(id, r)| (*id, r.default_target_branch.clone()))
+            .map(|(id, r)| (*id, crate::routes::local_kanban::repo_base_branch(r)))
             .collect();
         let parent_tips = super::lineage::resolve_parent_issue_repo_tips(pool, parent_id).await?;
         if let Some(parent_branch) = apply_sub_issue_base_resolution(
@@ -1013,18 +995,7 @@ async fn project_scope_line(pool: &sqlx::SqlitePool, project_id: Uuid) -> Result
         .ok_or_else(|| ApiError::BadRequest("Project not found.".to_string()))?;
     let repo_ids = db::models::project_repo::ProjectRepo::list_repo_ids(pool, project_id).await?;
     let repos = db::models::repo::Repo::find_by_ids(pool, &repo_ids).await?;
-    let scratch_defaults =
-        match Scratch::find_by_id(pool, project_id, &ScratchType::ProjectRepoDefaults).await {
-            Ok(Some(Scratch {
-                payload: ScratchPayload::ProjectRepoDefaults(defaults),
-                ..
-            })) => defaults.repos,
-            _ => Vec::new(),
-        };
-    let default_branches: std::collections::HashMap<Uuid, String> = scratch_defaults
-        .into_iter()
-        .map(|d| (d.repo_id, d.target_branch))
-        .collect();
+    let default_branches = crate::routes::local_kanban::branch_overrides(pool, project_id).await?;
 
     let mut has_direct_repo = false;
     let repos_desc = if repos.is_empty() {
@@ -1033,10 +1004,11 @@ async fn project_scope_line(pool: &sqlx::SqlitePool, project_id: Uuid) -> Result
         repos
             .iter()
             .map(|r| {
-                let target_branch = default_branches
+                let resolved = default_branches
                     .get(&r.id)
-                    .map(|b| b.as_str())
-                    .or(r.default_target_branch.as_deref());
+                    .cloned()
+                    .or_else(|| crate::routes::local_kanban::repo_base_branch(r));
+                let target_branch = resolved.as_deref();
                 let is_direct = r.is_direct_folder()
                     || target_branch.is_some_and(db::models::repo::is_direct_branch);
                 if is_direct {

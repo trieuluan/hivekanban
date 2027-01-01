@@ -76,7 +76,7 @@ pub enum AppEvent {
     Repos(Result<Vec<Repo>, String>),
     /// Repos configured for the project a card-launched workspace belongs to;
     /// used to preselect the project's repo in the create form.
-    ProjectRepos(Result<Vec<Repo>, String>),
+    ProjectRepos(Result<(Vec<Repo>, Vec<Repo>), String>),
     /// Result of creating + starting a workspace (carries the new workspace id).
     Created(Result<Uuid, String>),
     /// Projects loaded for the kanban board.
@@ -895,10 +895,8 @@ impl App {
                             _ => {}
                         }
                         // Cycling repos resets the branch to that repo's default.
-                        if form.repo_idx != old
-                            && let Some(Some(def)) = defaults.get(form.repo_idx)
-                        {
-                            form.branch = def.clone();
+                        if form.repo_idx != old {
+                            form.branch = defaults[form.repo_idx].clone().unwrap_or_default();
                         }
                     }
                 }
@@ -1727,9 +1725,14 @@ impl App {
         match r {
             Ok(list) => {
                 if let Some(form) = &mut self.create {
+                    if form.branch.trim().is_empty() {
+                        form.branch = list
+                            .get(form.repo_idx)
+                            .and_then(|r| r.default_target_branch.clone())
+                            .unwrap_or_default();
+                    }
                     form.repos = Loadable::Ready(list);
                 }
-                self.apply_preferred_repo();
             }
             Err(e) => {
                 if let Some(form) = &mut self.create {
@@ -1739,37 +1742,26 @@ impl App {
         }
     }
 
-    fn on_project_repos(&mut self, r: Result<Vec<Repo>, String>) {
-        if let (Some(form), Ok(list)) = (&mut self.create, r) {
-            form.preferred_repo_ids = list.into_iter().map(|repo| repo.id).collect();
-        }
-        self.apply_preferred_repo();
-    }
-
-    /// Once repos (and, for card launches, the project's preferred repos) have
-    /// loaded, select the project's repo and surface its default branch. Both
-    /// loads are async, so this runs from whichever arrives — and is a no-op
-    /// until the repo list is ready.
-    fn apply_preferred_repo(&mut self) {
-        let Some(form) = &mut self.create else { return };
-        let Loadable::Ready(list) = &form.repos else {
-            return;
-        };
-        if !form.preferred_repo_ids.is_empty()
-            && let Some(idx) = list
-                .iter()
-                .position(|repo| form.preferred_repo_ids.contains(&repo.id))
-        {
-            form.repo_idx = idx;
-        }
-        // Show the selected repo's default branch (the user can override).
-        if form.branch.trim().is_empty()
-            && let Some(def) = list
-                .get(form.repo_idx)
-                .and_then(|repo| repo.default_target_branch.clone())
-        {
-            form.branch = def;
-        }
+    fn on_project_repos(&mut self, result: Result<(Vec<Repo>, Vec<Repo>), String>) {
+        // Keep the global list available for manual selection, but apply project
+        // branches only to this form and prefer the project's primary repo.
+        let repos = result.map(|(mut all, linked)| {
+            if let Some(form) = &mut self.create {
+                form.preferred_repo_ids = linked.iter().map(|repo| repo.id).collect();
+                form.repo_idx = linked
+                    .iter()
+                    .find_map(|r| all.iter().position(|repo| repo.id == r.id))
+                    .unwrap_or(0);
+            }
+            for repo in &mut all {
+                if let Some(project_repo) = linked.iter().find(|r| r.id == repo.id) {
+                    repo.default_target_branch
+                        .clone_from(&project_repo.default_target_branch);
+                }
+            }
+            all
+        });
+        self.on_repos(repos);
     }
 
     fn submit_create(&mut self) {
@@ -2245,21 +2237,11 @@ impl App {
         form.prompt = prompt;
         self.create = Some(form);
         self.screen = Screen::Create;
-        // Load all repos for the form (same as `open_create`)…
+        // Resolve both lists before the form can submit a global default.
         let client = self.client.clone();
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            let r = client.list_repos().await.map_err(|e| e.to_string());
-            let _ = tx.send(AppEvent::Repos(r));
-        });
-        // …and the project's repos, so the form defaults to the project's repo
-        // rather than the global list's first entry.
-        let client = self.client.clone();
-        let tx = self.tx.clone();
-        tokio::spawn(async move {
-            let r = client
-                .project_repos(project_id)
-                .await
+            let r = tokio::try_join!(client.list_repos(), client.project_repos(project_id))
                 .map_err(|e| e.to_string());
             let _ = tx.send(AppEvent::ProjectRepos(r));
         });

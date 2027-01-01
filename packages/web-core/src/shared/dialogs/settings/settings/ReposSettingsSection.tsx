@@ -3,17 +3,21 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { isEqual } from 'lodash';
-import { GitBranchIcon, PlusIcon, SpinnerIcon } from '@phosphor-icons/react';
+import { PlusIcon, SpinnerIcon } from '@phosphor-icons/react';
 import { Loader2 } from 'lucide-react';
 import { create, useModal } from '@ebay/nice-modal-react';
-import { useMachineRepoBranches } from '@/shared/hooks/useRepoBranches';
+import {
+  repoBranchKeys,
+  useMachineRepoBranches,
+} from '@/shared/hooks/useRepoBranches';
 import { useScriptPlaceholders } from '@/shared/hooks/useScriptPlaceholders';
 import { useProjects } from '@/shared/hooks/useProjects';
 import { getProjectRepoDefaults } from '@/shared/hooks/useProjectRepoDefaults';
 import { ApiError } from '@/shared/lib/api';
 import { defineModal } from '@/shared/lib/modals';
 import type { Repo, UpdateRepo } from 'shared/types';
-import { SearchableDropdownContainer } from '@/shared/components/ui-new/containers/SearchableDropdownContainer';
+import { TargetBranchPicker } from '@/shared/components/TargetBranchPicker';
+import { branchOptions } from '@/shared/hooks/useProjectRepoDetails';
 import { FolderPickerDialog } from '@/shared/dialogs/shared/FolderPickerDialog';
 import { Button } from '@vibe/ui/components/Button';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
@@ -138,10 +142,14 @@ export function ReposSettingsSection({
   const { t } = useTranslation('settings');
   const queryClient = useQueryClient();
   const machineClient = useSettingsMachineClient();
-  const reposQueryKey = [
-    'repos',
-    ...(machineClient?.queryScopeKey ?? ['machine', 'unselected']),
-  ] as const;
+  const reposQueryKey = useMemo(
+    () =>
+      [
+        'repos',
+        ...(machineClient?.queryScopeKey ?? ['machine', 'unselected']),
+      ] as const,
+    [machineClient]
+  );
 
   // Fetch all repos
   const {
@@ -170,17 +178,6 @@ export function ReposSettingsSection({
     useMachineRepoBranches(machineClient, selectedRepoId || null, {
       enabled: !!selectedRepoId,
     });
-
-  // Add "Use current branch" option at the top of branches list
-  const branchItems = useMemo(() => {
-    const clearOption = {
-      name: '',
-      is_current: false,
-      is_remote: false,
-      last_commit_date: new Date(),
-    };
-    return [clearOption, ...branches];
-  }, [branches]);
 
   const [selectedRepo, setSelectedRepo] = useState<Repo | null>(null);
 
@@ -369,6 +366,17 @@ export function ReposSettingsSection({
       );
       setSelectedRepo(updatedRepo);
       setDraft(repoToFormState(updatedRepo));
+      await Promise.all(
+        [
+          ['repos'],
+          ['workspaceCreateDefaults'],
+          ['create-mode-project-bases'],
+        ].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
+      );
+      await queryClient.invalidateQueries({
+        queryKey: ['projects'],
+        predicate: ({ queryKey }) => queryKey[2] === 'repos',
+      });
       queryClient.setQueryData(reposQueryKey, (old: Repo[] | undefined) =>
         old?.map((r) => (r.id === updatedRepo.id ? updatedRepo : r))
       );
@@ -532,44 +540,28 @@ export function ReposSettingsSection({
                 'settings.repos.general.defaultTargetBranch.helper'
               )}
             >
-              <SearchableDropdownContainer
-                items={branchItems}
-                selectedValue={draft.default_target_branch || null}
-                getItemKey={(b) => b.name || '__clear__'}
-                getItemLabel={(b) =>
-                  b.name ||
-                  t('settings.repos.general.defaultTargetBranch.useCurrent')
+              <TargetBranchPicker
+                key={selectedRepo.id}
+                path={selectedRepo.path}
+                name={selectedRepo.display_name || selectedRepo.name}
+                value={draft.default_target_branch}
+                options={branchOptions(branches)}
+                current={
+                  branches.find((b) => b.is_current && !b.is_remote)?.name
                 }
-                filterItem={(b, query) =>
-                  b.name === '' ||
-                  b.name.toLowerCase().includes(query.toLowerCase())
+                resetLabel={t(
+                  'settings.repos.general.defaultTargetBranch.useCurrent'
+                )}
+                hostId={machineClient?.target.apiHostId}
+                disabled={branchesLoading || saving || !machineClient}
+                fullWidth
+                onOptions={() =>
+                  void queryClient.invalidateQueries({
+                    queryKey: repoBranchKeys.byRepo(selectedRepo.id),
+                  })
                 }
-                getItemBadge={(b) => (b.is_current ? 'Current' : undefined)}
-                getItemIcon={null}
-                onSelect={(b) => updateDraft({ default_target_branch: b.name })}
-                placeholder={t(
-                  'settings.repos.general.defaultTargetBranch.search'
-                )}
-                emptyMessage={t(
-                  'settings.repos.general.defaultTargetBranch.noBranches'
-                )}
-                contentClassName="w-[var(--radix-dropdown-menu-trigger-width)]"
-                trigger={
-                  <DropdownMenuTriggerButton
-                    icon={GitBranchIcon}
-                    label={
-                      branchesLoading
-                        ? t(
-                            'settings.repos.general.defaultTargetBranch.loading'
-                          )
-                        : draft.default_target_branch ||
-                          t(
-                            'settings.repos.general.defaultTargetBranch.placeholder'
-                          )
-                    }
-                    className="w-full justify-between"
-                    disabled={branchesLoading}
-                  />
+                onChange={(branch) =>
+                  updateDraft({ default_target_branch: branch })
                 }
               />
             </SettingsField>

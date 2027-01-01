@@ -372,8 +372,26 @@ impl ApiClient {
     /// `GET /v1/projects/{id}/repos` — repos linked to a project (used to
     /// default a card-launched workspace to the project's repo).
     pub async fn project_repos(&self, project_id: Uuid) -> Result<Vec<Repo>, ApiError> {
-        self.fallback_list(&format!("/v1/projects/{project_id}/repos"), "repos", &[])
-            .await
+        #[derive(serde::Deserialize)]
+        struct ProjectRepos {
+            repos: Vec<Repo>,
+            #[serde(default)]
+            branches: std::collections::HashMap<Uuid, String>,
+        }
+        let mut project: ProjectRepos = self
+            .http
+            .get(format!("{}/v1/projects/{project_id}/repos", self.root_base))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        for repo in &mut project.repos {
+            if let Some(branch) = project.branches.remove(&repo.id) {
+                repo.default_target_branch = Some(branch);
+            }
+        }
+        Ok(project.repos)
     }
 
     /// `GET /v1/fallback/project_statuses?project_id=` — kanban columns.

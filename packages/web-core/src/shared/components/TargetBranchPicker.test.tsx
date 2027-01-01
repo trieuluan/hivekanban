@@ -61,6 +61,7 @@ it('confirms remote creation, preserves selection on conflict and saves only the
             path="/sample"
             name="sample"
             value="main"
+            resetLabel="Inherit"
             options={{
               branches: ['main', 'vk/agent'],
               remoteBranches: ['upstream/feature/a'],
@@ -96,8 +97,15 @@ it('confirms remote creation, preserves selection on conflict and saves only the
     );
     expect(onChange).not.toHaveBeenCalled();
     await click('button', 'branchPicker.track');
-    expect(trackBranch).toHaveBeenCalledWith('/sample', 'upstream/feature/a');
+    expect(trackBranch).toHaveBeenCalledWith(
+      '/sample',
+      'upstream/feature/a',
+      undefined
+    );
     expect(onChange).toHaveBeenCalledWith('feature/a');
+    await click('[data-branch-picker]', 'main');
+    await click('[cmdk-item]', 'Inherit');
+    expect(onChange).toHaveBeenLastCalledWith('');
     expect(onOptions).toHaveBeenLastCalledWith(
       expect.objectContaining({ branches: ['main', 'vk/agent', 'feature/a'] })
     );

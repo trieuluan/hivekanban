@@ -26,6 +26,12 @@ interface Props {
   onChange: (branch: string) => void;
   onOptions?: (options: BranchOptions) => void;
   allowDirect?: boolean;
+  /** Choosing this row clears the explicit branch. */
+  resetLabel?: string;
+  fallback?: string;
+  current?: string;
+  hostId?: string | null;
+  fullWidth?: boolean;
   disabled?: boolean;
   invalid?: boolean;
   canFetch?: boolean;
@@ -39,6 +45,11 @@ export function TargetBranchPicker({
   onChange,
   onOptions,
   allowDirect,
+  resetLabel,
+  fallback,
+  current,
+  hostId,
+  fullWidth,
   disabled,
   invalid,
   canFetch = true,
@@ -90,6 +101,7 @@ export function TargetBranchPicker({
     onOptions?.(next);
     // New-project rows live in dialog state. Linked rows are also validated
     // against React Query's local branch list before a card can run.
+    if (hostId) return;
     client.setQueriesData<RepoDetail[]>(
       {
         queryKey: ['projects'],
@@ -110,14 +122,14 @@ export function TargetBranchPicker({
     setError('');
     try {
       if (remote) {
-        const local = await repoApi.trackBranch(path, remote);
+        const local = await repoApi.trackBranch(path, remote, hostId);
         update({
           branches: [...new Set([...options.branches, local])],
           remoteBranches: options.remoteBranches,
         });
         select(local);
       } else {
-        update(branchOptions(await repoApi.fetchBranches(path)));
+        update(branchOptions(await repoApi.fetchBranches(path, hostId)));
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -126,7 +138,9 @@ export function TargetBranchPicker({
     }
   }
 
-  const display = value === DIRECT_FOLDER_BRANCH ? direct : value;
+  const resolved = value || fallback;
+  const display =
+    resolved === DIRECT_FOLDER_BRANCH ? direct : resolved || resetLabel;
   const itemClass =
     'flex cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 font-mono text-xs text-high data-[selected=true]:bg-brand/15 data-[disabled=true]:opacity-50';
   return (
@@ -150,6 +164,7 @@ export function TargetBranchPicker({
           disabled={disabled}
           className={cn(
             'inline-flex min-w-24 max-w-full items-center justify-between gap-3 rounded-sm border border-border bg-secondary px-2 py-1 text-xs text-high hover:border-brand focus-visible:outline-brand disabled:opacity-50',
+            fullWidth && 'w-full py-2',
             invalid && 'border-error text-error'
           )}
         >
@@ -217,6 +232,19 @@ export function TargetBranchPicker({
                   <Command.Empty className="p-3 text-low">
                     {t('branchPicker.empty')}
                   </Command.Empty>
+                  {resetLabel && matches(resetLabel) && (
+                    <Command.Item
+                      value="reset:"
+                      className={itemClass}
+                      disabled={busy}
+                      onSelect={() => select('')}
+                    >
+                      <span className="font-sans">{resetLabel}</span>
+                      {!value && (
+                        <CheckIcon className="size-4 shrink-0 text-brand" />
+                      )}
+                    </Command.Item>
+                  )}
                   {groups.map(
                     (group) =>
                       group.items.length > 0 && (
@@ -240,6 +268,11 @@ export function TargetBranchPicker({
                               }}
                             >
                               <span className="break-all">{branch}</span>
+                              {!group.remote && current === branch && (
+                                <span className="ml-auto text-low font-sans">
+                                  {t('branchPicker.current')}
+                                </span>
+                              )}
                               {!group.remote && value === branch && (
                                 <CheckIcon className="size-4 shrink-0 text-brand" />
                               )}

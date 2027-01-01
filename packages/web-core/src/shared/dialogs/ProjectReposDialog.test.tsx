@@ -66,6 +66,7 @@ vi.mock('@ebay/nice-modal-react', () => ({
   remove: vi.fn(),
   hide: vi.fn(),
 }));
+vi.mock('@/i18n', () => ({ default: { t: (key: string) => key } }));
 vi.mock('react-i18next', () => {
   const t = (key: string) => key;
   return { useTranslation: () => ({ t }) };

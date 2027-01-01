@@ -1,3 +1,5 @@
+import { chooseProjectFolder } from './shared/chooseProjectFolder';
+import { prepareProjectRepo } from '@/shared/lib/projectFolder';
 import { VerificationSettings } from './Verification';
 import { useRef, useState } from 'react';
 import { create, useModal } from '@ebay/nice-modal-react';
@@ -33,7 +35,7 @@ import { projectsApi, repoApi } from '@/shared/lib/api';
 import { SettingsDialog } from '@/shared/dialogs/settings/SettingsDialog';
 import { FolderPickerDialog } from '@/shared/dialogs/shared/FolderPickerDialog';
 import { saveProjectRepoDefaults } from '@/shared/hooks/useProjectRepoDefaults';
-import { DIRECT_FOLDER_BRANCH, isDirectRepo } from '@/shared/lib/directFolder';
+import { isDirectRepo } from '@/shared/lib/directFolder';
 
 export interface ProjectReposDialogProps {
   projectId: string;
@@ -43,7 +45,7 @@ export interface ProjectReposDialogProps {
 /**
  * Link registered repositories or plain Direct Folders to a project.
  * Users can also browse/create a folder right from this dialog and keep
- * `PROJECT_REPO_DEFAULTS` in sync so the first card runs immediately.
+ * branch overrides separate from inherited repository defaults.
  */
 const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
   ({ projectId, projectName }) => {
@@ -91,21 +93,19 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
           ['repos'],
           ['projects', projectId, 'repos'],
           ['workspaceCreateDefaults'],
+          ['create-mode-project-bases', projectId],
         ].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
       );
 
-    /** Keep `PROJECT_REPO_DEFAULTS` equal to the linked repos. */
-    const syncDefaults = async (overrides: Record<string, string> = {}) => {
-      const current = await projectsApi.listReposWithBranches(projectId);
+    // Never materialize inherited values when linking or reordering repos.
+    const syncDefaults = async (changes: Record<string, string> = {}) => {
+      const { repos, overrides } =
+        await projectsApi.listReposWithBranches(projectId);
       await saveProjectRepoDefaults(
         projectId,
-        current.repos.map((r) => ({
+        repos.map((r) => ({
           repo_id: r.id,
-          target_branch:
-            overrides[r.id] ??
-            current.branches[r.id] ??
-            r.default_target_branch ??
-            'main',
+          target_branch: changes[r.id] ?? overrides?.[r.id] ?? '',
         }))
       );
     };
@@ -145,7 +145,7 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
     const link = (repoId: string) =>
       run(async () => {
         await projectsApi.linkRepo(projectId, repoId);
-        await syncDefaults();
+        await syncDefaults({ [repoId]: '' });
       });
 
     const unlink = async (repo: Repo) => {
@@ -176,9 +176,10 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
       });
     };
 
-    const linkNewlyAddedRepo = async (newRepo: Repo) => {
+    const linkNewlyAddedRepo = async (newRepo: Repo, override?: string) => {
       await projectsApi.linkRepo(projectId, newRepo.id);
-      await syncDefaults();
+      if (override !== undefined)
+        await syncDefaults({ [newRepo.id]: override });
       await refresh();
     };
 
@@ -188,21 +189,22 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
       setIsAddingFolder(true);
       setError(null);
       try {
-        const selectedPath = await FolderPickerDialog.show({
-          title: 'Chọn thư mục cho Project',
-          description:
-            'Chọn Git Repo có sẵn hoặc thư mục thường trên máy để làm trực tiếp.',
-        });
-        if (!selectedPath) return;
-        const inspected = await repoApi.inspect(selectedPath);
-        const registered = await repoApi.register({
-          path: inspected.path,
-          mode: inspected.is_git_repo ? 'git' : 'direct',
-          default_target_branch: inspected.is_git_repo
-            ? (inspected.default_branch ?? 'main')
-            : DIRECT_FOLDER_BRANCH,
-        });
-        await linkNewlyAddedRepo(registered);
+        const selection = await chooseProjectFolder(
+          t('createProjectDialog.browseTitle'),
+          t('createProjectDialog.browseDescription'),
+          Object.fromEntries((linked ?? []).map((d) => [d.repo.id, d.override]))
+        );
+        if (!selection) return;
+        const { repo, override } = await prepareProjectRepo(
+          selection.path,
+          selection.branch
+        );
+        if (linkedIds.includes(repo.id)) {
+          await syncDefaults({ [repo.id]: override });
+          await refresh();
+        } else {
+          await linkNewlyAddedRepo(repo, override);
+        }
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
@@ -256,7 +258,7 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
           mode: 'init_git',
           default_target_branch: 'main',
         });
-        await syncDefaults({ [repo.id]: 'main' });
+        await syncDefaults({ [repo.id]: '' });
       });
     };
 
@@ -348,7 +350,6 @@ const ProjectReposDialogImpl = create<ProjectReposDialogProps>(
                             projectId,
                             d.repo.id
                           );
-                          await syncDefaults();
                         })
                       }
                       onRemove={() => void unlink(d.repo)}

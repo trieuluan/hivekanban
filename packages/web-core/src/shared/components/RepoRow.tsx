@@ -25,6 +25,8 @@ export interface RepoRowData extends BranchOptions {
   path: string;
   isGit: boolean;
   branch: string;
+  inheritedBranch?: string;
+  override?: string;
   missing: boolean;
 }
 
@@ -157,7 +159,11 @@ export function RepoRow({
           <TargetBranchPicker
             path={row.path}
             name={row.name}
-            value={row.branch}
+            value={row.inheritedBranch ? (row.override ?? '') : row.branch}
+            resetLabel={
+              row.inheritedBranch ? t('branchPicker.inherit') : undefined
+            }
+            fallback={row.inheritedBranch}
             options={row}
             allowDirect
             invalid={!!error}
@@ -166,6 +172,13 @@ export function RepoRow({
             onOptions={onOptions}
             canFetch={canFetch}
           />
+          {row.inheritedBranch && (
+            <span className={row.override ? repoBadge.primary : 'text-low'}>
+              {row.override
+                ? t('branchPicker.overridden')
+                : t('branchPicker.inherited')}
+            </span>
+          )}
         </div>
       )}
       {error && (

@@ -1182,20 +1182,35 @@ export const repoApi = {
     return handleApiResponse<Repo[]>(response);
   },
 
-  fetchBranches: async (path: string): Promise<GitBranch[]> => {
-    const response = await makeRequest('/api/repos/fetch-branches', {
-      method: 'POST',
-      body: JSON.stringify({ path }),
-    });
+  fetchBranches: async (
+    path: string,
+    hostId?: string | null
+  ): Promise<GitBranch[]> => {
+    const response = await makeHostAwareRequest(
+      '/api/repos/fetch-branches',
+      hostId,
+      {
+        method: 'POST',
+        body: JSON.stringify({ path }),
+      }
+    );
     await handleApiResponse<void>(response);
-    return (await repoApi.inspect(path)).branches;
+    return (await repoApi.inspect(path, hostId)).branches;
   },
 
-  trackBranch: async (path: string, remoteBranch: string): Promise<string> => {
-    const response = await makeRequest('/api/repos/track-branch', {
-      method: 'POST',
-      body: JSON.stringify({ path, remote_branch: remoteBranch }),
-    });
+  trackBranch: async (
+    path: string,
+    remoteBranch: string,
+    hostId?: string | null
+  ): Promise<string> => {
+    const response = await makeHostAwareRequest(
+      '/api/repos/track-branch',
+      hostId,
+      {
+        method: 'POST',
+        body: JSON.stringify({ path, remote_branch: remoteBranch }),
+      }
+    );
     return handleApiResponse<string>(response);
   },
 
@@ -2203,7 +2218,11 @@ export const projectsApi = {
   /** Linked repos (primary first) with each repo's project default branch. */
   listReposWithBranches: async (
     projectId: string
-  ): Promise<{ repos: Repo[]; branches: Record<string, string> }> => {
+  ): Promise<{
+    repos: Repo[];
+    branches: Record<string, string>;
+    overrides: Record<string, string>;
+  }> => {
     const response = await makeRequest(`/v1/projects/${projectId}/repos`);
     if (!response.ok) {
       throw new Error(`Failed to load project repos (${response.status})`);
@@ -2211,8 +2230,21 @@ export const projectsApi = {
     const body = (await response.json()) as {
       repos?: Repo[];
       branches?: Record<string, string>;
+      overrides?: Record<string, string>;
     };
-    return { repos: body.repos ?? [], branches: body.branches ?? {} };
+    // Older backends only expose resolved branches. Preserve distinct choices.
+    const repos = body.repos ?? [];
+    const branches = body.branches ?? {};
+    const overrides =
+      body.overrides ??
+      Object.fromEntries(
+        repos
+          .filter(
+            (r) => branches[r.id] && branches[r.id] !== r.default_target_branch
+          )
+          .map((r) => [r.id, branches[r.id]])
+      );
+    return { repos, branches, overrides };
   },
 
   setPrimaryRepo: async (projectId: string, repoId: string): Promise<void> => {

@@ -695,9 +695,12 @@ fn create_form_preselects_project_repo() {
         submitting: false,
     });
 
-    // Project's repos arrive first (vksnake), then the global list (A then B).
-    app.update(AppEvent::ProjectRepos(Ok(vec![repo_b.clone()])));
-    app.update(AppEvent::Repos(Ok(vec![repo_a.clone(), repo_b.clone()])));
+    let mut pinned = repo_b.clone();
+    pinned.default_target_branch = Some("release".into());
+    app.update(AppEvent::ProjectRepos(Ok((
+        vec![repo_a, repo_b],
+        vec![pinned],
+    ))));
 
     let form = app.create.as_ref().unwrap();
     assert_eq!(
@@ -705,6 +708,7 @@ fn create_form_preselects_project_repo() {
         "should preselect the project's repo (vksnake)"
     );
     assert_eq!(form.preferred_repo_ids, vec![b_id]);
+    assert_eq!(form.branch, "release");
 
     let text = render_to_string(&app, 100, 24);
     assert!(text.contains("vksnake"), "selected repo shown");

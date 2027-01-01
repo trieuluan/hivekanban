@@ -166,9 +166,12 @@ pub(super) async fn dispatch(
     {
         return Err(blocked());
     }
-    let target_branch = repo
-        .default_target_branch
-        .filter(|b| !b.trim().is_empty())
+    // Offline stages require a configured branch (ADR-117), even when HEAD exists.
+    let target_branch = local_kanban::branch_overrides(pool, project)
+        .await?
+        .remove(repo_id)
+        .or(repo.default_target_branch)
+        .filter(|b| !b.trim().is_empty() && !db::models::repo::is_direct_branch(b))
         .ok_or_else(blocked)?;
     let (issue, stage, source, evidence) = match req {
         Request::Begin {
