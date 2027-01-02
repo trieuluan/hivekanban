@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::DeploymentImpl;
 
+pub(super) mod measurements;
 mod recovery;
 
 static PROXY_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -169,8 +170,8 @@ async fn forward_request(
                 | "v1/responses"
         );
     if local_inference {
-        let scope = sqlx::query_scalar::<_, bool>(
-            "SELECT w.kind IS 'orchestrator' FROM execution_processes e
+        let scope = sqlx::query_as::<_, (bool, Uuid)>(
+            "SELECT w.kind IS 'orchestrator',l.project FROM execution_processes e
              JOIN sessions s ON s.id=e.session_id JOIN workspaces w ON w.id=s.workspace_id
              LEFT JOIN issue_workspaces iw ON iw.workspace_id=w.id
              LEFT JOIN issues i ON i.id=iw.issue_id
@@ -183,10 +184,10 @@ async fn forward_request(
         .fetch_optional(&deployment.db().pool)
         .await
         .unwrap_or_default();
-        if let Some(captain) = scope
+        if let Some((captain, project)) = scope
             && let Some(key) = super::router_connection::client_key(&router).await
         {
-            client_identity = Some((key, captain));
+            client_identity = Some((key, captain, project));
         }
     }
     let mut upstream_req = proxy_client().request(reqwest_method, &upstream_url);
@@ -220,7 +221,10 @@ async fn forward_request(
     if local_inference {
         upstream_req = upstream_req.header("x-hiverouter-strategy", "operational");
     }
-    if let Some((key, captain)) = client_identity {
+    let grant = client_identity
+        .as_ref()
+        .map(|(_, captain, project)| (*project, *captain));
+    if let Some((key, captain, _)) = client_identity {
         let task = deployment
             .llm_inspector()
             .live_launches
@@ -291,6 +295,11 @@ async fn forward_request(
     } else {
         None
     };
+    let receipt = upstream_resp
+        .headers()
+        .get("x-hiverouter-request-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| Uuid::parse_str(v).ok());
     let proxy_request = request_id.clone();
     let request_id = if confirmed {
         upstream_resp
@@ -415,6 +424,21 @@ async fn forward_request(
             {
                 inspector.mark_context_overflow(session_id);
             }
+        }
+        if inference
+            && !auxiliary
+            && status.is_success()
+            && let Err(err) = measurements::record(
+                &pool,
+                execution_id,
+                port,
+                grant,
+                receipt.filter(|_| local_inference && !interrupted),
+                resolved.as_deref(),
+            )
+            .await
+        {
+            tracing::warn!(%execution_id, %err, "Could not save Auto measurement receipt");
         }
         extractor.finish();
         use services::services::remediation::meter;

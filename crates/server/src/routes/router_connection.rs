@@ -82,6 +82,7 @@ async fn connect(settings: &NineRouterSettings) -> Result<(), ApiError> {
     Ok(())
 }
 pub(super) fn start(d: DeploymentImpl) {
+    super::llm_proxy::measurements::start(d.clone());
     let app = d.clone();
     tokio::spawn(async move {
         loop {
